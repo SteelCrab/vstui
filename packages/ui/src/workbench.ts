@@ -25,10 +25,12 @@ import {
   editorAction,
   explorerAction,
   globalAction,
+  terminalKeeps,
   type EditorAction,
   type ExplorerAction,
   type GlobalAction,
   type LanguageCommand,
+  type TerminalCommand,
 } from "./keymap"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
@@ -62,6 +64,7 @@ import {
 } from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
+import { TerminalUi } from "./terminal-ui"
 
 export type Clipboard = { write: (text: string) => void }
 
@@ -139,11 +142,14 @@ export class Workbench {
   private readonly pickerView: PickerView
   /** What accepting an item of a list in the picker does. */
   private pickList: ((index: number) => Promise<void>) | null = null
+  /** What accepting the text of a prompt in the picker does. */
+  private pickPrompt: ((text: string) => Promise<void>) | null = null
   /** The symbols the picker's `@` mode lists, and the buffer state they are of. */
   private symbols: { seq: number; bufferId: number; items: SymbolItem[] } | null = null
   private readonly lang: LanguageUi
   private readonly panel: PanelView
   private panelOpen = false
+  private readonly term: TerminalUi
   /** Ctrl+K was pressed; the next key completes the chord. */
   private chord = false
   /** Where Go Back and Go Forward go. */
@@ -296,11 +302,22 @@ export class Workbench {
         this.pickList = accept
       },
     })
+    this.term = new TerminalUi(rpc, { run: (task) => this.run(task), flash: (text, error) => this.flash(text, error) })
     this.panel = new PanelView(renderer, {
       click: (row) =>
         click(async () => {
           this.focus = "panel"
+          if (this.panel.active()?.id === "terminal") return
           if (this.lang.problemsContent.click(row) === "open") await this.openProblem()
+        }),
+      scroll: (direction, row, col) =>
+        this.input(async () => {
+          if (this.panel.active()?.id === "terminal") await this.term.wheel(direction, row, col)
+        }),
+      action: (id) =>
+        click(async () => {
+          this.term.select(Number(id))
+          this.focus = "panel"
         }),
       select: (id) =>
         click(async () => {
@@ -313,7 +330,7 @@ export class Workbench {
           if (this.focus === "panel") this.focus = "editor"
         }),
     })
-    this.panel.tabs = [this.lang.problemsContent]
+    this.panel.tabs = [this.lang.problemsContent, this.term.content]
     this.explorer.tree = this.tree
     this.findWidget = new FindWidget(renderer, this.findModel, {
       toggle: (option) =>
@@ -435,6 +452,8 @@ export class Workbench {
       if (intent) await this.onPicker(intent)
       return
     }
+    // A focused terminal takes every key but the few it keeps.
+    if (this.terminalFocused()) return global && terminalKeeps(global) ? this.onGlobal(global, confirm) : this.term.key(k)
     if (global) return this.onGlobal(global, confirm)
     if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
     if (this.focus === "panel") return this.onPanelKey(k)
@@ -461,6 +480,53 @@ export class Workbench {
     if (!current) return
     const { line, column } = current.problem
     await this.openAt(current.path, line, column, column)
+  }
+
+  /** The terminal shows in the panel and has the keys. */
+  private terminalFocused(): boolean {
+    return this.focus === "panel" && this.panelOpen && this.panel.active()?.id === "terminal"
+  }
+
+  /** View: Toggle Terminal (VS Code): shows the terminal, with a new one
+   * when there is none, and focuses it; when it is focused, hides the panel. */
+  private async toggleTerminal(): Promise<void> {
+    if (this.terminalFocused()) {
+      this.panelOpen = false
+      this.focus = "editor"
+      return
+    }
+    this.showPanel("terminal")
+    if (!this.term.model.current()) await this.newTerminal()
+  }
+
+  /** Terminal: Create New Terminal. */
+  private async newTerminal(): Promise<void> {
+    this.showPanel("terminal")
+    this.term.guessWidth(this.editor.width)
+    await this.term.create()
+  }
+
+  private async onTerminal(command: TerminalCommand): Promise<void> {
+    switch (command) {
+      case "kill":
+        return this.term.kill()
+      case "next":
+      case "previous":
+        this.showPanel("terminal")
+        this.term.model.next(command === "next" ? 1 : -1)
+        return
+      case "clear":
+        return this.term.clear()
+      case "rename": {
+        const entry = this.term.model.current()
+        if (!entry) return
+        this.lang.closeAll()
+        this.pickList = null
+        this.picker.showPrompt("Enter terminal name", entry.name, "Press Enter to rename the terminal, Escape to cancel.")
+        this.pickPrompt = async (name) => this.term.rename(name)
+        return
+      }
+    }
   }
 
   /** Shows the panel with a tab and focuses it. */
@@ -888,6 +954,7 @@ export class Workbench {
       if (input && this.searchModel.field !== "replace") this.scheduleSearch()
       return
     }
+    if (this.terminalFocused()) return this.term.paste(text)
     if (this.focus === "panel") {
       this.lang.problems.filter.insert(text)
       this.lang.problems.move(0)
@@ -930,6 +997,12 @@ export class Workbench {
         return this.togglePanel(null)
       case "toggleProblems":
         return this.togglePanel("problems")
+      case "toggleTerminal":
+        return this.toggleTerminal()
+      case "newTerminal":
+        return this.newTerminal()
+      case "terminal":
+        return this.onTerminal(action.command)
       case "chord":
         this.chord = true
         return this.flash("(Ctrl+K) was pressed. Waiting for second key of chord...", false)
@@ -979,12 +1052,14 @@ export class Workbench {
       case "change":
         if (picker.mode === "commands") return picker.setItems(commandItems(picker.query()))
         if (picker.mode === "list") return picker.setItems(picker.filterList())
+        if (picker.mode === "prompt") return picker.setItems([])
         if (picker.mode === "symbols") return picker.setItems(filterItems(picker.query(), (await this.editorSymbols()).map(symbolItem)))
         return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
       case "accept": {
         const item = picker.current()
         const mode = picker.mode
         picker.open = false
+        if (mode === "prompt") return this.pickPrompt?.(picker.input.text)
         if (!item) return
         if (mode === "files") return this.openFile(join(this.root, item.id))
         if (mode === "list") return this.pickList?.(Number(item.id))

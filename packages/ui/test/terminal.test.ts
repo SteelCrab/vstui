@@ -1,0 +1,198 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import type { TerminalModes, TerminalRun, TerminalScreenParams } from "@vstui/protocol"
+import { PanelView, type PanelContent } from "../src/panel"
+import { paletteColor, runColors, TerminalContent, TerminalModel, TerminalScreen } from "../src/terminal"
+import { color, terminalAnsi, theme } from "../src/theme"
+
+const BOLD = 1
+const UNDERLINE = 8
+const MODES: TerminalModes = { applicationCursor: false, bracketedPaste: false, mouse: false, mouseSgr: false, alternateScreen: false }
+
+function screen(id: number, rows: string[], cursor = { row: 0, col: 0, visible: true }, cols = 20): TerminalScreenParams {
+  return { id, cols, rows: rows.length, lines: rows.map((text, row) => ({ row, runs: text ? [{ text }] : [] })), cursor, modes: MODES }
+}
+
+describe("colors", () => {
+  test("the 16 colors come from the theme, the rest from xterm's palette", () => {
+    expect(paletteColor(1)).toBe(terminalAnsi[1]!)
+    expect(paletteColor(9)).toBe(terminalAnsi[9]!)
+    expect(paletteColor(16)).toBe("#000000")
+    expect(paletteColor(196)).toBe("#ff0000")
+    expect(paletteColor(110)).toBe("#87afd7")
+    expect(paletteColor(231)).toBe("#ffffff")
+    expect(paletteColor(232)).toBe("#080808")
+    expect(paletteColor(255)).toBe("#eeeeee")
+  })
+
+  const run = (r: Partial<TerminalRun>): TerminalRun => ({ text: "x", ...r })
+
+  test("defaults are the terminal's colors", () => {
+    expect(runColors(run({}))).toEqual({ fg: theme.terminalForeground, bg: theme.panel, attributes: 0 })
+  })
+
+  test("bold text of the first 8 colors is bright, as VS Code draws it", () => {
+    expect(runColors(run({ fg: 1, style: BOLD }))).toEqual({ fg: terminalAnsi[9]!, bg: theme.panel, attributes: BOLD })
+    expect(runColors(run({ fg: 100, style: BOLD })).fg).toBe(paletteColor(100))
+  })
+
+  test("24-bit colors and attributes", () => {
+    const c = runColors(run({ fg: 0x1000000 | 0x123456, bg: 0x1000000 | 0xabcdef, style: UNDERLINE | 4 }))
+    expect(c).toEqual({ fg: "#123456", bg: "#abcdef", attributes: UNDERLINE | 4 })
+  })
+
+  test("inverse swaps the colors", () => {
+    expect(runColors(run({ style: 16 }))).toEqual({ fg: theme.panel, bg: theme.terminalForeground, attributes: 0 })
+    expect(runColors(run({ fg: 2, bg: 0x1000000 | 0x010203, style: 16 }))).toEqual({ fg: "#010203", bg: terminalAnsi[2]!, attributes: 0 })
+  })
+})
+
+describe("TerminalScreen", () => {
+  test("a screen keeps the rows a later update leaves out", () => {
+    const s = new TerminalScreen()
+    s.apply(screen(1, ["a", "b", "c"]))
+    s.apply({ ...screen(1, ["x"]), rows: 3, lines: [{ row: 1, runs: [{ text: "B" }] }] })
+    expect([0, 1, 2].map((r) => s.rowText(r))).toEqual(["a", "B", "c"])
+    s.apply({ ...screen(1, ["only"]), rows: 1 })
+    expect(s.lines.length).toBe(1)
+  })
+})
+
+describe("TerminalModel", () => {
+  test("new terminals become active; labels are numbered; next wraps", () => {
+    const m = new TerminalModel()
+    m.add(1, "zsh", false)
+    m.add(2, "bash", false)
+    expect(m.current()?.id).toBe(2)
+    expect(m.labels()).toEqual(["1: zsh", "2: bash"])
+    m.next(1)
+    expect(m.current()?.id).toBe(1)
+    m.next(-1)
+    expect(m.current()?.id).toBe(2)
+  })
+
+  test("removing the active terminal activates its neighbour", () => {
+    const m = new TerminalModel()
+    for (const id of [1, 2, 3]) m.add(id, "sh", false)
+    m.active = 1
+    m.remove(2)
+    expect(m.current()?.id).toBe(3)
+    m.remove(3)
+    expect(m.current()?.id).toBe(1)
+    m.remove(1)
+    expect(m.current()).toBeUndefined()
+  })
+})
+
+describe("the terminal in the panel", () => {
+  let t: TestRendererSetup | null = null
+  afterEach(async () => {
+    await t?.dispose()
+    t = null
+  })
+
+  async function panel(model: TerminalModel, focused: boolean, extra: PanelContent[] = []) {
+    t = await createTestRenderer({ width: 40, height: 8 })
+    const events = { resized: [] as [number, number][], selected: [] as string[], actions: [] as string[] }
+    const content = new TerminalContent(model, { resize: (cols, rows) => events.resized.push([cols, rows]) })
+    const view = new PanelView(t.renderer, {
+      click: () => {},
+      select: (id) => events.selected.push(id),
+      close: () => {},
+      scroll: () => {},
+      action: (id) => events.actions.push(id),
+    })
+    view.tabs = [...extra, content]
+    view.activeId = "terminal"
+    view.visible = true
+    view.hasFocus = focused
+    view.height = 8
+    t.renderer.root.add(view)
+    await t.renderOnce()
+    await Bun.sleep(0)
+    return { t, events }
+  }
+
+  function withScreen(rows: string[], cursor = { row: 1, col: 2, visible: true }): TerminalModel {
+    const m = new TerminalModel()
+    m.add(1, "sh", false).screen.apply(screen(1, rows, cursor, 40))
+    return m
+  }
+
+  test("draws the rows under the title and reports its size", async () => {
+    const { t, events } = await panel(withScreen(["$ echo hi", "hi", "$"]), true)
+    const rows = t.captureCharFrame().split("\n")
+    expect(rows[0]).toContain("TERMINAL")
+    expect(rows[1]!.startsWith("$ echo hi")).toBe(true)
+    expect(rows[2]!.startsWith("hi")).toBe(true)
+    expect(events.resized).toEqual([[40, 7]])
+  })
+
+  test("draws runs in their colors", async () => {
+    const m = new TerminalModel()
+    m.add(1, "sh", false).screen.apply({ ...screen(1, [""], undefined, 40), lines: [{ row: 0, runs: [{ text: "red", fg: 1 }, { text: " ok", style: BOLD }] }] })
+    const { t } = await panel(m, true)
+    const spans = t.captureSpans().lines[1]!.spans
+    const red = spans.find((s) => s.text.startsWith("red"))!
+    expect(red.fg.equals(color(terminalAnsi[1]!))).toBe(true)
+    const ok = spans.find((s) => s.text.includes("ok"))!
+    expect(ok.attributes & BOLD).toBe(BOLD)
+  })
+
+  test("focused, the terminal's cursor is the screen cursor", async () => {
+    const { t } = await panel(withScreen(["$ ls", "$ x"]), true)
+    // Column 2 of row 1 of the content, under the title; counted from 1.
+    expect(t.captureSpans().cursor).toEqual([3, 3])
+  })
+
+  test("unfocused, the cursor is drawn as a block", async () => {
+    const { t } = await panel(withScreen(["$ ls", "$ x"]), false)
+    const spans = t.captureSpans().lines[2]!.spans
+    let x = 0
+    const at = spans.find((s) => {
+      const hit = x <= 2 && 2 < x + s.width
+      x += s.width
+      return hit
+    })!
+    expect(at.bg.equals(color(theme.cursor))).toBe(true)
+  })
+
+  test("a hidden cursor is not drawn", async () => {
+    const { t } = await panel(withScreen(["$ ls", "$ x"], { row: 1, col: 2, visible: false }), false)
+    const spans = t.captureSpans().lines[2]!.spans
+    expect(spans.some((s) => s.bg.equals(color(theme.cursor)))).toBe(false)
+  })
+
+  test("without terminals the panel says how to open one", async () => {
+    const { t } = await panel(new TerminalModel(), true)
+    expect(t.captureCharFrame()).toContain("Ctrl+Shift+` opens a terminal")
+  })
+
+  test("two terminals are listed in the header; a click selects one", async () => {
+    const m = withScreen(["$"])
+    m.add(2, "bash", false)
+    const { t, events } = await panel(m, true)
+    const header = t.captureCharFrame().split("\n")[0]!
+    expect(header).toContain("1: sh")
+    expect(header).toContain("2: bash")
+    await t.mockMouse.click(header.indexOf("1: sh") + 1, 0)
+    expect(events.actions).toEqual(["1"])
+  })
+
+  test("the tabs switch between PROBLEMS and TERMINAL", async () => {
+    const problems: PanelContent = {
+      id: "problems",
+      title: "PROBLEMS",
+      badge: () => 0,
+      draw: (buf, x, y) => {
+        buf.drawText("no problems", x, y, color(theme.fg), color(theme.panel))
+        return null
+      },
+    }
+    const { t, events } = await panel(withScreen(["$ shell"]), true, [problems])
+    expect(t.captureCharFrame()).toContain("$ shell")
+    const header = t.captureCharFrame().split("\n")[0]!
+    await t.mockMouse.click(header.indexOf("PROBLEMS") + 1, 0)
+    expect(events.selected).toEqual(["problems"])
+  })
+})

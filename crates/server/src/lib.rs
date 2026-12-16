@@ -21,6 +21,7 @@ mod globs;
 mod jsonc;
 mod language;
 mod settings;
+mod terminal;
 mod watch;
 mod workspace;
 
@@ -29,6 +30,8 @@ use globs::PathFilter;
 use language::{Ask, Languages, Out, Processes};
 #[cfg(unix)]
 pub use agents::{NEW_SESSION_FLAG, exec_in_new_session};
+#[cfg(unix)]
+pub use terminal::{TERMINAL_FLAG, exec_in_terminal};
 use settings::{Effective, Settings};
 use vstui_core::search::Matcher;
 
@@ -45,6 +48,8 @@ pub enum Event {
     Agent(agents::Output),
     /// A language server sent something, or its connection ended.
     Language(language::Incoming),
+    /// A terminal's screen changed, or its program ended.
+    Terminal(terminal::Output),
     /// The input ended.
     Closed,
 }
@@ -71,6 +76,7 @@ pub struct Server {
     exclude: Arc<PathFilter>,
     agents: agents::Agents,
     language: Languages,
+    terminals: terminal::Terminals,
     /// The id of the request being handled; a language request answers it
     /// later.
     request_id: u64,
@@ -116,6 +122,7 @@ impl Server {
             exclude: Arc::new(PathFilter::default()),
             agents: agents::Agents::default(),
             language: Languages::new(Box::new(Processes::default())),
+            terminals: terminal::Terminals::default(),
             request_id: 0,
         };
         server.reload_settings();
@@ -132,9 +139,11 @@ impl Server {
 
     /// Starts agents through `launcher`, the server binary, in a session of
     /// their own (see `agents::exec_in_new_session`).
-    /// Language servers start the same way.
+    /// Language servers start the same way, and terminals on their
+    /// pseudo-terminal.
     pub fn with_agent_launcher(mut self, launcher: PathBuf) -> Self {
         self.language.set_spawner(Box::new(Processes { launcher: Some(launcher.clone()) }));
+        self.terminals.launcher = Some(launcher.clone());
         self.agents.launcher = Some(launcher);
         self
     }
@@ -153,6 +162,7 @@ impl Server {
     pub fn with_watch(root: PathBuf, events: Sender<Event>) -> Self {
         let mut server = Self::new(root);
         server.language.set_events(events.clone());
+        server.terminals.set_events(events.clone());
         server.events = Some(events);
         server
     }
@@ -246,6 +256,7 @@ impl Server {
             Request::Shutdown(_) => {
                 self.agents.stop();
                 self.language.shutdown();
+                self.terminals.shutdown();
                 json(Empty {})
             }
             Request::LanguageHover(p) => self.ask(Ask::Hover(p)),
@@ -261,6 +272,15 @@ impl Server {
             }
             Request::LanguageSymbols(p) => self.ask(Ask::Symbols(p)),
             Request::LanguageRestart(p) => self.ask(Ask::Restart(p)),
+            Request::TerminalCreate(p) => {
+                let settings = self.settings.effective().terminal;
+                self.terminals.create(p, &self.root, &settings).map_err(server_error).and_then(json)
+            }
+            Request::TerminalInput(p) => self.terminals.input(p).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::TerminalResize(p) => self.terminals.resize(p).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::TerminalScroll(p) => self.terminals.scroll(p).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::TerminalClear(p) => self.terminals.clear(p.id).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::TerminalKill(p) => self.terminals.kill(p.id).map_err(server_error).and_then(|_| json(Empty {})),
         };
         (result, flow)
     }
@@ -743,6 +763,10 @@ fn io_error(path: &Path, e: io::Error) -> RpcError {
     RpcError { code: RpcError::SERVER, message: format!("{}: {e}", path.display()) }
 }
 
+fn server_error(message: String) -> RpcError {
+    RpcError { code: RpcError::SERVER, message }
+}
+
 fn unknown_buffer(id: u32) -> RpcError {
     RpcError { code: RpcError::SERVER, message: format!("no open buffer with id {id}") }
 }
@@ -815,6 +839,10 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             server.language.event(incoming, &mut server.docs);
             (Vec::new(), Flow::Continue)
         }
+        Event::Terminal(output) => {
+            server.terminals.event(output);
+            (Vec::new(), Flow::Continue)
+        }
         Event::Closed => return Ok(Flow::Exit),
     };
     // Servers hear of every change before anything else is asked of them.
@@ -829,6 +857,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             Out::Note(note) => notification(note),
         });
     }
+    lines.extend(server.terminals.take_notes().into_iter().map(notification));
     for line in lines {
         writeln!(output, "{line}")?;
     }
@@ -1125,6 +1154,37 @@ mod tests {
                 Err(e) => panic!("no change event for new.txt: {e}"),
             }
         }
+    }
+
+    #[test]
+    fn terminal_requests_reach_the_shell_and_screens_follow_the_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut server = Server::with_watch(dir.path().to_path_buf(), tx);
+        let request = |id: u64, method: &str, params: Value| {
+            Event::Request(serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string())
+        };
+        let mut out = Vec::new();
+        let command = ["/bin/sh", "-c", "read line; echo got $line"];
+        step(&mut server, request(1, "terminal/create", serde_json::json!({"cols": 40, "rows": 5, "command": command})), &mut out).unwrap();
+        let lines: Vec<Value> =
+            String::from_utf8(std::mem::take(&mut out)).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["id"], 1, "the reply comes before the first screen");
+        let id = lines[0]["result"]["id"].clone();
+        assert_eq!(lines[1]["method"], "terminal/screen");
+        step(&mut server, request(2, "terminal/input", serde_json::json!({"id": id, "data": "hi\r"})), &mut out).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut exit = None;
+        while exit.is_none() {
+            let event = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("the command ends");
+            step(&mut server, event, &mut out).unwrap();
+            let text = String::from_utf8(out.clone()).unwrap();
+            exit = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|v| v["method"] == "terminal/exit");
+        }
+        assert_eq!(exit.unwrap()["params"], serde_json::json!({"id": id, "code": 0}));
+        assert!(String::from_utf8(out).unwrap().contains("got hi"));
+        let (result, _) = server.handle(Request::Shutdown(Empty {}));
+        assert!(result.is_ok());
     }
 
     #[test]

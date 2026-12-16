@@ -196,3 +196,48 @@ fn a_language_server_runs_without_the_editors_terminal() {
     let alive = Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success();
     assert!(!alive, "the language server stopped");
 }
+
+/// Reads notifications until a terminal's screen shows `text`; returns
+/// what it showed.
+fn terminal_text(stdout: &mut BufReader<ChildStdout>, text: &str) -> String {
+    let mut rows: Vec<String> = Vec::new();
+    loop {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["method"] != "terminal/screen" {
+            continue;
+        }
+        rows.resize(v["params"]["rows"].as_u64().unwrap() as usize, String::new());
+        for line in v["params"]["lines"].as_array().unwrap() {
+            let runs = line["runs"].as_array().unwrap();
+            rows[line["row"].as_u64().unwrap() as usize] = runs.iter().map(|r| r["text"].as_str().unwrap()).collect();
+        }
+        let shown = rows.join("\n");
+        if shown.contains(text) {
+            return shown;
+        }
+    }
+}
+
+#[test]
+fn a_terminal_has_its_own_controlling_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let settings = json!({"terminal.integrated.shell": "/bin/sh", "terminal.integrated.env": {"PS1": "$ ", "ENV": null}});
+    std::fs::write(config.join("settings.json"), settings.to_string()).unwrap();
+    let (mut child, mut stdin, mut stdout) = server(dir.path(), &config);
+    call(&mut stdin, &mut stdout, 1, "initialize", json!({}));
+    let created = call(&mut stdin, &mut stdout, 2, "terminal/create", json!({"cols": 60, "rows": 10}));
+    assert_eq!(created["name"], "sh");
+    let id = created["id"].clone();
+    // Writing to /dev/tty reaches this terminal, not the editor's; the
+    // shell leads its own session.
+    let script = "echo via-tty > /dev/tty; ps -o pid= -o sess= -p $$\r";
+    call(&mut stdin, &mut stdout, 3, "terminal/input", json!({"id": id, "data": script}));
+    let shown = terminal_text(&mut stdout, "via-tty");
+    assert!(shown.contains("via-tty"));
+    call(&mut stdin, &mut stdout, 4, "shutdown", json!({}));
+    assert!(child.wait().unwrap().success());
+}

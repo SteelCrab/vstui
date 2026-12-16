@@ -8,8 +8,10 @@ use ts_rs::TS;
 
 pub mod bindings;
 mod language;
+mod terminal;
 
 pub use language::*;
+pub use terminal::*;
 
 /// Declares every method with its params and result types. This generates
 /// the [`Request`] enum and the TypeScript method map.
@@ -62,6 +64,12 @@ methods! {
     "language/format" => LanguageFormat(BufferRef) -> BufferState;
     "language/symbols" => LanguageSymbols(BufferRef) -> SymbolsResult;
     "language/restart" => LanguageRestart(LanguageRestartParams) -> Empty;
+    "terminal/create" => TerminalCreate(TerminalCreateParams) -> TerminalCreateResult;
+    "terminal/input" => TerminalInput(TerminalInputParams) -> Empty;
+    "terminal/resize" => TerminalResize(TerminalResizeParams) -> Empty;
+    "terminal/scroll" => TerminalScroll(TerminalScrollParams) -> Empty;
+    "terminal/clear" => TerminalClear(TerminalRef) -> Empty;
+    "terminal/kill" => TerminalKill(TerminalRef) -> Empty;
     "shutdown" => Shutdown(Empty) -> Empty;
 }
 
@@ -92,6 +100,8 @@ notifications! {
     "language/status" => LanguageStatus(LanguageStatusParams);
     "language/message" => LanguageMessage(LanguageMessageParams);
     "language/edited" => LanguageEdited(LanguageEditedParams);
+    "terminal/screen" => TerminalScreen(TerminalScreenParams);
+    "terminal/exit" => TerminalExit(TerminalExitParams);
 }
 
 /// A prompt for the agent. It starts a turn: the agent's process runs

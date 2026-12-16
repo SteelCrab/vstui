@@ -1,7 +1,7 @@
 // Commands for the command palette. Each runs the same action as its key.
 
 import { fuzzyMatch } from "./fuzzy"
-import type { EditorAction, GlobalAction, LanguageCommand } from "./keymap"
+import type { EditorAction, GlobalAction, LanguageCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 
 export type Command = { title: string; keys?: string; action: GlobalAction | EditorAction }
@@ -12,6 +12,7 @@ const editor = (type: "undo" | "redo" | "selectAll" | "addCursorAbove" | "addCur
 })
 
 const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
+const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
 
 export const COMMANDS: Command[] = [
   { title: "Go to File", keys: "Ctrl+P", action: { kind: "quickOpen" } },
@@ -57,6 +58,13 @@ export const COMMANDS: Command[] = [
   { title: "Developer: Restart Language Server", action: language("restart") },
   { title: "View: Toggle Panel", keys: "Ctrl+J", action: { kind: "togglePanel" } },
   { title: "View: Toggle Problems", keys: "Ctrl+Shift+M", action: { kind: "toggleProblems" } },
+  { title: "View: Toggle Terminal", keys: "Ctrl+`", action: { kind: "toggleTerminal" } },
+  { title: "Terminal: Create New Terminal", keys: "Ctrl+Shift+`", action: { kind: "newTerminal" } },
+  { title: "Terminal: Kill the Active Terminal Instance", action: terminal("kill") },
+  { title: "Terminal: Focus Next Terminal", action: terminal("next") },
+  { title: "Terminal: Focus Previous Terminal", action: terminal("previous") },
+  { title: "Terminal: Clear", action: terminal("clear") },
+  { title: "Terminal: Rename", action: terminal("rename") },
   { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },
 ]
 

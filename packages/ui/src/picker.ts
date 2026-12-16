@@ -30,12 +30,26 @@ export class PickerModel {
   selected = 0
   /** A list given to pick from, which the picker filters itself. */
   private list: { placeholder: string; items: PickerItem[] } | null = null
+  /** A question that takes the typed text, such as a new name. */
+  private prompt: { placeholder: string; hint: string } | null = null
 
   show(text: string): void {
     this.open = true
     this.list = null
+    this.prompt = null
     this.input.set(text)
     this.setItems([])
+  }
+
+  /** Asks for text, starting with `value`; accepting takes `input.text`. */
+  showPrompt(placeholder: string, value: string, hint: string): void {
+    this.show(value)
+    this.prompt = { placeholder, hint }
+  }
+
+  /** The line under the input of a prompt. */
+  hint(): string {
+    return this.prompt?.hint ?? ""
   }
 
   /** Shows `items` to pick from, such as the references of a symbol. */
@@ -51,6 +65,7 @@ export class PickerModel {
   }
 
   placeholder(): string {
+    if (this.prompt) return this.prompt.placeholder
     if (this.list) return this.list.placeholder
     return this.mode === "symbols" ? "Go to symbol in editor." : "Go to file. Type > for commands, @ for symbols."
   }
@@ -62,7 +77,8 @@ export class PickerModel {
 
   /** A query that starts with `>` lists commands, `@` the symbols of the
    * editor; any other lists files. */
-  get mode(): "files" | "commands" | "symbols" | "list" {
+  get mode(): "files" | "commands" | "symbols" | "list" | "prompt" {
+    if (this.prompt) return "prompt"
     if (this.list) return "list"
     const text = this.input.text
     return text.startsWith(">") ? "commands" : text.startsWith("@") ? "symbols" : "files"
@@ -187,7 +203,7 @@ export class PickerView extends Renderable {
     if (selected < this.scrollTop) this.scrollTop = selected
     if (selected >= this.scrollTop + visible) this.scrollTop = selected - visible + 1
     if (items.length === 0) {
-      const empty = this.model.query() ? "No results" : ""
+      const empty = this.model.hint() || (this.model.query() ? "No results" : "")
       text(buf, this.x + 2, this.y + 1, empty, this.width - 3, color(theme.faint), bg)
       return
     }

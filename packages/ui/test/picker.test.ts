@@ -62,6 +62,21 @@ describe("PickerModel", () => {
     expect(p.mode).toBe("files")
   })
 
+  test("a prompt asks for text, such as a terminal's new name", () => {
+    const p = new PickerModel()
+    p.showPrompt("Enter terminal name", "zsh", "Press Enter to rename the terminal.")
+    expect(p.mode).toBe("prompt")
+    expect(p.input.text).toBe("zsh")
+    expect(p.placeholder()).toBe("Enter terminal name")
+    expect(p.hint()).toBe("Press Enter to rename the terminal.")
+    expect(p.key(key("x"))).toBe("change")
+    expect(p.input.text).toBe("zshx")
+    expect(p.key(key("return"))).toBe("accept")
+    p.show(">")
+    expect(p.mode).toBe("commands")
+    expect(p.hint()).toBe("")
+  })
+
   test("the selected item is undefined when there are none", () => {
     expect(picker("", 0).current()).toBeUndefined()
     expect(picker("", 2).current()?.id).toBe("0")

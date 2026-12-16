@@ -977,3 +977,123 @@ describe("language features", () => {
     await until(t, (f) => !f.includes("The target word."), "the hover closed")
   })
 })
+
+describe("terminal", () => {
+  // /bin/sh with a fixed prompt, HOME in a temp folder and no startup file.
+  const home = mkdtempSync(join(tmpdir(), "vstui-term-home-"))
+  const userSettings = JSON.stringify({
+    "terminal.integrated.shell": "/bin/sh",
+    "terminal.integrated.env": { PS1: "$ ", HOME: home, ENV: null },
+  })
+  const size = { width: 100, height: 30 }
+  /** The terminal's rows: the panel's rows under its title. */
+  const rows = (frame: string) => {
+    const all = frame.split("\n")
+    const title = all.findIndex((r) => r.includes("PROBLEMS"))
+    if (title < 0) return []
+    const x = all[title]!.indexOf("PROBLEMS") - 1
+    return all.slice(title + 1, -2).map((r) => r.slice(x).trimEnd())
+  }
+  /** A terminal row that is exactly `text`, after the trailing blanks. */
+  const row = (t: TestRendererSetup, text: string) => until(t, (f) => rows(f).includes(text), JSON.stringify(text))
+
+  async function palette(t: TestRendererSetup, title: string): Promise<void> {
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText(title)
+    await shows(t, title)
+    t.mockInput.pressEnter()
+  }
+
+  test("Ctrl+` opens a terminal in the panel and typing runs a command", async () => {
+    const { t } = await setup(undefined, { userSettings, size, kitty: true })
+    t.mockInput.pressKey("`", { ctrl: true })
+    await shows(t, "TERMINAL")
+    await row(t, "$")
+    await t.mockInput.typeText("echo hello")
+    t.mockInput.pressEnter()
+    await row(t, "hello")
+    // Ctrl+` again hides the panel; once more shows the same terminal.
+    t.mockInput.pressKey("`", { ctrl: true })
+    await until(t, (f) => !f.includes("TERMINAL"), "the panel hidden")
+    t.mockInput.pressKey("`", { ctrl: true })
+    await row(t, "hello")
+  })
+
+  test("a second terminal from the palette; killing one keeps the other", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "View: Toggle Terminal")
+    await row(t, "$")
+    await t.mockInput.typeText("echo first")
+    t.mockInput.pressEnter()
+    await row(t, "first")
+    await palette(t, "Terminal: Create New Terminal")
+    await until(t, (f) => f.includes("1: sh") && f.includes("2: sh"), "two terminals listed")
+    expect(t.captureCharFrame()).not.toContain("echo first")
+    await palette(t, "Terminal: Kill the Active Terminal Instance")
+    await until(t, (f) => !f.includes("2: sh"), "the second terminal gone")
+    await row(t, "first")
+    await t.mockInput.typeText("echo again")
+    t.mockInput.pressEnter()
+    await row(t, "again")
+  })
+
+  test("exit closes the terminal; the panel says how to open another", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await t.mockInput.typeText("exit")
+    t.mockInput.pressEnter()
+    await shows(t, "Ctrl+Shift+` opens a terminal.")
+  })
+
+  test("a paste runs in the terminal", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await t.mockInput.pasteBracketedText("echo pasted\n")
+    await row(t, "pasted")
+  })
+
+  test("the panel switches between PROBLEMS and TERMINAL", async () => {
+    const { t } = await setup(undefined, { userSettings, size, kitty: true })
+    t.mockInput.pressKey("`", { ctrl: true })
+    await row(t, "$")
+    t.mockInput.pressKey("m", { ctrl: true, shift: true })
+    await shows(t, "No problems have been detected")
+    t.mockInput.pressKey("`", { ctrl: true })
+    await row(t, "$")
+    expect(t.captureCharFrame()).not.toContain("No problems have been detected")
+  })
+
+  test("the mouse wheel scrolls back through the output", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await t.mockInput.typeText("i=1; while [ $i -le 30 ]; do echo line$i; i=$((i+1)); done")
+    t.mockInput.pressEnter()
+    await row(t, "line30")
+    expect(rows(t.captureCharFrame())).not.toContain("line20")
+    const at = locate(t.captureCharFrame(), "line30")
+    await t.mockMouse.scroll(at.x, at.y, "up")
+    await t.mockMouse.scroll(at.x, at.y, "up")
+    await row(t, "line20")
+    // Typing shows the live screen again.
+    await t.mockInput.typeText("x")
+    await until(t, (f) => !rows(f).includes("line20") && rows(f).includes("line30"), "the live screen")
+  })
+
+  test("Terminal: Rename names the terminal in the list", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await palette(t, "Terminal: Create New Terminal")
+    await shows(t, "2: sh")
+    await palette(t, "Terminal: Rename")
+    await shows(t, "Press Enter to rename")
+    for (let i = 0; i < 2; i++) t.mockInput.pressBackspace()
+    await t.mockInput.typeText("build")
+    t.mockInput.pressEnter()
+    await shows(t, "2: build")
+  })
+})

@@ -23,3 +23,18 @@ test("the language commands are in the palette, with keys that need the Kitty pr
   expect(commandByTitle("View: Toggle Problems")?.action).toEqual({ kind: "toggleProblems" })
   expect(commandByTitle("Go to Symbol in Editor...")?.keys).toBe("Ctrl+Shift+O")
 })
+
+test("the terminal commands have VS Code's titles and keys", () => {
+  expect(commandByTitle("View: Toggle Terminal")).toEqual({ title: "View: Toggle Terminal", keys: "Ctrl+`", action: { kind: "toggleTerminal" } })
+  expect(commandByTitle("Terminal: Create New Terminal")).toEqual({
+    title: "Terminal: Create New Terminal",
+    keys: "Ctrl+Shift+`",
+    action: { kind: "newTerminal" },
+  })
+  const terminal = (title: string) => commandByTitle(title)?.action
+  expect(terminal("Terminal: Kill the Active Terminal Instance")).toEqual({ kind: "terminal", command: "kill" })
+  expect(terminal("Terminal: Focus Next Terminal")).toEqual({ kind: "terminal", command: "next" })
+  expect(terminal("Terminal: Focus Previous Terminal")).toEqual({ kind: "terminal", command: "previous" })
+  expect(terminal("Terminal: Clear")).toEqual({ kind: "terminal", command: "clear" })
+  expect(terminal("Terminal: Rename")).toEqual({ kind: "terminal", command: "rename" })
+})
