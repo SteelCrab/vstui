@@ -4,7 +4,8 @@ import { fuzzyMatch } from "./fuzzy"
 import type { EditorAction, GlobalAction } from "./keymap"
 import type { PickerItem } from "./picker"
 
-export type Command = { title: string; keys?: string; action: GlobalAction | EditorAction }
+/** `id` tells apart commands with one title (extensions'); else the title is the id. */
+export type Command = { id?: string; title: string; keys?: string; action: GlobalAction | EditorAction }
 
 const editor = (type: "undo" | "redo" | "selectAll" | "addCursorAbove" | "addCursorBelow"): EditorAction => ({
   kind: "command",
@@ -29,6 +30,13 @@ export const COMMANDS: Command[] = [
   { title: "Agents: Open Chat", keys: "Ctrl+Alt+I", action: { kind: "showView", view: "agents" } },
   { title: "Agents: New Chat", action: { kind: "agentsNew" } },
   { title: "Agents: Stop", action: { kind: "agentsStop" } },
+  { title: "View: Show Extensions", keys: "Ctrl+Shift+X", action: { kind: "showView", view: "extensions" } },
+  { title: "Extensions: Install from VSIX...", action: { kind: "extensionsInstallVsix" } },
+  { title: "Extensions: Show Installed Extensions", action: { kind: "extensionsShowInstalled" } },
+  { title: "Extensions: Enable Extension", action: { kind: "extensionsPick", action: "enable" } },
+  { title: "Extensions: Disable Extension", action: { kind: "extensionsPick", action: "disable" } },
+  { title: "Extensions: Uninstall Extension", action: { kind: "extensionsPick", action: "uninstall" } },
+  { title: "Output: Show Output Channel...", action: { kind: "showOutput" } },
   { title: "Find", keys: "Ctrl+F", action: { kind: "find" } },
   { title: "Replace", keys: "Ctrl+H", action: { kind: "replace" } },
   { title: "Find Next", keys: "F3", action: { kind: "findNext" } },
@@ -44,16 +52,21 @@ export const COMMANDS: Command[] = [
   { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },
 ]
 
-/** Commands that match the query, best first. The item id is the title. */
-export function commandItems(query: string): PickerItem[] {
-  return COMMANDS.flatMap((command, order) => {
+/** Commands that match the query, best first; `extra` are the extensions'. */
+export function commandItems(query: string, extra: Command[] = []): PickerItem[] {
+  return [...COMMANDS, ...extra].flatMap((command, order) => {
     const match = fuzzyMatch(query, command.title)
     return match ? [{ command, order, match }] : []
   })
     .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
-    .map(({ command, match }) => ({ id: command.title, label: command.title, labelMatches: match.indices, keys: command.keys }))
+    .map(({ command, match }) => ({ id: command.id ?? command.title, label: command.title, labelMatches: match.indices, keys: command.keys }))
 }
 
 export function commandByTitle(title: string): Command | undefined {
   return COMMANDS.find((c) => c.title === title)
+}
+
+/** The command of a picker item id. */
+export function commandById(id: string, extra: Command[] = []): Command | undefined {
+  return [...COMMANDS, ...extra].find((c) => (c.id ?? c.title) === id)
 }

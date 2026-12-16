@@ -1,0 +1,364 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { processLauncher } from "../src/extensions/client"
+import { rig, start, until, writeExtension, type Rig } from "./extension-harness"
+import { fakeGallery } from "./fake-gallery"
+import { vsix } from "./zip-writer"
+
+let r: Rig | null = null
+afterEach(async () => {
+  await r?.stop()
+  r = null
+})
+
+const contributes = (extra: Record<string, unknown> = {}) => ({
+  activationEvents: ["onStartupFinished"],
+  contributes: { commands: [{ command: "hello.say", title: "Say Hello", category: "Hello" }] },
+  ...extra,
+})
+
+describe("extension host", () => {
+  test("a `*` extension starts with the window and its command shows a message", async () => {
+    r = await rig({
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { activationEvents: ["*"], contributes: { commands: [{ command: "hello.say", title: "Say Hello", category: "Hello" }] } },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  context.subscriptions.push(vscode.commands.registerCommand("hello.say", () => vscode.window.showInformationMessage("Hello from the test")))
+}`,
+        }),
+    })
+    await start(r)
+    const ext = r.service.extensions()[0]!
+    expect(ext.id).toBe("test.hello")
+    expect(ext.active).toBe(true)
+    expect(r.service.commands()).toEqual([{ command: "hello.say", title: "Hello: Say Hello", keys: undefined }])
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.includes("Hello from the test"), "the message")
+  })
+
+  test("a contributed command activates its extension on first use", async () => {
+    r = await rig({
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { contributes: { commands: [{ command: "hello.say", title: "Say Hello" }] } },
+          main: `const vscode = require("vscode")
+exports.activate = () => { vscode.commands.registerCommand("hello.say", () => vscode.window.showInformationMessage("lazy")) }`,
+        }),
+    })
+    await start(r)
+    expect(r.service.extensions()[0]!.active).toBe(false)
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.includes("lazy"), "the message")
+    expect(r.service.extensions()[0]!.active).toBe(true)
+  })
+
+  test("onLanguage starts an extension when a document of the language opens", async () => {
+    r = await rig({
+      files: { "a.rs": "fn main() {}\n" },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { activationEvents: ["onLanguage:rust"] },
+          main: `const vscode = require("vscode")
+exports.activate = () => vscode.window.showInformationMessage("rust: " + vscode.window.activeTextEditor?.document.languageId + " " + vscode.workspace.textDocuments.map(d => d.lineCount).join())`,
+        }),
+    })
+    await start(r)
+    expect(r.service.extensions()[0]!.active).toBe(false)
+    const state = await r.server.client.call("buffer/open", { path: join(r.root, "a.rs"), width: 80, height: 20 })
+    r.port.tabList.push(state)
+    r.service.opened(state)
+    r.service.activeChanged(state)
+    await until(() => r!.port.flashes.some((f) => f.startsWith("rust:")), "activation")
+    expect(r.port.flashes).toContain("rust: rust 2")
+  })
+
+  test("commands run each other; unknown ones go to the workbench", async () => {
+    r = await rig({
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes(),
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  vscode.commands.registerCommand("hello.add", (a, b) => a + b)
+  vscode.commands.registerCommand("hello.say", async () => {
+    const sum = await vscode.commands.executeCommand("hello.add", 2, 3)
+    await vscode.commands.executeCommand("setContext", "hello.on", true)
+    vscode.window.showInformationMessage("sum " + sum)
+  })
+}`,
+        }),
+    })
+    await start(r)
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.includes("sum 5"), "the sum")
+    expect(r.port.builtins).toEqual([{ command: "setContext", args: ["hello.on", true] }])
+  })
+
+  test("a message with items gives back the picked item", async () => {
+    r = await rig({
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes(),
+          main: `const vscode = require("vscode")
+exports.activate = () => vscode.commands.registerCommand("hello.say", async () => {
+  const pick = await vscode.window.showWarningMessage("Really?", "Yes", { title: "No" })
+  const name = await vscode.window.showInputBox({ prompt: "Name", validateInput: (v) => v.length < 2 ? "too short" : null })
+  const many = await vscode.window.showQuickPick(["a", "b", "c"], { canPickMany: true })
+  vscode.window.showInformationMessage(JSON.stringify([pick, name, many]))
+})`,
+        }),
+    })
+    r.port.answers = [[1], "x", "xy", [0, 2]]
+    await start(r)
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.some((f) => f.startsWith("[")), "the result")
+    expect(r.port.flashes.at(-1)).toBe(JSON.stringify([{ title: "No" }, "xy", ["a", "c"]]))
+    expect(r.port.picks[0]).toMatchObject({ kind: "items", title: "Really?", items: [{ label: "Yes" }, { label: "No" }] })
+    expect(r.port.picks[2]).toMatchObject({ kind: "input", value: "x", message: "too short" })
+  })
+
+  test("status bar items and output channels reach the workbench and go with the extension", async () => {
+    r = await rig({
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes({ activationEvents: ["*"] }),
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 5)
+  item.text = "$(check) Ready"
+  item.command = "hello.say"
+  item.show()
+  const out = vscode.window.createOutputChannel("Hello")
+  out.appendLine("one")
+  out.append("two")
+}`,
+        }),
+    })
+    await start(r)
+    await until(() => r!.service.statusItems.size === 1 && r!.service.outputs.get("Hello") === "one\ntwo", "item and output")
+    const item = [...r.service.statusItems.values()][0]!
+    expect(item).toMatchObject({ text: "✓ Ready", alignment: "right", priority: 5, visible: true, command: { command: "hello.say", args: [] } })
+    await r.service.showOutput("Hello")
+    const tab = r.port.tabList.at(-1)!
+    expect(tab).toMatchObject({ path: "Output - Hello", readOnly: true, isVirtual: true })
+    await r.service.setEnabled("test.hello", false)
+    expect(r.service.statusItems.size).toBe(0)
+    expect(r.service.outputs.has("Hello")).toBe(false)
+  })
+
+  test("getConfiguration reads defaults and settings and writes settings.json", async () => {
+    r = await rig({
+      userSettings: `{ "hello.greeting": "Hi" }`,
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes({
+            contributes: {
+              commands: [{ command: "hello.say", title: "Say" }],
+              configuration: {
+                title: "Hello",
+                properties: {
+                  "hello.greeting": { type: "string", default: "Hello" },
+                  "hello.count": { type: "integer", default: 3, minimum: 1 },
+                  "hello.extra": { type: "object", default: { a: 1 } },
+                },
+              },
+            },
+          }),
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration("hello.count") && vscode.workspace.getConfiguration("hello").get("count") === 7) vscode.window.showInformationMessage("changed") })
+  vscode.commands.registerCommand("hello.say", async () => {
+    const c = vscode.workspace.getConfiguration("hello")
+    vscode.window.showInformationMessage(JSON.stringify([c.get("greeting"), c.get("count"), c.get("extra"), c.get("missing", "dflt"), c.inspect("count").defaultValue]))
+    await c.update("count", 7, vscode.ConfigurationTarget.Global)
+  })
+}`,
+        }),
+    })
+    await start(r)
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.includes("changed"), "the change event")
+    expect(r.port.flashes).toEqual([JSON.stringify(["Hi", 3, { a: 1 }, "dflt", 3]), "changed"])
+    const saved = readFileSync(join(r.config, "settings.json"), "utf8")
+    expect(saved).toContain(`"hello.count": 7`)
+    const settings = await r.server.client.call("settings/get", {})
+    expect(settings.schema.map((s) => s.key)).toContain("hello.greeting")
+    expect(settings.schema.map((s) => s.key)).not.toContain("hello.extra")
+  })
+
+  test("TextEditor.edit changes the buffer and the document follows", async () => {
+    r = await rig({
+      files: { "a.txt": "héllo\nworld\n" },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes(),
+          main: `const vscode = require("vscode")
+exports.activate = () => vscode.commands.registerCommand("hello.say", async () => {
+  const editor = vscode.window.activeTextEditor
+  const ok = await editor.edit((b) => { b.replace(new vscode.Range(0, 0, 0, 5), "HÉLLO"); b.insert(new vscode.Position(1, 5), "!") })
+  vscode.window.showInformationMessage(ok + " " + JSON.stringify(editor.document.getText()) + " v" + editor.document.version + " " + editor.document.isDirty)
+})`,
+        }),
+    })
+    await start(r)
+    const state = await r.server.client.call("buffer/open", { path: join(r.root, "a.txt"), width: 80, height: 20 })
+    r.port.tabList.push(state)
+    r.service.opened(state)
+    r.service.activeChanged(state)
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.length > 0, "the result")
+    expect(r.port.flashes[0]).toBe(`true "HÉLLO\\nworld!\\n" v2 true`)
+    const text = await r.server.client.call("buffer/text", { bufferId: state.bufferId, includeText: true })
+    expect(text.text).toBe("HÉLLO\nworld!\n")
+    expect(r.port.tabList[0]!.dirty).toBe(true)
+  })
+
+  test("workspace.fs and findFiles go through the server", async () => {
+    r = await rig({
+      files: { "src/a.ts": "export {}\n", "src/b.js": "1\n", "README.md": "# hi\n" },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes(),
+          main: `const vscode = require("vscode")
+exports.activate = () => vscode.commands.registerCommand("hello.say", async () => {
+  const root = vscode.workspace.workspaceFolders[0].uri
+  const text = new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(root, "README.md")))
+  await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(root, "out/new.txt"), new TextEncoder().encode("made"))
+  const found = (await vscode.workspace.findFiles("src/**/*.ts")).map((u) => vscode.workspace.asRelativePath(u))
+  let error = ""
+  try { await vscode.workspace.fs.stat(vscode.Uri.joinPath(root, "nope")) } catch (e) { error = e.code + " " + (e instanceof vscode.FileSystemError) }
+  vscode.window.showInformationMessage(JSON.stringify([text, found, error]))
+})`,
+        }),
+    })
+    await start(r)
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.length > 0, "the result")
+    expect(r.port.flashes[0]).toBe(JSON.stringify(["# hi\n", ["src/a.ts"], "FileNotFound true"]))
+    expect(readFileSync(join(r.root, "out/new.txt"), "utf8")).toBe("made")
+  })
+
+  test("an extension that throws in activate is reported and the others still run", async () => {
+    r = await rig({
+      before: (dir) => {
+        writeExtension(dir, { name: "bad", manifest: { activationEvents: ["*"] }, main: `exports.activate = () => { throw new Error("boom") }` })
+        writeExtension(dir, {
+          name: "good",
+          manifest: { activationEvents: ["*"] },
+          main: `exports.activate = () => require("vscode").window.showInformationMessage("good ran")`,
+        })
+      },
+    })
+    await start(r)
+    await until(() => r!.port.flashes.includes("good ran"), "the good extension")
+    expect(r.port.flashes.some((f) => f.includes("test.bad") && f.includes("boom"))).toBe(true)
+    const bad = r.service.extensions().find((e) => e.id === "test.bad")!
+    expect(bad).toMatchObject({ active: false, activationError: "boom" })
+  })
+
+  test("disabling calls deactivate and removes the commands; enabling loads the code again", async () => {
+    r = await rig({
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes({ activationEvents: ["*"] }),
+          main: `const vscode = require("vscode")
+let n = 0
+exports.activate = () => { n++; vscode.commands.registerCommand("hello.say", () => vscode.window.showInformationMessage("n=" + n)) }
+exports.deactivate = () => require("fs").writeFileSync(require("path").join(__dirname, "deactivated"), "yes")`,
+        }),
+    })
+    await start(r)
+    const path = r.service.extensions()[0]!.path
+    await r.service.setEnabled("test.hello", false)
+    expect(existsSync(join(path, "deactivated"))).toBe(true)
+    expect(r.service.commands()).toEqual([])
+    expect(r.host().commands.has("hello.say")).toBe(false)
+    await r.service.setEnabled("test.hello", true)
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.includes("n=1"), "a fresh load")
+  })
+
+  test("install from VSIX and from the gallery, then uninstall", async () => {
+    const files = { "package.json": "", "extension.js": "" }
+    const { sampleExtension } = await import("./zip-writer")
+    const make = (name: string) =>
+      vsix(
+        sampleExtension({
+          name,
+          manifest: { activationEvents: ["onStartupFinished"], contributes: { commands: [{ command: `${name}.go`, title: "Go" }] } },
+          main: `const vscode = require("vscode")
+exports.activate = () => vscode.commands.registerCommand("${name}.go", () => vscode.window.showInformationMessage("${name} went"))`,
+        }),
+      )
+    void files
+    const gallery = fakeGallery([{ namespace: "test", name: "remote", version: "2.0.0", vsix: make("remote") }])
+    try {
+      r = await rig({ userSettings: JSON.stringify({ "extensions.gallery.serviceUrl": gallery.url }) })
+      await start(r)
+      const file = join(r.config, "local.vsix")
+      writeFileSync(file, make("local"))
+      expect(await r.service.installVsix(file)).toBe("test.local")
+      await r.service.execute("local.go")
+      await until(() => r!.port.flashes.includes("local went"), "the local command")
+      const results = await r.service.search("remote")
+      expect(results.map((e) => `${e.namespace}.${e.name}`)).toEqual(["test.remote"])
+      expect(await r.service.installGallery("test", "remote")).toBe("test.remote")
+      await r.service.execute("remote.go")
+      await until(() => r!.port.flashes.includes("remote went"), "the gallery command")
+      await r.service.uninstall("test.local")
+      expect(r.service.extensions().map((e) => e.id)).toEqual(["test.remote"])
+      expect(r.service.commands().map((c) => c.command)).toEqual(["remote.go"])
+    } finally {
+      gallery.stop()
+    }
+  })
+
+  test("the host runs as a process of its own; console output goes to its log", async () => {
+    r = await rig({
+      launcher: (dir) => processLauncher(join(dir, "host.log")),
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes(),
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  console.log("noise on stdout")
+  process.stdout.write("more noise\\n")
+  vscode.commands.registerCommand("hello.say", () => vscode.window.showInformationMessage("from a process " + vscode.version))
+}`,
+        }),
+    })
+    await start(r)
+    await until(() => r!.service.extensions()[0]?.active === true, "activation")
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.length > 0, "the message")
+    expect(r.port.flashes).toEqual(["from a process 1.95.0"])
+    expect(readFileSync(join(r.config, "host.log"), "utf8")).toContain("noise on stdout")
+  })
+
+  test("a host that dies is started again once", async () => {
+    r = await rig({
+      launcher: (dir) => processLauncher(join(dir, "host.log")),
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: contributes({ activationEvents: ["*"] }),
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  vscode.window.showInformationMessage("started")
+  vscode.commands.registerCommand("hello.say", () => process.exit(3))
+}`,
+        }),
+    })
+    await start(r)
+    await until(() => r!.port.flashes.includes("started"), "the first start")
+    void r.service.execute("hello.say").catch(() => {})
+    await until(() => r!.port.flashes.filter((f) => f === "started").length === 2, "the restart")
+    expect(r.port.flashes).toContain("The extension host stopped (code 3). Restarting it.")
+    void r.service.execute("hello.say").catch(() => {})
+    await until(() => r!.port.flashes.some((f) => f.includes("Extensions are off")), "the second stop")
+    expect(r.service.running).toBe(false)
+  })
+})
+

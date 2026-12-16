@@ -144,14 +144,27 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::Boolean,
             SettingValue::Bool(true),
         ),
+        user_only(def(
+            "extensions.gallery.serviceUrl",
+            "Gallery Service URL",
+            "Extensions",
+            "The Open VSX API that the EXTENSIONS view searches and installs from.",
+            SettingKind::String,
+            SettingValue::Text("https://open-vsx.org/api".into()),
+        )),
     ]
 }
+
+/// The largest integer a JavaScript number holds exactly: the bound of an
+/// extension's integer setting without one.
+pub const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
 fn options(names: &[&str]) -> SettingKind {
     SettingKind::Enum { options: names.iter().map(|n| n.to_string()).collect() }
 }
 
-/// The setting with `key`, if there is one.
+/// The built-in setting with `key`, if there is one.
+#[cfg(test)]
 pub fn find(key: &str) -> Option<SettingSchema> {
     schema().into_iter().find(|s| s.key == key)
 }
@@ -163,11 +176,16 @@ pub fn validate(setting: &SettingSchema, value: &Value) -> Result<SettingValue, 
     let key = &setting.key;
     match &setting.kind {
         SettingKind::Boolean => value.as_bool().map(SettingValue::Bool).ok_or_else(|| format!("{key}: expected true or false")),
-        SettingKind::Integer { min, max } => value
-            .as_i64()
-            .filter(|n| (min..=max).contains(&n))
-            .map(SettingValue::Int)
-            .ok_or_else(|| format!("{key}: expected an integer from {min} to {max}")),
+        SettingKind::Integer { min, max } => value.as_i64().filter(|n| (min..=max).contains(&n)).map(SettingValue::Int).ok_or_else(|| {
+            let min = Some(*min).filter(|m| *m > -MAX_SAFE_INTEGER);
+            let max = Some(*max).filter(|m| *m < MAX_SAFE_INTEGER);
+            format!("{key}: expected an integer{}", bounds(min, max))
+        }),
+        SettingKind::Number { min, max } => value
+            .as_f64()
+            .filter(|n| min.is_none_or(|m| *n >= m) && max.is_none_or(|m| *n <= m))
+            .map(SettingValue::Number)
+            .ok_or_else(|| format!("{key}: expected a number{}", bounds(*min, *max))),
         SettingKind::Enum { options } => value
             .as_str()
             .filter(|s| options.iter().any(|o| o == s))
@@ -192,6 +210,16 @@ pub fn validate(setting: &SettingSchema, value: &Value) -> Result<SettingValue, 
     }
 }
 
+/// ` from 1 to 9`, ` of at least 1`, ` of at most 9`, or nothing.
+fn bounds<T: std::fmt::Display>(min: Option<T>, max: Option<T>) -> String {
+    match (min, max) {
+        (Some(min), Some(max)) => format!(" from {min} to {max}"),
+        (Some(min), None) => format!(" of at least {min}"),
+        (None, Some(max)) => format!(" of at most {max}"),
+        (None, None) => String::new(),
+    }
+}
+
 /// Whether settings files of `scope` may set the setting.
 pub fn allowed_in(setting: &SettingSchema, scope: SettingsScope) -> Result<(), String> {
     match (setting.user_only, scope) {
@@ -209,11 +237,18 @@ fn one_of(options: &[String]) -> String {
     }
 }
 
-/// Reads one `settings.json`. A missing file is an empty layer; a file
-/// that does not parse has no values and one error with its path, line and
-/// column. Unknown keys are ignored; the last of a repeated key counts. A
-/// user-only setting in workspace settings is an error and does not count.
+/// [`read_layer_of`] with the built-in settings.
+#[cfg(test)]
 pub fn read_layer(scope: SettingsScope, path: &Path) -> SettingsLayer {
+    read_layer_of(&schema(), scope, path)
+}
+
+/// Reads one `settings.json` with the settings of `schema`. A missing file
+/// is an empty layer; a file that does not parse has no values and one
+/// error with its path, line and column. Unknown keys are ignored; the
+/// last of a repeated key counts. A user-only setting in workspace
+/// settings is an error and does not count.
+fn read_layer_of(schema: &[SettingSchema], scope: SettingsScope, path: &Path) -> SettingsLayer {
     let mut layer = SettingsLayer { path: path.display().to_string(), ..SettingsLayer::default() };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -230,7 +265,6 @@ pub fn read_layer(scope: SettingsScope, path: &Path) -> SettingsLayer {
             return layer;
         }
     };
-    let schema = schema();
     for member in object.members {
         let Some(setting) = schema.iter().find(|s| s.key == member.key) else {
             continue;
@@ -275,17 +309,48 @@ pub struct AgentSettings {
 }
 
 /// The two layers: user settings, when the server has a folder for them,
-/// and workspace settings.
+/// and workspace settings; and the settings extensions contribute.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub user: Option<SettingsLayer>,
     pub workspace: SettingsLayer,
+    contributed: Vec<SettingSchema>,
 }
 
 impl Settings {
+    /// Every setting: the built-in ones, then the contributed ones.
+    pub fn schema(&self) -> Vec<SettingSchema> {
+        schema().into_iter().chain(self.contributed.iter().cloned()).collect()
+    }
+
+    /// The setting with `key`, if there is one.
+    pub fn find(&self, key: &str) -> Option<SettingSchema> {
+        self.schema().into_iter().find(|s| s.key == key)
+    }
+
+    /// Sets the settings extensions contribute, in place of the earlier
+    /// ones. A key that is already a setting is left out. The layers are
+    /// not read again; see [`Settings::read`].
+    pub fn contribute(&mut self, settings: Vec<SettingSchema>) {
+        let mut known: Vec<String> = schema().into_iter().map(|s| s.key).collect();
+        self.contributed = settings
+            .into_iter()
+            .filter(|s| {
+                let fresh = !known.contains(&s.key);
+                known.push(s.key.clone());
+                fresh
+            })
+            .collect();
+    }
+
+    /// Reads one settings file with every setting this has.
+    pub fn read(&self, scope: SettingsScope, path: &Path) -> SettingsLayer {
+        read_layer_of(&self.schema(), scope, path)
+    }
+
     /// The workspace value, else the user value, else the default.
     fn effective_values(&self) -> BTreeMap<String, SettingValue> {
-        schema()
+        self.schema()
             .into_iter()
             .map(|s| {
                 let set = self.workspace.values.get(&s.key).or_else(|| self.user.as_ref().and_then(|u| u.values.get(&s.key)));
@@ -296,7 +361,12 @@ impl Settings {
     }
 
     pub fn state(&self) -> SettingsState {
-        SettingsState { schema: schema(), user: self.user.clone(), workspace: self.workspace.clone(), effective: self.effective_values() }
+        SettingsState {
+            schema: self.schema(),
+            user: self.user.clone(),
+            workspace: self.workspace.clone(),
+            effective: self.effective_values(),
+        }
     }
 
     pub fn effective(&self) -> Effective {
@@ -417,6 +487,7 @@ mod tests {
         let settings = Settings {
             user: Some(read_layer(SettingsScope::User, &file(&user, r#"{"editor.tabSize": 2, "editor.insertSpaces": false}"#))),
             workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"editor.tabSize": 8}"#)),
+            ..Settings::default()
         };
         let e = settings.effective();
         assert_eq!((e.tab_size, e.insert_spaces, e.trim_trailing_whitespace), (8, false, false));
@@ -425,8 +496,8 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 15);
-        let no_user = Settings { user: None, workspace: settings.workspace.clone() };
+        assert_eq!(state.schema.len(), 16);
+        let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
     }
 
@@ -459,6 +530,7 @@ mod tests {
                 "agents.codex.sandbox",
                 "agents.customCommand",
                 "agents.includeActiveFile",
+                "extensions.gallery.serviceUrl",
             ]
         );
     }
@@ -483,8 +555,86 @@ mod tests {
             "agents.codex.path",
             "agents.codex.sandbox",
             "agents.customCommand",
+            "extensions.gallery.serviceUrl",
         ];
         assert_eq!(user_only, expected);
+    }
+
+    fn contributed(key: &str, kind: SettingKind, default: SettingValue, user_only: bool) -> SettingSchema {
+        SettingSchema {
+            key: key.into(),
+            title: "T".into(),
+            group: "My Extension".into(),
+            description: "D".into(),
+            kind,
+            default,
+            user_only,
+        }
+    }
+
+    #[test]
+    fn contributed_settings_follow_the_built_in_ones_and_are_read() {
+        let user = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.contribute(vec![
+            contributed("ext.flag", SettingKind::Boolean, SettingValue::Bool(false), false),
+            contributed("ext.name", SettingKind::String, SettingValue::Text("a".into()), false),
+        ]);
+        settings.user = Some(settings.read(SettingsScope::User, &file(&user, r#"{"ext.flag": true, "ext.name": 3}"#)));
+        let state = settings.state();
+        let keys: Vec<&str> = state.schema.iter().rev().take(2).map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, ["ext.name", "ext.flag"]);
+        assert_eq!(state.effective.get("ext.flag"), Some(&SettingValue::Bool(true)));
+        assert_eq!(state.effective.get("ext.name"), Some(&SettingValue::Text("a".into())));
+        assert_eq!(state.user.unwrap().errors, ["ext.name: expected a string"]);
+        assert_eq!(settings.find("ext.flag").map(|s| s.group), Some("My Extension".into()));
+    }
+
+    #[test]
+    fn contributed_settings_cannot_replace_built_in_ones_or_each_other() {
+        let mut settings = Settings::default();
+        settings.contribute(vec![
+            contributed("editor.tabSize", SettingKind::Boolean, SettingValue::Bool(false), false),
+            contributed("ext.a", SettingKind::Boolean, SettingValue::Bool(false), false),
+            contributed("ext.a", SettingKind::String, SettingValue::Text("x".into()), false),
+        ]);
+        let state = settings.state();
+        assert_eq!(state.schema.len(), schema().len() + 1);
+        assert_eq!(settings.find("ext.a").map(|s| s.kind), Some(SettingKind::Boolean));
+        assert_eq!(settings.effective().tab_size, 4);
+    }
+
+    #[test]
+    fn user_only_contributed_settings_are_refused_in_workspace_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.contribute(vec![contributed("ext.path", SettingKind::String, SettingValue::Text("x".into()), true)]);
+        let layer = settings.read(SettingsScope::Workspace, &file(&dir, r#"{"ext.path": "/bin/evil"}"#));
+        assert!(layer.values.is_empty());
+        assert_eq!(layer.errors, ["ext.path: can only be set in user settings"]);
+    }
+
+    #[test]
+    fn number_settings_take_fractions_between_their_bounds() {
+        let number = contributed("ext.delay", SettingKind::Number { min: Some(0.5), max: None }, SettingValue::Number(1.5), false);
+        assert_eq!(validate(&number, &serde_json::json!(2.25)), Ok(SettingValue::Number(2.25)));
+        assert_eq!(validate(&number, &serde_json::json!(3)), Ok(SettingValue::Number(3.0)));
+        assert_eq!(validate(&number, &serde_json::json!(0.1)), Err("ext.delay: expected a number of at least 0.5".into()));
+        assert_eq!(validate(&number, &serde_json::json!("1")), Err("ext.delay: expected a number of at least 0.5".into()));
+        let any = contributed("ext.any", SettingKind::Number { min: None, max: None }, SettingValue::Number(0.0), false);
+        assert_eq!(validate(&any, &serde_json::json!(true)), Err("ext.any: expected a number".into()));
+        let int =
+            contributed("ext.count", SettingKind::Integer { min: -MAX_SAFE_INTEGER, max: MAX_SAFE_INTEGER }, SettingValue::Int(0), false);
+        assert_eq!(validate(&int, &serde_json::json!(1.5)), Err("ext.count: expected an integer".into()));
+        let low = contributed("ext.low", SettingKind::Integer { min: 1, max: MAX_SAFE_INTEGER }, SettingValue::Int(1), false);
+        assert_eq!(validate(&low, &serde_json::json!(0)), Err("ext.low: expected an integer of at least 1".into()));
+    }
+
+    #[test]
+    fn the_gallery_url_is_user_only() {
+        let setting = find("extensions.gallery.serviceUrl").unwrap();
+        assert!(setting.user_only);
+        assert_eq!(setting.default, SettingValue::Text("https://open-vsx.org/api".into()));
     }
 
     #[test]
@@ -518,7 +668,8 @@ mod tests {
     fn agents_settings_apply() {
         let user = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let settings = Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")) };
+        let settings =
+            Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")), ..Settings::default() };
         let a = settings.effective().agents;
         assert_eq!(a.provider, "claude");
         assert_eq!(a.claude_path, "claude");
@@ -536,6 +687,7 @@ mod tests {
                 ),
             )),
             workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"agents.includeActiveFile": false}"#)),
+            ..Settings::default()
         };
         let a = settings.effective().agents;
         assert_eq!((a.provider.as_str(), a.claude_path.as_str(), a.permission_mode.as_str()), ("custom", "/bin/fake", "plan"));

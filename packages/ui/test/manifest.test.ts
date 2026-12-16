@@ -1,0 +1,111 @@
+import { describe, expect, test } from "bun:test"
+import { contributedSettings, parseManifest, settingTitle } from "../src/extensions/manifest"
+
+const BASE = { name: "hello", publisher: "Acme", version: "1.2.3", displayName: "Hello World", description: "Says hello.", engines: { vscode: "^1.80.0" } }
+
+describe("extension manifest", () => {
+  test("reads identity, main and activation events with implicit command events", () => {
+    const m = parseManifest(
+      {
+        ...BASE,
+        main: "./out/extension.js",
+        activationEvents: ["onLanguage:python", "onCommand:hello.old"],
+        contributes: { commands: [{ command: "hello.say", title: "Say Hello", category: "Hello" }, { command: "hello.old", title: "Old" }] },
+      },
+      "/ext/acme.hello-1.2.3",
+    )
+    expect(m.id).toBe("Acme.hello")
+    expect(m.key).toBe("acme.hello")
+    expect(m.main).toBe("/ext/acme.hello-1.2.3/out/extension.js")
+    expect(m.activationEvents).toEqual(["onLanguage:python", "onCommand:hello.old", "onCommand:hello.say"])
+    expect(m.commands).toEqual([
+      { command: "hello.say", title: "Say Hello", category: "Hello" },
+      { command: "hello.old", title: "Old", category: undefined },
+    ])
+  })
+
+  test("an extension without main is never activated", () => {
+    const m = parseManifest({ ...BASE, contributes: { themes: [{ label: "Dark", path: "./t.json" }] } }, "/ext/x")
+    expect(m.main).toBeUndefined()
+    expect(m.themes).toEqual([{ label: "Dark", path: "./t.json" }])
+  })
+
+  test("refuses a manifest without a name, publisher or version", () => {
+    expect(() => parseManifest({ name: "x", version: "1.0.0" }, "/e")).toThrow("package.json has no publisher")
+    expect(() => parseManifest(null, "/e")).toThrow("package.json is not an object")
+  })
+
+  test("keybindings take the platform key; cmd becomes ctrl", () => {
+    const m = parseManifest(
+      { ...BASE, contributes: { keybindings: [{ command: "a", key: "ctrl+alt+h", mac: "cmd+alt+h", when: "editorTextFocus" }, { command: "b" }] } },
+      "/e",
+    )
+    expect(m.keybindings).toEqual([{ command: "a", key: process.platform === "darwin" ? "cmd+alt+h" : "ctrl+alt+h", when: "editorTextFocus", args: undefined }])
+  })
+
+  test("contributed languages map file extensions to language ids", () => {
+    const m = parseManifest({ ...BASE, contributes: { languages: [{ id: "toml", extensions: [".toml"], filenames: ["Cargo.lock"] }] } }, "/e")
+    expect(m.languages).toEqual([{ id: "toml", extensions: [".toml"], filenames: ["Cargo.lock"] }])
+  })
+
+  test("titles come from the last part of the key", () => {
+    expect(settingTitle("hello.greetingText")).toBe("Greeting Text")
+    expect(settingTitle("hello.loud")).toBe("Loud")
+    expect(settingTitle("a.b.enableCSSLint")).toBe("Enable CSS Lint")
+  })
+})
+
+describe("contributed settings", () => {
+  const manifest = parseManifest(
+    {
+      ...BASE,
+      contributes: {
+        configuration: {
+          title: "Hello",
+          properties: {
+            "hello.loud": { type: "boolean", default: true, description: "Shout." },
+            "hello.count": { type: "integer", default: 2, minimum: 1, maximum: 9, markdownDescription: "How **many**." },
+            "hello.free": { type: "integer" },
+            "hello.ratio": { type: "number", default: 0.5, minimum: 0 },
+            "hello.mood": { type: "string", enum: ["happy", "sad"], default: "sad" },
+            "hello.name": { type: "string", default: "World" },
+            "hello.names": { type: "array", items: { type: "string" }, default: ["a"] },
+            "hello.path": { type: "string", scope: "machine", default: "" },
+            "hello.app": { type: "boolean", scope: "application" },
+            "hello.obj": { type: "object", default: { a: 1 } },
+            "hello.either": { type: ["string", "null"], default: null },
+          },
+        },
+      },
+    },
+    "/e",
+  )
+
+  test("map the JSON schema subset to setting kinds", () => {
+    const settings = contributedSettings(manifest)
+    expect(settings.map((s) => [s.key, s.kind, s.default, s.userOnly])).toEqual([
+      ["hello.loud", { type: "boolean" }, true, false],
+      ["hello.count", { type: "integer", min: 1, max: 9 }, 2, false],
+      ["hello.free", { type: "integer", min: -9007199254740991, max: 9007199254740991 }, 0, false],
+      ["hello.ratio", { type: "number", min: 0, max: null }, 0.5, false],
+      ["hello.mood", { type: "enum", options: ["happy", "sad"] }, "sad", false],
+      ["hello.name", { type: "string" }, "World", false],
+      ["hello.names", { type: "stringList" }, ["a"], false],
+      ["hello.path", { type: "string" }, "", true],
+      ["hello.app", { type: "boolean" }, false, true],
+    ])
+    expect(settings[0]).toMatchObject({ title: "Loud", group: "Hello", description: "Shout." })
+    expect(settings[1]!.description).toBe("How **many**.")
+  })
+
+  test("defaults of every key, also of types the settings view does not edit", () => {
+    expect(manifest.defaults["hello.obj"]).toEqual({ a: 1 })
+    expect(manifest.defaults["hello.either"]).toBeNull()
+    expect(manifest.defaults["hello.loud"]).toBe(true)
+  })
+
+  test("a configuration list and a missing title use the display name", () => {
+    const m = parseManifest({ ...BASE, contributes: { configuration: [{ properties: { "x.a": { type: "boolean" } } }] } }, "/e")
+    expect(contributedSettings(m)[0]!.group).toBe("Hello World")
+  })
+})

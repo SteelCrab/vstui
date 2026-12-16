@@ -1,0 +1,792 @@
+// The extension host: loads extensions, starts them on their activation
+// events, and gives them the `vscode` API. It runs as a process of its own
+// (see `main` below and `client.ts`), so an extension that throws or loops
+// cannot stop the UI.
+
+import type { SettingsState, TextChange, TextSelection } from "@vstui/protocol"
+import { createHash, randomUUID } from "node:crypto"
+import { createRequire } from "node:module"
+import { readFileSync } from "node:fs"
+import { join, sep } from "node:path"
+import { Gallery, DEFAULT_GALLERY } from "./gallery"
+import { knownLanguages, languageIdOf } from "./languages"
+import { contributedSettings, type LanguageContribution } from "./manifest"
+import { Peer } from "./peer"
+import type {
+  CompletionData,
+  DiagnosticData,
+  DocumentData,
+  ExtensionInfo,
+  HostInit,
+  HostMethods,
+  HostNotifications,
+  HostState,
+  LocationData,
+  UiMethods,
+  UiNotifications,
+} from "./protocol"
+import { Memento, SecretFile } from "./storage"
+import { ExtensionStore, type InstalledExtension } from "./store"
+import { createVscodeApi, type VscodeApi } from "./vscode/api"
+import { changedKeys, type ConfigSource } from "./vscode/configuration"
+import { HostDocument, HostEditor, toSelection, type DocumentOwner } from "./vscode/documents"
+import { installVscodeModule } from "./vscode/module"
+import { Disposable, EventEmitter, Position, Uri } from "./vscode/types"
+import { readZip } from "./zip"
+
+export type HostPeer = Peer<UiMethods, HostMethods, UiNotifications, HostNotifications>
+
+type Disposer = { dispose(): unknown }
+
+/** An extension and what it holds while it runs. */
+export type LoadedExtension = {
+  installed: InstalledExtension
+  state: "inactive" | "active" | "failed"
+  activating: Promise<void> | null
+  module: { activate?: (context: unknown) => unknown; deactivate?: () => unknown } | null
+  exports: unknown
+  context: { subscriptions: Disposer[] } | null
+  error: string | null
+  /** Commands, status bar items, listeners and providers it made. */
+  owned: Set<Disposer>
+}
+
+export type Provider = { kind: string; selector: unknown; provider: unknown; owner: string | null }
+
+/** How long `onStartupFinished` waits for `*` activations, and quitting for `deactivate`. */
+const ACTIVATE_WAIT_MS = 10_000
+const DEACTIVATE_WAIT_MS = 5_000
+
+const settle = (promise: unknown, ms: number) =>
+  Promise.race([Promise.resolve(promise).catch(() => {}), new Promise((resolve) => setTimeout(resolve, ms).unref?.())])
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+export class ExtensionHost implements DocumentOwner, ConfigSource {
+  root = ""
+  store: ExtensionStore | null = null
+  readonly extensions = new Map<string, LoadedExtension>()
+  readonly commands = new Map<string, { callback: (...args: unknown[]) => unknown; owner: string | null }>()
+  readonly documents = new Map<string, HostDocument>()
+  readonly editors = new Map<string, HostEditor>()
+  readonly providers = new Set<Provider>()
+  readonly diagnostics = new Map<string, Map<string, unknown[]>>()
+  activeUri: string | null = null
+  private revision = 0
+  settingsState: SettingsState | null = null
+  readonly sessionId = randomUUID()
+  machineId = ""
+  /** Resolves when the startup activations are done. */
+  started: Promise<void> = Promise.resolve()
+
+  readonly onDidOpenTextDocument = new EventEmitter<HostDocument>()
+  readonly onDidCloseTextDocument = new EventEmitter<HostDocument>()
+  readonly onDidChangeTextDocument = new EventEmitter<unknown>()
+  readonly onDidSaveTextDocument = new EventEmitter<HostDocument>()
+  readonly onDidChangeActiveTextEditor = new EventEmitter<HostEditor | undefined>()
+  readonly onDidChangeTextEditorSelection = new EventEmitter<unknown>()
+  readonly onDidChangeConfiguration = new EventEmitter<{ affectsConfiguration(section: string): boolean }>()
+  readonly onDidChangeExtensions = new EventEmitter<void>()
+  readonly onDidChangeDiagnostics = new EventEmitter<{ uris: Uri[] }>()
+  readonly onFilesChanged = new EventEmitter<string[]>()
+
+  readonly api: VscodeApi
+  private secrets: SecretFile | null = null
+  private syncing = new Map<string, Promise<void>>()
+
+  constructor(readonly ui: HostPeer) {
+    this.api = createVscodeApi(this)
+    EventEmitter.onSubscribe = (d) => this.track(d)
+    ui.handle("initialize", (p) => this.initialize(p))
+    ui.handle("extensions/list", () => this.state())
+    ui.handle("extensions/installVsix", ({ path }) => this.install(readFileSync(path), "vsix"))
+    ui.handle("extensions/installGallery", async ({ namespace, name }) => {
+      const { bytes } = await this.gallery().downloadLatest(namespace, name)
+      return this.install(bytes, "gallery")
+    })
+    ui.handle("extensions/search", ({ query }) => this.gallery().search(query, 30))
+    ui.handle("extensions/setEnabled", ({ id, enabled }) => this.setEnabled(id, enabled))
+    ui.handle("extensions/uninstall", ({ id }) => this.uninstall(id))
+    ui.handle("commands/execute", async ({ command, args }) => {
+      await this.executeCommand(command, args)
+      return null
+    })
+    ui.handle("languages/completion", (p) => this.completion(p.uri, new Position(p.line, p.character)))
+    ui.handle("languages/hover", (p) => this.hover(p.uri, new Position(p.line, p.character)))
+    ui.handle("languages/definition", (p) => this.definition(p.uri, new Position(p.line, p.character)))
+    ui.handle("languages/diagnostics", () => this.allDiagnostics())
+    ui.handle("shutdown", async () => {
+      await this.deactivateAll()
+      return null
+    })
+    ui.on("documents/opened", (data) => void this.documentOpened(data))
+    ui.on("documents/closed", ({ uri }) => this.documentClosed(uri))
+    ui.on("documents/changed", ({ uri, version }) => this.documentChanged(uri, version))
+    ui.on("documents/saved", ({ uri }) => void this.documentSaved(uri))
+    ui.on("editor/active", ({ uri }) => this.setActive(uri))
+    ui.on("editor/selection", ({ uri }) => void this.selectionChanged(uri))
+    ui.on("configuration/changed", ({ settings }) => this.applySettings(settings))
+    ui.on("files/changed", ({ paths }) => this.onFilesChanged.fire(paths))
+  }
+
+  // Lifecycle
+
+  async initialize(init: HostInit): Promise<HostState> {
+    installVscodeModule(this.api)
+    this.root = init.root
+    this.store = new ExtensionStore(init.extensionsDir)
+    this.secrets = new SecretFile(join(init.extensionsDir, ".storage", "secrets.json"))
+    this.machineId = createHash("sha256").update(`${init.extensionsDir}`).digest("hex")
+    this.settingsState = init.settings
+    this.reload()
+    for (const data of init.documents) this.register(data)
+    this.activeUri = init.activeUri
+    this.started = this.startup()
+    return this.state()
+  }
+
+  /** Activates what starts with the window: `*`, `workspaceContains:`,
+   * `onLanguage:` of open documents, then `onStartupFinished`. */
+  private async startup(): Promise<void> {
+    const enabled = [...this.extensions.values()].filter((e) => e.installed.enabled)
+    await Promise.all(enabled.map((e) => settle(this.activateIfStarting(e), ACTIVATE_WAIT_MS)))
+    await Promise.all(enabled.filter((e) => this.events(e).includes("onStartupFinished")).map((e) => this.activate(e)))
+  }
+
+  /** Activates an extension whose events say it starts now. */
+  private async activateIfStarting(ext: LoadedExtension): Promise<void> {
+    const events = this.events(ext)
+    if (events.includes("*")) return this.activate(ext)
+    const languages = new Set([...this.documents.values()].map((d) => d.languageId))
+    if (events.some((e) => e.startsWith("onLanguage:") && languages.has(e.slice("onLanguage:".length)))) return this.activate(ext)
+    for (const event of events.filter((e) => e.startsWith("workspaceContains:"))) {
+      const found = (await this.ui.call("server/call", { method: "files/find", params: { include: event.slice(18), exclude: null, maxResults: 1 } })) as {
+        paths: string[]
+      }
+      if (found.paths.length > 0) return this.activate(ext)
+    }
+  }
+
+  private events(ext: LoadedExtension): string[] {
+    return ext.installed.manifest.activationEvents
+  }
+
+  /** Reads the extensions folder again; running extensions stay. */
+  private reload(): void {
+    if (!this.store) return
+    const installed = this.store.list()
+    for (const item of installed) {
+      const known = this.extensions.get(item.manifest.key)
+      if (known) known.installed = item
+      else this.extensions.set(item.manifest.key, { installed: item, state: "inactive", activating: null, module: null, exports: undefined, context: null, error: null, owned: new Set() })
+    }
+    for (const key of [...this.extensions.keys()]) if (!installed.some((i) => i.manifest.key === key)) this.extensions.delete(key)
+  }
+
+  state(): HostState {
+    const extensions: ExtensionInfo[] = [...this.extensions.values()].map((e) => {
+      const m = e.installed.manifest
+      return {
+        id: m.id,
+        key: m.key,
+        name: m.name,
+        displayName: m.displayName,
+        publisher: m.publisher,
+        version: m.version,
+        description: m.description,
+        path: m.path,
+        enabled: e.installed.enabled,
+        active: e.state === "active",
+        source: e.installed.source,
+        activationError: e.error,
+        commands: m.commands,
+        keybindings: m.keybindings,
+        settings: contributedSettings(m),
+        languages: m.languages,
+        themes: m.themes,
+        snippets: m.snippets,
+        grammars: m.grammars,
+      }
+    })
+    return { extensions, problems: this.store?.problems ?? [], revision: ++this.revision }
+  }
+
+  private changed(): void {
+    this.ui.notify("extensions/changed", this.state())
+    this.onDidChangeExtensions.fire()
+  }
+
+  private find(id: string): LoadedExtension {
+    const ext = this.extensions.get(id.toLowerCase())
+    if (!ext) throw new Error(`Extension '${id}' is not installed.`)
+    return ext
+  }
+
+  private gallery(): Gallery {
+    const url = this.settingsState?.effective["extensions.gallery.serviceUrl"]
+    return new Gallery(typeof url === "string" && url ? url : DEFAULT_GALLERY)
+  }
+
+  // Install, enable, disable, uninstall
+
+  private async install(bytes: Uint8Array, source: "vsix" | "gallery"): Promise<{ id: string; state: HostState }> {
+    const store = this.store!
+    const zipManifest = peekManifest(bytes)
+    const old = zipManifest ? this.extensions.get(zipManifest.toLowerCase()) : undefined
+    if (old) await this.deactivate(old)
+    const installed = store.installVsix(bytes, source)
+    this.reload()
+    const ext = this.extensions.get(installed.manifest.key)!
+    ext.error = null
+    if (ext.installed.enabled) {
+      await settle(this.activateIfStarting(ext), ACTIVATE_WAIT_MS)
+      if (this.events(ext).includes("onStartupFinished")) await this.activate(ext)
+    }
+    this.changed()
+    return { id: installed.manifest.id, state: this.state() }
+  }
+
+  private async setEnabled(id: string, enabled: boolean): Promise<HostState> {
+    const ext = this.find(id)
+    if (!enabled) await this.deactivate(ext)
+    this.store!.setEnabled(id, enabled)
+    this.reload()
+    ext.error = null
+    if (enabled) {
+      await settle(this.activateIfStarting(ext), ACTIVATE_WAIT_MS)
+      if (this.events(ext).includes("onStartupFinished")) await this.activate(ext)
+    }
+    this.changed()
+    return this.state()
+  }
+
+  private async uninstall(id: string): Promise<HostState> {
+    const ext = this.find(id)
+    await this.deactivate(ext)
+    this.store!.uninstall(id)
+    this.reload()
+    this.changed()
+    return this.state()
+  }
+
+  // Activation
+
+  async activate(ext: LoadedExtension): Promise<void> {
+    if (ext.state === "active" || !ext.installed.enabled || !ext.installed.manifest.main) return
+    if (ext.activating) return ext.activating
+    ext.activating = this.load(ext).finally(() => {
+      ext.activating = null
+    })
+    return ext.activating
+  }
+
+  private async load(ext: LoadedExtension): Promise<void> {
+    const manifest = ext.installed.manifest
+    const deps = manifest.packageJSON.extensionDependencies
+    for (const dep of Array.isArray(deps) ? deps : []) {
+      const other = typeof dep === "string" ? this.extensions.get(dep.toLowerCase()) : undefined
+      if (other && other !== ext) await this.activate(other)
+    }
+    try {
+      const mod = createRequire(import.meta.path)(manifest.main!) as LoadedExtension["module"]
+      ext.module = mod
+      const context = this.context(ext)
+      ext.context = context
+      ext.exports = typeof mod?.activate === "function" ? await mod.activate(context) : undefined
+      ext.state = "active"
+      ext.error = null
+    } catch (e) {
+      ext.state = "failed"
+      ext.error = message(e)
+      console.error(`Activating extension '${manifest.id}' failed:`, e)
+      this.ui.notify("extensions/error", { id: manifest.id, message: `Activating extension '${manifest.id}' failed: ${message(e)}` })
+    }
+    this.changed()
+  }
+
+  /** Activates every enabled extension that waits for `event`. */
+  async activateByEvent(event: string): Promise<void> {
+    const waiting = [...this.extensions.values()].filter((e) => e.installed.enabled && e.state !== "active" && this.events(e).includes(event))
+    await Promise.all(waiting.map((e) => this.activate(e)))
+  }
+
+  /** Calls `deactivate`, then disposes what the extension made, and
+   * forgets its modules so enabling it again loads them afresh. */
+  async deactivate(ext: LoadedExtension): Promise<void> {
+    if (ext.activating) await settle(ext.activating, ACTIVATE_WAIT_MS)
+    if (ext.state === "inactive") return
+    if (ext.state === "active") {
+      try {
+        await settle(ext.module?.deactivate?.(), DEACTIVATE_WAIT_MS)
+      } catch (e) {
+        console.error(e)
+      }
+    }
+    for (const d of [...(ext.context?.subscriptions ?? []), ...ext.owned]) {
+      try {
+        d?.dispose()
+      } catch (e) {
+        console.error(e)
+      }
+    }
+    ext.owned.clear()
+    const require = createRequire(import.meta.path)
+    const folder = ext.installed.manifest.path + sep
+    for (const key of Object.keys(require.cache)) if (key.startsWith(folder)) delete require.cache[key]
+    ext.state = "inactive"
+    ext.module = null
+    ext.exports = undefined
+    ext.context = null
+    this.changed()
+  }
+
+  async deactivateAll(): Promise<void> {
+    await Promise.all([...this.extensions.values()].map((e) => this.deactivate(e)))
+  }
+
+  /** The extension whose code is calling, from the stack. */
+  callerExtension(): LoadedExtension | null {
+    const stack = new Error().stack ?? ""
+    for (const ext of this.extensions.values()) if (stack.includes(ext.installed.manifest.path + sep)) return ext
+    return null
+  }
+
+  /** Remembers a disposable of the calling extension, to dispose it when
+   * the extension stops. */
+  track<T extends Disposer>(d: T): T {
+    this.callerExtension()?.owned.add(d)
+    return d
+  }
+
+  private context(ext: LoadedExtension): { subscriptions: Disposer[] } & Record<string, unknown> {
+    const m = ext.installed.manifest
+    const storage = join(this.store!.root, ".storage")
+    const workspace = createHash("sha256").update(this.root).digest("hex").slice(0, 16)
+    const uri = Uri.file(m.path)
+    return {
+      subscriptions: [],
+      extensionPath: m.path,
+      extensionUri: uri,
+      asAbsolutePath: (rel: string) => join(m.path, rel),
+      globalState: new Memento(join(storage, "state", "global", `${m.key}.json`)),
+      workspaceState: new Memento(join(storage, "state", "workspace", workspace, `${m.key}.json`)),
+      secrets: this.secrets!.storage(m.key),
+      storageUri: Uri.file(join(storage, "workspaceStorage", workspace, m.key)),
+      storagePath: join(storage, "workspaceStorage", workspace, m.key),
+      globalStorageUri: Uri.file(join(storage, "globalStorage", m.key)),
+      globalStoragePath: join(storage, "globalStorage", m.key),
+      logUri: Uri.file(join(storage, "logs", m.key)),
+      logPath: join(storage, "logs", m.key),
+      extensionMode: 1,
+      extension: this.extensionObject(ext),
+      environmentVariableCollection: environmentVariables(),
+      languageModelAccessInformation: { onDidChange: new EventEmitter<void>().event, canSendRequest: () => undefined },
+    }
+  }
+
+  /** VS Code's `Extension` object. */
+  extensionObject(ext: LoadedExtension): Record<string, unknown> {
+    const host = this
+    const m = ext.installed.manifest
+    return {
+      id: m.id,
+      extensionUri: Uri.file(m.path),
+      extensionPath: m.path,
+      extensionKind: 1,
+      packageJSON: m.packageJSON,
+      get isActive() {
+        return ext.state === "active"
+      },
+      get exports() {
+        return ext.exports
+      },
+      activate: async () => {
+        await host.activate(ext)
+        return ext.exports
+      },
+    }
+  }
+
+  // Commands
+
+  registerCommand(id: string, callback: (...args: unknown[]) => unknown): Disposable {
+    if (this.commands.has(id)) throw new Error(`command '${id}' already exists`)
+    const owner = this.callerExtension()
+    this.commands.set(id, { callback, owner: owner?.installed.manifest.key ?? null })
+    const d = new Disposable(() => {
+      if (this.commands.get(id)?.callback === callback) this.commands.delete(id)
+    })
+    owner?.owned.add(d)
+    return d
+  }
+
+  /** Runs an extension's command, activating it first, else a built-in one. */
+  async executeCommand(id: string, args: unknown[]): Promise<unknown> {
+    await this.synced()
+    await this.activateByEvent(`onCommand:${id}`)
+    const command = this.commands.get(id)
+    if (command) return command.callback(...args)
+    return this.ui.call("commands/builtin", { command: id, args: jsonSafe(args) as unknown[] })
+  }
+
+  // Documents
+
+  languageId(path: string, serverLanguage: string | null): string {
+    return languageIdOf(path, serverLanguage, this.contributedLanguages())
+  }
+
+  contributedLanguages(): LanguageContribution[] {
+    return [...this.extensions.values()].filter((e) => e.installed.enabled).flatMap((e) => e.installed.manifest.languages)
+  }
+
+  knownLanguages(): string[] {
+    return knownLanguages([...this.contributedLanguages(), ...[...this.documents.values()].map((d) => ({ id: d.languageId, extensions: [], filenames: [] }))])
+  }
+
+  /** The host's document for what the UI sent, made when new. */
+  register(data: DocumentData): HostDocument {
+    let doc = this.documents.get(data.uri)
+    if (!doc) {
+      const uri = Uri.parse(data.uri)
+      const language = data.isUntitled ? (data.language ?? "plaintext") : this.languageId(data.path, data.serverLanguage)
+      doc = new HostDocument(this, uri, language, data.isUntitled)
+      this.documents.set(data.uri, doc)
+      this.editors.set(data.uri, new HostEditor(this, doc))
+    }
+    doc.apply(data)
+    if (data.selections.length > 0) this.editors.get(data.uri)!.selections = data.selections.map(toSelection)
+    return doc
+  }
+
+  private async documentOpened(data: DocumentData): Promise<void> {
+    const fresh = !this.documents.has(data.uri)
+    const doc = this.register(data)
+    if (data.text === undefined) await this.refresh(data.uri)
+    if (!fresh) return
+    this.onDidOpenTextDocument.fire(doc)
+    // Let the editor that shows it become active first, as in VS Code.
+    await Bun.sleep(0)
+    await this.activateByEvent(`onLanguage:${doc.languageId}`)
+  }
+
+  private documentClosed(uri: string): void {
+    const doc = this.documents.get(uri)
+    if (!doc) return
+    this.documents.delete(uri)
+    this.editors.delete(uri)
+    doc.isClosed = true
+    if (this.activeUri === uri) this.setActive(null)
+    this.onDidCloseTextDocument.fire(doc)
+  }
+
+  /** Reads a document's text and selections again, after the reads
+   * before it; fires the change event when the text changed. */
+  refresh(uri: string): Promise<void> {
+    const task = (this.syncing.get(uri) ?? Promise.resolve())
+      .then(async () => {
+        const doc = this.documents.get(uri)
+        if (!doc) return
+        const data = await this.ui.call("documents/get", { uri, includeText: true })
+        const editor = this.editors.get(uri)
+        if (editor) editor.selections = data.selections.map(toSelection)
+        this.applyText(doc, data)
+      })
+      .catch((e: unknown) => console.error(`Reading ${uri} failed:`, e))
+    this.syncing.set(uri, task)
+    void task.then(() => {
+      if (this.syncing.get(uri) === task) this.syncing.delete(uri)
+    })
+    return task
+  }
+
+  /** Takes new text and fires the change event when it changed. */
+  private applyText(doc: HostDocument, data: DocumentData): void {
+    const before = doc.text
+    const oldEnd = doc.positionAt(before.length)
+    if (!doc.apply(data)) return
+    const range = new this.api.Range(0, 0, oldEnd.line, oldEnd.character)
+    this.onDidChangeTextDocument.fire({ document: doc, contentChanges: [{ range, rangeOffset: 0, rangeLength: before.length, text: doc.text }], reason: undefined })
+  }
+
+  /** Waits for the document reads in flight, so extensions see the text the person sees. */
+  async synced(): Promise<void> {
+    while (this.syncing.size > 0) await Promise.all(this.syncing.values())
+  }
+
+  private documentChanged(uri: string, version: number): void {
+    const doc = this.documents.get(uri)
+    if (doc && doc.version !== version) void this.refresh(uri)
+  }
+
+  private async documentSaved(uri: string): Promise<void> {
+    const doc = this.documents.get(uri)
+    if (!doc) return
+    doc.apply(await this.ui.call("documents/get", { uri, includeText: false }))
+    this.onDidSaveTextDocument.fire(doc)
+  }
+
+  private setActive(uri: string | null): void {
+    if (this.activeUri === uri) return
+    this.activeUri = uri
+    this.onDidChangeActiveTextEditor.fire(this.activeEditor())
+  }
+
+  activeEditor(): HostEditor | undefined {
+    return this.activeUri ? this.editors.get(this.activeUri) : undefined
+  }
+
+  private async selectionChanged(uri: string): Promise<void> {
+    const editor = this.editors.get(uri)
+    if (!editor) return
+    const data = await this.ui.call("documents/get", { uri, includeText: false })
+    editor.selections = data.selections.map(toSelection)
+    this.onDidChangeTextEditorSelection.fire({ textEditor: editor, selections: editor.selections, kind: undefined })
+  }
+
+  /** Opens a document by URI; the UI opens its buffer without a tab. */
+  async openDocument(uri: Uri): Promise<HostDocument> {
+    const key = uri.toString()
+    const known = this.documents.get(key)
+    if (known) return known
+    if (uri.scheme !== "file") throw new Error(`cannot open ${key}: vstui opens file: URIs only`)
+    const data = await this.ui.call("documents/open", { uri: key })
+    const fresh = !this.documents.has(data.uri)
+    const doc = this.register(data)
+    if (fresh) {
+      this.onDidOpenTextDocument.fire(doc)
+      void this.activateByEvent(`onLanguage:${doc.languageId}`)
+    }
+    return doc
+  }
+
+  async openUntitled(content: string, language: string | null): Promise<HostDocument> {
+    const data = await this.ui.call("documents/openUntitled", { content, language })
+    const doc = this.register(data)
+    this.onDidOpenTextDocument.fire(doc)
+    return doc
+  }
+
+  async saveDocument(doc: HostDocument): Promise<boolean> {
+    const ok = await this.ui.call("documents/save", { uri: doc.uri.toString() })
+    if (ok) await this.documentSaved(doc.uri.toString())
+    return ok
+  }
+
+  async editDocument(doc: HostDocument, edits: TextChange[]): Promise<boolean> {
+    try {
+      const uri = doc.uri.toString()
+      const data = await this.ui.call("documents/edit", { uri, edits })
+      const editor = this.editors.get(uri)
+      if (editor) editor.selections = data.selections.map(toSelection)
+      this.applyText(doc, data)
+      return true
+    } catch (e) {
+      console.error(`Edit of ${doc.uri.toString()} failed:`, e)
+      return false
+    }
+  }
+
+  selectInEditor(doc: HostDocument, selections: TextSelection[]): void {
+    void this.ui.call("editor/select", { uri: doc.uri.toString(), selections }).catch((e) => console.error(e))
+  }
+
+  revealInEditor(doc: HostDocument, line: number): void {
+    void this.ui.call("editor/reveal", { uri: doc.uri.toString(), line }).catch((e) => console.error(e))
+  }
+
+  editorOptions(): { tabSize: number; insertSpaces: boolean } {
+    const e = this.settingsState?.effective
+    return { tabSize: typeof e?.["editor.tabSize"] === "number" ? e["editor.tabSize"] : 4, insertSpaces: e?.["editor.insertSpaces"] !== false }
+  }
+
+  // Configuration
+
+  settings(): SettingsState | null {
+    return this.settingsState
+  }
+
+  defaults(): Record<string, unknown> {
+    return Object.assign({}, ...[...this.extensions.values()].filter((e) => e.installed.enabled).map((e) => e.installed.manifest.defaults))
+  }
+
+  async write(key: string, value: unknown, global: boolean): Promise<void> {
+    if (!this.settingsState?.schema.some((s) => s.key === key)) {
+      throw new Error(`Unable to write ${key}: vstui keeps only settings of the kinds its SETTINGS view edits.`)
+    }
+    const result = (await this.ui.call("server/call", {
+      method: "settings/update",
+      params: { scope: global ? "user" : "workspace", key, value: value === undefined ? null : value },
+    })) as { state: SettingsState; error: string | null }
+    if (result.error) throw new Error(result.error)
+    this.applySettings(result.state)
+  }
+
+  applySettings(settings: SettingsState): void {
+    const keys = changedKeys(this.settingsState, settings)
+    this.settingsState = settings
+    if (keys.length === 0) return
+    this.onDidChangeConfiguration.fire({
+      affectsConfiguration: (section: string) => keys.some((k) => k === section || k.startsWith(`${section}.`) || section.startsWith(`${k}.`)),
+    })
+  }
+
+  // Languages (kept for later stages: the UI asks for results)
+
+  addProvider(kind: string, selector: unknown, provider: unknown): Disposable {
+    const entry: Provider = { kind, selector, provider, owner: this.callerExtension()?.installed.manifest.key ?? null }
+    this.providers.add(entry)
+    return this.track(new Disposable(() => this.providers.delete(entry)))
+  }
+
+  /** Providers of `kind` whose selector matches the document, best first. */
+  providersFor(kind: string, doc: HostDocument): Provider[] {
+    return [...this.providers].filter((p) => p.kind === kind && this.api.languages.match(p.selector as never, doc as never) > 0)
+  }
+
+  private async completion(uri: string, position: Position): Promise<CompletionData[]> {
+    const doc = this.documents.get(uri)
+    if (!doc) return []
+    const token = new this.api.CancellationTokenSource().token
+    const out: CompletionData[] = []
+    for (const p of this.providersFor("completion", doc)) {
+      const provider = p.provider as { provideCompletionItems: (...a: unknown[]) => unknown }
+      const result = (await provider.provideCompletionItems(doc, position, token, { triggerKind: 0 })) as unknown
+      const items = (Array.isArray(result) ? result : ((result as { items?: unknown[] })?.items ?? [])) as Record<string, unknown>[]
+      for (const item of items) {
+        const label = typeof item.label === "string" ? item.label : String((item.label as { label: string }).label)
+        const insert = item.insertText
+        out.push({
+          label,
+          kind: typeof item.kind === "number" ? item.kind : null,
+          detail: typeof item.detail === "string" ? item.detail : null,
+          documentation: markdownText(item.documentation),
+          insertText: typeof insert === "string" ? insert : insert && typeof insert === "object" ? String((insert as { value: string }).value) : label,
+        })
+      }
+    }
+    return out
+  }
+
+  private async hover(uri: string, position: Position): Promise<string[]> {
+    const doc = this.documents.get(uri)
+    if (!doc) return []
+    const token = new this.api.CancellationTokenSource().token
+    const out: string[] = []
+    for (const p of this.providersFor("hover", doc)) {
+      const hover = (await (p.provider as { provideHover: (...a: unknown[]) => unknown }).provideHover(doc, position, token)) as { contents?: unknown[] } | null
+      for (const c of hover?.contents ?? []) out.push(markdownText(c) ?? "")
+    }
+    return out
+  }
+
+  private async definition(uri: string, position: Position): Promise<LocationData[]> {
+    const doc = this.documents.get(uri)
+    if (!doc) return []
+    const token = new this.api.CancellationTokenSource().token
+    const out: LocationData[] = []
+    for (const p of this.providersFor("definition", doc)) {
+      const result = await (p.provider as { provideDefinition: (...a: unknown[]) => unknown }).provideDefinition(doc, position, token)
+      const list = (Array.isArray(result) ? result : result ? [result] : []) as Record<string, unknown>[]
+      for (const loc of list) {
+        const target = (loc.targetUri ?? loc.uri) as Uri | undefined
+        const range = (loc.targetRange ?? loc.range) as { start: Position; end: Position } | undefined
+        if (!target || !range) continue
+        out.push({ uri: target.toString(), range: { start: { line: range.start.line, character: range.start.character }, end: { line: range.end.line, character: range.end.character } } })
+      }
+    }
+    return out
+  }
+
+  private allDiagnostics(): Record<string, DiagnosticData[]> {
+    const out: Record<string, DiagnosticData[]> = {}
+    for (const collection of this.diagnostics.values()) {
+      for (const [uri, list] of collection) {
+        for (const d of list as { range: { start: Position; end: Position }; message: string; severity?: number; source?: string; code?: unknown }[]) {
+          ;(out[uri] ??= []).push({
+            range: { start: { line: d.range.start.line, character: d.range.start.character }, end: { line: d.range.end.line, character: d.range.end.character } },
+            message: d.message,
+            severity: d.severity ?? 0,
+            source: d.source ?? null,
+            code: d.code === undefined ? null : typeof d.code === "object" ? String((d.code as { value: unknown }).value) : String(d.code),
+          })
+        }
+      }
+    }
+    return out
+  }
+
+}
+
+/** Plain text of a hover or documentation value. */
+function markdownText(value: unknown): string | null {
+  if (typeof value === "string") return value
+  if (value && typeof value === "object" && "value" in value) {
+    const v = value as { value: string; language?: string }
+    return v.language ? `\`\`\`${v.language}\n${v.value}\n\`\`\`` : v.value
+  }
+  return null
+}
+
+/** Args for the UI: what JSON cannot hold becomes its JSON form. */
+function jsonSafe(value: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(value ?? null))
+  } catch {
+    return null
+  }
+}
+
+/** The id in a VSIX's package.json, without unpacking it. */
+function peekManifest(bytes: Uint8Array): string | null {
+  try {
+    const entry = readZip(bytes).find((e) => e.name === "extension/package.json")
+    const json = entry ? (JSON.parse(new TextDecoder().decode(entry.data)) as { publisher?: string; name?: string }) : null
+    return json?.publisher && json.name ? `${json.publisher}.${json.name}` : null
+  } catch {
+    return null
+  }
+}
+
+/** `context.environmentVariableCollection`: kept, not applied (vstui has no terminal yet). */
+function environmentVariables(): Record<string, unknown> {
+  const vars = new Map<string, unknown>()
+  return {
+    persistent: true,
+    description: undefined,
+    replace: (name: string, value: string) => void vars.set(name, { value, type: 1 }),
+    append: (name: string, value: string) => void vars.set(name, { value, type: 2 }),
+    prepend: (name: string, value: string) => void vars.set(name, { value, type: 3 }),
+    get: (name: string) => vars.get(name),
+    forEach: (cb: (name: string, value: unknown) => void) => vars.forEach((v, k) => cb(k, v)),
+    delete: (name: string) => void vars.delete(name),
+    clear: () => vars.clear(),
+    getScoped: () => environmentVariables(),
+    [Symbol.iterator]: () => vars.entries(),
+  }
+}
+
+/** Runs the host on stdin and stdout. Extensions' console output goes to
+ * stderr, as stdout carries the messages. */
+function main(): void {
+  Error.stackTraceLimit = 50
+  const write = process.stdout.write.bind(process.stdout)
+  const toErr = (...args: unknown[]) => process.stderr.write(args.map((a) => (typeof a === "string" ? a : Bun.inspect(a))).join(" ") + "\n")
+  console.log = toErr
+  console.info = toErr
+  console.debug = toErr
+  console.warn = toErr
+  process.stdout.write = ((chunk: string | Uint8Array) => process.stderr.write(chunk)) as typeof process.stdout.write
+  const peer: HostPeer = new Peer((line) => void write(line))
+  const host = new ExtensionHost(peer)
+  process.on("uncaughtException", (e) => console.error("Uncaught error in an extension:", e))
+  process.on("unhandledRejection", (e) => console.error("Unhandled rejection in an extension:", e))
+  void (async () => {
+    const decoder = new TextDecoder()
+    for await (const chunk of Bun.stdin.stream()) peer.receive(decoder.decode(chunk, { stream: true }))
+    // The UI is gone: stop the extensions and leave.
+    await settle(host.deactivateAll(), DEACTIVATE_WAIT_MS)
+    process.exit(0)
+  })()
+}
+
+if (import.meta.main) main()

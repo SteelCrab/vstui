@@ -9,6 +9,8 @@ import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } f
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { ACTIVITY_WIDTH } from "../src/panels"
 import { Workbench } from "../src/workbench"
+import { inProcess } from "./extension-harness"
+import { sampleExtension, vsix } from "./zip-writer"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 
@@ -19,7 +21,16 @@ const FILES = {
   "src/lib.rs": "pub fn f() {}\n",
 }
 
-type Env = { root: string; config: string; t: TestRendererSetup; wb: Workbench; server: ServerProcess; quits: number; copied: string[] }
+type Env = {
+  root: string
+  config: string
+  extensionsDir: string
+  t: TestRendererSetup
+  wb: Workbench
+  server: ServerProcess
+  quits: number
+  copied: string[]
+}
 let env: Env | null = null
 
 type Options = {
@@ -31,6 +42,8 @@ type Options = {
   files?: Record<string, string>
   /** The text of the user settings.json. */
   userSettings?: string
+  /** Runs an extension host (in this process) on an empty extensions folder. */
+  extensions?: boolean
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -75,10 +88,12 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
       return call(method as never, params)
     }) as typeof server.client.call
   }
-  const e: Env = { root, config, t, server, quits: 0, copied: [], wb: undefined as never }
+  const extensionsDir = mkdtempSync(join(tmpdir(), "vstui-extensions-"))
+  const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
     clipboard: { write: (text) => void e.copied.push(text) },
+    extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
   })
   await e.wb.start(open ? join(root, open) : undefined)
   env = e
@@ -87,6 +102,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
 
 afterEach(async () => {
   if (!env) return
+  await env.wb.dispose()
   await env.t.dispose()
   await env.server.stop()
   env = null
@@ -865,5 +881,107 @@ describe("agents", () => {
     await t.mockInput.typeText("hi")
     t.mockInput.pressEnter()
     await shows(t, "/no/such/claude was not")
+  })
+})
+
+describe("extensions", () => {
+  const tall = { width: 100, height: 24 }
+  const hello = () =>
+    vsix(
+      sampleExtension({
+        manifest: {
+          displayName: "Hello",
+          activationEvents: ["onStartupFinished"],
+          contributes: { commands: [{ command: "hello.say", title: "Say Hello", category: "Hello" }] },
+        },
+        main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10)
+  item.text = "$(check) HelloItem"
+  item.command = "hello.say"
+  item.show()
+  context.subscriptions.push(item, vscode.commands.registerCommand("hello.say", () => vscode.window.showInformationMessage("Hello from the test")))
+}`,
+      }),
+    )
+
+  /** Runs a palette command by typing part of its title. */
+  async function palette(t: TestRendererSetup, typed: string, title: string): Promise<void> {
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText(typed)
+    await shows(t, title)
+    t.mockInput.pressEnter()
+  }
+
+  test("install a VSIX, run its command, see its status item, disable and uninstall it", async () => {
+    const e = await setup(undefined, { size: tall, extensions: true })
+    const { t } = e
+    const file = join(e.config, "hello.vsix")
+    writeFileSync(file, hello())
+    await shows(t, "EXPLORER")
+    await palette(t, "install from vsix", "Extensions: Install from VSIX...")
+    await shows(t, "Path of the VSIX file")
+    await t.mockInput.typeText(file)
+    t.mockInput.pressEnter()
+    await shows(t, "Installed Hello v1.0.0")
+    await shows(t, "✓ HelloItem")
+
+    await palette(t, "say hello", "Hello: Say Hello")
+    await shows(t, "Hello from the test")
+
+    await palette(t, "disable ext", "Extensions: Disable Extension")
+    await shows(t, "test.hello")
+    t.mockInput.pressEnter()
+    await shows(t, "Disabled Hello")
+    await until(t, (f) => !f.includes("HelloItem"), "the status item gone")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("say hello")
+    await shows(t, "No results")
+    t.mockInput.pressEscape()
+
+    await palette(t, "uninstall ext", "Extensions: Uninstall Extension")
+    await shows(t, "test.hello")
+    t.mockInput.pressEnter()
+    await shows(t, "Uninstalled Hello")
+    expect(readFileSync(join(e.extensionsDir, "extensions.json"), "utf8")).not.toContain("test.hello")
+  })
+
+  test("Ctrl+Shift+X shows the installed extensions; d disables the selected one", async () => {
+    const e = await setup(undefined, { size: tall, extensions: true, kitty: true })
+    const { t } = e
+    const file = join(e.config, "hello.vsix")
+    writeFileSync(file, hello())
+    await shows(t, "EXPLORER")
+    await palette(t, "install from vsix", "Extensions: Install from VSIX...")
+    await shows(t, "Path of the VSIX file")
+    await t.mockInput.typeText(file)
+    t.mockInput.pressEnter()
+    await shows(t, "✓ HelloItem")
+    t.mockInput.pressKey("x", { ctrl: true, shift: true })
+    await shows(t, "INSTALLED  1")
+    await shows(t, "Hello")
+    t.mockInput.pressArrow("down")
+    await t.mockInput.typeText("d")
+    await shows(t, "Disabled")
+    await until(t, (f) => !f.includes("HelloItem"), "the status item gone")
+  })
+
+  test("a click on an extension's status item runs its command", async () => {
+    const e = await setup(undefined, { size: tall, extensions: true })
+    const { t } = e
+    const file = join(e.config, "hello.vsix")
+    writeFileSync(file, hello())
+    await shows(t, "EXPLORER")
+    await palette(t, "install from vsix", "Extensions: Install from VSIX...")
+    await shows(t, "Path of the VSIX file")
+    await t.mockInput.typeText(file)
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "✓ HelloItem")
+    // Let the install message go first.
+    await palette(t, "toggle sidebar", "View: Toggle Sidebar")
+    const at = locate(await shows(t, "✓ HelloItem"), "HelloItem")
+    void frame
+    await t.mockMouse.click(at.x, at.y)
+    await shows(t, "Hello from the test")
   })
 })

@@ -7,3 +7,5 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 process.env.VSTUI_CONFIG_DIR = mkdtempSync(join(tmpdir(), "vstui-test-config-"))
+// Extensions too: no test reads or writes ~/.vstui/extensions.
+process.env.VSTUI_EXTENSIONS_DIR = mkdtempSync(join(tmpdir(), "vstui-test-extensions-"))
