@@ -46,4 +46,12 @@ describe("zip reader", () => {
     expect(readFileSync(join(dir, "target/out/main.js"), "utf8")).toBe("code")
     expect(existsSync(join(dir, "target/extension.vsixmanifest"))).toBe(false)
   })
+
+  test("an entry that inflates past its stated size is refused without inflating it all", () => {
+    // 64 MB of zeros deflate to about 64 KB; the archive says 10 bytes.
+    const bomb = zip([{ name: "bomb.bin", data: new Uint8Array(64 * 1024 * 1024), size: 10 }])
+    expect(bomb.length).toBeLessThan(1024 * 1024)
+    expect(() => readZip(bomb)).toThrow("bomb.bin: it inflates past the size the archive states")
+  })
 })
+

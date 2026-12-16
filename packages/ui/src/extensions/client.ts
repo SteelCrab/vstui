@@ -48,11 +48,16 @@ export function processLauncher(logPath: string, env: Record<string, string | un
     return {
       peer,
       exited,
+      // The whole process group: the host and the programs its extensions started.
       kill: () => {
         try {
-          child.kill("SIGKILL")
+          if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL")
         } catch {
-          // Already gone.
+          try {
+            child.kill("SIGKILL")
+          } catch {
+            // Already gone.
+          }
         }
       },
     }

@@ -57,6 +57,26 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const list = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : isObject(v) ? [v as T] : [])
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined)
 
+/** The settings the extension lists in `capabilities.untrustedWorkspaces.restrictedConfigurations`:
+ * such as a program's path, which a workspace must not choose. */
+function restrictedSettings(manifest: ExtensionManifest): string[] {
+  const capabilities = manifest.packageJSON.capabilities
+  const untrusted = isObject(capabilities) ? capabilities.untrustedWorkspaces : undefined
+  const keys = isObject(untrusted) ? untrusted.restrictedConfigurations : undefined
+  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : []
+}
+
+/** A publisher or extension name as VS Code takes it. */
+export function isExtensionName(value: string): boolean {
+  return /^[a-z0-9][a-z0-9-]*$/i.test(value)
+}
+
+/** A semver-like version: numbers with dots, then an optional -prerelease
+ * and +build. Never a path. */
+export function isVersion(value: string): boolean {
+  return /^\d+(\.\d+)*(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(value) && !value.includes("..")
+}
+
 /** Reads a package.json; throws when it lacks what every extension has. */
 export function parseManifest(json: unknown, path: string): ExtensionManifest {
   if (!isObject(json)) throw new Error("package.json is not an object")
@@ -68,6 +88,11 @@ export function parseManifest(json: unknown, path: string): ExtensionManifest {
   const name = need("name")
   const publisher = need("publisher")
   const version = need("version")
+  // They name the extension's folder: they must not leave the extensions folder.
+  for (const [field, value] of [["publisher", publisher], ["name", name]] as const) {
+    if (!isExtensionName(value)) throw new Error(`package.json: the ${field} ${JSON.stringify(value)} is not a valid extension ${field}`)
+  }
+  if (!isVersion(version)) throw new Error(`package.json: the version ${JSON.stringify(version)} is not a version such as 1.2.3`)
   const contributes = isObject(json.contributes) ? json.contributes : {}
   const commands = list<Record<string, unknown>>(contributes.commands).flatMap((c) => {
     const command = str(c.command)
@@ -131,14 +156,20 @@ function settingKind(prop: Property): { kind: SettingKind; default: SettingValue
     case "boolean":
       return { kind: { type: "boolean" }, default: typeof given === "boolean" ? given : false }
     case "integer": {
-      const min = typeof prop.minimum === "number" ? Math.ceil(prop.minimum) : -MAX_SAFE
-      const max = typeof prop.maximum === "number" ? Math.floor(prop.maximum) : MAX_SAFE
-      return { kind: { type: "integer", min, max }, default: Number.isInteger(given) ? (given as number) : Math.max(min, Math.min(max, 0)) }
+      // Bounds past what a number holds exactly are clamped: the server takes 64-bit integers.
+      const clamp = (n: number) => Math.max(-MAX_SAFE, Math.min(MAX_SAFE, n))
+      const min = typeof prop.minimum === "number" && !Number.isNaN(prop.minimum) ? clamp(Math.ceil(prop.minimum)) : -MAX_SAFE
+      const max = typeof prop.maximum === "number" && !Number.isNaN(prop.maximum) ? clamp(Math.floor(prop.maximum)) : MAX_SAFE
+      if (min > max) return null
+      const value = Number.isInteger(given) ? (given as number) : 0
+      return { kind: { type: "integer", min, max }, default: Math.max(min, Math.min(max, value)) }
     }
     case "number": {
-      const min = typeof prop.minimum === "number" ? prop.minimum : null
-      const max = typeof prop.maximum === "number" ? prop.maximum : null
-      return { kind: { type: "number", min, max }, default: typeof given === "number" ? given : (min ?? 0) }
+      const finite = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n : null)
+      const min = finite(prop.minimum)
+      const max = finite(prop.maximum)
+      if (min !== null && max !== null && min > max) return null
+      return { kind: { type: "number", min, max }, default: finite(given) ?? min ?? 0 }
     }
     case "string": {
       if (enumValues) {
@@ -159,6 +190,7 @@ function settingKind(prop: Property): { kind: SettingKind; default: SettingValue
  * its configuration title. VS Code's machine and application settings
  * are user-only: a workspace must not set them. */
 export function contributedSettings(manifest: ExtensionManifest): SettingSchema[] {
+  const restricted = restrictedSettings(manifest)
   return manifest.configuration.flatMap((section) =>
     Object.entries(section.properties ?? {}).flatMap(([key, prop]) => {
       if (!isObject(prop)) return []
@@ -172,7 +204,7 @@ export function contributedSettings(manifest: ExtensionManifest): SettingSchema[
           description: prop.markdownDescription ?? prop.description ?? "",
           kind: setting.kind,
           default: setting.default,
-          userOnly: prop.scope === "machine" || prop.scope === "application",
+          userOnly: prop.scope === "machine" || prop.scope === "application" || restricted.includes(key),
         },
       ]
     }),

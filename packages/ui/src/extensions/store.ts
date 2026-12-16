@@ -3,7 +3,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { parseManifest, type ExtensionManifest } from "./manifest"
 import { extractZip, readZip } from "./zip"
 
@@ -66,16 +66,17 @@ export class ExtensionStore {
     if (!packageJson) throw new Error("The VSIX has no extension/package.json.")
     const probe = parseManifest(JSON.parse(new TextDecoder().decode(packageJson.data)), "")
     const folder = `${probe.key}-${probe.version}`.toLowerCase()
+    const entries = this.entries()
+    const old = entries.find((e) => e.identifier.id === probe.key)
+    // Checked before anything is written or removed.
+    const target = this.child(folder)
+    const stale = [...new Set([folder, old?.relativeLocation])].flatMap((f) => (f ? [this.child(f)] : []))
     mkdirSync(this.root, { recursive: true })
     const temp = join(this.root, `.installing-${process.pid}-${Date.now()}`)
     try {
       extractZip(bytes, "extension/", temp)
-      const entries = this.entries()
-      const old = entries.find((e) => e.identifier.id === probe.key)
-      for (const stale of new Set([folder, old?.relativeLocation])) {
-        if (stale) rmSync(join(this.root, stale), { recursive: true, force: true })
-      }
-      renameSync(temp, join(this.root, folder))
+      for (const path of stale) rmSync(path, { recursive: true, force: true })
+      renameSync(temp, target)
       const entry: Entry = {
         identifier: { id: probe.key },
         version: probe.version,
@@ -95,7 +96,7 @@ export class ExtensionStore {
   /** Removes the extension's folder and its entry. */
   uninstall(id: string): void {
     const installed = this.require(id)
-    rmSync(installed.manifest.path, { recursive: true, force: true })
+    rmSync(this.child(basename(installed.manifest.path)), { recursive: true, force: true })
     this.writeEntries(this.entries().filter((e) => e.identifier.id !== installed.manifest.key))
   }
 
@@ -111,6 +112,13 @@ export class ExtensionStore {
     if (enabled) delete entry.disabled
     else entry.disabled = true
     this.writeEntries(entries)
+  }
+
+  /** A folder right in the extensions folder; throws for any other. */
+  private child(folder: string): string {
+    const path = resolve(this.root, folder)
+    if (!folder || dirname(path) !== resolve(this.root)) throw new Error(`${folder} is outside the extensions folder`)
+    return path
   }
 
   find(id: string): InstalledExtension | undefined {

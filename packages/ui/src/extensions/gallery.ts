@@ -1,5 +1,7 @@
 // The Open VSX marketplace (https://open-vsx.org): search and download.
 
+import { isExtensionName, isVersion } from "./manifest"
+
 export type GalleryExtension = {
   namespace: string
   name: string
@@ -21,12 +23,21 @@ function httpUrl(url: string): URL {
   return parsed
 }
 
+/** Throws unless `namespace` and `name` are plain ids: they go into URLs and folder names. */
+function checkId(namespace: string, name: string): void {
+  if (!isExtensionName(namespace)) throw new Error(`${JSON.stringify(namespace)} is not a valid extension namespace`)
+  if (!isExtensionName(name)) throw new Error(`${JSON.stringify(name)} is not a valid extension name`)
+}
+
 export class Gallery {
   private readonly base: string
+  private readonly fetch: (url: URL) => Promise<Response>
 
-  /** `base` is the API root, the setting `extensions.gallery.serviceUrl`. */
-  constructor(base: string) {
+  /** `base` is the API root, the setting `extensions.gallery.serviceUrl`.
+   * `fetch` is for tests. */
+  constructor(base: string, options: { fetch?: (url: URL) => Promise<Response> } = {}) {
     this.base = base.replace(/\/+$/, "")
+    this.fetch = options.fetch ?? ((url) => fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) }))
   }
 
   async search(query: string, size: number): Promise<GalleryExtension[]> {
@@ -35,6 +46,7 @@ export class Gallery {
     return (body.extensions ?? []).flatMap((e) => {
       const x = e as Record<string, unknown>
       if (typeof x.namespace !== "string" || typeof x.name !== "string") return []
+      if (!isExtensionName(x.namespace) || !isExtensionName(x.name)) return []
       const text = (v: unknown) => (typeof v === "string" ? v : "")
       return [
         {
@@ -49,24 +61,30 @@ export class Gallery {
     })
   }
 
-  /** The VSIX of the latest version. */
+  /** The VSIX of the latest version. It downloads over https unless the
+   * gallery itself is http (a URL the user set). */
   async downloadLatest(namespace: string, name: string): Promise<{ version: string; bytes: Uint8Array }> {
+    checkId(namespace, name)
     const what = `${namespace}.${name}`
     const url = httpUrl(`${this.base}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`)
     const info = (await this.json(url, what)) as { version?: unknown; files?: { download?: unknown } }
+    const version = typeof info.version === "string" ? info.version : ""
+    if (!isVersion(version)) throw new Error(`${what}: the gallery gives the version ${JSON.stringify(version)}, which is not a version such as 1.2.3`)
     const download = info.files?.download
     if (typeof download !== "string") throw new Error(`${what}: the gallery has no download for it`)
-    const response = await fetch(httpUrl(download), { signal: AbortSignal.timeout(TIMEOUT_MS) })
+    const downloadUrl = httpUrl(download)
+    if (url.protocol === "https:" && downloadUrl.protocol !== "https:") throw new Error(`${what}: the download is not https`)
+    const response = await this.fetch(downloadUrl)
     if (!response.ok) throw new Error(`${what}: the gallery answered ${response.status}`)
     const length = Number(response.headers.get("content-length") ?? 0)
     if (length > MAX_VSIX) throw new Error(`${what}: the VSIX is too large`)
     const bytes = new Uint8Array(await response.arrayBuffer())
     if (bytes.length > MAX_VSIX) throw new Error(`${what}: the VSIX is too large`)
-    return { version: typeof info.version === "string" ? info.version : "", bytes }
+    return { version, bytes }
   }
 
   private async json(url: URL, what: string): Promise<unknown> {
-    const response = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) })
+    const response = await this.fetch(url)
     if (!response.ok) throw new Error(`${what}: the gallery answered ${response.status}`)
     return response.json()
   }

@@ -11,7 +11,7 @@ import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { ACTIVITY_WIDTH } from "../src/panels"
 import { STALL_MS, Workbench } from "../src/workbench"
-import { inProcess } from "./extension-harness"
+import { inProcess, writeExtension } from "./extension-harness"
 import { sampleExtension, vsix } from "./zip-writer"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
@@ -48,6 +48,8 @@ type Options = {
   userSettings?: string
   /** Runs an extension host (in this process) on an empty extensions folder. */
   extensions?: boolean
+  /** Fills the extensions folder before the window starts. */
+  installed?: (extensionsDir: string) => void
   /** The window shows this folder of a remote host. */
   remote?: RemoteFolder
   /** The recent remote folders file. */
@@ -100,6 +102,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     }) as typeof server.client.call
   }
   const extensionsDir = mkdtempSync(join(tmpdir(), "vstui-extensions-"))
+  options.installed?.(extensionsDir)
   const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
@@ -929,6 +932,23 @@ describe("agents", () => {
   })
 })
 
+/** An extension that shows a message for each saved document, opens an
+ * untitled document at start, and has a command that runs Save All. */
+function saveWatcher(dir: string): void {
+  writeExtension(dir, {
+    name: "saves",
+    manifest: { activationEvents: ["*"], contributes: { commands: [{ command: "saves.all", title: "Saves: Save Everything" }] } },
+    main: `const vscode = require("vscode")
+exports.activate = async (context) => {
+  context.subscriptions.push(
+    vscode.workspace.onDidSaveTextDocument((d) => vscode.window.showInformationMessage("SavedEvent " + require("path").basename(d.fileName))),
+    vscode.commands.registerCommand("saves.all", () => vscode.commands.executeCommand("workbench.action.files.saveAll")),
+  )
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: "draft" }))
+}`,
+  })
+}
+
 describe("extensions", () => {
   const tall = { width: 100, height: 24 }
   const hello = () =>
@@ -1011,7 +1031,97 @@ exports.activate = (context) => {
     await until(t, (f) => !f.includes("HelloItem"), "the status item gone")
   })
 
-  test("a click on an extension's status item runs its command", async () => {
+  test("an extension's key never takes a key from the find widget, a sidebar view or a picker", async () => {
+    const e = await setup("a.txt", { size: tall, extensions: true, kitty: true })
+    const { t } = e
+    const file = join(e.config, "keys.vsix")
+    writeFileSync(
+      file,
+      vsix(
+        sampleExtension({
+          manifest: {
+            displayName: "Keys",
+            activationEvents: ["*"],
+            contributes: { commands: [{ command: "keys.run", title: "Run Keys" }], keybindings: [{ key: "alt+c", command: "keys.run" }] },
+          },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => context.subscriptions.push(vscode.commands.registerCommand("keys.run", () => vscode.window.showInformationMessage("KeyRan")))`,
+        }),
+      ),
+    )
+    await shows(t, "EXPLORER")
+    await palette(t, "install from vsix", "Extensions: Install from VSIX...")
+    await shows(t, "Path of the VSIX file")
+    await t.mockInput.typeText(file)
+    t.mockInput.pressEnter()
+    await shows(t, "Installed Keys v1.0.0")
+    // Alt+C toggles Match Case in the find widget.
+    t.mockInput.pressKey("f", { ctrl: true })
+    await shows(t, "Aa .* ab")
+    t.mockInput.pressKey("c", { meta: true })
+    await t.mockInput.typeText("x")
+    await shows(t, "No results")
+    // And in the SEARCH view.
+    t.mockInput.pressEscape()
+    t.mockInput.pressKey("f", { ctrl: true, shift: true })
+    await shows(t, "SEARCH")
+    t.mockInput.pressKey("c", { meta: true })
+    await t.mockInput.typeText("y")
+    // The picker takes it too.
+    t.mockInput.pressKey("p", { ctrl: true })
+    await shows(t, "a.txt")
+    t.mockInput.pressKey("c", { meta: true })
+    t.mockInput.pressEscape()
+    await Bun.sleep(300)
+    expect(await shows(t, "SEARCH")).not.toContain("KeyRan")
+    // In the editor the extension's key works.
+    t.mockInput.pressKey("e", { ctrl: true, shift: true })
+    await shows(t, "EXPLORER")
+    t.mockInput.pressEscape()
+    t.mockInput.pressKey("c", { meta: true })
+    await shows(t, "KeyRan")
+  })
+
+  test("Save All of an extension skips buffers without a file and tells extensions of each save", async () => {
+    const e = await setup("a.rs", { size: tall, extensions: true, installed: saveWatcher })
+    const { t } = e
+    await shows(t, "Untitled-1")
+    await t.mockInput.typeText("more ")
+    const tab = locate(await shows(t, "a.rs ×"), "a.rs ×")
+    await t.mockMouse.click(tab.x, tab.y)
+    await shows(t, "fn main")
+    await t.mockInput.typeText("// ")
+    await palette(t, "save everything", "Saves: Save Everything")
+    await shows(t, "SavedEvent a.rs")
+    expect(readFileSync(join(e.root, "a.rs"), "utf8")).toBe("// fn main() {}\nlet x = 1;\n")
+  })
+
+  test("vscode.open takes a plain path as it is and a file URI decoded", async () => {
+    const e = await setup(undefined, {
+      size: tall,
+      extensions: true,
+      files: { "100%.txt": "percent file", "a b.txt": "space file" },
+      installed: (dir) =>
+        writeExtension(dir, {
+          name: "opener",
+          manifest: { activationEvents: ["*"], contributes: { commands: [{ command: "opener.go", title: "Opener: Open Both" }] } },
+          main: `const vscode = require("vscode")
+const path = require("path")
+exports.activate = (context) => context.subscriptions.push(vscode.commands.registerCommand("opener.go", async () => {
+  const root = vscode.workspace.workspaceFolders[0].uri.fsPath
+  await vscode.commands.executeCommand("vscode.open", path.join(root, "100%.txt"))
+  await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(path.join(root, "a b.txt")).toString())
+}))`,
+        }),
+    })
+    const { t } = e
+    await shows(t, "EXPLORER")
+    await palette(t, "open both", "Opener: Open Both")
+    await shows(t, "100%.txt")
+    await shows(t, "space file")
+  })
+
+    test("a click on an extension's status item runs its command", async () => {
     const e = await setup(undefined, { size: tall, extensions: true })
     const { t } = e
     const file = join(e.config, "hello.vsix")
@@ -1149,6 +1259,28 @@ describe("remote", () => {
     t.mockInput.pressEnter()
     await until(t, () => switches.length === 1, "a switch")
     expect(readFileSync(join(root, "a.rs"), "utf8")).toBe("// fn main() {}\nlet x = 1;\n")
+  })
+
+  test("Save All before switching skips buffers without a file and tells extensions of each save", async () => {
+    const recentRemotes = [{ host: "beta", path: "/srv/app" }]
+    const { t, root, switches } = await setup("a.rs", { size: tall, userSettings: sshConfig(), recentRemotes, extensions: true, installed: saveWatcher })
+    await shows(t, "Untitled-1")
+    await t.mockInput.typeText("more ")
+    await shows(t, "more draft")
+    const tab = locate(await shows(t, "a.rs ×"), "a.rs ×")
+    await t.mockMouse.click(tab.x, tab.y)
+    await shows(t, "fn main")
+    await t.mockInput.typeText("// ")
+    await shows(t, "// fn main")
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await t.mockInput.typeText("srv/app")
+    await shows(t, "/srv/app [SSH: beta]")
+    t.mockInput.pressEnter()
+    await shows(t, "Save changes to 2 files before leaving this window?")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(readFileSync(join(root, "a.rs"), "utf8")).toBe("// fn main() {}\nlet x = 1;\n")
+    await shows(t, "SavedEvent a.rs")
   })
 
   test("Don't Save switches without saving", async () => {

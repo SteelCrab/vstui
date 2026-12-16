@@ -3,7 +3,8 @@
 
 import { deflateRawSync } from "node:zlib"
 
-export type ZipFile = { name: string; data: string | Uint8Array; method?: "store" | "deflate" }
+/** `size` overrides the size the archive states, for archives that lie. */
+export type ZipFile = { name: string; data: string | Uint8Array; method?: "store" | "deflate"; size?: number }
 
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
   let c = n
@@ -35,7 +36,7 @@ export function zip(files: ZipFile[]): Uint8Array {
     lv.setUint16(8, deflate ? 8 : 0, true)
     lv.setUint32(14, crc, true)
     lv.setUint32(18, data.length, true)
-    lv.setUint32(22, raw.length, true)
+    lv.setUint32(22, file.size ?? raw.length, true)
     lv.setUint16(26, name.length, true)
     local.set(name, 30)
     local.set(data, 30 + name.length)
@@ -47,7 +48,7 @@ export function zip(files: ZipFile[]): Uint8Array {
     cv.setUint16(10, deflate ? 8 : 0, true)
     cv.setUint32(16, crc, true)
     cv.setUint32(20, data.length, true)
-    cv.setUint32(24, raw.length, true)
+    cv.setUint32(24, file.size ?? raw.length, true)
     cv.setUint16(28, name.length, true)
     cv.setUint32(42, offset, true)
     central.set(name, 46)

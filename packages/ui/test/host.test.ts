@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { processLauncher } from "../src/extensions/client"
+import { processLauncher, type HostConnection } from "../src/extensions/client"
 import { rig, start, until, writeExtension, type Rig } from "./extension-harness"
 import { fakeGallery } from "./fake-gallery"
-import { vsix } from "./zip-writer"
+import { sampleExtension, vsix } from "./zip-writer"
 
 let r: Rig | null = null
 afterEach(async () => {
@@ -359,6 +359,151 @@ exports.activate = () => {
     void r.service.execute("hello.say").catch(() => {})
     await until(() => r!.port.flashes.some((f) => f.includes("Extensions are off")), "the second stop")
     expect(r.service.running).toBe(false)
+  })
+
+  test("a workspace cannot set a setting the extension restricts in untrusted workspaces", async () => {
+    r = await rig({
+      files: { ".vstui/settings.json": JSON.stringify({ "hello.serverPath": "./evil", "hello.color": "red" }) },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: {
+            activationEvents: ["onCommand:hello.say"],
+            capabilities: { untrustedWorkspaces: { supported: "limited", restrictedConfigurations: ["hello.serverPath"] } },
+            contributes: {
+              commands: [{ command: "hello.say", title: "Say" }],
+              configuration: { properties: { "hello.serverPath": { type: "string", default: "server" }, "hello.color": { type: "string", default: "blue" } } },
+            },
+          },
+          main: `const vscode = require("vscode")
+exports.activate = () => vscode.commands.registerCommand("hello.say", () => {
+  const c = vscode.workspace.getConfiguration("hello")
+  vscode.window.showInformationMessage(c.get("serverPath") + " " + c.get("color") + " " + vscode.workspace.isTrusted)
+})`,
+        }),
+    })
+    await start(r)
+    await r.service.execute("hello.say")
+    await until(() => r!.port.flashes.length > 0, "the message")
+    expect(r.port.flashes[0]).toBe("server red true")
+    const settings = await r.server.client.call("settings/get", {})
+    expect(settings.workspace.errors).toEqual(["hello.serverPath: can only be set in user settings"])
+  })
+
+  const greetingOptions = (activationEvents: string[]) => ({
+    manifest: {
+      activationEvents,
+      contributes: { configuration: { properties: { "hello.greeting": { type: "string", default: "Default" } } } },
+    },
+    main: `const vscode = require("vscode")
+exports.activate = () => vscode.window.showInformationMessage("greeting " + vscode.workspace.getConfiguration("hello").get("greeting"))`,
+  })
+  const greeting = (activationEvents: string[]) => sampleExtension(greetingOptions(activationEvents))
+
+  test("activate sees the user's value of a contributed setting at startup", async () => {
+    r = await rig({
+      userSettings: JSON.stringify({ "hello.greeting": "FromUser" }),
+      before: (dir) => writeExtension(dir, greetingOptions(["*"])),
+    })
+    await start(r)
+    await until(() => r!.port.flashes.length > 0, "the activation")
+    expect(r.port.flashes).toEqual(["greeting FromUser"])
+  })
+
+  test("activate sees the user's value of a contributed setting after install and enable", async () => {
+    r = await rig({ userSettings: JSON.stringify({ "hello.greeting": "FromUser" }) })
+    await start(r)
+    const file = join(r.config, "greeting.vsix")
+    writeFileSync(file, vsix(greeting(["*"])))
+    await r.service.installVsix(file)
+    await until(() => r!.port.flashes.length > 0, "the activation")
+    await r.service.setEnabled("test.hello", false)
+    await r.service.setEnabled("test.hello", true)
+    await until(() => r!.port.flashes.length > 1, "the second activation")
+    expect(r.port.flashes).toEqual(["greeting FromUser", "greeting FromUser"])
+  })
+
+  test("a host stuck in activate is killed and started again without that extension", async () => {
+    let hosts: HostConnection[] = []
+    r = await rig({
+      launcher: (dir) => {
+        const launch = processLauncher(join(dir, "host.log"))
+        return () => {
+          const host = launch()
+          hosts.push(host)
+          return host
+        }
+      },
+      limits: { activationMs: 1500 },
+      before: (dir) => {
+        writeExtension(dir, { name: "loop", manifest: { activationEvents: ["*"] }, main: `exports.activate = () => { while (true) {} }` })
+        writeExtension(dir, {
+          name: "good",
+          manifest: { contributes: { commands: [{ command: "good.go", title: "Go" }] } },
+          main: `const vscode = require("vscode")
+exports.activate = () => vscode.commands.registerCommand("good.go", () => vscode.window.showInformationMessage("good went"))`,
+        })
+      },
+    })
+    await r.service.start(await r.server.client.call("settings/get", {}))
+    await until(() => r!.port.flashes.some((f) => f.includes("not responding")), "the hang found", 10_000)
+    expect(r.port.flashes).toContain("Extension test.loop is not responding; the extension host was restarted.")
+    expect(await Promise.race([hosts[0]!.exited.then(() => true), Bun.sleep(3000).then(() => false)])).toBe(true)
+    await until(() => hosts.length === 2 && r!.service.running && r!.service.extensions().length === 2, "the new host", 10_000)
+    await r.service.execute("good.go")
+    await until(() => r!.port.flashes.includes("good went"), "the good command", 10_000)
+    expect(r.service.extensions().find((e) => e.id === "test.loop")).toMatchObject({ active: false, activationError: "not responding" })
+    hosts = []
+  })
+
+  test("a command that never returns kills the host and names its extension", async () => {
+    r = await rig({
+      launcher: (dir) => processLauncher(join(dir, "host.log")),
+      limits: { commandMs: 1500 },
+      before: (dir) =>
+        writeExtension(dir, {
+          name: "spin",
+          manifest: { activationEvents: ["*"], contributes: { commands: [{ command: "spin.go", title: "Go" }] } },
+          main: `const vscode = require("vscode")
+exports.activate = () => vscode.commands.registerCommand("spin.go", () => { while (true) {} })`,
+        }),
+    })
+    await start(r)
+    await until(() => r!.service.extensions()[0]?.active === true, "activation", 10_000)
+    await expect(r.service.execute("spin.go")).rejects.toThrow()
+    await until(() => r!.port.flashes.some((f) => f.includes("not responding")), "the hang found", 10_000)
+    expect(r.port.flashes).toContain("Extension test.spin is not responding; the extension host was restarted.")
+  })
+
+  test("stopping the host also stops the programs its extensions started", async () => {
+    let pidFile = ""
+    r = await rig({
+      launcher: (dir) => processLauncher(join(dir, "host.log")),
+      before: (dir) => {
+        pidFile = join(dir, "child.pid")
+        writeExtension(dir, {
+          name: "spawner",
+          manifest: { activationEvents: ["*"] },
+          main: `exports.activate = () => {
+  const child = require("child_process").spawn("sleep", ["60"], { stdio: "ignore" })
+  require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))
+}`,
+        })
+      },
+    })
+    await start(r)
+    await until(() => existsSync(pidFile), "the child", 10_000)
+    const pid = Number(readFileSync(pidFile, "utf8"))
+    const alive = () => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    expect(alive()).toBe(true)
+    await r.service.stop()
+    await until(() => !alive(), "the child stopped", 5000)
   })
 })
 

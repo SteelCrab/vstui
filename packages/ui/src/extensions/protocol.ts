@@ -59,6 +59,8 @@ export type HostInit = {
   settings: SettingsState
   documents: DocumentData[]
   activeUri: string | null
+  /** Extensions that stopped answering in an earlier host of this window: they stay off. */
+  unresponsive: string[]
 }
 
 export type QuickPickItemData = { label: string; description?: string; detail?: string; picked?: boolean; separator?: boolean }
@@ -84,6 +86,11 @@ export type DiagnosticData = { range: TextRange; message: string; severity: numb
 export type HostMethods = {
   initialize: { params: HostInit; result: HostState }
   "extensions/list": { params: {}; result: HostState }
+  /** Starts the activations of the window's start (`ids: null`), or of
+   * extensions just installed or enabled. The UI calls it after it gave
+   * their settings to the server, so `activate` reads the user's values.
+   * It answers at once; the activations run after. */
+  "extensions/activate": { params: { ids: string[] | null }; result: null }
   "extensions/installVsix": { params: { path: string }; result: { id: string; state: HostState } }
   "extensions/installGallery": { params: { namespace: string; name: string }; result: { id: string; state: HostState } }
   "extensions/search": { params: { query: string }; result: GalleryExtension[] }
@@ -161,4 +168,7 @@ export type UiNotifications = {
   "output/remove": { name: string }
   "extensions/changed": HostState
   "extensions/error": { id: string; message: string }
+  /** Extension code starts (`done: false`) or ends: an `activate`, or a
+   * command the UI runs. The UI times it to find a host that hangs. */
+  "extensions/running": { token: number; id: string; kind: "activate" | "command"; done: boolean }
 }

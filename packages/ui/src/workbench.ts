@@ -18,6 +18,7 @@ import type {
 import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, isAbsolute, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { AgentsModel, AgentsView, providerName, type AgentsIntent } from "./agents-view"
 import { commandById, commandItems, type Command } from "./commands"
 import { ExtensionsModel, ExtensionsView, type ExtensionsIntent } from "./extensions-view"
@@ -640,13 +641,14 @@ export class Workbench {
       case "workbench.action.quickOpen":
         return this.openPicker(typeof args[0] === "string" ? args[0] : "")
       case "workbench.action.files.saveAll":
-        for (const tab of this.tabs.filter((t) => t.dirty && !t.isVirtual)) this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
+        await this.saveAll()
         return null
       case "vscode.open": {
+        // A Uri, a file:// URI string, or a plain path, which is taken as it is.
         const target = args[0] as { fsPath?: string; scheme?: string } | string | undefined
-        const path = typeof target === "string" ? (target.startsWith("file://") ? new URL(target).pathname : target) : target?.scheme === "file" ? target.fsPath : undefined
+        const path = typeof target === "string" ? (target.startsWith("file://") ? fileURLToPath(target) : target) : target?.scheme === "file" ? target.fsPath : undefined
         if (!path) throw new Error("vscode.open opens files only")
-        return this.openFile(decodeURIComponent(path))
+        return this.openFile(path)
       }
       case "workbench.extensions.installExtension": {
         const id = typeof args[0] === "string" ? args[0] : ""
@@ -737,11 +739,14 @@ export class Workbench {
     if (action) await this.onEditor(action)
   }
 
-  /** An extension's key, unless the key does something in vstui. */
+  /** An extension's key, unless the key does something in vstui. Only the
+   * editor gives keys to extensions: the find widget and the sidebar views
+   * have text fields and keys of their own (the picker comes first). */
   private extensionKey(k: KeyInput): { command: string; args: unknown } | null {
+    if (this.focus !== "editor") return null
     const bound = this.extensions?.keybinding(k)
     if (!bound) return null
-    const action = this.focus === "editor" ? editorAction(k) : null
+    const action = editorAction(k)
     if (action && !(action.kind === "command" && action.command.type === "insert")) return null
     return bound
   }
@@ -1075,7 +1080,7 @@ export class Workbench {
         if (item.id === "cancel") return asking.done(false)
         if (item.id === "save") {
           try {
-            for (const tab of this.tabs.filter((t) => t.dirty)) this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
+            await this.saveAll()
           } catch (e) {
             asking.done(false)
             throw e
@@ -1691,6 +1696,15 @@ export class Workbench {
     this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
     this.extensions?.saved(tab)
     this.flash(`Saved ${basename(tab.path)}`, false)
+  }
+
+  /** Saves every changed buffer that has a file and takes edits; untitled
+   * and read-only buffers have nowhere to go. */
+  private async saveAll(): Promise<void> {
+    for (const tab of this.tabs.filter((t) => t.dirty && !t.isVirtual && !t.readOnly)) {
+      this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
+      this.extensions?.saved(tab)
+    }
   }
 
   private async closeTab(confirm: Confirm | null): Promise<void> {

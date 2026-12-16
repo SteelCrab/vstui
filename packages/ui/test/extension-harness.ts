@@ -111,7 +111,14 @@ export function writeExtension(extensionsDir: string, options: Parameters<typeof
 
 /** A server on a temp workspace, the service, and a host in this process. */
 export async function rig(
-  options: { files?: Record<string, string>; userSettings?: string; before?: (extensionsDir: string) => void; launcher?: (logDir: string) => HostLauncher } = {},
+  options: {
+    files?: Record<string, string>
+    userSettings?: string
+    before?: (extensionsDir: string) => void
+    launcher?: (logDir: string) => HostLauncher
+    /** Shorter limits for tests of a host that stops answering. */
+    limits?: { activationMs?: number; commandMs?: number }
+  } = {},
 ): Promise<Rig> {
   const root = mkdtempSync(join(tmpdir(), "vstui-ext-ws-"))
   for (const [name, text] of Object.entries(options.files ?? {})) {
@@ -128,7 +135,7 @@ export async function rig(
   const local = inProcess()
   const hosts = local.hosts
   const launcher = options.launcher?.(config) ?? local.launcher
-  const service = new ExtensionsService(server.client, init.root, port, { launcher, extensionsDir })
+  const service = new ExtensionsService(server.client, init.root, port, { launcher, extensionsDir, ...options.limits })
   return {
     root: init.root,
     config,
@@ -152,8 +159,8 @@ export async function start(r: Rig): Promise<void> {
 }
 
 /** Waits until `pred` holds. */
-export async function until(pred: () => boolean, what: string): Promise<void> {
-  const deadline = Date.now() + 3000
+export async function until(pred: () => boolean, what: string, ms = 3000): Promise<void> {
+  const deadline = Date.now() + ms
   while (Date.now() < deadline) {
     if (pred()) return
     await Bun.sleep(5)

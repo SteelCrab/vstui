@@ -44,11 +44,22 @@ export interface WorkbenchPort {
 export type ExtensionsOptions = {
   launcher: HostLauncher
   extensionsDir: string
+  /** How long an extension's `activate` may run before the host is checked. */
+  activationMs?: number
+  /** How long a command may run before the host is checked. */
+  commandMs?: number
 }
 
 /** Answers that wait longer than this mean the host is stuck. */
 const CALL_TIMEOUT_MS = 30_000
 const SHUTDOWN_TIMEOUT_MS = 6_000
+const ACTIVATION_MS = 10_000
+const COMMAND_MS = 30_000
+/** A host that does not answer a check in this time is stuck. */
+const PING_MS = 2_000
+
+/** Extension code the host runs now, timed to find a host that hangs. */
+type Running = { id: string; timer: ReturnType<typeof setTimeout> }
 
 /** The URI the host knows a buffer by. */
 export function bufferUri(state: { path: string; isVirtual: boolean }, virtualUris: Map<string, string>): string {
@@ -73,6 +84,11 @@ export class ExtensionsService {
   private readonly told = new Map<number, { version: number; cursor: string }>()
   private activeUri: string | null = null
   private keys: { key: ParsedKey; command: string; args: unknown }[] = []
+  private readonly runs = new Map<number, Running>()
+  /** Extensions that hung a host of this window: they stay off. */
+  private readonly unresponsive = new Set<string>()
+  /** Why the host was killed, said when it ends. */
+  private killedFor: string | null = null
 
   constructor(
     private readonly rpc: RpcClient,
@@ -89,13 +105,63 @@ export class ExtensionsService {
     this.answer(connection)
     void connection.exited.then((code) => this.onExit(connection, code))
     const documents = await Promise.all(this.port.tabs().map((t) => this.data(t, true)))
-    const state = await connection.peer.call(
-      "initialize",
-      { root: this.root, extensionsDir: this.options.extensionsDir, settings, documents, activeUri: this.activeUri },
-      CALL_TIMEOUT_MS,
-    )
+    let state: HostState
+    try {
+      state = await connection.peer.call(
+        "initialize",
+        { root: this.root, extensionsDir: this.options.extensionsDir, settings, documents, activeUri: this.activeUri, unresponsive: [...this.unresponsive] },
+        CALL_TIMEOUT_MS,
+      )
+    } catch (e) {
+      // A host that does not answer is not left running.
+      if (this.connection === connection) connection.kill()
+      throw e
+    }
     for (const tab of this.port.tabs()) this.told.set(tab.bufferId, { version: tab.version, cursor: cursorKey(tab) })
+    // The server knows the extensions' settings before any `activate` reads them.
     await this.setState(state)
+    await this.activate(null)
+  }
+
+  /** Starts the activations of the window's start (`null`) or of the given extensions. */
+  private async activate(ids: string[] | null): Promise<void> {
+    await this.outbox
+    await this.host().call("extensions/activate", { ids }, CALL_TIMEOUT_MS)
+  }
+
+  /** Times extension code the host runs. When it runs too long and the host
+   * does not answer a check, the host hangs: it is killed and started again
+   * without that extension. */
+  private onRunning(connection: HostConnection, { token, id, kind, done }: { token: number; id: string; kind: "activate" | "command"; done: boolean }): void {
+    clearTimeout(this.runs.get(token)?.timer)
+    this.runs.delete(token)
+    if (done) return
+    const limit = kind === "activate" ? (this.options.activationMs ?? ACTIVATION_MS) : (this.options.commandMs ?? COMMAND_MS)
+    const check = async (): Promise<void> => {
+      if (this.connection !== connection || !this.runs.has(token)) return
+      try {
+        await connection.peer.call("extensions/list", {}, PING_MS)
+      } catch {
+        if (this.connection === connection && this.runs.has(token)) this.hung(connection, id)
+        return
+      }
+      // It answers: the code waits for something, which is allowed.
+      if (this.runs.has(token)) this.runs.set(token, { id, timer: setTimeout(() => void check(), limit) })
+    }
+    this.runs.set(token, { id, timer: setTimeout(() => void check(), limit) })
+  }
+
+  private hung(connection: HostConnection, id: string): void {
+    this.unresponsive.add(id.toLowerCase())
+    this.killedFor = this.restarted
+      ? `Extension ${id} is not responding; extensions are off until vstui starts again.`
+      : `Extension ${id} is not responding; the extension host was restarted.`
+    connection.kill()
+  }
+
+  private stopTimers(): void {
+    for (const run of this.runs.values()) clearTimeout(run.timer)
+    this.runs.clear()
   }
 
   /** Deactivates the extensions and ends the host. */
@@ -103,6 +169,7 @@ export class ExtensionsService {
     this.stopping = true
     const connection = this.connection
     this.connection = null
+    this.stopTimers()
     if (!connection) return
     await Promise.race([connection.peer.call("shutdown", {}).catch(() => {}), Bun.sleep(SHUTDOWN_TIMEOUT_MS)])
     connection.kill()
@@ -113,17 +180,20 @@ export class ExtensionsService {
   private onExit(connection: HostConnection, code: number | null): void {
     if (this.stopping || this.connection !== connection) return
     this.connection = null
+    this.stopTimers()
     this.statusItems.clear()
     this.statusMessages.clear()
+    const killedFor = this.killedFor
+    this.killedFor = null
     if (this.restarted) {
-      this.port.flash(`The extension host stopped (code ${code}). Extensions are off until vstui starts again.`, true)
+      this.port.flash(killedFor ?? `The extension host stopped (code ${code}). Extensions are off until vstui starts again.`, true)
       this.state = { extensions: this.state.extensions.map((e) => ({ ...e, active: false })), problems: this.state.problems, revision: this.state.revision }
       this.port.changed()
       return
     }
     this.restarted = true
     this.state = { ...this.state, revision: 0 }
-    this.port.flash(`The extension host stopped (code ${code}). Restarting it.`, true)
+    this.port.flash(killedFor ?? `The extension host stopped (code ${code}). Restarting it.`, true)
     void this.start(this.settings!).catch((e: unknown) => this.port.flash(`The extension host did not restart: ${message(e)}`, true))
   }
 
@@ -181,13 +251,18 @@ export class ExtensionsService {
 
   async installVsix(path: string): Promise<string> {
     const result = await this.host().call("extensions/installVsix", { path }, CALL_TIMEOUT_MS)
+    // A new install gets a new chance, also after a hang.
+    this.unresponsive.delete(result.id.toLowerCase())
     await this.setState(result.state)
+    await this.activate([result.id])
     return result.id
   }
 
   async installGallery(namespace: string, name: string): Promise<string> {
     const result = await this.host().call("extensions/installGallery", { namespace, name }, 5 * CALL_TIMEOUT_MS)
+    this.unresponsive.delete(result.id.toLowerCase())
     await this.setState(result.state)
+    await this.activate([result.id])
     return result.id
   }
 
@@ -197,6 +272,7 @@ export class ExtensionsService {
 
   async setEnabled(id: string, enabled: boolean): Promise<void> {
     await this.setState(await this.host().call("extensions/setEnabled", { id, enabled }, CALL_TIMEOUT_MS))
+    if (enabled) await this.activate([id])
   }
 
   async uninstall(id: string): Promise<void> {
@@ -204,7 +280,17 @@ export class ExtensionsService {
   }
 
   /** Takes a new list of extensions: their settings go to the server, their keys to the key map. */
-  private async setState(state: HostState): Promise<void> {
+  /** States apply one after another, so a caller that waits for one also
+   * waits for the settings an earlier one gave the server. */
+  private applying: Promise<void> = Promise.resolve()
+
+  private setState(state: HostState): Promise<void> {
+    const next = this.applying.then(() => this.applyState(state))
+    this.applying = next.catch(() => {})
+    return next
+  }
+
+  private async applyState(state: HostState): Promise<void> {
     if (state.revision < this.state.revision) return
     const before = JSON.stringify(this.state.extensions.filter((e) => e.enabled).map((e) => e.settings))
     this.state = state
@@ -441,6 +527,7 @@ export class ExtensionsService {
     })
     peer.on("extensions/changed", (state) => void this.setState(state).catch((e: unknown) => port.flash(message(e), true)))
     peer.on("extensions/error", ({ message: text }) => port.flash(text, true))
+    peer.on("extensions/running", (run) => this.onRunning(connection, run))
   }
 }
 

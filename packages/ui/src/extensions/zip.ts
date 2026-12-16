@@ -60,7 +60,7 @@ export function readZip(bytes: Uint8Array): ZipEntry[] {
     const raw = bytes.subarray(start, start + compressed)
     let data: Uint8Array
     if (method === 0) data = raw.slice()
-    else if (method === 8) data = new Uint8Array(inflateRawSync(raw))
+    else if (method === 8) data = inflate(raw, size, name)
     else throw new Error(`${name}: unsupported compression method ${method}`)
     if (data.length !== size) throw new Error(`${name}: wrong size`)
     entries.push({ name, data })
@@ -78,4 +78,17 @@ export function extractZip(bytes: Uint8Array, prefix: string, target: string): n
     writeFileSync(path, entry.data)
   }
   return entries.length
+}
+
+/** Inflates at most `size` bytes plus one, so an entry that lies about its
+ * size cannot fill the memory. */
+function inflate(raw: Uint8Array, size: number, name: string): Uint8Array {
+  try {
+    return new Uint8Array(inflateRawSync(raw, { maxOutputLength: size + 1 }))
+  } catch (e) {
+    if (e instanceof RangeError || (e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") {
+      throw new Error(`${name}: it inflates past the size the archive states`)
+    }
+    throw e
+  }
 }

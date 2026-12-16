@@ -610,7 +610,9 @@ export function createVscodeApi(host: ExtensionHost) {
     get textDocuments() {
       return [...host.documents.values()]
     },
-    isTrusted: true,
+    get isTrusted() {
+      return host.workspaceTrusted()
+    },
     fs,
     onDidGrantWorkspaceTrust: never<void>(),
     onDidChangeConfiguration: host.onDidChangeConfiguration.event,

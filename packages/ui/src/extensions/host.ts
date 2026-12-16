@@ -60,6 +60,9 @@ const DEACTIVATE_WAIT_MS = 5_000
 const settle = (promise: unknown, ms: number) =>
   Promise.race([Promise.resolve(promise).catch(() => {}), new Promise((resolve) => setTimeout(resolve, ms).unref?.())])
 
+/** The activation error of an extension that hung an earlier host. */
+const NOT_RESPONDING = "not responding"
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export class ExtensionHost implements DocumentOwner, ConfigSource {
@@ -99,6 +102,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     EventEmitter.onSubscribe = (d) => this.track(d)
     ui.handle("initialize", (p) => this.initialize(p))
     ui.handle("extensions/list", () => this.state())
+    ui.handle("extensions/activate", ({ ids }) => this.startActivations(ids))
     ui.handle("extensions/installVsix", ({ path }) => this.install(readFileSync(path), "vsix"))
     ui.handle("extensions/installGallery", async ({ namespace, name }) => {
       const { bytes } = await this.gallery().downloadLatest(namespace, name)
@@ -108,7 +112,16 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     ui.handle("extensions/setEnabled", ({ id, enabled }) => this.setEnabled(id, enabled))
     ui.handle("extensions/uninstall", ({ id }) => this.uninstall(id))
     ui.handle("commands/execute", async ({ command, args }) => {
-      await this.executeCommand(command, args)
+      await this.synced()
+      await this.activateByEvent(`onCommand:${command}`)
+      const owner = this.commands.get(command)?.owner
+      const ext = owner ? this.extensions.get(owner) : undefined
+      const done = ext ? await this.running(ext, "command") : () => {}
+      try {
+        await this.executeCommand(command, args)
+      } finally {
+        done()
+      }
       return null
     })
     ui.handle("languages/completion", (p) => this.completion(p.uri, new Position(p.line, p.character)))
@@ -139,16 +152,41 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     this.machineId = createHash("sha256").update(`${init.extensionsDir}`).digest("hex")
     this.settingsState = init.settings
     this.reload()
+    for (const id of init.unresponsive) {
+      const ext = this.extensions.get(id.toLowerCase())
+      if (ext) ext.error = NOT_RESPONDING
+    }
     for (const data of init.documents) this.register(data)
     this.activeUri = init.activeUri
-    this.started = this.startup()
     return this.state()
+  }
+
+  private runs = 0
+
+  /** Tells the UI that extension code starts, so it can time it; the
+   * function returned tells it that the code ended. A turn of the event loop
+   * sends the notice before code that may never give the loop back. */
+  private async running(ext: LoadedExtension, kind: "activate" | "command"): Promise<() => void> {
+    const token = ++this.runs
+    const id = ext.installed.manifest.id
+    this.ui.notify("extensions/running", { token, id, kind, done: false })
+    await Bun.sleep(0)
+    return () => this.ui.notify("extensions/running", { token, id, kind, done: true })
+  }
+
+  /** Starts activations without waiting for them; see `extensions/activate`. */
+  private startActivations(ids: string[] | null): null {
+    const chosen = ids?.map((id) => this.extensions.get(id.toLowerCase())).filter((e): e is LoadedExtension => e !== undefined)
+    this.started = this.startup(chosen)
+    return null
   }
 
   /** Activates what starts with the window: `*`, `workspaceContains:`,
    * `onLanguage:` of open documents, then `onStartupFinished`. */
-  private async startup(): Promise<void> {
-    const enabled = [...this.extensions.values()].filter((e) => e.installed.enabled)
+  private async startup(only?: LoadedExtension[]): Promise<void> {
+    // A turn of the event loop first, so the answer to the call goes out.
+    await Bun.sleep(0)
+    const enabled = (only ?? [...this.extensions.values()]).filter((e) => e.installed.enabled)
     await Promise.all(enabled.map((e) => settle(this.activateIfStarting(e), ACTIVATE_WAIT_MS)))
     await Promise.all(enabled.filter((e) => this.events(e).includes("onStartupFinished")).map((e) => this.activate(e)))
   }
@@ -236,12 +274,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     if (old) await this.deactivate(old)
     const installed = store.installVsix(bytes, source)
     this.reload()
-    const ext = this.extensions.get(installed.manifest.key)!
-    ext.error = null
-    if (ext.installed.enabled) {
-      await settle(this.activateIfStarting(ext), ACTIVATE_WAIT_MS)
-      if (this.events(ext).includes("onStartupFinished")) await this.activate(ext)
-    }
+    this.extensions.get(installed.manifest.key)!.error = null
     this.changed()
     return { id: installed.manifest.id, state: this.state() }
   }
@@ -251,11 +284,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     if (!enabled) await this.deactivate(ext)
     this.store!.setEnabled(id, enabled)
     this.reload()
-    ext.error = null
-    if (enabled) {
-      await settle(this.activateIfStarting(ext), ACTIVATE_WAIT_MS)
-      if (this.events(ext).includes("onStartupFinished")) await this.activate(ext)
-    }
+    if (ext.error !== NOT_RESPONDING) ext.error = null
     this.changed()
     return this.state()
   }
@@ -273,6 +302,8 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
 
   async activate(ext: LoadedExtension): Promise<void> {
     if (ext.state === "active" || !ext.installed.enabled || !ext.installed.manifest.main) return
+    // It hung an earlier host of this window.
+    if (ext.error === NOT_RESPONDING) return
     if (ext.activating) return ext.activating
     ext.activating = this.load(ext).finally(() => {
       ext.activating = null
@@ -287,6 +318,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
       const other = typeof dep === "string" ? this.extensions.get(dep.toLowerCase()) : undefined
       if (other && other !== ext) await this.activate(other)
     }
+    const done = await this.running(ext, "activate")
     try {
       const mod = createRequire(import.meta.path)(manifest.main!) as LoadedExtension["module"]
       ext.module = mod
@@ -301,6 +333,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
       console.error(`Activating extension '${manifest.id}' failed:`, e)
       this.ui.notify("extensions/error", { id: manifest.id, message: `Activating extension '${manifest.id}' failed: ${message(e)}` })
     }
+    done()
     this.changed()
   }
 
@@ -599,6 +632,13 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     return { tabSize: typeof e?.["editor.tabSize"] === "number" ? e["editor.tabSize"] : 4, insertSpaces: e?.["editor.insertSpaces"] !== false }
   }
 
+  /** Whether the workspace is trusted, for `workspace.isTrusted`. vstui has
+   * no Workspace Trust yet, so every workspace is; this is the one place to
+   * ask the trust state when it comes. */
+  workspaceTrusted(): boolean {
+    return true
+  }
+
   // Configuration
 
   settings(): SettingsState | null {
@@ -785,6 +825,12 @@ function main(): void {
     for await (const chunk of Bun.stdin.stream()) peer.receive(decoder.decode(chunk, { stream: true }))
     // The UI is gone: stop the extensions and leave.
     await settle(host.deactivateAll(), DEACTIVATE_WAIT_MS)
+    // The programs extensions started are in this process group: they go too.
+    try {
+      process.kill(-process.pid, "SIGKILL")
+    } catch {
+      // Not a group leader (run by hand).
+    }
     process.exit(0)
   })()
 }

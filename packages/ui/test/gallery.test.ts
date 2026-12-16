@@ -36,4 +36,33 @@ describe("Open VSX gallery", () => {
     await expect(new Gallery(gallery.url).downloadLatest("acme", "nope")).rejects.toThrow("acme.nope: the gallery answered 404")
     await expect(new Gallery("file:///etc").search("x", 1)).rejects.toThrow("The gallery URL must start with http:// or https://")
   })
+
+  test("metadata with a namespace, name or version that is no plain id is refused", async () => {
+    const files = sampleExtension({ publisher: "acme", name: "hello" })
+    gallery = fakeGallery([{ namespace: "acme", name: "hello", version: "1/../../x", vsix: vsix(files) }])
+    await expect(new Gallery(gallery.url).downloadLatest("acme", "hello")).rejects.toThrow("version")
+    await expect(new Gallery(gallery.url).downloadLatest("../acme", "hello")).rejects.toThrow("namespace")
+    await expect(new Gallery(gallery.url).downloadLatest("acme", "a/b")).rejects.toThrow("name")
+    // Bad ids never reach the server; the bad version stops before the download.
+    expect(gallery.requests).toEqual(["/api/acme/hello"])
+  })
+
+  test("search drops results whose ids are not plain", async () => {
+    gallery = fakeGallery([
+      { namespace: "acme", name: "hello", version: "1.0.0", vsix: new Uint8Array() },
+      { namespace: "acme", name: "he/llo", version: "1.0.0", vsix: new Uint8Array() },
+    ])
+    expect((await new Gallery(gallery.url).search("he", 10)).map((e) => e.name)).toEqual(["hello"])
+  })
+
+  test("an https gallery downloads over https only", async () => {
+    // The download URL the fake gives is http: an https gallery must refuse it.
+    const files = sampleExtension({ publisher: "acme", name: "hello" })
+    gallery = fakeGallery([{ namespace: "acme", name: "hello", version: "1.0.0", vsix: vsix(files) }])
+    const viaHttps = new Gallery("https://gallery.invalid/api", { fetch: (url) => fetch(String(url).replace("https://gallery.invalid/api", gallery!.url)) })
+    await expect(viaHttps.downloadLatest("acme", "hello")).rejects.toThrow("https")
+    // An http gallery the user set may download over http.
+    expect((await new Gallery(gallery.url).downloadLatest("acme", "hello")).bytes.length).toBeGreaterThan(0)
+  })
 })
+

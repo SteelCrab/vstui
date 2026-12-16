@@ -108,4 +108,42 @@ describe("contributed settings", () => {
     const m = parseManifest({ ...BASE, contributes: { configuration: [{ properties: { "x.a": { type: "boolean" } } }] } }, "/e")
     expect(contributedSettings(m)[0]!.group).toBe("Hello World")
   })
+
+  test("integer bounds past what a number holds exactly are clamped; infinite bounds are dropped", () => {
+    const m = parseManifest(
+      {
+        ...BASE,
+        contributes: {
+          configuration: {
+            properties: {
+              "big.int": { type: "integer", minimum: -1e30, maximum: 1e30, default: 1e20 },
+              "big.num": { type: "number", minimum: -Infinity, maximum: Infinity, default: 1 },
+              "big.empty": { type: "integer", minimum: 5, maximum: 1 },
+            },
+          },
+        },
+      },
+      "/e",
+    )
+    expect(contributedSettings(m).map((s) => [s.key, s.kind, s.default])).toEqual([
+      ["big.int", { type: "integer", min: -9007199254740991, max: 9007199254740991 }, 9007199254740991],
+      ["big.num", { type: "number", min: null, max: null }, 1],
+    ])
+  })
+
+  test("settings an extension restricts in untrusted workspaces are user-only", () => {
+    const m = parseManifest(
+      {
+        ...BASE,
+        capabilities: { untrustedWorkspaces: { supported: "limited", restrictedConfigurations: ["hello.serverPath"] } },
+        contributes: { configuration: { properties: { "hello.serverPath": { type: "string" }, "hello.color": { type: "string" } } } },
+      },
+      "/e",
+    )
+    expect(contributedSettings(m).map((s) => [s.key, s.userOnly])).toEqual([
+      ["hello.serverPath", true],
+      ["hello.color", false],
+    ])
+  })
 })
+

@@ -71,4 +71,50 @@ describe("extension store", () => {
     expect(store.list().map((e) => [e.manifest.id, e.enabled, e.source])).toEqual([["me.manual", true, "folder"]])
     expect(store.problems).toEqual([expect.stringContaining("broken: ")])
   })
+
+  test("a VSIX whose name, publisher or version would leave the folder is refused and touches nothing", () => {
+    const parent = mkdtempSync(join(tmpdir(), "vstui-store-parent-"))
+    const store = new ExtensionStore(join(parent, "extensions"))
+    store.installVsix(vsix(sampleExtension({ name: "good" })), "vsix")
+    const victim = join(parent, "victim")
+    mkdirSync(victim)
+    writeFileSync(join(victim, "keep.txt"), "keep")
+    const before = readFileSync(join(store.root, "extensions.json"), "utf8")
+    const bad: Record<string, string>[] = [
+      { publisher: "p", name: "n", version: "1/../../victim" },
+      { publisher: "p", name: "n", version: "1.0.0/.." },
+      { publisher: "p", name: "../victim", version: "1.0.0" },
+      { publisher: "..", name: "n", version: "1.0.0" },
+      { publisher: "p/q", name: "n", version: "1.0.0" },
+      { publisher: "p", name: "n", version: "1.0.0-a\\b" },
+    ]
+    for (const fields of bad) {
+      const files = sampleExtension({})
+      files["package.json"] = JSON.stringify({ ...JSON.parse(files["package.json"]!), ...fields })
+      expect(() => store.installVsix(vsix(files), "vsix")).toThrow()
+    }
+    expect(readFileSync(join(victim, "keep.txt"), "utf8")).toBe("keep")
+    expect(readFileSync(join(store.root, "extensions.json"), "utf8")).toBe(before)
+    expect(readdirSync(store.root).sort()).toEqual(["extensions.json", "test.good-1.0.0"])
+  })
+
+  test("semver-like versions and VS Code names are accepted", () => {
+    const store = fresh()
+    const installed = store.installVsix(vsix(sampleExtension({ publisher: "My-Pub", name: "x1-y", version: "1.2.3-beta.1+build.5" })), "vsix")
+    expect(installed.manifest.path).toBe(join(store.root, "my-pub.x1-y-1.2.3-beta.1+build.5"))
+  })
+
+  test("an extensions.json entry that points outside the folder is never removed", () => {
+    const parent = mkdtempSync(join(tmpdir(), "vstui-store-parent-"))
+    const store = new ExtensionStore(join(parent, "extensions"))
+    mkdirSync(store.root)
+    const victim = join(parent, "victim")
+    mkdirSync(victim)
+    writeFileSync(join(victim, "keep.txt"), "keep")
+    const entry = { identifier: { id: "test.hello" }, version: "0.1.0", relativeLocation: "../victim", metadata: { installedTimestamp: 1, source: "vsix" } }
+    writeFileSync(join(store.root, "extensions.json"), JSON.stringify([entry]))
+    expect(() => store.installVsix(vsix(sampleExtension({})), "vsix")).toThrow("outside")
+    expect(readFileSync(join(victim, "keep.txt"), "utf8")).toBe("keep")
+  })
 })
+
