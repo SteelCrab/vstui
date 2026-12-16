@@ -29,6 +29,8 @@ export type GlobalAction =
   | { kind: "commandPalette" }
   | { kind: "showView"; view: SidebarView }
   | { kind: "openSettingsFile"; scope: SettingsScope }
+  | { kind: "agentsNew" }
+  | { kind: "agentsStop" }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }
@@ -72,6 +74,8 @@ export function globalAction(k: KeyInput): GlobalAction | null {
       return { kind: "replace" }
     case ",": // Needs the Kitty keyboard protocol.
       return { kind: "showView", view: "settings" }
+    case "i": // Ctrl+Alt+I needs the Kitty keyboard protocol; elsewhere Ctrl+I is Tab.
+      return k.meta || k.option ? { kind: "showView", view: "agents" } : null
   }
   return null
 }

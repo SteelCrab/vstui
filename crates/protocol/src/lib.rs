@@ -40,6 +40,9 @@ methods! {
     "settings/get" => SettingsGet(Empty) -> SettingsState;
     "settings/update" => SettingsUpdate(SettingsUpdateParams) -> SettingsResult;
     "settings/file" => SettingsFile(SettingsFileParams) -> SettingsFileResult;
+    "agents/send" => AgentsSend(AgentsSendParams) -> AgentsSendResult;
+    "agents/stop" => AgentsStop(Empty) -> Empty;
+    "agents/new" => AgentsNew(Empty) -> Empty;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
     "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
@@ -71,6 +74,57 @@ notifications! {
     "fs/changed" => FsChanged(FsChangedParams);
     "scm/changed" => ScmChanged(ScmChangedParams);
     "settings/changed" => SettingsChanged(SettingsChangedParams);
+    "agents/event" => AgentsEvent(AgentsEventParams);
+}
+
+/// A prompt for the agent. It starts a turn: the agent's process runs
+/// until it answers, fails or is stopped.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsSendParams {
+    pub prompt: String,
+    /// The active editor. With `agents.includeActiveFile` on, its file,
+    /// cursor line and selected text go with the prompt.
+    pub buffer_id: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsSendResult {
+    /// Numbers the turn's `agents/event` notifications.
+    pub turn: u32,
+    /// The context sent with the prompt, such as `src/main.rs:12`.
+    pub context: Option<String>,
+}
+
+/// Something the agent did in a turn.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AgentEvent {
+    /// More of the agent's answer, to append.
+    Text {
+        text: String,
+    },
+    /// The agent used a tool: `Edit` and a file, `Bash` and a command.
+    Tool {
+        name: String,
+        detail: String,
+    },
+    Error {
+        message: String,
+    },
+    /// The turn ended. `stopped`: by `agents/stop` or `agents/new`.
+    Done {
+        ok: bool,
+        stopped: bool,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsEventParams {
+    pub turn: u32,
+    pub event: AgentEvent,
 }
 
 /// A settings file changed on disk and the settings that apply changed.
@@ -273,6 +327,10 @@ pub enum SettingKind {
     },
     /// A list of glob patterns.
     Globs,
+    /// Any text.
+    String,
+    /// A list of texts, such as a program and its arguments.
+    StringList,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -285,6 +343,10 @@ pub struct SettingSchema {
     pub description: String,
     pub kind: SettingKind,
     pub default: SettingValue,
+    /// Only the user's settings may set it, as VS Code's machine and
+    /// application settings: a workspace must not choose a program to run
+    /// or what it may do.
+    pub user_only: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
@@ -717,6 +779,18 @@ mod tests {
         let n = Notification::FsChanged(FsChangedParams { paths: vec!["/a".into()], buffers: vec![], conflicts: vec![] });
         let json = serde_json::to_value(&n).unwrap();
         assert_eq!(json, serde_json::json!({"method":"fs/changed","params":{"paths":["/a"],"buffers":[],"conflicts":[]}}));
+    }
+
+    #[test]
+    fn agents_event_notification_on_the_wire() {
+        let n = Notification::AgentsEvent(AgentsEventParams { turn: 2, event: AgentEvent::Tool { name: "Edit".into(), detail: "a.rs".into() } });
+        let json = serde_json::to_value(&n).unwrap();
+        assert_eq!(json, serde_json::json!({"method":"agents/event","params":{"turn":2,"event":{"type":"tool","name":"Edit","detail":"a.rs"}}}));
+        let done = serde_json::to_value(AgentEvent::Done { ok: false, stopped: true }).unwrap();
+        assert_eq!(done, serde_json::json!({"type":"done","ok":false,"stopped":true}));
+        let line = r#"{"jsonrpc":"2.0","id":3,"method":"agents/send","params":{"prompt":"hi","bufferId":null}}"#;
+        let msg: Incoming = serde_json::from_str(line).unwrap();
+        assert!(matches!(msg.request, Request::AgentsSend(AgentsSendParams { ref prompt, buffer_id: None }) if prompt == "hi"));
     }
 
     #[test]

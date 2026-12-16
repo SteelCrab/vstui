@@ -442,8 +442,8 @@ describe("workbench", () => {
   test("a view of a later stage says so", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
     await shows(t, "EXPLORER")
-    await t.mockMouse.click(2, 10)
-    await shows(t, "AGENTS")
+    await t.mockMouse.click(2, 13)
+    await shows(t, "REMOTE")
     await shows(t, "later stage")
   })
 
@@ -781,5 +781,89 @@ describe("settings", () => {
     await shows(t, "EXPLORER")
     t.mockInput.pressKey(",", { ctrl: true })
     await shows(t, "SETTINGS")
+  })
+})
+
+describe("agents", () => {
+  const tall = { width: 90, height: 24 }
+  const AGENTS_TILE = { x: 2, y: 10 }
+
+  /** User settings that run `body` as a custom agent: an `sh` script that
+   * gets the prompt on stdin. */
+  function fakeAgent(body: string): string {
+    const dir = mkdtempSync(join(tmpdir(), "vstui-fake-agent-"))
+    const script = join(dir, "agent.sh")
+    writeFileSync(script, body)
+    return JSON.stringify({ "agents.provider": "custom", "agents.customCommand": ["sh", script] })
+  }
+
+  async function openAgents(t: TestRendererSetup): Promise<void> {
+    await t.mockMouse.click(AGENTS_TILE.x, AGENTS_TILE.y)
+    await shows(t, "Enter sends")
+  }
+
+  test("a prompt goes to the agent and its reply streams in", async () => {
+    const userSettings = fakeAgent("printf 'Thinking'\nsleep 0.3\nprintf ' got: '\ncat\n")
+    const { t } = await setup("a.rs", { size: tall, userSettings })
+    await shows(t, "fn main")
+    await openAgents(t)
+    expect(await shows(t, "AGENTS")).toContain("Ask sh")
+    await t.mockInput.typeText("hello agent")
+    t.mockInput.pressEnter()
+    await shows(t, "› hello agent")
+    await shows(t, "↳ a.rs:1")
+    await until(t, (f) => f.includes("Thinking") && f.includes("Working…"), "the first chunk while working")
+    // The fake echoes the prompt: the context, then the message.
+    const frame = await until(t, (f) => f.includes("Thinking got: The active") && !f.includes("Working…"), "the whole reply")
+    expect(frame.split("hello agent").length).toBe(3)
+    expect(frame).not.toContain("Enter sends")
+  })
+
+  test("Escape stops a slow agent; Enter while it works is refused", async () => {
+    const { t } = await setup(undefined, { size: tall, userSettings: fakeAgent("echo started\nsleep 30\n") })
+    await openAgents(t)
+    await t.mockInput.typeText("go")
+    t.mockInput.pressEnter()
+    await shows(t, "started")
+    await t.mockInput.typeText("again")
+    t.mockInput.pressEnter()
+    await shows(t, "The agent is still working")
+    t.mockInput.pressEscape()
+    await until(t, (f) => f.includes("Stopped.") && !f.includes("Working…"), "the turn stopped")
+  })
+
+  test("Agents: New Chat clears the transcript", async () => {
+    const { t } = await setup(undefined, { size: tall, userSettings: fakeAgent("echo pong\n") })
+    await openAgents(t)
+    await t.mockInput.typeText("ping")
+    t.mockInput.pressEnter()
+    await shows(t, "pong")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("new chat")
+    await shows(t, "Agents: New Chat")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("Enter sends") && !f.includes("pong"), "an empty chat")
+  })
+
+  test("Agents: Open Chat from the palette focuses the prompt", async () => {
+    const { t } = await setup("a.rs", { size: tall, userSettings: fakeAgent("cat\n") })
+    await shows(t, "fn main")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("open chat")
+    await shows(t, "Agents: Open Chat")
+    t.mockInput.pressEnter()
+    await shows(t, "Enter sends")
+    await t.mockInput.typeText("typed here")
+    await shows(t, "typed here")
+    expect(t.captureCharFrame()).toContain("fn main() {}")
+  })
+
+  test("a missing agent program says which setting to change", async () => {
+    const userSettings = JSON.stringify({ "agents.claude.path": "/no/such/claude" })
+    const { t } = await setup(undefined, { size: tall, userSettings })
+    await openAgents(t)
+    await t.mockInput.typeText("hi")
+    t.mockInput.pressEnter()
+    await shows(t, "/no/such/claude was not")
   })
 })

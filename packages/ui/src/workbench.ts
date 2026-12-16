@@ -2,6 +2,7 @@
 
 import { BoxRenderable, type CliRenderer, type KeyEvent, type PasteEvent } from "@opentui/core"
 import type {
+  AgentsEventParams,
   BufferState,
   EditorCommand,
   FindAction,
@@ -14,6 +15,7 @@ import type {
   SettingValue,
 } from "@vstui/protocol"
 import { basename, join } from "node:path"
+import { AgentsModel, AgentsView, providerName, type AgentsIntent } from "./agents-view"
 import { commandByTitle, commandItems } from "./commands"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
@@ -100,6 +102,10 @@ export class Workbench {
   private scmTimer: ReturnType<typeof setTimeout> | null = null
   /** The status the explorer's decorations come from. */
   private decorated: ScmStatus | null = null
+  private readonly agentsModel = new AgentsModel()
+  private readonly agentsView: AgentsView
+  /** Redraws the "Working…" seconds while a turn runs. */
+  private agentsTimer: ReturnType<typeof setInterval> | null = null
   private readonly settingsModel = new SettingsModel()
   private readonly settingsView: SettingsView
   /** Errors in the settings files already shown in the status bar. */
@@ -196,6 +202,12 @@ export class Workbench {
           if (intent) await this.onScm(intent, null)
         }),
     })
+    this.agentsView = new AgentsView(renderer, this.agentsModel, {
+      focus: () =>
+        click(async () => {
+          this.focus = "sidebar"
+        }),
+    })
     this.settingsView = new SettingsView(renderer, this.settingsModel, {
       focus: (field) =>
         click(async () => {
@@ -275,6 +287,7 @@ export class Workbench {
     main.add(this.placeholder)
     main.add(this.searchView)
     main.add(this.scmView)
+    main.add(this.agentsView)
     main.add(this.settingsView)
     main.add(editorColumn)
     const window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
@@ -292,6 +305,7 @@ export class Workbench {
         for (const state of params.buffers) this.update(state)
       }),
     )
+    this.rpc.on("agents/event", (params) => this.run(async () => this.onAgentEvent(params)))
     this.rpc.on("scm/changed", (params) =>
       this.run(async () => {
         for (const state of params.buffers) this.update(state)
@@ -379,7 +393,59 @@ export class Workbench {
       if (intent) await this.onSettings(intent)
       return
     }
+    if (this.sidebarView === "agents") {
+      const intent = this.agentsModel.key(k)
+      if (intent) await this.onAgents(intent)
+      return
+    }
     if (k.name === "escape") this.focus = "editor"
+  }
+
+  /** What a key in the agents view asks for. */
+  private async onAgents(intent: AgentsIntent): Promise<void> {
+    switch (intent.kind) {
+      case "close":
+        this.focus = "editor"
+        return
+      case "send":
+        return this.agentsSend(intent.prompt)
+      case "stop":
+        await this.rpc.call("agents/stop", {})
+        return
+    }
+  }
+
+  /** Sends a prompt with the active editor; the server refuses it while a
+   * turn runs, and the prompt stays in the input. */
+  private async agentsSend(prompt: string): Promise<void> {
+    const tab = this.tabs[this.active]
+    const result = await this.rpc.call("agents/send", { prompt, bufferId: tab?.bufferId ?? null })
+    this.agentsModel.begin(result.turn, prompt, result.context, Date.now())
+    this.agentsModel.input.set("")
+    if (!this.agentsTimer) {
+      this.agentsTimer = setInterval(() => {
+        if (this.agentsModel.running) this.renderer.requestRender()
+        else this.stopAgentsTimer()
+      }, 1000)
+      this.agentsTimer.unref?.()
+    }
+  }
+
+  private stopAgentsTimer(): void {
+    if (this.agentsTimer) clearInterval(this.agentsTimer)
+    this.agentsTimer = null
+  }
+
+  private onAgentEvent(params: AgentsEventParams): void {
+    this.agentsModel.apply(params.turn, params.event)
+    if (!this.agentsModel.running) this.stopAgentsTimer()
+  }
+
+  /** Stops any turn, forgets the session and clears the transcript. */
+  private async agentsNew(): Promise<void> {
+    await this.rpc.call("agents/new", {})
+    this.agentsModel.clear()
+    this.stopAgentsTimer()
   }
 
   private async onSearch(intent: SearchIntent, confirm: Confirm | null): Promise<void> {
@@ -583,6 +649,8 @@ export class Workbench {
     this.editor.changeMarks = value["scm.diffDecorations"] !== false
     const width = value["workbench.sideBar.width"]
     this.sidebarWidth = typeof width === "number" ? width : SIDEBAR_WIDTH
+    const command = value["agents.customCommand"]
+    this.agentsModel.provider = providerName(String(value["agents.provider"] ?? "claude"), Array.isArray(command) ? command : [])
     // The status bar is narrow: the file's scope instead of its path.
     const named = (name: string, layer: SettingsLayer | null) =>
       (layer?.errors ?? []).map((e) => `${name} settings: ${e.startsWith(`${layer!.path}: `) ? e.slice(layer!.path.length + 2) : e}`)
@@ -658,6 +726,10 @@ export class Workbench {
       if (this.scmModel.field === "message") this.scmModel.message.insert(text)
       return
     }
+    if (this.focus === "sidebar" && this.sidebarView === "agents") {
+      this.agentsModel.input.insert(text)
+      return
+    }
     if (this.focus === "sidebar" && this.sidebarView === "settings") {
       const field = this.settingsModel.field
       if (field !== "list") (field === "query" ? this.settingsModel.query : this.settingsModel.edit).insert(text)
@@ -691,6 +763,11 @@ export class Workbench {
         return this.showView(action.view)
       case "openSettingsFile":
         return this.openSettingsFile(action.scope)
+      case "agentsNew":
+        return this.agentsNew()
+      case "agentsStop":
+        await this.rpc.call("agents/stop", {})
+        return
       case "nextTab":
         return this.activate(this.active + 1)
       case "prevTab":
@@ -922,12 +999,16 @@ export class Workbench {
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
     this.explorer.visible = this.sidebarOpen && this.sidebarView === "explorer"
     this.explorer.hasFocus = this.focus === "sidebar"
-    const built = ["explorer", "search", "scm", "settings"].includes(this.sidebarView)
+    const built = ["explorer", "search", "scm", "agents", "settings"].includes(this.sidebarView)
     this.placeholder.visible = this.sidebarOpen && !built
+    this.agentsView.visible = this.sidebarOpen && this.sidebarView === "agents"
+    this.agentsView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.settingsView.visible = this.sidebarOpen && this.sidebarView === "settings"
     this.settingsView.hasFocus = this.focus === "sidebar" && !this.picker.open
     // Read back, `width` is the last layout's value, so keep the new one here.
-    for (const view of [this.explorer, this.placeholder, this.searchView, this.scmView, this.settingsView]) view.width = this.sidebarWidth
+    for (const view of [this.explorer, this.placeholder, this.searchView, this.scmView, this.agentsView, this.settingsView]) {
+      view.width = this.sidebarWidth
+    }
     this.searchView.visible = this.sidebarOpen && this.sidebarView === "search"
     this.searchView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.scmView.visible = this.sidebarOpen && this.sidebarView === "scm"

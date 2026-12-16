@@ -19,5 +19,8 @@ serde_json.workspace = true
 vstui-core.workspace = true
 vstui-protocol.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

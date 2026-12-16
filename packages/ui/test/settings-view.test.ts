@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { SettingSchema, SettingsLayer, SettingsState, SettingValue } from "@vstui/protocol"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import type { KeyInput } from "../src/keymap"
-import { formatValue, parseValue, SettingsModel, SettingsView, wrap, type SettingsEvents } from "../src/settings-view"
+import { formatValue, parseValue, SettingsModel, SettingsView, type SettingsEvents } from "../src/settings-view"
+import { wrap } from "../src/draw"
 
 function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
   return { name, sequence: name.length === 1 ? name : "", ctrl: false, shift: false, meta: false, option: false, ...mods }
@@ -16,8 +17,9 @@ const SCHEMA: SettingSchema[] = [
     description: "The columns a tab character takes.",
     kind: { type: "integer", min: 1, max: 16 },
     default: 4,
+    userOnly: false,
   },
-  { key: "editor.insertSpaces", title: "Insert Spaces", group: "Editor", description: "Spaces instead of tabs.", kind: { type: "boolean" }, default: true },
+  { key: "editor.insertSpaces", title: "Insert Spaces", group: "Editor", description: "Spaces instead of tabs.", kind: { type: "boolean" }, default: true, userOnly: false },
   {
     key: "editor.lineNumbers",
     title: "Line Numbers",
@@ -25,8 +27,9 @@ const SCHEMA: SettingSchema[] = [
     description: "Show line numbers.",
     kind: { type: "enum", options: ["on", "off"] },
     default: "on",
+    userOnly: false,
   },
-  { key: "files.exclude", title: "Exclude", group: "Files", description: "Glob patterns to hide.", kind: { type: "globs" }, default: ["**/.git"] },
+  { key: "files.exclude", title: "Exclude", group: "Files", description: "Glob patterns to hide.", kind: { type: "globs" }, default: ["**/.git"], userOnly: false },
   {
     key: "workbench.sideBar.width",
     title: "Side Bar Width",
@@ -34,6 +37,7 @@ const SCHEMA: SettingSchema[] = [
     description: "The width of the sidebar in columns.",
     kind: { type: "integer", min: 20, max: 80 },
     default: 28,
+    userOnly: false,
   },
 ]
 
@@ -222,17 +226,109 @@ describe("values", () => {
   })
 
   test("parseValue", () => {
-    expect(parseValue(tabSize, " 8 ")).toBe(8)
-    expect(parseValue(tabSize, "8.5")).toBe("Tab Size must be an integer from 1 to 16.")
-    expect(parseValue(tabSize, "")).toBe("Tab Size must be an integer from 1 to 16.")
-    expect(parseValue(exclude, "a,,b")).toEqual(["a", "b"])
-    expect(parseValue(exclude, "")).toEqual([])
+    expect(parseValue(tabSize, " 8 ")).toEqual({ value: 8 })
+    expect(parseValue(tabSize, "8.5")).toEqual({ error: "Tab Size must be an integer from 1 to 16." })
+    expect(parseValue(tabSize, "")).toEqual({ error: "Tab Size must be an integer from 1 to 16." })
+    expect(parseValue(exclude, "a,,b")).toEqual({ value: ["a", "b"] })
+    expect(parseValue(exclude, "")).toEqual({ value: [] })
   })
 
   test("wrap breaks at spaces and cuts long words", () => {
     expect(wrap("one two three", 7)).toEqual(["one two", "three"])
     expect(wrap("abcdefghij", 4)).toEqual(["abcd", "efgh", "ij"])
     expect(wrap("", 4)).toEqual([])
+  })
+})
+
+describe("string settings", () => {
+  const path: SettingSchema = {
+    key: "agents.claude.path",
+    title: "Claude Path",
+    group: "Agents",
+    description: "The Claude Code program.",
+    kind: { type: "string" },
+    default: "claude",
+    userOnly: true,
+  }
+  const provider: SettingSchema = {
+    key: "agents.provider",
+    title: "Provider",
+    group: "Agents",
+    description: "The agent.",
+    kind: { type: "enum", options: ["claude", "custom"] },
+    default: "claude",
+    userOnly: true,
+  }
+  const command: SettingSchema = {
+    key: "agents.customCommand",
+    title: "Custom Command",
+    group: "Agents",
+    description: "The program and its arguments.",
+    kind: { type: "stringList" },
+    default: [],
+    userOnly: false,
+  }
+
+  function stringModel(user: Values = {}): SettingsModel {
+    const m = new SettingsModel()
+    const effective = { "agents.claude.path": "claude", "agents.customCommand": [], "agents.provider": "claude", ...user }
+    m.setState({ schema: [path, command, provider], user: layer("/u/settings.json", user), workspace: layer("/w/settings.json"), effective })
+    m.field = "list"
+    return m
+  }
+
+  test("formatValue shows the text and counts the items", () => {
+    expect(formatValue(path, "claude")).toBe("claude")
+    expect(formatValue(path, "")).toBe('""')
+    expect(formatValue(command, [])).toBe("0 items")
+    expect(formatValue(command, ["sh", "-c"])).toBe("2 items")
+  })
+
+  test("parseValue trims text and splits a list at commas", () => {
+    expect(parseValue(path, " /opt/bin/claude ")).toEqual({ value: "/opt/bin/claude" })
+    expect(parseValue(path, "")).toEqual({ value: "" })
+    expect(parseValue(command, "sh, -c ,, ./agent.sh")).toEqual({ value: ["sh", "-c", "./agent.sh"] })
+  })
+
+  test("enter edits a string with its text; enter applies it", () => {
+    const m = stringModel()
+    select(m, "Claude Path")
+    expect(m.key(key("return"))).toBeNull()
+    expect(m.field).toBe("edit")
+    expect(m.edit.text).toBe("claude")
+    m.edit.set("/opt/claude")
+    expect(m.key(key("return"))).toEqual({ kind: "set", scope: "user", key: "agents.claude.path", value: "/opt/claude" })
+    expect(m.field).toBe("list")
+  })
+
+  test("a user-only setting cannot be changed in the Workspace tab", () => {
+    const m = stringModel()
+    m.key(key("tab"))
+    expect(m.scope).toBe("workspace")
+    select(m, "Claude Path")
+    const refused = (title: string) => ({ kind: "invalid" as const, message: `${title} can only be set in User settings.` })
+    expect(m.key(key("return"))).toEqual(refused("Claude Path"))
+    expect(m.field).toBe("list")
+    expect(m.key(key("backspace"))).toEqual(refused("Claude Path"))
+    select(m, "Provider")
+    expect(m.key(key("right"))).toEqual(refused("Provider"))
+    expect(m.key(key("return"))).toEqual(refused("Provider"))
+  })
+
+  test("a list with an item that holds a comma is not opened for editing", () => {
+    const m = stringModel({ "agents.customCommand": ["sh", "-c", "echo a, b"] })
+    select(m, "Custom Command")
+    expect(m.key(key("return"))).toEqual({ kind: "invalid", message: "This list has an item with a comma. Edit it in settings.json." })
+    expect(m.field).toBe("list")
+  })
+
+  test("a list of strings is edited as comma-separated text", () => {
+    const m = stringModel()
+    select(m, "Custom Command")
+    m.key(key("return"))
+    expect(m.edit.text).toBe("")
+    m.edit.set("sh, ./fake.sh")
+    expect(m.key(key("return"))).toEqual({ kind: "set", scope: "user", key: "agents.customCommand", value: ["sh", "./fake.sh"] })
   })
 })
 
@@ -324,6 +420,23 @@ describe("SettingsView", () => {
     v.width = 28
     await t.renderOnce()
     expect(t.captureCharFrame().split("\n")[3]).toContain("⚠ 1 error in settings.json")
+  })
+
+  test("the bottom says when only user settings can set a setting", async () => {
+    const userOnly = { ...state(), schema: SCHEMA.map((s) => (s.key === "workbench.sideBar.width" ? { ...s, userOnly: true } : s)) }
+    const { t, m } = await view(userOnly)
+    m.field = "list"
+    select(m, "Side Bar Width")
+    await t.renderOnce()
+    expect(t.captureCharFrame().split("\n").slice(16).join(" ")).toContain("Only user settings")
+  })
+
+  test("a long text value is cut to half the row and keeps the title", async () => {
+    const long = { ...state(), schema: [{ ...SCHEMA[0]!, kind: { type: "string" as const }, default: "/a/very/long/path/to/the/program" }] }
+    long.effective = { "editor.tabSize": "/a/very/long/path/to/the/program" }
+    const { t } = await view(long)
+    const row = t.captureCharFrame().split("\n")[4]!
+    expect(row).toMatch(/^ {2}Tab Size\s+\/a\/very\/long\/…\s*$/)
   })
 
   test("clicks pick the scope, the search field, a row and a value", async () => {

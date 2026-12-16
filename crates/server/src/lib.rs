@@ -12,6 +12,7 @@ use vstui_core::buffer::Buffer;
 use vstui_core::document::{DiskChange, Document};
 use vstui_protocol::*;
 
+mod agents;
 mod commands;
 mod files;
 mod fs;
@@ -24,6 +25,8 @@ mod workspace;
 
 use files::FileIndex;
 use globs::PathFilter;
+#[cfg(unix)]
+pub use agents::{NEW_SESSION_FLAG, exec_in_new_session};
 use settings::{Effective, Settings};
 use vstui_core::search::Matcher;
 
@@ -36,6 +39,8 @@ pub enum Event {
     FsChanged(Vec<PathBuf>),
     /// Something in the repository's git folder changed.
     GitChanged,
+    /// Output of the agent's process.
+    Agent(agents::Output),
     /// The input ended.
     Closed,
 }
@@ -60,6 +65,7 @@ pub struct Server {
     applied: Option<Effective>,
     /// What `files.exclude` hides.
     exclude: Arc<PathFilter>,
+    agents: agents::Agents,
 }
 
 /// The folder of the user's settings: `$VSTUI_CONFIG_DIR`, else
@@ -96,6 +102,7 @@ impl Server {
             settings: Settings::default(),
             applied: None,
             exclude: Arc::new(PathFilter::default()),
+            agents: agents::Agents::default(),
         };
         server.reload_settings();
         server
@@ -106,6 +113,13 @@ impl Server {
     pub fn with_config_dir(mut self, dir: PathBuf) -> Self {
         self.config_dir = Some(real_path(&dir));
         self.reload_settings();
+        self
+    }
+
+    /// Starts agents through `launcher`, the server binary, in a session of
+    /// their own (see `agents::exec_in_new_session`).
+    pub fn with_agent_launcher(mut self, launcher: PathBuf) -> Self {
+        self.agents.launcher = Some(launcher);
         self
     }
 
@@ -168,6 +182,15 @@ impl Server {
             Request::SettingsGet(_) => json(self.settings.state()),
             Request::SettingsUpdate(p) => json(self.settings_update(&p)),
             Request::SettingsFile(p) => self.settings_file(p.scope).and_then(json),
+            Request::AgentsSend(p) => self.agents_send(p).and_then(json),
+            Request::AgentsStop(_) => {
+                self.agents.stop();
+                json(Empty {})
+            }
+            Request::AgentsNew(_) => {
+                self.agents.new_chat();
+                json(Empty {})
+            }
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 commands::apply(doc, p.command);
@@ -197,7 +220,10 @@ impl Server {
                 Some(_) => json(Empty {}),
                 None => Err(unknown_buffer(p.buffer_id)),
             },
-            Request::Shutdown(_) => json(Empty {}),
+            Request::Shutdown(_) => {
+                self.agents.stop();
+                json(Empty {})
+            }
         };
         (result, flow)
     }
@@ -412,8 +438,8 @@ impl Server {
     /// Returns the buffers drawn again.
     fn reload_settings(&mut self) -> Vec<BufferState> {
         self.settings = Settings {
-            user: self.settings_path(SettingsScope::User).map(|p| settings::read_layer(&p)),
-            workspace: settings::read_layer(&self.root.join(".vstui").join("settings.json")),
+            user: self.settings_path(SettingsScope::User).map(|p| settings::read_layer(SettingsScope::User, &p)),
+            workspace: settings::read_layer(SettingsScope::Workspace, &self.root.join(".vstui").join("settings.json")),
         };
         let effective = self.settings.effective();
         let mut states = Vec::new();
@@ -445,6 +471,7 @@ impl Server {
     /// A file that does not parse is not written.
     fn write_setting(&self, params: &SettingsUpdateParams) -> Result<(), String> {
         let setting = settings::find(&params.key).ok_or_else(|| format!("Unknown setting {}.", params.key))?;
+        settings::allowed_in(&setting, params.scope)?;
         let path = self.settings_path(params.scope).ok_or("There is no user settings folder.")?;
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -494,6 +521,17 @@ impl Server {
             return None;
         }
         Some(SettingsChangedParams { state, buffers })
+    }
+
+    /// Starts an agent turn in the workspace. The active buffer's file goes
+    /// with the prompt when `agents.includeActiveFile` is on.
+    fn agents_send(&mut self, params: AgentsSendParams) -> Result<AgentsSendResult, RpcError> {
+        let bad = |message: String| RpcError { code: RpcError::SERVER, message };
+        let events = self.events.clone().ok_or_else(|| bad("This server cannot run agents.".into()))?;
+        let settings = self.settings.effective().agents;
+        let doc = params.buffer_id.filter(|_| settings.include_active_file).and_then(|id| self.docs.get(&id));
+        let file = doc.map(|doc| agents::ActiveFile::of(&real_path(&self.root), doc));
+        self.agents.send(&self.root, &settings, &params.prompt, file.as_ref(), events).map_err(bad)
     }
 
     /// Whether the explorer shows `rel`, a path in the workspace:
@@ -679,6 +717,10 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             (lines, Flow::Continue)
         }
         Event::GitChanged => (vec![notification(Notification::ScmChanged(server.git_changed()))], Flow::Continue),
+        Event::Agent(output) => {
+            let event = server.agents.output(output);
+            (event.map(|e| notification(Notification::AgentsEvent(e))).into_iter().collect(), Flow::Continue)
+        }
         Event::Closed => return Ok(Flow::Exit),
     };
     for line in lines {

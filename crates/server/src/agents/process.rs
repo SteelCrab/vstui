@@ -1,0 +1,346 @@
+//! One turn's agent process: started in the workspace with the prompt on
+//! stdin, in a session of its own, read on threads, stopped with its whole
+//! process group.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use vstui_protocol::AgentEvent;
+
+use super::claude::ClaudeParser;
+use super::codex::CodexParser;
+use super::{Output, Parsed};
+use crate::Event;
+
+/// Lines of stderr an error shows.
+const STDERR_LINES: usize = 5;
+/// How long a stopped agent gets to exit before it is killed.
+const GRACE: Duration = Duration::from_millis(1000);
+
+/// How the agent's stdout reads.
+pub enum Format {
+    Claude,
+    Codex,
+    /// Text, shown as it arrives.
+    Plain,
+}
+
+/// The program to run and how to read it.
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub format: Format,
+    /// What to say when the program is not found.
+    pub missing: String,
+}
+
+/// A running agent process.
+pub struct Handle {
+    group: Arc<Group>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Handle {
+    /// Stops the agent and every process it started: they all share its
+    /// process group. They get SIGTERM, then SIGKILL after a grace time.
+    pub fn stop(&self) {
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.group.signal(Signal::Term);
+        let group = Arc::clone(&self.group);
+        thread::spawn(move || {
+            thread::sleep(GRACE);
+            group.signal(Signal::Kill);
+        });
+    }
+}
+
+/// The agent's process group, whose id is the agent's pid.
+struct Group {
+    pid: u32,
+    /// The agent was reaped: its pid, and so the group id, may now belong
+    /// to another process, which must not get the signals.
+    reaped: Mutex<bool>,
+}
+
+impl Group {
+    fn signal(&self, signal: Signal) {
+        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if !*reaped {
+            signal_group(self.pid, signal);
+        }
+    }
+
+    /// Waits until the agent exits, then reaps it.
+    fn wait(&self, child: &mut Child) -> io::Result<ExitStatus> {
+        wait_without_reaping(self.pid);
+        *self.reaped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        child.wait()
+    }
+}
+
+enum Signal {
+    Term,
+    Kill,
+}
+
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: Signal) {
+    let signal = match signal {
+        Signal::Term => libc::SIGTERM,
+        Signal::Kill => libc::SIGKILL,
+    };
+    // SAFETY: kill only sends a signal; a group that is gone gives ESRCH.
+    // Right after the start the launcher may not have made its group yet:
+    // then it gets the signal itself.
+    unsafe {
+        if libc::kill(-(pid as libc::pid_t), signal) != 0 {
+            libc::kill(pid as libc::pid_t, signal);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn signal_group(pid: u32, _signal: Signal) {
+    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
+}
+
+/// Returns once the process exited, leaving it a zombie, so its pid is
+/// not reused yet.
+#[cfg(unix)]
+fn wait_without_reaping(pid: u32) {
+    loop {
+        // SAFETY: waitid writes only into `info`, which lives on this stack.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let done = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if done == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_without_reaping(_pid: u32) {}
+
+/// The first argument that makes the server binary a launcher: it starts
+/// a new session, then runs the rest of its arguments; see
+/// `exec_in_new_session`.
+pub const NEW_SESSION_FLAG: &str = "--exec-in-new-session";
+
+/// Runs `args` (a program and its arguments) in a new session of its own,
+/// in place of this process: it leads its own process group, so stopping
+/// reaches its children, and has no controlling terminal, so a tool that
+/// opens /dev/tty fails at once instead of writing over the editor. Done
+/// in a fresh process: `setsid` after a fork of the server, which has
+/// threads, is not safe (macOS kills such children now and then).
+#[cfg(unix)]
+pub fn exec_in_new_session(args: &[std::ffi::OsString]) -> ! {
+    use std::os::unix::process::CommandExt;
+    let Some((program, rest)) = args.split_first() else { std::process::exit(2) };
+    // SAFETY: setsid changes only this process's session.
+    unsafe {
+        libc::setsid();
+    }
+    let error = Command::new(program).args(rest).exec();
+    eprintln!("{}: {error}", program.to_string_lossy());
+    std::process::exit(126)
+}
+
+/// The program's path: as given when it has a `/`, else the first match
+/// on PATH. `None` when there is no such file. Looked up here because the
+/// launcher would only find out after it started.
+#[cfg(unix)]
+fn find_program(program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        let path = PathBuf::from(program);
+        return path.is_file().then_some(path);
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
+}
+
+/// Left to the start: Windows also tries the PATHEXT extensions.
+#[cfg(not(unix))]
+fn find_program(program: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(program))
+}
+
+/// Starts `launch` in `root` and sends its output as `Event::Agent` for
+/// `turn`, ending with `done`. A program that cannot start sends an error
+/// and `done` at once. With a `launcher` (the server binary), the agent
+/// runs in a new session; without one (tests), in a new process group.
+pub fn start(launch: Launch, root: &Path, prompt: String, turn: u32, tx: Sender<Event>, launcher: Option<&Path>) -> Option<Handle> {
+    let send = {
+        let tx = tx.clone();
+        move |parsed: Parsed| {
+            let _ = tx.send(Event::Agent(Output { turn, parsed }));
+        }
+    };
+    let fail = |message: String| {
+        send(Parsed::Event(AgentEvent::Error { message }));
+        send(Parsed::Event(AgentEvent::Done { ok: false, stopped: false }));
+    };
+    let Some(program) = find_program(&launch.program) else {
+        fail(launch.missing);
+        return None;
+    };
+    let mut command = match launcher {
+        Some(launcher) => {
+            let mut command = Command::new(launcher);
+            command.arg(NEW_SESSION_FLAG).arg(&program);
+            command
+        }
+        None => {
+            let mut command = Command::new(&program);
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            command
+        }
+    };
+    command.args(&launch.args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fail(launch.missing);
+            return None;
+        }
+        Err(e) => {
+            fail(format!("{}: {e}", launch.program));
+            return None;
+        }
+    };
+    let stopped = Arc::new(AtomicBool::new(false));
+    let group = Arc::new(Group { pid: child.id(), reaped: Mutex::new(false) });
+    let handle = Handle { group: Arc::clone(&group), stopped: Arc::clone(&stopped) };
+    if let Some(mut stdin) = child.stdin.take() {
+        // A program that does not read its stdin must not block the server.
+        thread::spawn(move || {
+            let _ = stdin.write_all(prompt.as_bytes());
+        });
+    }
+    let name = Path::new(&launch.program).file_name().map_or(launch.program.clone(), |n| n.to_string_lossy().into_owned());
+    let root = root.to_path_buf();
+    thread::spawn(move || read_turn(child, &group, launch.format, &root, &name, &stopped, send));
+    Some(handle)
+}
+
+/// Reads the agent's output until it exits, then sends what the exit says
+/// and `done`. Once stopped, its output is no longer shown.
+fn read_turn(mut child: Child, group: &Group, format: Format, root: &Path, name: &str, stopped: &AtomicBool, send: impl Fn(Parsed)) {
+    let stderr = child.stderr.take().map(|e| thread::spawn(move || tail(e)));
+    let failed = Cell::new(false);
+    let mut forward = |parsed: Parsed| {
+        if matches!(parsed, Parsed::Event(_)) && stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        if matches!(parsed, Parsed::Event(AgentEvent::Error { .. })) {
+            failed.set(true);
+        }
+        send(parsed);
+    };
+    if let Some(stdout) = child.stdout.take() {
+        let mut reader = BufReader::new(stdout);
+        match format {
+            Format::Plain => read_plain(&mut reader, &mut forward),
+            Format::Claude => {
+                let mut parser = ClaudeParser::new(root.to_path_buf());
+                read_lines(&mut reader, |line| parser.line(line).into_iter().for_each(&mut forward));
+            }
+            Format::Codex => {
+                let mut parser = CodexParser::new(root.to_path_buf());
+                read_lines(&mut reader, |line| parser.line(line).into_iter().for_each(&mut forward));
+            }
+        }
+    }
+    let status = group.wait(&mut child);
+    let tail = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    if stopped.load(Ordering::SeqCst) {
+        return send(Parsed::Event(AgentEvent::Done { ok: false, stopped: true }));
+    }
+    let ok = match status {
+        Ok(status) if status.success() => !failed.get(),
+        Ok(status) => {
+            // The agent's own error says more than its exit.
+            if !failed.get() {
+                forward(Parsed::Event(AgentEvent::Error { message: exit_message(name, status, &tail) }));
+            }
+            false
+        }
+        Err(e) => {
+            forward(Parsed::Event(AgentEvent::Error { message: format!("{name}: {e}") }));
+            false
+        }
+    };
+    send(Parsed::Event(AgentEvent::Done { ok, stopped: false }));
+}
+
+/// Sends text as it arrives. A char split between reads waits for its
+/// other bytes.
+fn read_plain(reader: &mut impl Read, forward: &mut impl FnMut(Parsed)) {
+    let mut buf = [0u8; 4096];
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        pending.extend_from_slice(&buf[..n]);
+        let valid = match std::str::from_utf8(&pending) {
+            Ok(_) => pending.len(),
+            // Bytes that can never be valid are shown as they are.
+            Err(e) if e.error_len().is_some() => pending.len(),
+            Err(e) => e.valid_up_to(),
+        };
+        let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
+        pending.drain(..valid);
+        if !text.is_empty() {
+            forward(Parsed::Event(AgentEvent::Text { text }));
+        }
+    }
+    if !pending.is_empty() {
+        forward(Parsed::Event(AgentEvent::Text { text: String::from_utf8_lossy(&pending).into_owned() }));
+    }
+}
+
+fn read_lines(reader: &mut impl BufRead, mut line: impl FnMut(&str)) {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => line(String::from_utf8_lossy(&buf).trim_end()),
+        }
+    }
+}
+
+/// The last lines of stderr that are not blank.
+fn tail(stderr: ChildStderr) -> Vec<String> {
+    let mut lines = VecDeque::new();
+    read_lines(&mut BufReader::new(stderr), |line| {
+        if line.trim().is_empty() {
+            return;
+        }
+        if lines.len() == STDERR_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(line.to_string());
+    });
+    lines.into()
+}
+
+/// `claude exited with code 1.` and the last lines of stderr.
+fn exit_message(name: &str, status: ExitStatus, tail: &[String]) -> String {
+    let how = match status.code() {
+        Some(code) => format!("{name} exited with code {code}."),
+        None => format!("{name} was ended by a signal."),
+    };
+    std::iter::once(how).chain(tail.iter().cloned()).collect::<Vec<_>>().join("\n")
+}
