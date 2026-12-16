@@ -20,8 +20,17 @@ export type GlobalAction =
   | { kind: "toggleFocus" }
   | { kind: "nextTab" }
   | { kind: "prevTab" }
+  | { kind: "find" }
+  | { kind: "replace" }
+  | { kind: "findNext" }
+  | { kind: "findPrevious" }
+  | { kind: "quickOpen" }
+  | { kind: "commandPalette" }
 
-export type EditorAction = { kind: "command"; command: EditorCommand }
+export type EditorAction =
+  | { kind: "command"; command: EditorCommand }
+  | { kind: "copy"; cut: boolean }
+  | { kind: "paste" }
 
 export type ExplorerAction =
   | { kind: "move"; delta: number }
@@ -32,6 +41,8 @@ export type ExplorerAction =
 const PAGE = 10
 
 export function globalAction(k: KeyInput): GlobalAction | null {
+  if (k.name === "f3") return { kind: k.shift ? "findPrevious" : "findNext" }
+  if (k.name === "f1") return { kind: "commandPalette" }
   if (!k.ctrl) return null
   switch (k.name) {
     case "s":
@@ -39,7 +50,6 @@ export function globalAction(k: KeyInput): GlobalAction | null {
     case "w":
       return { kind: "closeTab" }
     case "q":
-    case "c": // No clipboard yet, so Ctrl+C is a safe way out.
       return { kind: "quit" }
     case "b":
       return { kind: "toggleSidebar" }
@@ -49,6 +59,12 @@ export function globalAction(k: KeyInput): GlobalAction | null {
       return { kind: "nextTab" }
     case "pageup":
       return { kind: "prevTab" }
+    case "f":
+      return { kind: "find" }
+    case "p": // Without the Kitty keyboard protocol Ctrl+Shift+P arrives as Ctrl+P.
+      return { kind: k.shift ? "commandPalette" : "quickOpen" }
+    case "h": // Needs the Kitty keyboard protocol; elsewhere Ctrl+H arrives as Backspace.
+      return { kind: "replace" }
   }
   return null
 }
@@ -98,6 +114,12 @@ export function editorAction(k: KeyInput): EditorAction | null {
         return command({ type: "redo" })
       case "a":
         return command({ type: "selectAll" })
+      case "c":
+        return { kind: "copy", cut: false }
+      case "x":
+        return { kind: "copy", cut: true }
+      case "v":
+        return { kind: "paste" }
     }
     return null
   }
@@ -133,7 +155,7 @@ export function explorerAction(k: KeyInput): ExplorerAction | null {
   return null
 }
 
-function isPrintable(text: string): boolean {
+export function isPrintable(text: string): boolean {
   // Any C0/C1 control char or DEL means the sequence is a control key.
   return text.length > 0 && !/[\u0000-\u001f\u007f-\u009f]/.test(text)
 }

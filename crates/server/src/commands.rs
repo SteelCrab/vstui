@@ -2,13 +2,18 @@
 
 use vstui_core::buffer::{Buffer, Motion};
 use vstui_core::document::Document;
-use vstui_protocol::{EditorCommand, MotionKind};
+use vstui_core::search::Query;
+use vstui_protocol::{EditorCommand, FindAction, MotionKind};
 
 pub fn apply(doc: &mut Document, command: EditorCommand) {
     match command {
         EditorCommand::Insert { text } => {
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let text = lf(&text);
             doc.edit(|b| b.insert(&text));
+        }
+        EditorCommand::Paste { text, linewise } => {
+            let text = lf(&text);
+            doc.edit(|b| b.paste(&text, linewise));
         }
         EditorCommand::Backspace => doc.edit(Buffer::backspace),
         EditorCommand::DeleteForward => doc.edit(Buffer::delete_forward),
@@ -31,6 +36,30 @@ pub fn apply(doc: &mut Document, command: EditorCommand) {
         EditorCommand::Scroll { lines } => doc.scroll(lines as isize),
         EditorCommand::Resize { width, height } => doc.resize(width as usize, height as usize),
     }
+}
+
+pub fn find(doc: &mut Document, action: FindAction) {
+    match action {
+        FindAction::Search { query } => doc.find_search(Query {
+            text: query.text,
+            regex: query.regex,
+            case_sensitive: query.case_sensitive,
+            whole_word: query.whole_word,
+        }),
+        FindAction::Next => doc.find_next(),
+        FindAction::Previous => doc.find_previous(),
+        FindAction::Replace { replacement } => doc.find_replace(&replacement),
+        FindAction::ReplaceAll { replacement } => {
+            doc.find_replace_all(&replacement);
+        }
+        FindAction::SelectAll => doc.find_select_all(),
+        FindAction::Close => doc.find_close(),
+    }
+}
+
+/// Pasted or typed text may carry CRLF or CR line breaks; the buffer uses LF.
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 fn motion_of(kind: MotionKind, page: usize) -> Motion {

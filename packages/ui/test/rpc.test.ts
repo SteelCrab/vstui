@@ -24,6 +24,14 @@ describe("RpcClient", () => {
     expect((await second).entries).toEqual([])
   })
 
+  test("notifications go to their handler", () => {
+    const client = new RpcClient(() => {})
+    const got: string[][] = []
+    client.on("fs/changed", (p) => got.push(p.paths))
+    client.receive('{"jsonrpc":"2.0","method":"fs/changed","params":{"paths":["/a"],"buffers":[],"conflicts":[]}}\n')
+    expect(got).toEqual([["/a"]])
+  })
+
   test("error reply rejects with code and message", async () => {
     const client = new RpcClient(() => {})
     const call = client.call("buffer/save", { bufferId: 9 })

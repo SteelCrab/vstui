@@ -78,3 +78,63 @@ describe("FileTree", () => {
     expect(tree.rows()[tree.selected]!.entry.name).toBe("README.md")
   })
 })
+
+describe("FileTree.refresh", () => {
+  /** A folder listing that can change and fails for missing folders. */
+  function fakeFs(map: Record<string, DirEntry[]>) {
+    const calls: string[] = []
+    const list = async (path: string) => {
+      calls.push(path)
+      const entries = map[path]
+      if (!entries) throw new Error(`no folder ${path}`)
+      return entries
+    }
+    return { list, calls }
+  }
+
+  const start = () => ({ "/w": [dir("/w/src"), file("/w/README.md")], "/w/src": [file("/w/src/main.rs")] }) as Record<string, DirEntry[]>
+
+  test("re-lists the folder of a changed path", async () => {
+    const map = start()
+    const tree = new FileTree("/w", fakeFs(map).list)
+    await tree.load()
+    map["/w"] = [dir("/w/src"), file("/w/README.md"), file("/w/new.txt")]
+    await tree.refresh(["/w/new.txt"])
+    expect(shape(tree)).toEqual(["> src", "README.md", "new.txt"])
+  })
+
+  test("keeps the selected entry selected", async () => {
+    const map = start()
+    const tree = new FileTree("/w", fakeFs(map).list)
+    await tree.load()
+    tree.select(1)
+    map["/w"] = [dir("/w/src"), file("/w/AAA.md"), file("/w/README.md")]
+    await tree.refresh(["/w/AAA.md"])
+    expect(tree.rows()[tree.selected]?.entry.name).toBe("README.md")
+  })
+
+  test("forgets a deleted folder", async () => {
+    const map = start()
+    const tree = new FileTree("/w", fakeFs(map).list)
+    await tree.load()
+    await tree.activate() // opens src
+    expect(shape(tree)).toEqual(["v src", "  main.rs", "README.md"])
+    map["/w"] = [file("/w/README.md")]
+    delete map["/w/src"]
+    await tree.refresh(["/w/src"])
+    expect(shape(tree)).toEqual(["README.md"])
+    map["/w"] = [dir("/w/src"), file("/w/README.md")]
+    map["/w/src"] = [file("/w/src/main.rs")]
+    await tree.refresh(["/w/src"])
+    expect(shape(tree)).toEqual(["> src", "README.md"])
+  })
+
+  test("leaves folders that were never opened alone", async () => {
+    const fs = fakeFs(start())
+    const tree = new FileTree("/w", fs.list)
+    await tree.load()
+    await tree.refresh(["/w/src/main.rs"])
+    expect(fs.calls).toEqual(["/w"])
+  })
+})
+

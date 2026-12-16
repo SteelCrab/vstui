@@ -32,7 +32,10 @@ describe("editor keys", () => {
     ["escape", key("escape"), { kind: "command", command: { type: "collapseCursors" } }],
     ["add cursor below", key("down", { ctrl: true, option: true }), { kind: "command", command: { type: "addCursorBelow" } }],
     ["add cursor above", key("up", { ctrl: true, meta: true }), { kind: "command", command: { type: "addCursorAbove" } }],
-    ["unbound ctrl key", key("x", { ctrl: true }), null],
+    ["copy", key("c", { ctrl: true }), { kind: "copy", cut: false }],
+    ["cut", key("x", { ctrl: true }), { kind: "copy", cut: true }],
+    ["paste", key("v", { ctrl: true }), { kind: "paste" }],
+    ["unbound ctrl key", key("j", { ctrl: true }), null],
     ["function key", key("f5", { sequence: "\u001b[15~" }), null],
   ]
   for (const [name, input, want] of cases) {
@@ -45,11 +48,18 @@ describe("global keys", () => {
     ["save", key("s", { ctrl: true }), { kind: "save" }],
     ["close tab", key("w", { ctrl: true }), { kind: "closeTab" }],
     ["quit", key("q", { ctrl: true }), { kind: "quit" }],
-    ["ctrl+c quits until copy exists", key("c", { ctrl: true }), { kind: "quit" }],
+    ["ctrl+c is not quit", key("c", { ctrl: true }), null],
     ["toggle sidebar", key("b", { ctrl: true }), { kind: "toggleSidebar" }],
     ["focus explorer", key("e", { ctrl: true }), { kind: "toggleFocus" }],
     ["next tab", key("pagedown", { ctrl: true }), { kind: "nextTab" }],
     ["previous tab", key("pageup", { ctrl: true }), { kind: "prevTab" }],
+    ["find", key("f", { ctrl: true }), { kind: "find" }],
+    ["replace", key("h", { ctrl: true }), { kind: "replace" }],
+    ["find next", key("f3"), { kind: "findNext" }],
+    ["find previous", key("f3", { shift: true }), { kind: "findPrevious" }],
+    ["quick open", key("p", { ctrl: true }), { kind: "quickOpen" }],
+    ["command palette", key("p", { ctrl: true, shift: true }), { kind: "commandPalette" }],
+    ["command palette with F1", key("f1"), { kind: "commandPalette" }],
     ["plain letter is not global", key("s"), null],
   ]
   for (const [name, input, want] of cases) {

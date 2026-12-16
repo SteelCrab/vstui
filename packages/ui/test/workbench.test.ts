@@ -1,7 +1,7 @@
 // End-to-end: the real server binary behind the real UI, on a test terminal.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
@@ -17,10 +17,10 @@ const FILES = {
   "src/lib.rs": "pub fn f() {}\n",
 }
 
-type Env = { root: string; t: TestRendererSetup; wb: Workbench; server: ServerProcess; quits: number }
+type Env = { root: string; t: TestRendererSetup; wb: Workbench; server: ServerProcess; quits: number; copied: string[] }
 let env: Env | null = null
 
-type Options = { size?: { width: number; height: number }; renderBeforeOpen?: boolean }
+type Options = { size?: { width: number; height: number }; renderBeforeOpen?: boolean; kitty?: boolean }
 
 async function setup(open?: string, options: Options = {}): Promise<Env> {
   const dir = mkdtempSync(join(tmpdir(), "vstui-wb-"))
@@ -30,7 +30,12 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   }
   const server = spawnServer(SERVER, dir, join(dir, "server.log"))
   const { root } = await server.client.call("initialize", {})
-  const t = await createTestRenderer(options.size ?? { width: 90, height: 16 })
+  // Same as main.ts: Ctrl+C is copy, not exit.
+  const t = await createTestRenderer({
+    ...(options.size ?? { width: 90, height: 16 }),
+    exitOnCtrlC: false,
+    kittyKeyboard: options.kitty ?? false,
+  })
   if (options.renderBeforeOpen) {
     // Draw after the open request is built but before the server answers,
     // as a real terminal may.
@@ -40,8 +45,11 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
       return call(method as never, params)
     }) as typeof server.client.call
   }
-  const e: Env = { root, t, server, quits: 0, wb: undefined as never }
-  e.wb = new Workbench(t.renderer, server.client, root, { onQuit: () => void e.quits++ })
+  const e: Env = { root, t, server, quits: 0, copied: [], wb: undefined as never }
+  e.wb = new Workbench(t.renderer, server.client, root, {
+    onQuit: () => void e.quits++,
+    clipboard: { write: (text) => void e.copied.push(text) },
+  })
   await e.wb.start(open ? join(root, open) : undefined)
   env = e
   return e
@@ -191,6 +199,146 @@ describe("workbench", () => {
     e.t.mockInput.pressKey("z")
     await shows(e.t, "xyzhello")
     expect(e.quits).toBe(0)
+  })
+
+  test("Ctrl+C then Ctrl+V duplicates the line", async () => {
+    const e = await setup("notes.txt")
+    await shows(e.t, "hello")
+    e.t.mockInput.pressKey("c", { ctrl: true })
+    e.t.mockInput.pressKey("v", { ctrl: true })
+    await until(e.t, (f) => f.split("hello").length === 3, "two hello lines")
+    expect(e.copied).toEqual(["hello\n"])
+    expect(e.quits).toBe(0)
+  })
+
+  test("Ctrl+X cuts the line", async () => {
+    const { t } = await setup("a.rs")
+    await shows(t, "fn main")
+    t.mockInput.pressKey("x", { ctrl: true })
+    await until(t, (f) => !f.includes("fn main"), "the first line cut")
+    await shows(t, "●")
+  })
+
+  test("Ctrl+F counts and steps through matches", async () => {
+    const { t } = await setup("a.rs")
+    await shows(t, "fn main")
+    t.mockInput.pressKey("f", { ctrl: true })
+    await t.mockInput.typeText("n")
+    await shows(t, "1 of 2")
+    t.mockInput.pressEnter()
+    await shows(t, "2 of 2")
+    t.mockInput.pressArrow("up")
+    await shows(t, "1 of 2")
+  })
+
+  test("Ctrl+H replaces all matches", async () => {
+    const { t } = await setup("a.rs", { kitty: true })
+    await shows(t, "let x = 1;")
+    t.mockInput.pressKey("h", { ctrl: true })
+    await t.mockInput.typeText("x")
+    await shows(t, "1 of 1")
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("y")
+    t.mockInput.pressEnter({ meta: true })
+    await shows(t, "No results")
+    // The bar covers the first lines in this narrow window.
+    t.mockInput.pressEscape()
+    await shows(t, "let y = 1;")
+  })
+
+  test("a bad regex shows an error in the find bar", async () => {
+    const { t } = await setup("a.rs")
+    await shows(t, "fn main")
+    t.mockInput.pressKey("f", { ctrl: true })
+    t.mockInput.pressKey("r", { meta: true })
+    await t.mockInput.typeText("(")
+    await shows(t, "unclosed group")
+  })
+
+  test("Escape closes find and returns to the editor", async () => {
+    const { t } = await setup("a.rs")
+    await shows(t, "fn main")
+    t.mockInput.pressKey("f", { ctrl: true })
+    await t.mockInput.typeText("let")
+    await shows(t, "1 of 1")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("1 of 1"), "the find bar closed")
+    await t.mockInput.typeText("z")
+    await shows(t, "z x = 1;")
+  })
+
+  test("Ctrl+P opens a file by fuzzy name", async () => {
+    const { t } = await setup()
+    await shows(t, "notes.txt")
+    t.mockInput.pressKey("p", { ctrl: true })
+    // Enter right after typing must open the match for the whole query.
+    await t.mockInput.typeText("lib")
+    t.mockInput.pressEnter()
+    await shows(t, "pub fn f() {}")
+  })
+
+  test("F1 runs a command from the palette", async () => {
+    const { t } = await setup("a.rs")
+    await shows(t, "EXPLORER")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("sidebar")
+    await shows(t, "Toggle Sidebar")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
+  })
+
+  test("typing > in quick open lists commands", async () => {
+    const { t } = await setup("a.rs")
+    await shows(t, "fn main")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText(">undo")
+    await shows(t, "Ctrl+Z")
+  })
+
+  test("Escape closes the picker", async () => {
+    const { t } = await setup("a.rs")
+    await shows(t, "fn main")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await shows(t, "Go to file")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("Go to file"), "the picker closed")
+  })
+
+  test("a new file shows in the explorer", async () => {
+    const { t, root } = await setup()
+    await shows(t, "notes.txt")
+    writeFileSync(join(root, "zeta.txt"), "")
+    await shows(t, "zeta.txt")
+  })
+
+  test("an outside edit reloads a clean file", async () => {
+    const { t, root } = await setup("notes.txt")
+    await shows(t, "hello")
+    writeFileSync(join(root, "notes.txt"), "changed outside\n")
+    await shows(t, "changed outside")
+  })
+
+  test("an outside edit keeps unsaved changes and warns", async () => {
+    const { t, root } = await setup("notes.txt")
+    await shows(t, "hello")
+    await t.mockInput.typeText("x")
+    await shows(t, "xhello")
+    writeFileSync(join(root, "notes.txt"), "changed outside\n")
+    const frame = await shows(t, "changed on disk")
+    expect(frame).toContain("xhello")
+  })
+
+  test("a file opened under a second name uses its open tab", async () => {
+    const { t, root } = await setup("notes.txt")
+    await shows(t, "hello")
+    symlinkSync(join(root, "notes.txt"), join(root, "aaa.txt"))
+    const frame = await shows(t, "aaa.txt")
+    const at = locate(frame, "aaa.txt")
+    await t.mockMouse.click(at.x, at.y)
+    await t.mockInput.typeText("Z")
+    const after = await shows(t, "Zhello")
+    const tabRow = after.split("\n")[0]!
+    expect(tabRow.split("notes.txt").length - 1).toBe(1)
   })
 
   test("Ctrl+B hides the sidebar", async () => {

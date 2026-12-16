@@ -1,34 +1,90 @@
 //! An open file: its buffer, syntax tree and view.
 
+use std::hash::{DefaultHasher, Hasher};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use ropey::Rope;
+
 use crate::buffer::Buffer;
+use crate::search::{FindStatus, Matcher, Query};
 use crate::syntax::{Lang, Syntax};
 use crate::view::{Frame, View};
+
+/// What [`Document::check_disk`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskChange {
+    /// The file holds what the document last read or wrote, or cannot be read.
+    None,
+    /// The buffer had no unsaved changes and took the new content.
+    Reloaded,
+    /// The file changed, but the buffer has unsaved changes. They are kept.
+    Conflict,
+}
+
+/// Identifies file content without keeping a copy of it.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
+}
+
+/// Index of the first match, if any.
+fn first(matches: &[Range<usize>]) -> Option<usize> {
+    (!matches.is_empty()).then_some(0)
+}
 
 pub struct Document {
     path: PathBuf,
     buffer: Buffer,
     lang: Option<Lang>,
     syntax: Option<Syntax>,
+    find: Option<Find>,
+    /// Fingerprint of the bytes this document last read from or wrote to
+    /// its file; `None` when the file did not exist.
+    disk: Option<u64>,
     pub view: View,
+}
+
+/// An active find query and its matches in the current text.
+struct Find {
+    matcher: Result<Matcher, String>,
+    matches: Vec<Range<usize>>,
+}
+
+impl Find {
+    fn new(query: &Query, text: &Rope) -> Self {
+        let mut find = Self { matcher: Matcher::new(query), matches: Vec::new() };
+        find.refresh(text);
+        find
+    }
+
+    fn refresh(&mut self, text: &Rope) {
+        if let Ok(matcher) = &self.matcher {
+            self.matches = matcher.find_all(text);
+        }
+    }
 }
 
 impl Document {
     /// Opens a file. A missing file opens as an empty document that is
     /// created on save. Files that are not UTF-8 are refused.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let content = match std::fs::read(path) {
-            Ok(bytes) => String::from_utf8(bytes)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{} is not UTF-8 text", path.display())))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        let (content, disk) = match std::fs::read(path) {
+            Ok(bytes) => {
+                let disk = Some(fingerprint(&bytes));
+                let content = String::from_utf8(bytes)
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{} is not UTF-8 text", path.display())))?;
+                (content, disk)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (String::new(), None),
             Err(e) => return Err(e),
         };
         let buffer = Buffer::new(&content);
         let lang = Lang::from_path(path);
         let syntax = lang.map(|l| Syntax::new(l, buffer.text()));
-        Ok(Self { path: path.to_path_buf(), buffer, lang, syntax, view: View::new(80, 24) })
+        Ok(Self { path: path.to_path_buf(), buffer, lang, syntax, find: None, disk, view: View::new(80, 24) })
     }
 
     pub fn path(&self) -> &Path {
@@ -46,12 +102,133 @@ impl Document {
     /// Runs an edit or cursor change, then updates the syntax tree and
     /// scrolls the view to the primary cursor.
     pub fn edit(&mut self, f: impl FnOnce(&mut Buffer)) {
+        self.apply(f);
+        self.view.scroll_to_cursor(&self.buffer);
+    }
+
+    /// Runs an edit and updates the syntax tree and matches. The view does
+    /// not follow the cursor.
+    fn apply(&mut self, f: impl FnOnce(&mut Buffer)) {
         f(&mut self.buffer);
         let edits = self.buffer.take_edits();
         if let Some(syntax) = &mut self.syntax {
             syntax.apply(&edits, self.buffer.text());
         }
-        self.view.scroll_to_cursor(&self.buffer);
+        if let Some(find) = self.find.as_mut().filter(|_| !edits.is_empty()) {
+            find.refresh(self.buffer.text());
+        }
+    }
+
+    /// Starts or changes the find query and selects the first match that
+    /// starts at or after the primary selection, wrapping around.
+    pub fn find_search(&mut self, query: Query) {
+        let find = Find::new(&query, self.buffer.text());
+        let from = self.buffer.primary().start();
+        let target = find.matches.iter().position(|m| m.start >= from).or_else(|| first(&find.matches));
+        self.find = Some(find);
+        self.select_match(target);
+    }
+
+    pub fn find_next(&mut self) {
+        let Some(find) = &self.find else { return };
+        let from = self.buffer.primary().end();
+        let target = find.matches.iter().position(|m| m.start >= from).or_else(|| first(&find.matches));
+        self.select_match(target);
+    }
+
+    pub fn find_previous(&mut self) {
+        let Some(find) = &self.find else { return };
+        let from = self.buffer.primary().start();
+        let target = find.matches.iter().rposition(|m| m.end <= from).or_else(|| find.matches.len().checked_sub(1));
+        self.select_match(target);
+    }
+
+    /// Replaces the primary selection if it is a match, then selects the
+    /// next match.
+    pub fn find_replace(&mut self, replacement: &str) {
+        let Some(Find { matcher: Ok(matcher), .. }) = &self.find else { return };
+        let selected = self.buffer.primary();
+        let hit = matcher
+            .replacements(self.buffer.text(), replacement)
+            .into_iter()
+            .find(|(r, _)| r.start == selected.start() && r.end == selected.end());
+        if let Some(hit) = hit {
+            self.edit(|b| b.replace_ranges(vec![hit]));
+        }
+        self.find_next();
+    }
+
+    /// Replaces every match as one undo step. Returns how many.
+    pub fn find_replace_all(&mut self, replacement: &str) -> usize {
+        let Some(Find { matcher: Ok(matcher), .. }) = &self.find else { return 0 };
+        let all = matcher.replacements(self.buffer.text(), replacement);
+        let count = all.len();
+        if count > 0 {
+            self.edit(|b| {
+                b.replace_ranges(all);
+                b.collapse_to_primary();
+            });
+        }
+        count
+    }
+
+    /// Selects every match, one cursor each.
+    pub fn find_select_all(&mut self) {
+        let Some(find) = &self.find else { return };
+        if find.matches.is_empty() {
+            return;
+        }
+        let from = self.buffer.primary().start();
+        let primary = find.matches.iter().position(|m| m.start >= from).unwrap_or(0);
+        let ranges = find.matches.clone();
+        self.edit(|b| b.select_ranges(&ranges, primary));
+    }
+
+    pub fn find_close(&mut self) {
+        self.find = None;
+    }
+
+    pub fn find_status(&self) -> Option<FindStatus> {
+        let find = self.find.as_ref()?;
+        let s = self.buffer.primary();
+        let current = find.matches.iter().position(|m| m.start == s.start() && m.end == s.end()).map(|i| i + 1);
+        Some(FindStatus { count: find.matches.len(), current, error: find.matcher.as_ref().err().cloned() })
+    }
+
+    fn select_match(&mut self, index: Option<usize>) {
+        let Some(range) = index.and_then(|i| self.find.as_ref()?.matches.get(i).cloned()) else { return };
+        self.edit(|b| b.select_ranges(&[range], 0));
+    }
+
+    /// Takes new content from disk; see [`Buffer::reload`].
+    /// The view stays where it is, so a file that grows outside (a log)
+    /// does not pull the view to the cursor.
+    pub fn reload(&mut self, content: &str) {
+        self.apply(|b| b.reload(content));
+        self.view.scroll_by(&self.buffer, 0);
+        self.disk = Some(fingerprint(content.as_bytes()));
+    }
+
+    /// Reads the file after an outside change. Content this document read
+    /// or wrote last is no change, so its own save never counts, and each
+    /// outside change is reported once. A deleted, unreadable or non-UTF-8
+    /// file leaves the buffer as it is.
+    pub fn check_disk(&mut self) -> DiskChange {
+        let Ok(bytes) = std::fs::read(&self.path) else { return DiskChange::None };
+        let disk = Some(fingerprint(&bytes));
+        if disk == self.disk {
+            return DiskChange::None;
+        }
+        self.disk = disk;
+        let Ok(content) = String::from_utf8(bytes) else { return DiskChange::None };
+        if self.buffer.is_dirty() {
+            return DiskChange::Conflict;
+        }
+        if content == self.buffer.content_for_save() {
+            return DiskChange::None;
+        }
+        self.reload(&content);
+        DiskChange::Reloaded
     }
 
     /// Sets the size of the text area in cells.
@@ -67,7 +244,9 @@ impl Document {
     }
 
     pub fn save(&mut self) -> io::Result<()> {
-        std::fs::write(&self.path, self.buffer.content_for_save())?;
+        let content = self.buffer.content_for_save();
+        std::fs::write(&self.path, &content)?;
+        self.disk = Some(fingerprint(content.as_bytes()));
         self.buffer.mark_saved();
         Ok(())
     }
@@ -78,7 +257,8 @@ impl Document {
             Some(syntax) => syntax.highlight(self.buffer.text(), lines),
             None => Vec::new(),
         };
-        self.view.render(&self.buffer, &styles)
+        let matches = self.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
+        self.view.render(&self.buffer, &styles, matches)
     }
 }
 
@@ -152,4 +332,153 @@ mod tests {
         doc.edit(|b| b.move_cursors(Motion::DocEnd, false));
         assert_eq!(doc.frame().top, 41);
     }
+
+    fn doc(text: &str) -> (tempfile::TempDir, Document) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, text).unwrap();
+        let doc = Document::open(&path).unwrap();
+        (dir, doc)
+    }
+
+    fn q(text: &str) -> Query {
+        Query { text: text.into(), ..Query::default() }
+    }
+
+    fn primary(doc: &Document) -> Range<usize> {
+        let s = doc.buffer().primary();
+        s.start()..s.end()
+    }
+
+    fn text(doc: &Document) -> String {
+        doc.buffer().text().to_string()
+    }
+
+    #[test]
+    fn search_selects_first_match_after_cursor() {
+        let (_dir, mut doc) = doc("ab ab ab");
+        doc.edit(|b| b.click(0, 4, false));
+        doc.find_search(q("ab"));
+        assert_eq!(primary(&doc), 6..8);
+        assert_eq!(doc.find_status(), Some(FindStatus { count: 3, current: Some(3), error: None }));
+    }
+
+    #[test]
+    fn search_wraps_to_first_match() {
+        let (_dir, mut doc) = doc("ab ab ab");
+        doc.edit(|b| b.click(0, 7, false));
+        doc.find_search(q("ab"));
+        assert_eq!(primary(&doc), 0..2);
+    }
+
+    #[test]
+    fn search_keeps_a_selected_match() {
+        let (_dir, mut doc) = doc("ab ab ab");
+        doc.edit(|b| b.click(0, 4, false));
+        doc.find_search(q("a"));
+        assert_eq!(primary(&doc), 6..7);
+        doc.find_search(q("ab"));
+        assert_eq!(primary(&doc), 6..8);
+    }
+
+    #[test]
+    fn next_and_previous_wrap() {
+        let (_dir, mut doc) = doc("ab ab");
+        doc.find_search(q("ab"));
+        assert_eq!(primary(&doc), 0..2);
+        doc.find_next();
+        assert_eq!(primary(&doc), 3..5);
+        doc.find_next();
+        assert_eq!(primary(&doc), 0..2);
+        doc.find_previous();
+        assert_eq!(primary(&doc), 3..5);
+    }
+
+    #[test]
+    fn replace_one_moves_to_next() {
+        let (_dir, mut doc) = doc("ab ab");
+        doc.find_search(q("ab"));
+        doc.find_replace("X");
+        assert_eq!(text(&doc), "X ab");
+        assert_eq!(primary(&doc), 2..4);
+    }
+
+    #[test]
+    fn replace_without_a_selected_match_only_finds() {
+        let (_dir, mut doc) = doc("ab ab");
+        doc.find_search(q("ab"));
+        doc.edit(|b| b.click(0, 2, false));
+        doc.find_replace("X");
+        assert_eq!(text(&doc), "ab ab");
+        assert_eq!(primary(&doc), 3..5);
+    }
+
+    #[test]
+    fn replace_all_is_one_undo_step() {
+        let (_dir, mut doc) = doc("ab ab");
+        doc.find_search(q("ab"));
+        assert_eq!(doc.find_replace_all("X"), 2);
+        assert_eq!(text(&doc), "X X");
+        doc.edit(Buffer::undo);
+        assert_eq!(text(&doc), "ab ab");
+    }
+
+    #[test]
+    fn matches_follow_edits() {
+        let (_dir, mut doc) = doc("ab");
+        doc.find_search(q("ab"));
+        assert_eq!(doc.find_status().unwrap().count, 1);
+        doc.edit(|b| {
+            b.move_cursors(Motion::DocEnd, false);
+            b.insert(" ab");
+        });
+        assert_eq!(doc.find_status().unwrap().count, 2);
+    }
+
+    #[test]
+    fn select_all_matches_adds_cursors() {
+        let (_dir, mut doc) = doc("ab ab ab");
+        doc.find_search(q("ab"));
+        doc.find_select_all();
+        assert_eq!(doc.buffer().selections().len(), 3);
+    }
+
+    #[test]
+    fn invalid_query_reports_error_and_no_matches() {
+        let (_dir, mut doc) = doc("(ab");
+        doc.find_search(Query { regex: true, ..q("(") });
+        let status = doc.find_status().unwrap();
+        assert_eq!((status.count, status.current), (0, None));
+        assert!(status.error.is_some());
+        assert!(doc.frame().lines[0].matches.is_empty());
+    }
+
+    #[test]
+    fn frame_marks_matches() {
+        let (_dir, mut doc) = doc("x ab");
+        doc.find_search(q("ab"));
+        assert_eq!(doc.frame().lines[0].matches, vec![(2, 4)]);
+    }
+
+    #[test]
+    fn close_clears_find() {
+        let (_dir, mut doc) = doc("x ab");
+        doc.find_search(q("ab"));
+        doc.find_close();
+        assert_eq!(doc.find_status(), None);
+        assert!(doc.frame().lines[0].matches.is_empty());
+    }
+
+    #[test]
+    fn reload_updates_highlighting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.rs");
+        std::fs::write(&path, "main() {}\n").unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        doc.reload("fn main() {}\n");
+        let spans = &doc.frame().lines[0].spans;
+        assert!(spans.iter().any(|s| s.style == "keyword" && (s.start, s.end) == (0, 2)), "{spans:?}");
+        assert!(!doc.buffer().is_dirty());
+    }
 }
+

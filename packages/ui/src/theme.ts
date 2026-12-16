@@ -21,6 +21,11 @@ export const theme = {
   modified: "#e2c08d",
   error: "#f14c4c",
   ok: "#73c991",
+  findMatch: "#623315",
+  widget: "#252526",
+  input: "#313131",
+  inputFocused: "#3c3c3c",
+  toggleOn: "#1f4f73",
 } as const
 
 const syntax: Record<string, string> = {

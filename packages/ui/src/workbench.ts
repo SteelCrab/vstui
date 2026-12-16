@@ -1,19 +1,26 @@
 // The whole window: layout, open tabs, focus and key routing.
 
 import { BoxRenderable, type CliRenderer, type KeyEvent, type PasteEvent } from "@opentui/core"
-import type { BufferState, EditorCommand } from "@vstui/protocol"
-import { basename } from "node:path"
+import type { BufferState, EditorCommand, FindAction, FsChangedParams } from "@vstui/protocol"
+import { basename, join } from "node:path"
+import { commandByTitle, commandItems } from "./commands"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
-import { editorAction, explorerAction, globalAction, type ExplorerAction, type GlobalAction } from "./keymap"
+import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
+import { editorAction, explorerAction, globalAction, type EditorAction, type ExplorerAction, type GlobalAction } from "./keymap"
 import { ActivityBar, ExplorerView, StatusBar, TabBar, type StatusMessage } from "./panels"
+import { fileItem, PICKER_WIDTH, PickerModel, PickerView, type PickerIntent } from "./picker"
 import type { RpcClient } from "./rpc"
+
+export type Clipboard = { write: (text: string) => void }
 
 export type WorkbenchOptions = {
   onQuit: () => void
+  /** The system clipboard. By default copies go to the terminal with OSC 52. */
+  clipboard?: Clipboard
 }
 
-type Focus = "editor" | "explorer"
+type Focus = "editor" | "explorer" | "find"
 type Confirm = { kind: "close"; bufferId: number } | { kind: "quit" }
 
 export class Workbench {
@@ -26,6 +33,9 @@ export class Workbench {
   /** Tasks run one after another; see `run`. */
   private queue: Promise<void> = Promise.resolve()
   private textSize = { width: 80, height: 24 }
+  /** The last copy. Ctrl+V pastes it; it remembers whether it was whole lines. */
+  private clip: { text: string; linewise: boolean } | null = null
+  private readonly clipboard: Clipboard
 
   private readonly tree: FileTree
   private readonly activity: ActivityBar
@@ -33,6 +43,10 @@ export class Workbench {
   private readonly tabBar: TabBar
   private readonly editor: EditorView
   private readonly status: StatusBar
+  private readonly findModel = new FindModel()
+  private readonly findWidget: FindWidget
+  private readonly picker = new PickerModel()
+  private readonly pickerView: PickerView
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -41,20 +55,27 @@ export class Workbench {
     private readonly options: WorkbenchOptions,
   ) {
     this.tree = new FileTree(root, async (path) => (await rpc.call("fs/list", { path })).entries)
+    this.clipboard = options.clipboard ?? { write: (text) => void renderer.copyToClipboardOSC52(text) }
 
-    this.activity = new ActivityBar(renderer, () => this.input(async () => this.toggleSidebar()))
-    this.explorer = new ExplorerView(renderer, (row) => this.input(() => this.clickTreeRow(row)))
+    // A click outside the picker closes it, as focus moves to what was clicked.
+    const click = (task: (confirm: Confirm | null) => Promise<void>) =>
+      this.input(async (confirm) => {
+        this.picker.open = false
+        await task(confirm)
+      })
+    this.activity = new ActivityBar(renderer, () => click(async () => this.toggleSidebar()))
+    this.explorer = new ExplorerView(renderer, (row) => click(() => this.clickTreeRow(row)))
     this.tabBar = new TabBar(renderer, {
-      select: (i) => this.input(() => this.activate(i)),
+      select: (i) => click(() => this.activate(i)),
       close: (i) =>
-        this.input(async (confirm) => {
+        click(async (confirm) => {
           await this.activate(i)
           await this.closeTab(confirm)
         }),
     })
     this.editor = new EditorView(renderer, {
       click: (row, col, extend) =>
-        this.input(async () => {
+        click(async () => {
           this.focus = "editor"
           await this.command({ type: "click", row, col, extend })
         }),
@@ -66,10 +87,31 @@ export class Workbench {
     })
     this.status = new StatusBar(renderer)
     this.explorer.tree = this.tree
+    this.findWidget = new FindWidget(renderer, this.findModel, {
+      toggle: (option) =>
+        this.input(async () => {
+          this.findModel.toggle(option)
+          await this.onFind("search")
+        }),
+      focus: (field) =>
+        this.input(async () => {
+          this.focus = "find"
+          if (field === "find" || this.findModel.replaceMode) this.findModel.field = field
+        }),
+    })
+
+    this.pickerView = new PickerView(renderer, this.picker, {
+      accept: (index) =>
+        this.input(async () => {
+          this.picker.selected = index
+          await this.onPicker("accept")
+        }),
+    })
 
     const editorColumn = new BoxRenderable(renderer, { flexDirection: "column", flexGrow: 1 })
     editorColumn.add(this.tabBar)
     editorColumn.add(this.editor)
+    editorColumn.add(this.findWidget)
     const main = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
     main.add(this.activity)
     main.add(this.explorer)
@@ -77,10 +119,12 @@ export class Workbench {
     const window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
     window.add(main)
     window.add(this.status)
+    window.add(this.pickerView)
     renderer.root.add(window)
   }
 
   async start(openPath?: string): Promise<void> {
+    this.rpc.on("fs/changed", (params) => this.run(() => this.onFsChanged(params)))
     this.renderer.keyInput.on("keypress", (k: KeyEvent) => this.input((confirm) => this.onKey(k, confirm)))
     this.renderer.keyInput.on("paste", (e: PasteEvent) => this.input(() => this.onPaste(e)))
     this.run(async () => {
@@ -118,19 +162,68 @@ export class Workbench {
 
   private async onKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
     const global = globalAction(k)
+    if (this.picker.open) {
+      // The picker takes every key but the ones that open it again or quit.
+      if (global?.kind === "quickOpen" || global?.kind === "commandPalette" || global?.kind === "quit") {
+        return this.onGlobal(global, confirm)
+      }
+      const intent = this.picker.key(k)
+      if (intent) await this.onPicker(intent)
+      return
+    }
     if (global) return this.onGlobal(global, confirm)
     if (this.focus === "explorer") {
       const action = explorerAction(k)
       if (action) await this.onExplorer(action)
       return
     }
+    if (this.focus === "find") {
+      const intent = this.findModel.key(k)
+      if (intent) await this.onFind(intent)
+      return
+    }
     const action = editorAction(k)
-    if (action) await this.command(action.command)
+    if (action) await this.onEditor(action)
+  }
+
+  private async onEditor(action: EditorAction): Promise<void> {
+    switch (action.kind) {
+      case "command":
+        // Escape closes the find bar before it drops extra cursors.
+        if (action.command.type === "collapseCursors" && this.findModel.open) return this.onFind("close")
+        return this.command(action.command)
+      case "copy":
+        return this.copy(action.cut)
+      case "paste":
+        if (this.clip) await this.command({ type: "paste", ...this.clip })
+        return
+    }
+  }
+
+  /** Copies, or cuts, to the system clipboard and to `clip`. */
+  private async copy(cut: boolean): Promise<void> {
+    const tab = this.tabs[this.active]
+    if (!tab) return
+    const result = await this.rpc.call("buffer/copy", { bufferId: tab.bufferId, cut })
+    this.update(result.state)
+    this.clip = { text: result.text, linewise: result.linewise }
+    this.clipboard.write(result.text)
   }
 
   private async onPaste(e: PasteEvent): Promise<void> {
+    const text = new TextDecoder().decode(e.bytes)
+    if (this.picker.open) {
+      this.picker.input.insert(text)
+      return this.onPicker("change")
+    }
+    if (this.focus === "find") {
+      const field = this.findModel.field
+      ;(field === "find" ? this.findModel.find : this.findModel.replace).insert(text)
+      if (field === "find") await this.onFind("search")
+      return
+    }
     if (this.focus !== "editor") return
-    await this.command({ type: "insert", text: new TextDecoder().decode(e.bytes) })
+    await this.command({ type: "insert", text })
   }
 
   private async onGlobal(action: GlobalAction, confirm: Confirm | null): Promise<void> {
@@ -151,7 +244,90 @@ export class Workbench {
         return this.activate(this.active + 1)
       case "prevTab":
         return this.activate(this.active - 1)
+      case "find":
+        return this.openFind(false)
+      case "replace":
+        return this.openFind(true)
+      case "findNext":
+        return this.onFind("next")
+      case "findPrevious":
+        return this.onFind("previous")
+      case "quickOpen":
+        return this.openPicker("")
+      case "commandPalette":
+        return this.openPicker(">")
     }
+  }
+
+  private async openPicker(text: string): Promise<void> {
+    this.picker.show(text)
+    await this.onPicker("change")
+  }
+
+  private async onPicker(intent: PickerIntent): Promise<void> {
+    const picker = this.picker
+    switch (intent) {
+      case "close":
+        picker.open = false
+        return
+      case "change":
+        if (picker.mode === "commands") return picker.setItems(commandItems(picker.query()))
+        return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
+      case "accept": {
+        const item = picker.current()
+        const mode = picker.mode
+        picker.open = false
+        if (!item) return
+        if (mode === "files") return this.openFile(join(this.root, item.id))
+        const command = commandByTitle(item.id)
+        if (!command) return
+        const action = command.action
+        if (action.kind === "command" || action.kind === "copy" || action.kind === "paste") return this.onEditor(action)
+        return this.onGlobal(action, null)
+      }
+    }
+  }
+
+  private async openFind(replace: boolean): Promise<void> {
+    if (!this.tabs[this.active]) return
+    this.findModel.show(replace)
+    this.focus = "find"
+    if (this.findModel.find.text) await this.onFind("search")
+  }
+
+  /** Runs a find bar request on the active tab. */
+  private async onFind(intent: FindIntent): Promise<void> {
+    const tab = this.tabs[this.active]
+    if (intent === "close") {
+      this.findModel.open = false
+      this.focus = "editor"
+      // Other tabs may still hold matches from before a tab switch.
+      for (const t of this.tabs.filter((t) => t.find)) await this.find(t, { type: "close" })
+      return
+    }
+    if (!tab || (intent !== "search" && !this.findModel.find.text)) return
+    const query = this.findModel.query()
+    const replacement = this.findModel.replace.text
+    // This tab may not have the query yet, for example after a tab switch.
+    if (intent !== "search" && !tab.find) {
+      await this.find(tab, { type: "search", query })
+      // The search selects the first match from the cursor on: that is "next".
+      if (intent === "next") return
+    }
+    const actions: Record<Exclude<FindIntent, "close">, FindAction> = {
+      search: { type: "search", query },
+      next: { type: "next" },
+      previous: { type: "previous" },
+      replace: { type: "replace", replacement },
+      replaceAll: { type: "replaceAll", replacement },
+      selectAll: { type: "selectAll" },
+    }
+    await this.find(tab, actions[intent])
+    if (intent === "selectAll") this.focus = "editor"
+  }
+
+  private async find(tab: BufferState, action: FindAction): Promise<void> {
+    this.update(await this.rpc.call("buffer/find", { bufferId: tab.bufferId, action }))
   }
 
   private async onExplorer(action: ExplorerAction): Promise<void> {
@@ -169,6 +345,17 @@ export class Workbench {
         return
       }
     }
+  }
+
+  /** Files changed on disk: refresh the explorer and show reloaded buffers. */
+  private async onFsChanged(params: FsChangedParams): Promise<void> {
+    await this.tree.refresh(params.paths)
+    for (const state of params.buffers) this.update(state)
+    const names = params.conflicts.flatMap((id) => {
+      const tab = this.tabs.find((t) => t.bufferId === id)
+      return tab ? [basename(tab.path)] : []
+    })
+    if (names.length > 0) this.flash(`${names.join(", ")} changed on disk. Your unsaved changes are kept.`, true)
   }
 
   private async clickTreeRow(row: number): Promise<void> {
@@ -191,15 +378,24 @@ export class Workbench {
       this.active = existing
     } else {
       const state = await this.rpc.call("buffer/open", { path, ...this.textSize })
-      this.tabs.push(state)
-      this.active = this.tabs.length - 1
+      // Another name for an open file (a symlink) gets the same buffer back.
+      const same = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
+      if (same >= 0) {
+        this.tabs[same] = state
+        this.active = same
+      } else {
+        this.tabs.push(state)
+        this.active = this.tabs.length - 1
+      }
     }
     this.focus = "editor"
   }
 
+  /** Shows a new state of an open buffer. An older one is dropped: a file
+   * change notification can arrive after a newer reply. */
   private update(state: BufferState): void {
     const i = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
-    if (i >= 0) this.tabs[i] = state
+    if (i >= 0 && state.seq >= this.tabs[i]!.seq) this.tabs[i] = state
   }
 
   /** Makes another tab active. The index wraps around. */
@@ -255,7 +451,18 @@ export class Workbench {
   private sync(): void {
     const tab = this.tabs[this.active] ?? null
     this.editor.state = tab
-    this.editor.hasFocus = this.focus === "editor"
+    this.editor.hasFocus = this.focus === "editor" && !this.picker.open
+    this.findWidget.visible = this.findModel.open && tab !== null
+    this.findWidget.hasFocus = this.focus === "find" && !this.picker.open
+    this.pickerView.visible = this.picker.open
+    // Read back, `width` is the last layout's value, so keep the new one here.
+    const pickerWidth = Math.max(20, Math.min(PICKER_WIDTH, this.renderer.width - 4))
+    this.pickerView.width = pickerWidth
+    this.pickerView.left = Math.max(0, Math.floor((this.renderer.width - pickerWidth) / 2))
+    this.pickerView.height = this.pickerView.rows()
+    this.findWidget.status = tab?.find ?? null
+    this.findWidget.height = this.findWidget.rows()
+    this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
     this.explorer.visible = this.sidebarOpen
     this.explorer.hasFocus = this.focus === "explorer"
     this.activity.explorerOpen = this.sidebarOpen

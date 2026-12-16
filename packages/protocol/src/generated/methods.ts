@@ -2,7 +2,13 @@
 import type { BufferRef } from "./BufferRef";
 import type { BufferState } from "./BufferState";
 import type { CommandParams } from "./CommandParams";
+import type { CopyParams } from "./CopyParams";
+import type { CopyResult } from "./CopyResult";
 import type { Empty } from "./Empty";
+import type { FilesSearchParams } from "./FilesSearchParams";
+import type { FilesSearchResult } from "./FilesSearchResult";
+import type { FindParams } from "./FindParams";
+import type { FsChangedParams } from "./FsChangedParams";
 import type { FsListParams } from "./FsListParams";
 import type { FsListResult } from "./FsListResult";
 import type { InitializeParams } from "./InitializeParams";
@@ -13,9 +19,17 @@ import type { OpenParams } from "./OpenParams";
 export interface Methods {
   "initialize": { params: InitializeParams; result: InitializeResult };
   "fs/list": { params: FsListParams; result: FsListResult };
+  "files/search": { params: FilesSearchParams; result: FilesSearchResult };
   "buffer/open": { params: OpenParams; result: BufferState };
   "buffer/command": { params: CommandParams; result: BufferState };
+  "buffer/copy": { params: CopyParams; result: CopyResult };
+  "buffer/find": { params: FindParams; result: BufferState };
   "buffer/save": { params: BufferRef; result: BufferState };
   "buffer/close": { params: BufferRef; result: Empty };
   "shutdown": { params: Empty; result: Empty };
+}
+
+/** Params of every notification the server sends. */
+export interface Notifications {
+  "fs/changed": FsChangedParams;
 }

@@ -5,10 +5,17 @@ import type { FileTree } from "./file-tree"
 import { fill, fit, text, width } from "./draw"
 import { color, theme } from "./theme"
 
-export const ACTIVITY_WIDTH = 3
+/** Wide enough for a two-cell icon with a margin on each side. */
+export const ACTIVITY_WIDTH = 5
 export const SIDEBAR_WIDTH = 28
 
-const ICONS = ["▤", "⌕", "⑂", "✦", "⇄", "⊞"]
+/** Rows per icon. A terminal cannot draw a larger glyph, so each icon gets
+ * a two-cell emoji in a tall tile instead of one small symbol. */
+const TILE = 3
+
+/** Explorer, search, source control, agents, remote, plugins. */
+const ICONS = ["📁", "🔍", "🔀", "🤖", "🌐", "🧩"]
+const SETTINGS = "🔧"
 
 export class ActivityBar extends Renderable {
   explorerOpen = true
@@ -16,19 +23,28 @@ export class ActivityBar extends Renderable {
   constructor(ctx: RenderContext, onExplorer: () => void) {
     super(ctx, { width: ACTIVITY_WIDTH, height: "100%" })
     this.onMouseDown = (e) => {
-      if (e.y - this.y === 0) onExplorer()
+      if (Math.floor((e.y - this.y) / TILE) === 0) onExplorer()
     }
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     const bg = color(theme.panel)
     fill(buf, this.x, this.y, this.width, this.height, bg)
-    ICONS.forEach((icon, i) => {
-      const active = i === 0 && this.explorerOpen
-      buf.drawText(icon, this.x + 1, this.y + i * 2, color(active ? theme.bright : theme.faint), bg)
-      if (active) buf.drawText("▎", this.x, this.y, color(theme.accent), bg)
+    const tiles = Math.floor(this.height / TILE) - 1 // the last tile is settings
+    ICONS.slice(0, Math.max(0, tiles)).forEach((icon, i) => {
+      this.tile(buf, icon, this.y + i * TILE, i === 0 && this.explorerOpen)
     })
-    if (this.height > 2) buf.drawText("⚙", this.x + 1, this.y + this.height - 1, color(theme.faint), bg)
+    if (this.height >= TILE * 2) this.tile(buf, SETTINGS, this.y + this.height - TILE, false)
+  }
+
+  /** One icon in a tile of TILE rows. The active one has a lit background
+   * and an accent bar on the left. */
+  private tile(buf: OptimizedBuffer, icon: string, top: number, active: boolean): void {
+    const bg = color(active ? theme.treeSelected : theme.panel)
+    fill(buf, this.x, top, this.width, TILE, bg)
+    if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.accent), bg)
+    const x = this.x + Math.floor((this.width - width(icon)) / 2)
+    buf.drawText(icon, x, top + Math.floor(TILE / 2), color(theme.bright), bg)
   }
 }
 

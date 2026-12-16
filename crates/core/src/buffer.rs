@@ -3,6 +3,8 @@
 //! Positions are char indices into the rope. Lines end with `\n` inside the
 //! buffer; the original line ending is restored on save.
 
+use std::ops::Range;
+
 use ropey::Rope;
 
 use crate::columns::{char_at_col, col_of, line_len};
@@ -260,6 +262,163 @@ impl Buffer {
         self.edit(changes, EditKind::Other);
     }
 
+    /// Text for the clipboard and whether it is whole lines. With no
+    /// selection, each line that holds a cursor is copied once, with its
+    /// line break. Otherwise the selected texts are joined with `\n`.
+    pub fn copy_text(&self) -> (String, bool) {
+        if !self.selections.iter().all(Selection::is_empty) {
+            let parts: Vec<String> =
+                self.selections.iter().filter(|s| !s.is_empty()).map(|s| self.text.slice(s.start()..s.end()).into()).collect();
+            return (parts.join("\n"), false);
+        }
+        let text = self
+            .cursor_lines()
+            .into_iter()
+            .map(|line| {
+                let mut s: String = self.text.line(line).into();
+                if !s.ends_with('\n') {
+                    s.push('\n');
+                }
+                s
+            })
+            .collect();
+        (text, true)
+    }
+
+    /// Removes what [`Buffer::copy_text`] copies.
+    pub fn cut(&mut self) {
+        if !self.selections.iter().all(Selection::is_empty) {
+            let changes = self.selections.iter().map(|s| Change { start: s.start(), end: s.end(), text: String::new() }).collect();
+            return self.edit(changes, EditKind::Other);
+        }
+        let last = self.text.len_lines() - 1;
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for line in self.cursor_lines() {
+            match runs.last_mut() {
+                Some((_, end)) if *end + 1 == line => *end = line,
+                _ => runs.push((line, line)),
+            }
+        }
+        // Each run's cursor keeps the column of the first cursor in it.
+        let columns: Vec<usize> = runs
+            .iter()
+            .map(|&(first, _)| {
+                let head = self.selections.iter().find(|s| self.text.char_to_line(s.head) == first).map_or(0, |s| s.head);
+                head - self.text.line_to_char(first)
+            })
+            .collect();
+        let changes = runs
+            .into_iter()
+            .map(|(first, end)| {
+                let mut start = self.text.line_to_char(first);
+                let stop = if end < last { self.text.line_to_char(end + 1) } else { self.text.len_chars() };
+                // The last line has no line break of its own: take the one before it.
+                if end == last && first > 0 {
+                    start -= 1;
+                }
+                Change { start, end: stop, text: String::new() }
+            })
+            .collect();
+        self.edit_placing(changes, EditKind::Other, |b, ends| {
+            ends.iter()
+                .zip(&columns)
+                .map(|(&end, &column)| {
+                    let line = b.text.char_to_line(end);
+                    Selection::cursor(b.text.line_to_char(line) + column.min(b.line_len(line)))
+                })
+                .collect()
+        });
+    }
+
+    /// Pastes clipboard text. When there are several cursors and as many
+    /// pieces (lines) of text, each cursor gets one piece. Whole lines go
+    /// above the line of an empty selection; the cursor keeps its column.
+    pub fn paste(&mut self, text: &str, linewise: bool) {
+        let pieces: Vec<&str> = if linewise { text.split_inclusive('\n').collect() } else { text.split('\n').collect() };
+        let spread = self.selections.len() > 1 && pieces.len() == self.selections.len();
+        let mut offsets = Vec::with_capacity(self.selections.len());
+        // The line above which change `i` puts whole lines, if it does.
+        let mut lines: Vec<Option<usize>> = Vec::with_capacity(self.selections.len());
+        let mut changes: Vec<Change> = Vec::with_capacity(self.selections.len());
+        for (i, s) in self.selections.iter().enumerate() {
+            let piece = if spread { pieces[i] } else { text }.to_string();
+            if linewise && s.is_empty() {
+                let line = self.text.char_to_line(s.head);
+                let line_start = self.text.line_to_char(line);
+                // Without spreading, a line gets the text once, however many cursors it has.
+                let piece = if !spread && lines.last() == Some(&Some(line)) { String::new() } else { piece };
+                offsets.push(s.head - line_start);
+                lines.push(Some(line));
+                changes.push(Change { start: line_start, end: line_start, text: piece });
+            } else {
+                offsets.push(0);
+                lines.push(None);
+                changes.push(Change { start: s.start(), end: s.end(), text: piece });
+            }
+        }
+        // A cursor skips the text that later changes put above the same line,
+        // so it stays on its own line.
+        let mut later = 0;
+        for i in (0..changes.len()).rev() {
+            if lines[i].is_some() && lines.get(i + 1) == Some(&lines[i]) {
+                offsets[i] += later;
+            } else {
+                later = 0;
+            }
+            if lines[i].is_some() {
+                later += changes[i].text.chars().count();
+            }
+        }
+        self.edit_with_offsets(changes, EditKind::Other, &offsets);
+    }
+
+    /// Selects each range, with the cursor at its end.
+    pub fn select_ranges(&mut self, ranges: &[Range<usize>], primary: usize) {
+        self.set_selections(ranges.iter().map(|r| Selection { anchor: r.start, head: r.end }).collect(), primary);
+    }
+
+    /// Replaces ascending, non-overlapping char ranges as one undo step.
+    /// A cursor lands after each new text.
+    pub fn replace_ranges(&mut self, replacements: Vec<(Range<usize>, String)>) {
+        let changes = replacements.into_iter().map(|(r, text)| Change { start: r.start, end: r.end, text }).collect();
+        self.edit(changes, EditKind::Other);
+    }
+
+    /// Replaces the text with `content` read from disk: only the part that
+    /// differs changes, as one undo step. Cursors keep their place in the
+    /// unchanged text. The result counts as saved.
+    pub fn reload(&mut self, content: &str) {
+        self.line_ending = if content.contains("\r\n") { LineEnding::Crlf } else { LineEnding::Lf };
+        let old: Vec<char> = self.text.chars().collect();
+        let new: Vec<char> = content.replace("\r\n", "\n").chars().collect();
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let room = old.len().min(new.len()) - prefix;
+        let suffix = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+        let (start, old_end, new_end) = (prefix, old.len() - suffix, new.len() - suffix);
+        let inserted = new_end - start;
+        let map = |pos: usize| {
+            if pos < start {
+                pos
+            } else if pos >= old_end {
+                pos - old_end + new_end
+            } else {
+                start + (pos - start).min(inserted)
+            }
+        };
+        let selections: Vec<Selection> =
+            self.selections.iter().map(|s| Selection { anchor: map(s.anchor), head: map(s.head) }).collect();
+        let text = new[start..new_end].iter().collect();
+        self.edit_placing(vec![Change { start, end: old_end, text }], EditKind::Other, |_, _| selections);
+        self.mark_saved();
+    }
+
+    /// Lines that hold a cursor head, ascending, each once.
+    fn cursor_lines(&self) -> Vec<usize> {
+        let mut lines: Vec<usize> = self.selections.iter().map(|s| self.text.char_to_line(s.head)).collect();
+        lines.dedup();
+        lines
+    }
+
     /// Edits applied since the last call, in the order they were applied.
     pub fn take_edits(&mut self) -> Vec<AppliedEdit> {
         std::mem::take(&mut self.edits)
@@ -466,13 +625,30 @@ impl Buffer {
 
     /// Applies one change per selection and records it for undo.
     fn edit(&mut self, changes: Vec<Change>, kind: EditKind) {
+        let offsets = vec![0; changes.len()];
+        self.edit_with_offsets(changes, kind, &offsets);
+    }
+
+    /// Like [`Buffer::edit`], but cursor `i` lands `offsets[i]` chars after
+    /// the end of the text that change `i` inserted.
+    fn edit_with_offsets(&mut self, changes: Vec<Change>, kind: EditKind, offsets: &[usize]) {
+        self.edit_placing(changes, kind, |_, ends| {
+            ends.into_iter().zip(offsets).map(|(end, offset)| Selection::cursor(end + offset)).collect()
+        });
+    }
+
+    /// Applies changes, then sets the selections that `place` returns. It
+    /// gets the new text and the end of each inserted text. Undo and redo
+    /// restore the selections from before and after.
+    fn edit_placing(&mut self, changes: Vec<Change>, kind: EditKind, place: impl FnOnce(&Self, Vec<usize>) -> Vec<Selection>) {
         if changes.iter().all(|c| c.start == c.end && c.text.is_empty()) {
             return;
         }
         let before = (self.selections.clone(), self.primary);
         let (records, ends) = self.apply_raw(&changes);
-        let primary = self.primary.min(ends.len() - 1);
-        self.normalize_selections(ends.into_iter().map(Selection::cursor).collect(), primary);
+        let selections = place(self, ends);
+        let primary = self.primary.min(selections.len() - 1);
+        self.normalize_selections(selections, primary);
         let after = (self.selections.clone(), self.primary);
         self.history.record(kind, Transaction { changes: records, before, after });
     }
@@ -892,4 +1068,150 @@ pub(crate) mod tests {
         );
         assert_eq!(show(&b), "{abcde|f");
     }
+
+    #[test]
+    fn copy_joins_selections() {
+        assert_eq!(buf("{ab| {cd|").copy_text(), ("ab\ncd".to_string(), false));
+    }
+
+    #[test]
+    fn copy_without_selection_takes_line() {
+        assert_eq!(buf("ab|c\ndef").copy_text(), ("abc\n".to_string(), true));
+    }
+
+    #[test]
+    fn copy_last_line_gets_newline() {
+        assert_eq!(buf("abc\nd|ef").copy_text(), ("def\n".to_string(), true));
+    }
+
+    #[test]
+    fn copy_two_cursors_one_line_once() {
+        assert_eq!(buf("a|b|c\ndef").copy_text(), ("abc\n".to_string(), true));
+    }
+
+    #[test]
+    fn copy_korean_selection() {
+        assert_eq!(buf("{한글|abc").copy_text(), ("한글".to_string(), false));
+    }
+
+    #[test]
+    fn cut_line_keeps_next() {
+        assert_eq!(after("abc\nd|ef\nghi", Buffer::cut), "abc\ng|hi");
+    }
+
+    #[test]
+    fn cut_last_line_eats_newline_before() {
+        assert_eq!(after("abc\nd|ef", Buffer::cut), "a|bc");
+    }
+
+    #[test]
+    fn cut_adjacent_lines_with_last_line() {
+        assert_eq!(after("abc\nd|ef\ng|hi", Buffer::cut), "a|bc");
+    }
+
+    #[test]
+    fn cut_only_line_empties_buffer() {
+        assert_eq!(after("ab|c", Buffer::cut), "|");
+    }
+
+    #[test]
+    fn cut_selection() {
+        assert_eq!(after("a{bc|d", Buffer::cut), "a|d");
+    }
+
+    #[test]
+    fn cut_is_one_undo_step() {
+        assert_eq!(
+            after("abc\nd|ef\ng|hi", |b| {
+                b.cut();
+                b.undo();
+            }),
+            "abc\nd|ef\ng|hi"
+        );
+    }
+
+    #[test]
+    fn paste_inserts_text() {
+        assert_eq!(after("a|b", |b| b.paste("XY", false)), "aXY|b");
+    }
+
+    #[test]
+    fn paste_spreads_lines() {
+        assert_eq!(after("|x\n|y", |b| b.paste("1\n2", false)), "1|x\n2|y");
+    }
+
+    #[test]
+    fn paste_whole_text_when_counts_differ() {
+        assert_eq!(after("|x\n|y", |b| b.paste("1\n2\n3", false)), "1\n2\n3|x\n1\n2\n3|y");
+    }
+
+    #[test]
+    fn linewise_paste_goes_above_and_keeps_column() {
+        assert_eq!(after("ab|c", |b| b.paste("xy\n", true)), "xy\nab|c");
+    }
+
+    #[test]
+    fn linewise_paste_spreads_lines_over_cursors() {
+        assert_eq!(after("a|1\nb|2", |b| b.paste("x\ny\n", true)), "x\na|1\ny\nb|2");
+    }
+
+    #[test]
+    fn linewise_paste_replaces_selection() {
+        assert_eq!(after("a{bc|d", |b| b.paste("xy\n", true)), "axy\n|d");
+    }
+
+    #[test]
+    fn paste_is_one_undo_step() {
+        assert_eq!(
+            after("|x\n|y", |b| {
+                b.paste("1\n2", false);
+                b.undo();
+            }),
+            "|x\n|y"
+        );
+    }
+
+    #[test]
+    fn reload_keeps_cursor_before_change() {
+        assert_eq!(after("a|bc\ndef", |b| b.reload("abc\nXYZ")), "a|bc\nXYZ");
+    }
+
+    #[test]
+    fn reload_shifts_cursor_after_change() {
+        assert_eq!(after("abc d|ef", |b| b.reload("XXabc def")), "XXabc d|ef");
+    }
+
+    #[test]
+    fn reload_clamps_cursor_inside_change() {
+        assert_eq!(after("abcde|fgh", |b| b.reload("abXh")), "abX|h");
+    }
+
+    #[test]
+    fn reload_marks_clean_and_undo_restores() {
+        let mut b = buf("|abc");
+        b.reload("abcd");
+        assert!(!b.is_dirty());
+        assert_eq!(b.text().to_string(), "abcd");
+        b.undo();
+        assert_eq!(b.text().to_string(), "abc");
+        assert!(b.is_dirty());
+    }
+
+    #[test]
+    fn reload_takes_line_ending_from_new_content() {
+        let mut b = buf("|a\nb");
+        b.reload("a\r\nb\r\nc");
+        assert_eq!(b.text().to_string(), "a\nb\nc");
+        assert_eq!(b.line_ending(), LineEnding::Crlf);
+    }
+
+    #[test]
+    fn reload_with_same_text_adds_no_undo_step() {
+        let mut b = buf("|abc");
+        b.reload("abc");
+        b.undo();
+        assert_eq!(b.text().to_string(), "abc");
+        assert!(!b.is_dirty());
+    }
 }
+
