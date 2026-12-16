@@ -23,7 +23,7 @@ pub const TERMINAL_FLAG: &str = "--exec-in-terminal";
 
 /// How long a closed terminal's program gets to exit after SIGHUP before
 /// it is killed.
-const GRACE: Duration = Duration::from_millis(1000);
+pub const GRACE: Duration = Duration::from_millis(1000);
 
 /// Variables of the editor's own terminal. Programs in vstui's terminal
 /// would talk to the wrong terminal with them, or use a wrong size.
@@ -162,7 +162,7 @@ fn winsize(rows: u16, cols: u16) -> libc::winsize {
 }
 
 /// Opens a pseudo-terminal of the size; returns its master and slave.
-fn open(rows: u16, cols: u16) -> io::Result<(File, File)> {
+pub(super) fn open(rows: u16, cols: u16) -> io::Result<(File, File)> {
     let (mut master, mut slave) = (-1, -1);
     let mut size = winsize(rows, cols);
     // SAFETY: openpty writes the two fds; the name and terminal settings
@@ -233,7 +233,9 @@ impl Process {
         });
     }
 
-    fn signal(&self, signal: libc::c_int) {
+    /// Sends a signal to the program's process group, unless the program
+    /// was reaped.
+    pub fn signal(&self, signal: libc::c_int) {
         let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
         if *reaped {
             return;
@@ -248,8 +250,13 @@ impl Process {
         }
     }
 
-    /// Waits until the program exits, then reaps it.
-    pub fn wait(&self, child: &mut Child) -> io::Result<ExitStatus> {
+    /// The program was reaped.
+    pub fn reaped(&self) -> bool {
+        *self.reaped.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until the program exits, without reaping it.
+    pub fn wait_exit(&self) {
         loop {
             // SAFETY: waitid writes only into `info`, which lives on this
             // stack. WNOWAIT leaves the program a zombie, so its pid is not
@@ -257,9 +264,13 @@ impl Process {
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             let done = unsafe { libc::waitid(libc::P_PID, self.pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
             if done == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                break;
+                return;
             }
         }
+    }
+
+    /// Reaps the program, once `wait_exit` returned.
+    pub fn reap(&self, child: &mut Child) -> io::Result<ExitStatus> {
         *self.reaped.lock().unwrap_or_else(|e| e.into_inner()) = true;
         child.wait()
     }

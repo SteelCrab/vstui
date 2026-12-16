@@ -199,7 +199,9 @@ fn a_language_server_runs_without_the_editors_terminal() {
 
 /// Reads notifications until a terminal's screen shows `text`; returns
 /// what it showed.
-fn terminal_text(stdout: &mut BufReader<ChildStdout>, text: &str) -> String {
+/// The terminal's rows once one of them is `row` (the typed command line,
+/// which holds it too, does not count).
+fn terminal_text(stdout: &mut BufReader<ChildStdout>, row: &str) -> String {
     let mut rows: Vec<String> = Vec::new();
     loop {
         let mut line = String::new();
@@ -213,9 +215,8 @@ fn terminal_text(stdout: &mut BufReader<ChildStdout>, text: &str) -> String {
             let runs = line["runs"].as_array().unwrap();
             rows[line["row"].as_u64().unwrap() as usize] = runs.iter().map(|r| r["text"].as_str().unwrap()).collect();
         }
-        let shown = rows.join("\n");
-        if shown.contains(text) {
-            return shown;
+        if rows.iter().any(|r| r.trim_end() == row) {
+            return rows.join("\n");
         }
     }
 }
@@ -232,12 +233,17 @@ fn a_terminal_has_its_own_controlling_terminal() {
     let created = call(&mut stdin, &mut stdout, 2, "terminal/create", json!({"cols": 60, "rows": 10}));
     assert_eq!(created["name"], "sh");
     let id = created["id"].clone();
-    // Writing to /dev/tty reaches this terminal, not the editor's; the
-    // shell leads its own session.
-    let script = "echo via-tty > /dev/tty; ps -o pid= -o sess= -p $$\r";
+    // The shell's controlling terminal is its pty (the tty `ps` names is
+    // the one on stdin), not the server's: so /dev/tty is this terminal and
+    // the shell is in a session of its own. The launcher execs the shell,
+    // so its parent is the server.
+    let script = concat!(
+        "t=$(tty); c=/dev/$(ps -o tty= -p $$ | tr -d ' '); s=$(ps -o tty= -p $PPID | tr -d ' '); ",
+        "[ \"$t\" = \"$c\" ] && [ \"$c\" != \"/dev/$s\" ] && echo ctty-ok > /dev/tty\r"
+    );
     call(&mut stdin, &mut stdout, 3, "terminal/input", json!({"id": id, "data": script}));
-    let shown = terminal_text(&mut stdout, "via-tty");
-    assert!(shown.contains("via-tty"));
+    let shown = terminal_text(&mut stdout, "ctty-ok");
+    assert!(shown.contains("$ t=$(tty)"), "{shown}");
     call(&mut stdin, &mut stdout, 4, "shutdown", json!({}));
     assert!(child.wait().unwrap().success());
 }

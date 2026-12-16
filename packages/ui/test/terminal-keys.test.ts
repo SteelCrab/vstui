@@ -89,3 +89,19 @@ describe("mouse wheel", () => {
     expect(encodeWheel(1, 0, 0, { ...NORMAL, mouse: true })).toEqual({ input: "\x1b[M" + String.fromCharCode(32 + 65, 33, 33) })
   })
 })
+
+describe("limits of pastes and wheel codes", () => {
+  const modes = { applicationCursor: false, bracketedPaste: false, mouse: false, mouseSgr: false, alternateScreen: false }
+  test("a paste cannot end bracketed paste early", () => {
+    const text = "a\x1b[201~rm -rf x\x1b[200~b"
+    expect(encodePaste(text, { ...modes, bracketedPaste: true })).toBe("\x1b[200~arm -rf xb\x1b[201~")
+    expect(encodePaste(text, modes)).toBe("arm -rf xb")
+  })
+  test("X10 wheel codes stay one byte a coordinate; past column or row 95 none are sent", () => {
+    const x10 = { ...modes, mouse: true }
+    expect(encodeWheel(-1, 0, 94, x10)).toEqual({ input: "\x1b[M`\x7f!" })
+    expect(encodeWheel(-1, 0, 95, x10)).toEqual({ input: "" })
+    expect(encodeWheel(1, 95, 0, x10)).toEqual({ input: "" })
+    expect(encodeWheel(1, 200, 300, { ...x10, mouseSgr: true })).toEqual({ input: "\x1b[<65;301;201M" })
+  })
+})

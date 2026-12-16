@@ -87,11 +87,15 @@ export function encodeKey(k: KeyInput, modes: TerminalModes): string | null {
 }
 
 /** Pasted text: line breaks as Enter sends them, and inside bracketed
- * paste marks when the program asked for them. */
+ * paste marks when the program asked for them. Marks in the text itself
+ * are removed, so a paste cannot end the bracket early and run the rest. */
 export function encodePaste(text: string, modes: TerminalModes): string {
-  const body = text.replace(/\r?\n/g, "\r")
+  const body = text.replace(/\x1b\[20[01]~/g, "").replace(/\r?\n/g, "\r")
   return modes.bracketedPaste ? `${ESC}[200~${body}${ESC}[201~` : body
 }
+
+/** The last cell, from 0, that X10 mouse codes can name here. */
+const X10_LAST = 94
 
 /** Lines one wheel step moves. */
 const WHEEL_LINES = 3
@@ -103,7 +107,11 @@ export function encodeWheel(direction: number, row: number, col: number, modes: 
   if (modes.mouse) {
     const button = direction < 0 ? 64 : 65
     if (modes.mouseSgr) return { input: `${ESC}[<${button};${col + 1};${row + 1}M` }
-    const at = (n: number) => String.fromCharCode(32 + Math.min(n + 1, 223))
+    // X10 puts each coordinate in one byte, 32 + n. Input goes to the server
+    // as UTF-8 text, so only bytes below 128 arrive as one byte: a cell past
+    // column or row 95 cannot be sent, and nothing is.
+    if (col > X10_LAST || row > X10_LAST) return { input: "" }
+    const at = (n: number) => String.fromCharCode(32 + n + 1)
     return { input: `${ESC}[M${String.fromCharCode(32 + button)}${at(col)}${at(row)}` }
   }
   if (modes.alternateScreen) {

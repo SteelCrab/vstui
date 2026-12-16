@@ -302,7 +302,11 @@ export class Workbench {
         this.pickList = accept
       },
     })
-    this.term = new TerminalUi(rpc, { run: (task) => this.run(task), flash: (text, error) => this.flash(text, error) })
+    this.term = new TerminalUi(rpc, {
+      run: (task) => this.run(task),
+      flash: (text, error) => this.flash(text, error),
+      empty: () => this.leaveEmptyTerminal(),
+    })
     this.panel = new PanelView(renderer, {
       click: (row) =>
         click(async () => {
@@ -452,6 +456,7 @@ export class Workbench {
       if (intent) await this.onPicker(intent)
       return
     }
+    this.leaveEmptyTerminal()
     // A focused terminal takes every key but the few it keeps.
     if (this.terminalFocused()) return global && terminalKeeps(global) ? this.onGlobal(global, confirm) : this.term.key(k)
     if (global) return this.onGlobal(global, confirm)
@@ -480,6 +485,13 @@ export class Workbench {
     if (!current) return
     const { line, column } = current.problem
     await this.openAt(current.path, line, column, column)
+  }
+
+  /** The TERMINAL tab without terminals has nothing to type into: the
+   * focus goes back to the editor, as VS Code does when the last terminal
+   * closes. The tab stays, with how to open one. */
+  private leaveEmptyTerminal(): void {
+    if (this.focus === "panel" && this.panel.active()?.id === "terminal" && !this.term.model.current()) this.focus = "editor"
   }
 
   /** The terminal shows in the panel and has the keys. */
@@ -954,6 +966,7 @@ export class Workbench {
       if (input && this.searchModel.field !== "replace") this.scheduleSearch()
       return
     }
+    this.leaveEmptyTerminal()
     if (this.terminalFocused()) return this.term.paste(text)
     if (this.focus === "panel") {
       this.lang.problems.filter.insert(text)

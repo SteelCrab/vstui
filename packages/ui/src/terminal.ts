@@ -71,6 +71,8 @@ export class TerminalScreen {
 export type TerminalEntry = {
   id: number
   name: string
+  /** The name it started with; renaming to nothing gives it back. */
+  readonly ownName: string
   screen: TerminalScreen
   /** Runs a command (a task), not a shell: it stays after the command ends. */
   command: boolean
@@ -85,7 +87,7 @@ export class TerminalModel {
 
   /** Adds a terminal and makes it active. */
   add(id: number, name: string, command: boolean): TerminalEntry {
-    const entry: TerminalEntry = { id, name, screen: new TerminalScreen(), command, exited: false }
+    const entry: TerminalEntry = { id, name, ownName: name, screen: new TerminalScreen(), command, exited: false }
     this.list.push(entry)
     this.active = this.list.length - 1
     return entry

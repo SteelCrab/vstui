@@ -1047,6 +1047,27 @@ describe("terminal", () => {
     await shows(t, "Ctrl+Shift+` opens a terminal.")
   })
 
+  test("after the last terminal exits, keys work as before", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await t.mockInput.typeText("exit")
+    t.mockInput.pressEnter()
+    await shows(t, "Ctrl+Shift+` opens a terminal.")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await shows(t, "Go to file. Type > for commands")
+  })
+
+  test("after killing the last terminal, keys work as before", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await palette(t, "Terminal: Kill the Active Terminal Instance")
+    await shows(t, "Ctrl+Shift+` opens a terminal.")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await shows(t, "Go to file. Type > for commands")
+  })
+
   test("a paste runs in the terminal", async () => {
     const { t } = await setup(undefined, { userSettings, size })
     await palette(t, "Terminal: Create New Terminal")

@@ -90,7 +90,12 @@ impl Harness {
 
     /// Handles events until `done`, or fails after a few seconds.
     fn until(&mut self, done: impl Fn(&Harness) -> bool, what: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        self.until_in(Duration::from_secs(10), done, what);
+    }
+
+    /// Handles events until `done`, or fails after `time`.
+    fn until_in(&mut self, time: Duration, done: impl Fn(&Harness) -> bool, what: &str) {
+        let deadline = Instant::now() + time;
         while !done(self) {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
@@ -223,6 +228,44 @@ fn shutdown_ends_every_shell() {
 }
 
 #[test]
+fn a_shell_that_exits_with_a_background_job_reports_its_exit() {
+    let mut h = harness();
+    let id = h.shell();
+    // The job keeps the terminal open; on Linux the master then never reads
+    // end of file.
+    h.input(id, "sleep 30 & echo job=$! ; exit 6\r");
+    let job_row = |h: &Harness| h.rows(id).into_iter().find(|r| r.starts_with("job="));
+    h.until(|h| job_row(h).is_some(), "the job's pid");
+    let job: u32 = job_row(&h).unwrap()["job=".len()..].trim_end().parse().unwrap();
+    let start = Instant::now();
+    h.until_in(Duration::from_secs(5), |h| h.exit_of(id).is_some(), "the exit");
+    let took = start.elapsed();
+    // SAFETY: only the job this test started gets the signal.
+    unsafe { libc::kill(job as libc::pid_t, libc::SIGKILL) };
+    assert!(took < Duration::from_secs(2), "the exit took {took:?}");
+    assert_eq!(h.exit_of(id), Some(Some(6)));
+}
+
+#[test]
+fn shutdown_kills_programs_that_ignore_hangup() {
+    let mut h = harness();
+    let id = h.create(params(Some(&["/bin/sh", "-c", "trap '' HUP; echo ready; exec sleep 778"])));
+    h.until(|h| h.has_row(id, "ready"), "the trap");
+    let pid = h.terminals.pid(id).unwrap();
+    h.terminals.shutdown();
+    // Quitting ends the server right after: the program must be dead by now
+    // (the reading thread reaps it at once).
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let left = alive(pid);
+    // SAFETY: only the program this test started gets the signal.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    assert!(!left, "the program still runs after shutdown");
+}
+
+#[test]
 fn heavy_output_sends_few_screens() {
     let mut h = harness();
     let script = "i=0; while [ $i -lt 3000 ]; do echo line $i; i=$((i+1)); done";
@@ -314,7 +357,18 @@ fn clear_and_scroll_change_the_screen() {
     h.drain();
     assert!(!h.text(id).contains("one"), "{}", h.text(id));
     assert!(h.rows(id)[0].starts_with("$"));
+    h.input(id, "i=1; while [ $i -le 40 ]; do echo l$i; i=$((i+1)); done\r");
+    h.until(|h| h.has_row(id, "l40"), "the last line");
+    let live = h.rows(id);
     h.terminals.scroll(vstui_protocol::TerminalScrollParams { id, lines: -5 }).unwrap();
+    h.drain();
+    // Five lines back: what was the top row is now the sixth.
+    let back = h.rows(id);
+    assert_ne!(back, live);
+    assert_eq!(back[5], live[0], "{}", h.text(id));
+    h.terminals.scroll(vstui_protocol::TerminalScrollParams { id, lines: 5 }).unwrap();
+    h.drain();
+    assert_eq!(h.rows(id), live);
 }
 
 #[test]

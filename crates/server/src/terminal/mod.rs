@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use vstui_protocol::{
     Notification, TerminalCreateParams, TerminalCreateResult, TerminalExitParams, TerminalInputParams, TerminalResizeParams,
@@ -165,9 +166,19 @@ impl Terminals {
         self.terminals.remove(&id).map(drop).ok_or_else(|| unknown(id))
     }
 
-    /// Closes every terminal, as quitting does.
+    /// Closes every terminal, as quitting does: their programs are hung up,
+    /// and those still running after the grace time are killed, before the
+    /// server (and the threads that would kill them later) ends.
     pub fn shutdown(&mut self) {
-        self.terminals.clear();
+        // Dropping each terminal hangs its program up.
+        let processes: Vec<Arc<Process>> = self.terminals.drain().map(|(_, t)| Arc::clone(&t.process)).collect();
+        let deadline = Instant::now() + pty::GRACE;
+        while processes.iter().any(|p| !p.reaped()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        for process in &processes {
+            process.signal(libc::SIGKILL);
+        }
     }
 
     /// Handles what a reading thread sent.
