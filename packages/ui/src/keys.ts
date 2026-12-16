@@ -1,6 +1,8 @@
 // Key strings in VS Code's format: `ctrl+shift+p`, chords such as
-// `ctrl+k ctrl+s`. Terminals send no Cmd key, so `cmd+` (also `meta+` and
-// `win+`) counts as `ctrl+`: a keybindings.json from a Mac works as on Linux.
+// `ctrl+k ctrl+s`. Most terminals send no Cmd key, so `cmd+` (also `meta+`
+// and `win+`) counts as `ctrl+`: a keybindings.json from a Mac works as on
+// Linux. For the same reason a Cmd key that does arrive (Kitty protocol,
+// `super`) is the key with Ctrl, never the key without a modifier.
 
 import type { KeyInput } from "./keymap"
 
@@ -83,7 +85,7 @@ export function chordOf(k: KeyInput): Chord | null {
   const key = raw ? keyName(raw) : null
   if (!key) return null
   const upper = raw.length === 1 && raw !== raw.toLowerCase()
-  return { ctrl: k.ctrl, shift: k.shift || upper, alt: k.meta || k.option, key }
+  return { ctrl: k.ctrl || k.super === true, shift: k.shift || upper, alt: k.meta || k.option, key }
 }
 
 export function sameChord(a: Chord, b: Chord): boolean {

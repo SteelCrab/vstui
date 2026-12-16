@@ -416,7 +416,7 @@ export class StatusBar extends Renderable {
     }
     if (restricted) {
       const start = x - this.x
-      x += text(buf, x, this.y, restricted, this.width - rightWidth - start, fgColor, color(theme.editorWarning))
+      x += text(buf, x, this.y, restricted, this.width - rightWidth - start, color(theme.statusBarWarningFg), color(theme.statusBarWarningBg))
       this.hits.push({ start, end: x - this.x, id: TRUST })
     }
     x += text(buf, x, this.y, workspace, this.width - rightWidth - (x - this.x), color(theme.listSelectionFg), color(theme.treeSelectedFocused))
@@ -436,8 +436,10 @@ export class StatusBar extends Renderable {
       }
     }
     if (this.message) {
-      const fg = this.message.error ? color(theme.error) : fgColor
-      text(buf, x + 1, this.y, this.message.text, this.width - rightWidth - (x - this.x) - 2, fg, bg)
+      const room = this.width - rightWidth - (x - this.x) - 2
+      // An error is on VS Code's error item colors, a space on each side.
+      if (this.message.error) text(buf, x, this.y, ` ${this.message.text} `, room + 1, color(theme.statusBarErrorFg), color(theme.statusBarErrorBg))
+      else text(buf, x + 1, this.y, this.message.text, room, fgColor, bg)
     }
     if (rightWidth >= this.width || !show.right) return
     let rx = this.width - rightWidth

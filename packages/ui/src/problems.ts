@@ -8,7 +8,7 @@ import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
 import type { PanelContent } from "./panel"
-import { color, theme } from "./theme"
+import { color, rowFg, theme } from "./theme"
 
 export type ProblemCounts = { errors: number; warnings: number; infos: number }
 export type ProblemRow =
@@ -174,22 +174,23 @@ export class ProblemsContent implements PanelContent {
       if (!row) break
       const rowY = y + 1 + i
       const rowBg = color(index === selected ? (focused ? theme.treeSelectedFocused : theme.treeSelected) : theme.panelBg)
+      const ink = (hex: string) => rowFg(focused && index === selected, hex)
       fill(buf, x, rowY, w, 1, rowBg)
       if (row.kind === "file") {
         let at = x + 1
-        at += text(buf, at, rowY, `▾ ${row.name}`, w - 2, color(theme.bright), rowBg)
-        if (row.folder) at += 1 + text(buf, at + 1, rowY, row.folder, x + w - at - 6, color(theme.dim), rowBg)
+        at += text(buf, at, rowY, `▾ ${row.name}`, w - 2, ink(theme.bright), rowBg)
+        if (row.folder) at += 1 + text(buf, at + 1, rowY, row.folder, x + w - at - 6, ink(theme.dim), rowBg)
         const count = ` ${row.count} `
-        buf.drawText(count, Math.min(at + 1, x + w - width(count)), rowY, color(theme.bright), color(theme.badge))
+        buf.drawText(count, Math.min(at + 1, x + w - width(count)), rowY, color(theme.countBadgeFg), color(theme.countBadgeBg))
         continue
       }
       const p = row.problem
       buf.drawText(SEVERITY_ICONS[p.severity], x + 4, rowY, color(severityColor(p.severity)), rowBg)
       let at = x + 6
       const message = p.message.replace(/\s*\n\s*/g, " ")
-      at += text(buf, at, rowY, message, w - 7, color(theme.fg), rowBg)
+      at += text(buf, at, rowY, message, w - 7, ink(theme.fg), rowBg)
       const where = `${p.source ? `${p.source}${p.code ? `(${p.code})` : ""} ` : ""}[Ln ${p.line + 1}, Col ${p.column + 1}]`
-      if (at + 2 < x + w) text(buf, at + 2, rowY, where, x + w - at - 3, color(theme.dim), rowBg)
+      if (at + 2 < x + w) text(buf, at + 2, rowY, where, x + w - at - 3, ink(theme.dim), rowBg)
     }
     return focused ? { x: x + 2 + view.cursor, y } : null
   }

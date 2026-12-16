@@ -158,13 +158,24 @@ export class PickerModel {
     const prompt = this.prompt
     if (!prompt) return []
     const query = this.query()
+    // With `searchDetail` the keys count too: `ctrl+p` finds Ctrl+P first.
+    const keyQuery = query.trim().toLowerCase().replace(/\s+/g, " ")
+    const keyRank = (item: PickerItem): number | null => {
+      const keys = prompt.searchDetail && keyQuery ? item.keys?.toLowerCase() : undefined
+      if (keys === keyQuery) return 0
+      return keys?.includes(keyQuery) ? 2 : null
+    }
+    // Lower ranks first: the exact key, the label, part of a key, the detail.
     const matches = prompt.items.flatMap((item, order) => {
+      const byKey = keyRank(item)
+      if (byKey === 0) return [{ item: { ...item, labelMatches: [] }, order, score: 0, rank: 0 }]
       const match = fuzzyMatch(query, item.label)
-      if (match) return [{ item: { ...item, labelMatches: match.indices }, order, score: match.score, inDetail: false }]
+      if (match) return [{ item: { ...item, labelMatches: match.indices }, order, score: match.score, rank: 1 }]
+      if (byKey !== null) return [{ item: { ...item, labelMatches: [] }, order, score: 0, rank: byKey }]
       const detail = prompt.searchDetail && item.detail ? fuzzyMatch(query, item.detail) : null
-      return detail ? [{ item: { ...item, labelMatches: [], detailMatches: detail.indices }, order, score: detail.score, inDetail: true }] : []
+      return detail ? [{ item: { ...item, labelMatches: [], detailMatches: detail.indices }, order, score: detail.score, rank: 3 }] : []
     })
-    matches.sort((a, b) => Number(a.inDetail) - Number(b.inDetail) || b.score - a.score || a.order - b.order)
+    matches.sort((a, b) => a.rank - b.rank || b.score - a.score || a.order - b.order)
     const typed = prompt.typed?.(query) ?? null
     const listed = matches.map((m) => m.item)
     if (!typed || prompt.items.some((i) => i.label === query)) return listed

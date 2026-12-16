@@ -6,7 +6,7 @@ import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
 import { plural } from "./search-view"
-import { color, theme } from "./theme"
+import { color, rowFg, theme } from "./theme"
 
 export type ScmGroup = "merge" | "staged" | "changes"
 
@@ -382,7 +382,7 @@ export class ScmView extends Renderable {
     const buttonBg = color(theme.button)
     fill(buf, this.x + 1, y, w - 2, 1, buttonBg)
     const x = this.x + 1 + Math.max(0, Math.floor((w - 2 - width(label)) / 2))
-    text(buf, x, y, label, w - 2, color(theme.bright), buttonBg)
+    text(buf, x, y, label, w - 2, color(theme.buttonFg), buttonBg)
   }
 
   private drawRows(buf: OptimizedBuffer, rows: ScmRow[], w: number): void {
@@ -403,27 +403,28 @@ export class ScmView extends Renderable {
       const isSelected = index === selected
       const rowBg = isSelected ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : color(theme.panel)
       fill(buf, this.x, y, w, 1, rowBg)
-      this.drawRow(buf, y, w, row, rowBg, isSelected || index === this.hovered)
+      this.drawRow(buf, y, w, row, rowBg, isSelected || index === this.hovered, focused && isSelected)
     }
   }
 
-  private drawRow(buf: OptimizedBuffer, y: number, w: number, row: ScmRow, bg: RGBA, showActions: boolean): void {
+  private drawRow(buf: OptimizedBuffer, y: number, w: number, row: ScmRow, bg: RGBA, showActions: boolean, selected: boolean): void {
+    const ink = (hex: string) => rowFg(selected, hex)
     const tail = this.tail(row)
     const cells = this.actionCells(row)
     // The name may use the cells up to the actions, or up to the tail.
     const room = (showActions && cells[0] ? cells[0].x : w - 1 - width(tail)) - 1
     if (row.kind === "group") {
-      text(buf, this.x + 1, y, `${row.collapsed ? "▸" : "▾"} ${GROUP_TITLES[row.group]}`, room - 1, color(theme.fg), bg, true)
-      buf.drawText(tail, this.x + w - 1 - width(tail), y, color(theme.fg), bg)
+      text(buf, this.x + 1, y, `${row.collapsed ? "▸" : "▾"} ${GROUP_TITLES[row.group]}`, room - 1, ink(theme.fg), bg, true)
+      buf.drawText(tail, this.x + w - 1 - width(tail), y, ink(theme.fg), bg)
     } else {
       const path = row.change.path.normalize("NFC")
       const slash = path.lastIndexOf("/")
-      const fg = color(changeColor(row.change.kind))
+      const fg = ink(changeColor(row.change.kind))
       let x = this.x + 3
       x += text(buf, x, y, path.slice(slash + 1), room - 3, fg, bg)
-      if (slash >= 0 && x - this.x + 1 < room) text(buf, x + 1, y, path.slice(0, slash), room - (x - this.x) - 1, color(theme.dim), bg)
+      if (slash >= 0 && x - this.x + 1 < room) text(buf, x + 1, y, path.slice(0, slash), room - (x - this.x) - 1, ink(theme.dim), bg)
       buf.drawText(tail, this.x + w - 1 - width(tail), y, fg, bg)
     }
-    if (showActions) for (const { action, x } of cells) buf.drawText(ACTION_ICONS[action], this.x + x, y, color(theme.bright), bg)
+    if (showActions) for (const { action, x } of cells) buf.drawText(ACTION_ICONS[action], this.x + x, y, ink(theme.bright), bg)
   }
 }

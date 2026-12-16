@@ -12,7 +12,9 @@ describe("editor keys without a binding", () => {
     ["hangul", key("한", { sequence: "한" }), { kind: "command", command: { type: "insert", text: "한" } }],
     ["space", key("space", { sequence: " " }), { kind: "command", command: { type: "insert", text: " " } }],
     ["enter", key("return", { sequence: "\r" }), { kind: "command", command: { type: "newline" } }],
-    ["ctrl+enter is no newline", key("return", { ctrl: true }), null],
+    // Ctrl+Enter is a command; other modified Enters break the line.
+    ["alt+enter", key("return", { meta: true }), { kind: "command", command: { type: "newline" } }],
+    ["shift+enter", key("return", { shift: true }), { kind: "command", command: { type: "newline" } }],
     ["unbound ctrl key", key("j", { ctrl: true }), null],
     ["alt letter", key("j", { meta: true, sequence: "j" }), null],
     ["function key", key("f5", { sequence: "\u001b[15~" }), null],

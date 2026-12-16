@@ -24,6 +24,7 @@ import { AgentsModel, AgentsView, providerName, type AgentsIntent } from "./agen
 import {
   builtinThemes,
   extensionThemes,
+  fallbackTheme,
   findTheme,
   loadTheme,
   themeItems,
@@ -43,7 +44,7 @@ import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
 import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
 import { compileBindings, defaultBindings, KeyResolver, keyLabelOf, type Binding } from "./keybindings"
-import { editorAction, explorerAction, type EditorAction, type ExplorerAction, type GlobalAction, type LanguageCommand, type TerminalCommand } from "./keymap"
+import { editorAction, explorerAction, type EditorAction, type ExplorerAction, type GlobalAction, type KeyInput, type LanguageCommand, type TerminalCommand } from "./keymap"
 import { chordLabel, chordOf, sameChord } from "./keys"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
@@ -272,6 +273,11 @@ export class Workbench {
    * changed, as JSON. */
   private extensionKeys = "[]"
   private extensionThemes = "[]"
+  /** The extensions' themes are known: the extensions listed theirs, or
+   * there are no extensions. Only then is a theme name unknown. */
+  private extensionsListed = false
+  /** The unknown theme name the status bar told of. */
+  private themeWarned = ""
   /** Themes read so far, by file: the theme picker previews many. */
   private readonly loadedThemes = new Map<string, LoadedTheme>()
   private readonly onKeypress = (k: KeyEvent) => {
@@ -287,6 +293,10 @@ export class Workbench {
     private readonly root: string,
     private readonly options: WorkbenchOptions,
   ) {
+    // The default keys work before the server answers: Ctrl+Q quits even
+    // when settings/get or keybindings/get never come back. The user's
+    // keys join them when keybindings/get answers.
+    this.compileKeys()
     this.tree = new FileTree(root, async (path) => (await rpc.call("fs/list", { path })).entries)
     this.remote = options.remote ?? null
     this.local = options.local ?? rpc
@@ -694,7 +704,9 @@ export class Workbench {
             this.compileKeys()
           }
           const themes = JSON.stringify(extensionThemes(this.extensions?.extensions() ?? []))
-          if (themes !== this.extensionThemes) {
+          const first = !this.extensionsListed
+          this.extensionsListed = true
+          if (themes !== this.extensionThemes || first) {
             this.extensionThemes = themes
             this.applyColorTheme(true)
           }
@@ -870,12 +882,7 @@ export class Workbench {
       case "run":
         return this.runCommand(resolved.binding.command, resolved.binding.args, confirm)
     }
-    if (picker) {
-      const intent = this.picker.key(k)
-      if (intent) await this.onPicker(intent)
-      if (this.asking?.kind === "theme") this.previewTheme()
-      return
-    }
+    if (picker) return this.pickerKey(k)
     // A focused terminal gets every key no binding took.
     if (terminal) return this.term.key(k)
     if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
@@ -887,6 +894,13 @@ export class Workbench {
     }
     const action = editorAction(k)
     if (action) await this.onEditor(action)
+  }
+
+  /** A key for the open picker: the theme picker previews its selection. */
+  private async pickerKey(k: KeyInput): Promise<void> {
+    const intent = this.picker.key(k)
+    if (intent) await this.onPicker(intent)
+    if (this.asking?.kind === "theme") this.previewTheme()
   }
 
   /** Whether `k` is a key that quits, by the bindings that apply anywhere. */
@@ -954,6 +968,11 @@ export class Workbench {
   private async runAction(action: Action, args: unknown, confirm: Confirm | null): Promise<void> {
     if (action.kind === "command" || action.kind === "copy" || action.kind === "paste") return this.onEditor(action)
     if (action.kind === "quickOpen" && typeof args === "string") return this.openPicker(args)
+    if (action.kind === "terminalSend") {
+      const text = (args as { text?: unknown } | null | undefined)?.text
+      if (typeof text === "string" && text) await this.term.send(text)
+      return
+    }
     if (action.kind === "type") {
       const text = (args as { text?: unknown } | null | undefined)?.text
       if (typeof text === "string" && text) await this.command({ type: "insert", text })
@@ -1039,7 +1058,8 @@ export class Workbench {
   }
 
   /** Applies the theme `workbench.colorTheme` names, when it changed or
-   * `force`; one that does not exist is Dark Modern. */
+   * `force`. For a name that is no installed theme, a built-in one of its
+   * family (see `fallbackTheme`), and the status bar says so once. */
   private applyColorTheme(force = false): void {
     const value = this.settingsModel.state?.effective["workbench.colorTheme"]
     const name = typeof value === "string" ? value : DEFAULT_THEME
@@ -1049,7 +1069,13 @@ export class Workbench {
     // An extension may have changed its theme files.
     if (force) this.loadedThemes.clear()
     const extensions = extensionThemes(this.extensions?.extensions() ?? [])
-    const info = findTheme(name, extensions) ?? findTheme(DEFAULT_THEME, [])!
+    const found = findTheme(name, extensions)
+    const info = found ?? fallbackTheme(name)
+    const known = this.extensionsListed || this.options.extensions === false
+    if (!found && known && this.themeWarned !== name) {
+      this.themeWarned = name
+      this.flash(`Color theme '${name}' is not installed. Using ${info.label}.`, false)
+    }
     applyTheme(this.loadTheme(info))
   }
 
@@ -2040,6 +2066,11 @@ export class Workbench {
         return this.remoteReconnect()
       case "remoteClose":
         return this.remoteClose()
+      case "pickerKey":
+        if (!this.picker.open) return
+        return this.pickerKey({ name: action.key, sequence: "", ctrl: false, shift: false, meta: false, option: false })
+      case "terminalSend":
+        return
       case "nextTab":
         return this.activate(this.active + 1)
       case "prevTab":

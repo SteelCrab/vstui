@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { builtinThemes, extensionThemes, findTheme, loadTheme, parseJsonc, themeItems, themeSettingName, themeSettingValue, tokenStyle, type TokenRule } from "../src/color-theme"
+import { builtinThemes, extensionThemes, fallbackTheme, findTheme, loadTheme, parseJsonc, themeItems, themeSettingName, themeSettingValue, tokenStyle, type TokenRule } from "../src/color-theme"
 import type { ExtensionInfo } from "../src/extensions/protocol"
 
 function dir(files: Record<string, unknown>): string {
@@ -42,6 +42,14 @@ describe("theme files", () => {
     expect(t.colors.panel).toBe("#333333")
     expect(tokenStyle(["comment"], t.rules).foreground).toBe("#0000ff")
     expect(t.rules.length).toBe(2)
+  })
+
+  test("a rule without a scope: the child's wins over the parent's", () => {
+    const d = dir({
+      "base.json": { tokenColors: [{ settings: { foreground: "#111111" } }] },
+      "child.json": { include: "./base.json", tokenColors: [{ settings: { foreground: "#222222" } }] },
+    })
+    expect(loadTheme({ id: "c", label: "C", uiTheme: "vs-dark", path: join(d, "child.json") }).colors.fg).toBe("#222222")
   })
 
   test("an include loop and a missing include do not hang or throw", () => {
@@ -163,7 +171,7 @@ describe("token colors", () => {
 
 describe("the theme list", () => {
   test("built-in themes: Dark Modern, Light Modern, Dark+, Light+, High Contrast Dark", () => {
-    expect(builtinThemes().map((t) => t.label)).toEqual(["Dark Modern", "Light Modern", "Dark+", "Light+", "Dark High Contrast"])
+    expect(builtinThemes().map((t) => t.label)).toEqual(["Dark Modern", "Light Modern", "Dark+", "Light+", "Dark (Visual Studio)", "Light (Visual Studio)", "Dark High Contrast"])
     for (const info of builtinThemes()) {
       const t = loadTheme(info)
       expect(t.errors, info.label).toEqual([])
@@ -228,7 +236,7 @@ describe("the theme list", () => {
     const light = builtinThemes()[1]!
     expect(themeSettingValue(light, false)).toBe("Light Modern")
     expect(themeSettingValue(light, true)).toBe("Default Light Modern")
-    expect(builtinThemes().map((t) => themeSettingValue(t, true))).toEqual(["Default Dark Modern", "Default Light Modern", "Default Dark+", "Default Light+", "Default High Contrast"])
+    expect(builtinThemes().map((t) => themeSettingValue(t, true))).toEqual(["Default Dark Modern", "Default Light Modern", "Default Dark+", "Default Light+", "Visual Studio Dark", "Visual Studio Light", "Default High Contrast"])
     const ext = { id: "ocean-id", label: "Ocean", uiTheme: "vs", path: "/x", extension: "Ocean" }
     expect(themeSettingValue(ext, true)).toBe("ocean-id")
   })
@@ -237,5 +245,24 @@ describe("the theme list", () => {
     const d = dir({})
     const ext = { id: "me.x", displayName: "X", path: d, enabled: true, themes: [{ label: "Escape", uiTheme: "vs", path: "../../etc/theme.json" }] }
     expect(extensionThemes([ext] as unknown as ExtensionInfo[])).toEqual([])
+  })
+})
+
+describe("Visual Studio themes and unknown names", () => {
+  test("Dark (Visual Studio) and Light (Visual Studio), with VS Code's ids", () => {
+    const dark = findTheme("Visual Studio Dark", [])!
+    expect(dark.label).toBe("Dark (Visual Studio)")
+    expect(findTheme("Dark (Visual Studio)", [])).toBe(dark)
+    expect(loadTheme(dark).colors.bg.toLowerCase()).toBe("#1e1e1e")
+    const light = findTheme("Visual Studio Light", [])!
+    expect(light.label).toBe("Light (Visual Studio)")
+    expect(loadTheme(light).type).toBe("light")
+  })
+
+  test("an unknown name falls back by its family", () => {
+    expect(fallbackTheme("Solarized Light").label).toBe("Light Modern")
+    expect(fallbackTheme("Default High Contrast Light").label).toBe("Light Modern")
+    expect(fallbackTheme("Some High Contrast").label).toBe("Dark High Contrast")
+    expect(fallbackTheme("Monokai").label).toBe("Dark Modern")
   })
 })

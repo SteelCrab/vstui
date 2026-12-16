@@ -192,6 +192,19 @@ describe("extension keys", () => {
     expect(command(key("left"), EDITOR)).toBe("cursorLeft")
   })
 
+  test("their -command entries remove extension keys only, never a built-in key", () => {
+    const ext = [
+      { key: "alt+x", command: "hello.say" },
+      { key: "alt+x", command: "-hello.say" },
+      { key: "ctrl+q", command: "-workbench.action.quit" },
+      { key: "", command: "-workbench.action.files.save" },
+    ]
+    const { command } = resolver([], ext)
+    expect(command(key("x", { meta: true }), EDITOR)).toBeNull()
+    expect(command(key("q", { ctrl: true }), EDITOR)).toBe("workbench.action.quit")
+    expect(command(key("s", { ctrl: true }), EDITOR)).toBe("workbench.action.files.save")
+  })
+
   test("the user's keys win over them and can remove them", () => {
     const user = resolver([{ key: "alt+x", command: "workbench.action.quickOpen" }], [{ key: "alt+x", command: "hello.say" }])
     expect(user.command(key("x", { meta: true }), EDITOR)).toBe("workbench.action.quickOpen")
@@ -222,10 +235,8 @@ test("the palette shows a command's first default key, as VS Code does", () => {
 test("an extension's -command entry removes a binding instead of binding \"-command\"", () => {
   const { bindings, command } = resolver([], [{ key: "ctrl+p", command: "-workbench.action.quickOpen" }, { key: "alt+q", command: "-hello.old" }])
   expect(bindings.some((b) => b.command.startsWith("-"))).toBe(false)
-  expect(command(key("p", { ctrl: true }))).toBeNull()
-  // A user key for it still works.
-  const again = resolver([{ key: "ctrl+p", command: "workbench.action.quickOpen" }], [{ key: "ctrl+p", command: "-workbench.action.quickOpen" }])
-  expect(again.command(key("p", { ctrl: true }))).toBe("workbench.action.quickOpen")
+  // It cannot remove a built-in key.
+  expect(command(key("p", { ctrl: true }))).toBe("workbench.action.quickOpen")
 })
 
 test("a removal matches a when clause written with other spaces", () => {
@@ -265,5 +276,15 @@ describe("language, panel and terminal keys", () => {
       expect(r.press(key("k", { ctrl: true }), EDITOR).kind).toBe("chord")
       expect(r.command(second, EDITOR)).toBe("editor.action.showHover")
     }
+  })
+})
+
+describe("Cmd (super)", () => {
+  test("a key with Cmd is the key with Ctrl, as `cmd+` in key strings", () => {
+    expect(chordOf(key("p", { super: true }))).toEqual(chordOf(key("p", { ctrl: true })))
+    const { command } = resolver([{ key: "cmd+g", command: "workbench.action.quickOpen" }])
+    expect(command(key("g", { super: true }), EDITOR)).toBe("workbench.action.quickOpen")
+    expect(command(key("g"), EDITOR)).toBeNull()
+    expect(command(key("s", { super: true }), EDITOR)).toBe("workbench.action.files.save")
   })
 })

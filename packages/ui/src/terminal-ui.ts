@@ -166,6 +166,12 @@ export class TerminalUi {
     if (data !== null) await this.input(entry, data)
   }
 
+  /** Text as it is, such as `sendSequence` gives: no paste brackets. */
+  async send(text: string): Promise<void> {
+    const entry = this.model.current()
+    if (entry && !entry.exited) await this.input(entry, text)
+  }
+
   async paste(text: string): Promise<void> {
     const entry = this.model.current()
     if (entry && !entry.exited) await this.input(entry, encodePaste(text, entry.screen.modes))

@@ -72,7 +72,8 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     editorHasSelection: Boolean(s.tab) && selections,
     editorHasMultipleSelections: (s.tab?.cursorCount ?? 0) > 1,
     editorReadonly: s.tab?.readOnly ?? false,
-    editorLangId: s.tab?.language,
+    // The server's language id (VS Code's, with files.associations).
+    editorLangId: s.tab ? (s.tab.language ?? "plaintext") : undefined,
     resourceFilename: s.tab ? name : undefined,
     resourceExtname: s.tab ? (dot > 0 ? name.slice(dot) : "") : undefined,
     sideBarVisible: s.sidebarOpen,
@@ -106,7 +107,15 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
 }
 
 /** Commands that run while the picker is open: the rest of the keys go to it. */
-const PICKER_COMMANDS = new Set(["workbench.action.quickOpen", "workbench.action.showCommands", "workbench.action.quit"])
+const PICKER_COMMANDS = new Set([
+  "workbench.action.quickOpen",
+  "workbench.action.showCommands",
+  "workbench.action.quit",
+  "workbench.action.quickOpenSelectNext",
+  "workbench.action.quickOpenSelectPrevious",
+  "workbench.action.acceptSelectedQuickOpenItem",
+  "workbench.action.closeQuickOpen",
+])
 
 /** Commands whose keys a focused terminal keeps (VS Code's commands to skip
  * the shell, kept small): every other key goes to the shell. */
@@ -116,16 +125,19 @@ const TERMINAL_COMMANDS = new Set([
   "workbench.action.showCommands",
   "workbench.action.togglePanel",
   "workbench.actions.view.problems",
+  "workbench.action.terminal.sendSequence",
   "workbench.action.quit",
 ])
 
-/** Which bindings apply now, by the context keys `get`. In a focused
- * terminal only the keys of `TERMINAL_COMMANDS` and the user's keys with a
- * `when` clause (that holds there) apply. */
+/** Which bindings apply now, by the context keys `get`. With the picker
+ * open, or in a focused terminal, only the keys of `PICKER_COMMANDS` or
+ * `TERMINAL_COMMANDS` and the user's keys with a `when` clause (that holds
+ * there) apply: the other keys are the picker's or the shell's. */
 export function bindingFilter(get: (key: string) => unknown, pickerOpen: boolean, terminal = false): (b: Binding) => boolean {
   return (b) => {
-    if (pickerOpen && !PICKER_COMMANDS.has(b.command)) return false
-    if (terminal && !TERMINAL_COMMANDS.has(b.command) && !(b.source === "user" && b.when)) return false
+    const userWhen = b.source === "user" && b.when !== null
+    if (pickerOpen && !PICKER_COMMANDS.has(b.command) && !userWhen) return false
+    if (terminal && !TERMINAL_COMMANDS.has(b.command) && !userWhen) return false
     // Extensions' keys work in the editor only: the find widget and the
     // sidebar views have text fields and keys of their own.
     if (b.source === "extension" && get("editorTextFocus") !== true) return false

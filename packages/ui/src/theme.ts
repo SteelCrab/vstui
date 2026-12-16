@@ -30,6 +30,13 @@ export function color(hex: string): RGBA {
   return c
 }
 
+/** The text color of a list row: on the focused selected row every part is
+ * in the list's selection color (list.activeSelectionForeground), as VS
+ * Code draws it; elsewhere `hex`. */
+export function rowFg(selected: boolean, hex: string): RGBA {
+  return color(selected ? theme.listSelectionFg : hex)
+}
+
 /** Color of a highlight name such as `function.method`. */
 export function styleColor(style: string): RGBA {
   return color(current.syntax(style).foreground ?? theme.fg)

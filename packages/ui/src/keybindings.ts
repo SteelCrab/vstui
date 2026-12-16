@@ -1,6 +1,6 @@
 // Key bindings: the default keys of the command registry, extensions' keys
 // and the user's keybindings.json, and what a key press runs. As in VS Code
-// the user's keys win; extensions' keys never take a built-in key.
+// the user's keys win; extensions' keys never take or remove a built-in key.
 
 import { COMMANDS, type CommandSpec } from "./commands"
 import { keysLabel, parseKeys, sameChord, sameKeys, type Chord } from "./keys"
@@ -47,14 +47,16 @@ export function defaultBindings(commands: CommandSpec[] = COMMANDS): Binding[] {
 
 /** Every binding, lowest priority first: extensions', the defaults, then
  * the user's entries in file order. An entry whose command starts with `-`
- * removes bindings (see `remove`): an extension's, from extensions' and the
- * default keys; a user's, from every binding before it. */
+ * removes bindings (see `remove`): an extension's, from extensions' keys
+ * only; a user's, from every binding before it. */
 export function compileBindings(defaults: Binding[], extension: EntryLike[], user: EntryLike[]): { bindings: Binding[]; errors: string[] } {
   const parsed = (entries: EntryLike[], source: Source) => entries.map((e) => binding(e, source))
   const own = parsed(extension, "extension").flatMap((b) => ("error" in b ? [] : [b]))
-  // Extensions' removals apply to the built-in keys and to extensions' keys.
-  const bindings: Binding[] = [...own.filter((b) => !b.command.startsWith("-")), ...defaults]
-  for (const b of own) if (b.command.startsWith("-")) remove(bindings, b)
+  // Extensions' removals apply to extensions' keys: a built-in key such as
+  // Ctrl+Q for quit stays.
+  const extensionKeys = own.filter((b) => !b.command.startsWith("-"))
+  for (const b of own) if (b.command.startsWith("-")) remove(extensionKeys, b)
+  const bindings: Binding[] = [...extensionKeys, ...defaults]
   const errors: string[] = []
   for (const b of parsed(user, "user")) {
     if ("error" in b) {

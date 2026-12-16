@@ -58,6 +58,8 @@ type Options = {
   remote?: RemoteFolder
   /** The recent remote folders file. */
   recentRemotes?: RemoteFolder[]
+  /** Requests the server never answers; the start is not awaited. */
+  hangs?: string[]
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -108,6 +110,12 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
       return call(method as never, params)
     }) as typeof server.client.call
   }
+  if (options.hangs) {
+    const hangs = options.hangs
+    const call = server.client.call.bind(server.client)
+    server.client.call = ((method: string, params: never) =>
+      hangs.includes(method) ? new Promise(() => {}) : call(method as never, params)) as typeof server.client.call
+  }
   const extensionsDir = mkdtempSync(join(tmpdir(), "vstui-extensions-"))
   options.installed?.(extensionsDir)
   const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
@@ -118,7 +126,8 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     remote: options.remote ? { ...options.remote, path: root } : null,
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
   })
-  await e.wb.start(open ? join(root, open) : undefined)
+  const started = e.wb.start(open ? join(root, open) : undefined)
+  if (!options.hangs) await started
   env = e
   return e
 }
@@ -1668,6 +1677,51 @@ describe("remote", () => {
 describe("keybindings and color themes", () => {
   const wide = { width: 120, height: 20 }
 
+  test("Ctrl+Q quits while the server does not answer the start requests", async () => {
+    const e = await setup("a.rs", { hangs: ["settings/get", "keybindings/get"] })
+    await Bun.sleep(STALL_MS + 200)
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await until(e.t, () => e.quits === 1, "a quit")
+  })
+
+  test("a user key with when: inQuickOpen moves the picker's selection", async () => {
+    const keybindings = JSON.stringify([
+      { key: "ctrl+j", command: "workbench.action.quickOpenSelectNext", when: "inQuickOpen" },
+      { key: "ctrl+k", command: "workbench.action.quickOpenSelectPrevious", when: "inQuickOpen" },
+    ])
+    // Ctrl+J needs the Kitty protocol: elsewhere it is a line feed, Enter.
+    const { t } = await setup("a.rs", { size: wide, kitty: true, keybindings, files: { "zz1.txt": "one\n", "zz2.txt": "two\n" } })
+    await shows(t, "fn main")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("zz")
+    await shows(t, "zz2.txt")
+    t.mockInput.pressKey("j", { ctrl: true })
+    await Bun.sleep(50)
+    t.mockInput.pressEnter()
+    await shows(t, "1 two")
+  })
+
+  test("word deletes, a new line below and above, and Alt+Enter", async () => {
+    const { t } = await setup("w.txt", { size: wide, kitty: true, files: { "w.txt": "  foo bar\n" } })
+    await shows(t, "1   foo bar")
+    t.mockInput.pressKey("END")
+    t.mockInput.pressBackspace({ meta: true })
+    await shows(t, "1   foo ")
+    await until(t, (f) => !f.includes("foo bar"), "bar deleted")
+    t.mockInput.pressEnter({ ctrl: true })
+    await t.mockInput.typeText("x")
+    await shows(t, "2   x")
+    t.mockInput.pressEnter({ ctrl: true, shift: true })
+    await t.mockInput.typeText("y")
+    await shows(t, "2   y")
+    await shows(t, "3   x")
+    t.mockInput.pressEnter({ meta: true })
+    await until(t, (f) => f.includes("2   y") && f.includes("3  ") && f.includes("4   x"), "a line broken by Alt+Enter")
+    t.mockInput.pressKey("HOME", { ctrl: true })
+    t.mockInput.pressKey("DELETE", { ctrl: true })
+    await shows(t, "1 foo")
+  })
+
   test("a key of the user's keybindings.json runs its command", async () => {
     const { t } = await setup("a.rs", { keybindings: '// mine\n[\n  { "key": "ctrl+e", "command": "workbench.action.quickOpen" },\n]\n' })
     await shows(t, "fn main")
@@ -1732,6 +1786,12 @@ describe("keybindings and color themes", () => {
     const light = await setup("a.rs", { userSettings: '{ "workbench.colorTheme": "Light+" }' })
     await shows(light.t, "let x")
     expect(bgOf(light.t, "let x")).toBe("#ffffff")
+  })
+
+  test("an unknown theme falls back by its family and says so once", async () => {
+    const { t } = await setup("a.rs", { size: wide, userSettings: '{ "workbench.colorTheme": "Solarized Light" }' })
+    await shows(t, "Color theme 'Solarized Light' is not installed. Using Light Modern.")
+    expect(bgOf(t, "let x")).toBe("#ffffff")
   })
 
   test("Open Keyboard Shortcuts records a new key for a command", async () => {
@@ -2123,6 +2183,17 @@ describe("terminal", () => {
     const task = await wb.runInTerminal({ command: ["sleep", "3"], name: "slow" })
     wb.destroy()
     expect(await task.exited).toBeNull()
+  })
+
+  test("sendSequence sends its text to the terminal", async () => {
+    const keybindings = JSON.stringify([
+      { key: "ctrl+e", command: "workbench.action.terminal.sendSequence", args: { text: "echo sent\r" }, when: "terminalFocus" },
+    ])
+    const { t } = await setup(undefined, { userSettings, keybindings, size })
+    await palette(t, "View: Toggle Terminal")
+    await row(t, "$")
+    t.mockInput.pressKey("e", { ctrl: true })
+    await row(t, "sent")
   })
 
   test("after the last terminal exits, keys work as before", async () => {

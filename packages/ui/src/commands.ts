@@ -27,7 +27,20 @@ export type CommandSpec = {
 /** A command the palette lists. Extension commands come with their own ids. */
 export type Command = { id: string; title: string; action: Action }
 
-type EditorCommandType = "undo" | "redo" | "selectAll" | "addCursorAbove" | "addCursorBelow" | "backspace" | "deleteForward" | "tab" | "collapseCursors"
+type EditorCommandType =
+  | "undo"
+  | "redo"
+  | "selectAll"
+  | "addCursorAbove"
+  | "addCursorBelow"
+  | "backspace"
+  | "deleteForward"
+  | "deleteWordLeft"
+  | "deleteWordRight"
+  | "insertLineAfter"
+  | "insertLineBefore"
+  | "tab"
+  | "collapseCursors"
 const editor = (type: EditorCommandType): EditorAction => ({ kind: "command", command: { type } })
 const move = (motion: MotionKind, extend: boolean): EditorAction => ({ kind: "command", command: { type: "move", motion, extend } })
 
@@ -142,6 +155,12 @@ export const COMMANDS: CommandSpec[] = [
   ...cursor("cursorPageDown", "pageDown", ["pagedown"]),
   { id: "deleteLeft", keys: ["backspace", "shift+backspace"], when: TEXT, action: editor("backspace") },
   { id: "deleteRight", keys: ["delete"], when: TEXT, action: editor("deleteForward") },
+  // Option+Backspace arrives as Alt+Backspace (ESC DEL).
+  { id: "deleteWordLeft", keys: ["ctrl+backspace", "alt+backspace"], when: TEXT, action: editor("deleteWordLeft") },
+  { id: "deleteWordRight", keys: ["ctrl+delete", "alt+delete"], when: TEXT, action: editor("deleteWordRight") },
+  // Ctrl+Enter needs the Kitty keyboard protocol; elsewhere it is Enter.
+  { id: "editor.action.insertLineAfter", title: "Insert Line Below", keys: ["ctrl+enter"], when: TEXT, action: editor("insertLineAfter") },
+  { id: "editor.action.insertLineBefore", title: "Insert Line Above", keys: ["ctrl+shift+enter"], when: TEXT, action: editor("insertLineBefore") },
   { id: "tab", keys: ["tab"], when: TEXT, action: editor("tab") },
   { id: "removeSecondaryCursors", keys: ["escape"], when: TEXT, action: editor("collapseCursors") },
   // After removeSecondaryCursors: Escape closes the find widget first.
@@ -175,6 +194,17 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.terminal.focusPrevious", title: "Terminal: Focus Previous Terminal", action: terminal("previous") },
   { id: "workbench.action.terminal.clear", title: "Terminal: Clear", action: terminal("clear") },
   { id: "workbench.action.terminal.rename", title: "Terminal: Rename", action: terminal("rename") },
+  {
+    id: "workbench.action.terminal.sendSequence",
+    title: "Terminal: Send Custom Sequence to Terminal",
+    action: { kind: "terminalSend" },
+  },
+  // The picker's commands, for keybindings.json: VS Code has no default
+  // keys for them on Linux.
+  { id: "workbench.action.quickOpenSelectNext", when: "inQuickOpen", action: { kind: "pickerKey", key: "down" } },
+  { id: "workbench.action.quickOpenSelectPrevious", when: "inQuickOpen", action: { kind: "pickerKey", key: "up" } },
+  { id: "workbench.action.acceptSelectedQuickOpenItem", when: "inQuickOpen", action: { kind: "pickerKey", key: "return" } },
+  { id: "workbench.action.closeQuickOpen", when: "inQuickOpen", action: { kind: "pickerKey", key: "escape" } },
   { id: "workbench.action.quit", title: "Quit", keys: ["ctrl+q"], action: { kind: "quit" } },
 ]
 

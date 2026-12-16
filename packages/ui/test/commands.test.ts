@@ -129,3 +129,20 @@ test("the language, panel, terminal and trust commands have VS Code's ids, title
     expect(spec?.action, id).toEqual(action as never)
   }
 })
+
+test("word deletes, insert line and the picker's and the terminal's commands", () => {
+  const spec = (id: string) => commandSpec(id)!
+  expect(spec("deleteWordLeft")).toMatchObject({ keys: ["ctrl+backspace", "alt+backspace"], when: "editorTextFocus" })
+  expect(spec("deleteWordLeft").action).toEqual({ kind: "command", command: { type: "deleteWordLeft" } })
+  expect(spec("deleteWordRight")).toMatchObject({ keys: ["ctrl+delete", "alt+delete"], when: "editorTextFocus" })
+  expect(spec("deleteWordRight").action).toEqual({ kind: "command", command: { type: "deleteWordRight" } })
+  expect(spec("editor.action.insertLineAfter")).toMatchObject({ keys: ["ctrl+enter"], when: "editorTextFocus" })
+  expect(spec("editor.action.insertLineAfter").action).toEqual({ kind: "command", command: { type: "insertLineAfter" } })
+  expect(spec("editor.action.insertLineBefore")).toMatchObject({ keys: ["ctrl+shift+enter"], when: "editorTextFocus" })
+  expect(spec("editor.action.insertLineBefore").action).toEqual({ kind: "command", command: { type: "insertLineBefore" } })
+  expect(spec("workbench.action.quickOpenSelectNext").action).toEqual({ kind: "pickerKey", key: "down" })
+  expect(spec("workbench.action.quickOpenSelectPrevious").action).toEqual({ kind: "pickerKey", key: "up" })
+  expect(spec("workbench.action.acceptSelectedQuickOpenItem").action).toEqual({ kind: "pickerKey", key: "return" })
+  expect(spec("workbench.action.closeQuickOpen").action).toEqual({ kind: "pickerKey", key: "escape" })
+  expect(spec("workbench.action.terminal.sendSequence").action).toEqual({ kind: "terminalSend" })
+})

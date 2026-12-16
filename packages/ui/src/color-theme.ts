@@ -61,6 +61,9 @@ const FIELDS = [
   ["conflict", ["gitDecoration.conflictingResourceForeground"], ["#E4676B", "#AD0707", "#C74E39"], "panel"],
   ["badge", ["activityBarBadge.background", "badge.background"], ["#007ACC", "#007ACC", "#000000"]],
   ["badgeFg", ["activityBarBadge.foreground", "badge.foreground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "badge"],
+  // The count badges in views, such as the PROBLEMS list's.
+  ["countBadgeBg", ["badge.background"], ["#4D4D4D", "#C4C4C4", "#000000"]],
+  ["countBadgeFg", ["badge.foreground"], ["#FFFFFF", "#333333", "#FFFFFF"], "countBadgeBg"],
   ["button", ["button.background"], ["#0E639C", "#007ACC", "#000000"]],
   ["buttonFg", ["button.foreground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "button"],
   ["gutterAdded", ["editorGutter.addedBackground"], ["#487E02", "#48985D", "#487E02"]],
@@ -74,6 +77,10 @@ const FIELDS = [
   ["statusBarFg", ["statusBar.foreground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "statusBar"],
   ["remoteBg", ["statusBarItem.remoteBackground"], ["#16825D", "#16825D", "#000000"], "statusBar"],
   ["remoteFg", ["statusBarItem.remoteForeground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "remoteBg"],
+  ["statusBarWarningBg", ["statusBarItem.warningBackground"], ["#7A6400", "#7A6400", "#7A6400"], "statusBar"],
+  ["statusBarWarningFg", ["statusBarItem.warningForeground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "statusBarWarningBg"],
+  ["statusBarErrorBg", ["statusBarItem.errorBackground"], ["#C72E0F", "#C72E0F", "#C72E0F"], "statusBar"],
+  ["statusBarErrorFg", ["statusBarItem.errorForeground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "statusBarErrorBg"],
   // Problems: the squiggles and the PROBLEMS list.
   ["editorError", ["editorError.foreground"], ["#F14C4C", "#E51400", "#F48771"]],
   ["editorWarning", ["editorWarning.foreground"], ["#CCA700", "#BF8803", "#FFD370"]],
@@ -217,6 +224,8 @@ const BUILTIN: ThemeInfo[] = [
   { id: "Default Light Modern", label: "Light Modern", uiTheme: "vs", path: join(THEMES_DIR, "light_modern.json") },
   { id: "Default Dark+", label: "Dark+", uiTheme: "vs-dark", path: join(THEMES_DIR, "dark_plus.json") },
   { id: "Default Light+", label: "Light+", uiTheme: "vs", path: join(THEMES_DIR, "light_plus.json") },
+  { id: "Visual Studio Dark", label: "Dark (Visual Studio)", uiTheme: "vs-dark", path: join(THEMES_DIR, "dark_vs.json") },
+  { id: "Visual Studio Light", label: "Light (Visual Studio)", uiTheme: "vs", path: join(THEMES_DIR, "light_vs.json") },
   { id: "Default High Contrast", label: "Dark High Contrast", uiTheme: "hc-black", path: join(THEMES_DIR, "hc_black.json") },
 ]
 
@@ -245,6 +254,14 @@ export function extensionThemes(extensions: ExtensionInfo[]): ThemeInfo[] {
 export function findTheme(name: string, extensions: ThemeInfo[]): ThemeInfo | undefined {
   const all = [...BUILTIN, ...extensions]
   return all.find((t) => t.id === name) ?? all.find((t) => t.label === name)
+}
+
+/** The built-in theme for a name that is no installed theme, by its family:
+ * a "High Contrast" name (not a light one: vstui has no HC Light) gets Dark
+ * High Contrast, a "Light" name Light Modern, any other Dark Modern. */
+export function fallbackTheme(name: string): ThemeInfo {
+  const label = /light/i.test(name) ? "Light Modern" : /high contrast/i.test(name) ? "Dark High Contrast" : "Dark Modern"
+  return BUILTIN.find((t) => t.label === label)!
 }
 
 /** What `workbench.colorTheme` gets for a theme: the label of a built-in
@@ -415,7 +432,8 @@ export function loadTheme(info: ThemeInfo): LoadedTheme {
   readRaw(info.path, new Set(), raw)
   const colors = resolveColors(raw.colors, type)
   // A rule without a scope sets the default text color of old themes.
-  const global = raw.rules.find((r) => r.scopes.every((s) => !s) && r.foreground)
+  // The last one wins: an including theme's rules come after its parent's.
+  const global = raw.rules.findLast((r) => r.scopes.every((s) => !s) && r.foreground)
   const fg = global?.foreground && !raw.colors["editor.foreground"] ? (opaque(global.foreground, colors.bg) ?? colors.fg) : colors.fg
   colors.fg = fg
   const cache = new Map<string, TokenStyle>()

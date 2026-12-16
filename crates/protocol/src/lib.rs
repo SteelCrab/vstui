@@ -674,7 +674,13 @@ pub enum EditorCommand {
     Insert { text: String },
     Backspace,
     DeleteForward,
+    /// VS Code's `deleteWordLeft` and `deleteWordRight`.
+    DeleteWordLeft,
+    DeleteWordRight,
     Newline,
+    /// VS Code's `editor.action.insertLineAfter` and `insertLineBefore`.
+    InsertLineAfter,
+    InsertLineBefore,
     Tab,
     Move { motion: MotionKind, extend: bool },
     Undo,

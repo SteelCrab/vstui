@@ -7,7 +7,7 @@ import { fill, fit, text, width, wrap } from "./draw"
 import { isPrintable, type KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
 import { plural } from "./search-view"
-import { color, theme } from "./theme"
+import { color, rowFg, theme } from "./theme"
 
 export type SettingsField = "query" | "list" | "edit"
 
@@ -433,21 +433,22 @@ export class SettingsView extends Renderable {
       const y = this.y + HEADER + i
       const isSelected = index === selected && row.kind !== "group"
       const bg = isSelected ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : color(theme.panel)
+      const ink = (hex: string) => rowFg(focused && isSelected, hex)
       fill(buf, this.x, y, w, 1, bg)
       if (row.kind === "group") {
         text(buf, this.x + 1, y, `▾ ${row.title}`, w - 2, color(theme.fg), bg, true)
       } else if (row.kind === "errors") {
         const name = this.model.layer()?.path.split("/").pop() ?? "settings.json"
-        text(buf, this.x + 1, y, `⚠ ${plural(row.count, "error")} in ${name}`, w - 1, color(theme.error), bg)
+        text(buf, this.x + 1, y, `⚠ ${plural(row.count, "error")} in ${name}`, w - 1, ink(theme.error), bg)
       } else if (row.kind === "note") {
-        text(buf, this.x + 1, y, row.text, w - 1, color(theme.dim), bg)
+        text(buf, this.x + 1, y, row.text, w - 1, ink(theme.dim), bg)
       } else {
-        if (row.modified) buf.drawText("▎", this.x, y, color(theme.accent), bg)
+        if (row.modified) buf.drawText("▎", this.x, y, ink(theme.accent), bg)
         // A long text takes at most half the row; the title keeps the rest.
         const value = fit(formatValue(row.schema, row.value), Math.max(1, Math.floor((w - 3) / 2)))
         const valueStart = w - 1 - width(value)
-        text(buf, this.x + 2, y, row.schema.title, Math.max(0, valueStart - 3), color(theme.fg), bg)
-        buf.drawText(value, this.x + valueStart, y, color(row.modified ? theme.bright : theme.dim), bg)
+        text(buf, this.x + 2, y, row.schema.title, Math.max(0, valueStart - 3), ink(theme.fg), bg)
+        buf.drawText(value, this.x + valueStart, y, ink(row.modified ? theme.bright : theme.dim), bg)
         this.values.set(index, valueStart)
       }
     }

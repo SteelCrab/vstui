@@ -227,4 +227,21 @@ describe("PickerModel prompts", () => {
     p.input.set("quickopen")
     expect(p.promptItems()).toEqual([])
   })
+
+  test("the shortcuts can be searched by key, in either case", () => {
+    const rows: PickerItem[] = [
+      { id: "1", label: "Show All Commands", labelMatches: [], detail: "workbench.action.showCommands  Default", keys: "Ctrl+Shift+P" },
+      { id: "2", label: "Go to File", labelMatches: [], detail: "workbench.action.quickOpen  Default", keys: "Ctrl+P" },
+      { id: "3", label: "View: Next Editor", labelMatches: [], detail: "workbench.action.nextEditor  Default", keys: "Ctrl+PageDown" },
+      { id: "4", label: "Color Theme", labelMatches: [], detail: "workbench.action.selectTheme  Default", keys: "Ctrl+K Ctrl+T" },
+    ]
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: rows, searchDetail: true })
+    for (const query of ["ctrl+p", "Ctrl+P", " CTRL+P "]) {
+      p.input.set(query)
+      expect(p.promptItems()[0]?.id, query).toBe("2")
+    }
+    p.input.set("ctrl+k ctrl+t")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["4"])
+  })
 })

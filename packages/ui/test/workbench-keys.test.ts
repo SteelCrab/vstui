@@ -30,6 +30,12 @@ function source(over: Partial<ContextSource> = {}): ContextSource {
 }
 
 describe("context keys", () => {
+  test("editorLangId is the language id of the tab, plaintext without one", () => {
+    expect(contextKeys(source({ tab: { ...tab, path: "/w/a.tsx", language: "typescriptreact" } }))("editorLangId")).toBe("typescriptreact")
+    expect(contextKeys(source({ tab: { ...tab, path: "/w/notes", language: undefined } }))("editorLangId")).toBe("plaintext")
+    expect(contextKeys(source({ tab: null }))("editorLangId")).toBeUndefined()
+  })
+
   test("the editor's keys", () => {
     const get = contextKeys(source())
     expect([get("editorTextFocus"), get("editorFocus"), get("textInputFocus"), get("inputFocus")]).toEqual([true, true, true, false])
@@ -164,6 +170,21 @@ describe("which bindings apply", () => {
     expect(bindingFilter(get, true)(find("workbench.action.showCommands"))).toBe(true)
     expect(bindingFilter(get, true)(find("workbench.action.quit"))).toBe(true)
     expect(bindingFilter(get, true)(find("workbench.action.files.save"))).toBe(false)
+  })
+
+  test("with the picker open, the user's keys whose when clause holds there apply too", () => {
+    const user = [
+      { key: "ctrl+j", command: "workbench.action.quickOpenSelectNext", when: "inQuickOpen" },
+      { key: "ctrl+k", command: "workbench.action.quickOpenSelectPrevious" },
+      { key: "ctrl+g", command: "workbench.action.files.save", when: "editorTextFocus" },
+    ]
+    const own = compileBindings(defaultBindings(), [], user).bindings
+    const get = contextKeys(source({ pickerOpen: true }))
+    const applies = (command: string) => own.filter((b) => b.command === command).some(bindingFilter(get, true))
+    expect(applies("workbench.action.quickOpenSelectNext")).toBe(true)
+    // The picker's own commands apply with or without a when clause.
+    expect(applies("workbench.action.quickOpenSelectPrevious")).toBe(true)
+    expect(own.filter((b) => keysString(b.keys) === "ctrl+g").some(bindingFilter(get, true))).toBe(false)
   })
 })
 

@@ -12,6 +12,8 @@ export type KeyInput = {
   shift: boolean
   meta: boolean
   option: boolean
+  /** Cmd (Kitty protocol): counts as Ctrl, as `cmd+` in key strings. */
+  super?: boolean
 }
 
 /** Language features, from a language server or another source. */
@@ -74,6 +76,10 @@ export type GlobalAction =
   | { kind: "remoteConnect" }
   | { kind: "remoteReconnect" }
   | { kind: "remoteClose" }
+  /** The picker's own commands: a key for the open picker. */
+  | { kind: "pickerKey"; key: "down" | "up" | "return" | "escape" }
+  /** `workbench.action.terminal.sendSequence`: `args.text` to the active terminal. */
+  | { kind: "terminalSend" }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }
@@ -91,10 +97,11 @@ const PAGE = 10
 const command = (command: EditorCommand): EditorAction => ({ kind: "command", command })
 
 /** What a key without a binding does in the editor: Enter breaks the line,
- * a printable key types itself. Every other editor key is a command with a
+ * with any modifiers no binding took (Ctrl+Enter is a command), and a
+ * printable key types itself. Every other editor key is a command with a
  * default binding (commands.ts). */
 export function editorAction(k: KeyInput): EditorAction | null {
-  if (k.name === "return" || k.name === "enter") return k.ctrl || k.meta || k.option ? null : command({ type: "newline" })
+  if (k.name === "return" || k.name === "enter") return command({ type: "newline" })
   if (k.ctrl || k.meta || k.option) return null
   const text = k.name === "space" ? " " : k.sequence
   return isPrintable(text) ? command({ type: "insert", text }) : null
