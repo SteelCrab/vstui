@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
-use vstui_protocol::{SettingKind, SettingSchema, SettingValue, SettingsLayer, SettingsState};
+use vstui_protocol::{RemoteSshSettings, SettingKind, SettingSchema, SettingValue, SettingsLayer, SettingsState};
 
 use crate::globs::PathFilter;
 use crate::jsonc;
@@ -134,6 +134,38 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::Boolean,
             SettingValue::Bool(true),
         ),
+        def(
+            "remote.SSH.path",
+            "Path",
+            "Remote",
+            "The ssh program for Remote-SSH: a name on PATH or a full path. Only the user settings on this machine count.",
+            SettingKind::String,
+            SettingValue::Text("ssh".into()),
+        ),
+        def(
+            "remote.SSH.configFile",
+            "Config File",
+            "Remote",
+            "The SSH config file with the hosts to list and connect to. Empty means ~/.ssh/config.",
+            SettingKind::String,
+            SettingValue::Text(String::new()),
+        ),
+        def(
+            "remote.SSH.serverPath",
+            "Server Path",
+            "Remote",
+            "Where vstui-server is on the remote host. The remote shell expands ~.",
+            SettingKind::String,
+            SettingValue::Text("~/.vstui/bin/vstui-server".into()),
+        ),
+        def(
+            "remote.SSH.installServer",
+            "Install Server",
+            "Remote",
+            "Copy this vstui-server to the remote host when it is missing there or has another version.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
     ]
 }
 
@@ -247,6 +279,25 @@ pub struct AgentSettings {
     pub codex_path: String,
     pub custom_command: Vec<String>,
     pub include_active_file: bool,
+}
+
+/// The `remote.SSH.*` settings of a user layer, else their defaults. They
+/// belong to the machine the UI runs on, so only the user layer counts.
+pub fn remote(user: Option<&SettingsLayer>) -> RemoteSshSettings {
+    let value = |key: &str| {
+        let set = user.and_then(|u| u.values.get(key)).cloned();
+        set.or_else(|| find(key).map(|s| s.default))
+    };
+    let text = |key: &str| match value(key) {
+        Some(SettingValue::Text(s)) => s,
+        _ => unreachable!("{key} is a text setting"),
+    };
+    RemoteSshSettings {
+        path: text("remote.SSH.path"),
+        config_file: text("remote.SSH.configFile"),
+        server_path: text("remote.SSH.serverPath"),
+        install_server: matches!(value("remote.SSH.installServer"), Some(SettingValue::Bool(true))),
+    }
 }
 
 /// The two layers: user settings, when the server has a folder for them,
@@ -395,7 +446,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 14);
+        assert_eq!(state.schema.len(), 18);
         let no_user = Settings { user: None, workspace: settings.workspace.clone() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -428,8 +479,37 @@ mod tests {
                 "agents.codex.path",
                 "agents.customCommand",
                 "agents.includeActiveFile",
+                "remote.SSH.path",
+                "remote.SSH.configFile",
+                "remote.SSH.serverPath",
+                "remote.SSH.installServer",
             ]
         );
+    }
+
+    #[test]
+    fn remote_settings_come_from_the_user_layer_only() {
+        let user = tempfile::tempdir().unwrap();
+        let defaults = remote(None);
+        assert_eq!(
+            defaults,
+            RemoteSshSettings {
+                path: "ssh".into(),
+                config_file: String::new(),
+                server_path: "~/.vstui/bin/vstui-server".into(),
+                install_server: true,
+            }
+        );
+        let layer = read_layer(&file(
+            &user,
+            r#"{"remote.SSH.path": "/opt/ssh", "remote.SSH.configFile": "~/cfg", "remote.SSH.installServer": false}"#,
+        ));
+        assert_eq!(layer.errors, Vec::<String>::new());
+        let r = remote(Some(&layer));
+        assert_eq!((r.path.as_str(), r.config_file.as_str(), r.install_server), ("/opt/ssh", "~/cfg", false));
+        assert_eq!(r.server_path, "~/.vstui/bin/vstui-server");
+        let layer = read_layer(&file(&user, r#"{"remote.SSH.serverPath": 3, "remote.SSH.installServer": "yes"}"#));
+        assert_eq!(layer.errors, ["remote.SSH.serverPath: expected a string", "remote.SSH.installServer: expected true or false"]);
     }
 
     #[test]

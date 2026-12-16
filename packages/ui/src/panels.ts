@@ -324,26 +324,41 @@ export function statusParts(
 }
 
 export class StatusBar extends Renderable {
+  /** The remote indicator at the left: `SSH: <host>` in a remote window,
+   * the remote icon in a local one. */
+  remote = ""
+  /** The window is connected to a remote host: the indicator is on the accent color. */
+  remoteActive = false
   workspace = ""
   /** The git branch with its icon; empty outside a repository. */
   branch = ""
   message: StatusMessage | null = null
   rightItems: string[] = []
 
-  constructor(ctx: RenderContext) {
+  constructor(ctx: RenderContext, onRemote?: () => void) {
     super(ctx, { height: 1, width: "100%" })
+    this.onMouseDown = (e) => {
+      const x = e.x - this.x
+      if (e.button === 0 && this.remote && x < width(` ${this.remote} `)) onRemote?.()
+    }
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     const bg = color(theme.panel)
     fill(buf, this.x, this.y, this.width, 1, bg)
+    const remote = this.remote ? ` ${this.remote} ` : ""
     const workspace = ` ${this.workspace} `
     const allRight = this.rightItems.map((s) => ` ${s} `).join("")
-    const show = statusParts(this.width, width(workspace), width(this.branch), this.message ? width(this.message.text) : 0, width(allRight))
+    const left = width(remote) + width(workspace)
+    const show = statusParts(this.width, left, width(this.branch), this.message ? width(this.message.text) : 0, width(allRight))
     const rightText = show.right ? allRight : ""
     const rightWidth = width(rightText)
     let x = this.x
-    x += text(buf, x, this.y, workspace, this.width - rightWidth, color(theme.bright), color(theme.treeSelectedFocused))
+    if (remote) {
+      const [fg, back] = this.remoteActive ? [theme.bg, theme.accent] : [theme.bright, theme.panel]
+      x += text(buf, x, this.y, remote, this.width - rightWidth, color(fg), color(back), this.remoteActive)
+    }
+    x += text(buf, x, this.y, workspace, this.width - rightWidth - (x - this.x), color(theme.bright), color(theme.treeSelectedFocused))
     if (show.branch) x += 1 + text(buf, x + 1, this.y, this.branch, this.width - rightWidth - (x - this.x) - 2, color(theme.fg), bg)
     if (this.message) {
       const fg = color(this.message.error ? theme.error : theme.fg)

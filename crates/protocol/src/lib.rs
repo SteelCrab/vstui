@@ -43,6 +43,10 @@ methods! {
     "agents/send" => AgentsSend(AgentsSendParams) -> AgentsSendResult;
     "agents/stop" => AgentsStop(Empty) -> Empty;
     "agents/new" => AgentsNew(Empty) -> Empty;
+    "remote/hosts" => RemoteHosts(Empty) -> RemoteHostsResult;
+    "remote/recent" => RemoteRecent(Empty) -> RemoteRecentResult;
+    "remote/addRecent" => RemoteAddRecent(RemoteFolder) -> RemoteRecentResult;
+    "remote/settings" => RemoteSettings(Empty) -> RemoteSshSettings;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
     "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
@@ -75,6 +79,47 @@ notifications! {
     "scm/changed" => ScmChanged(ScmChangedParams);
     "settings/changed" => SettingsChanged(SettingsChangedParams);
     "agents/event" => AgentsEvent(AgentsEventParams);
+}
+
+/// A folder on a remote host, opened over SSH.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFolder {
+    /// What ssh connects to: `user@host` or a `Host` of the SSH config.
+    pub host: String,
+    /// Absolute path on the host.
+    pub path: String,
+}
+
+/// The hosts of the SSH config file, for Remote-SSH: Connect to Host.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHostsResult {
+    /// `Host` names without wildcards, in file order, `Include`s followed.
+    pub hosts: Vec<String>,
+    /// The config file read; empty when there is no home folder.
+    pub config_file: String,
+}
+
+/// Remote folders opened before, newest first.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRecentResult {
+    pub folders: Vec<RemoteFolder>,
+}
+
+/// The `remote.SSH.*` settings of this machine's user settings.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSshSettings {
+    /// The ssh program.
+    pub path: String,
+    /// Empty means `~/.ssh/config`.
+    pub config_file: String,
+    /// Where vstui-server is on the remote host; the remote shell expands `~`.
+    pub server_path: String,
+    /// Copy vstui-server to the host when it is missing or another version.
+    pub install_server: bool,
 }
 
 /// A prompt for the agent. It starts a turn: the agent's process runs

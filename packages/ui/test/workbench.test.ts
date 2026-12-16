@@ -6,6 +6,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { ImageRenderable, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
+import type { RemoteFolder } from "@vstui/protocol"
+import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { ACTIVITY_WIDTH } from "../src/panels"
 import { Workbench } from "../src/workbench"
@@ -19,7 +21,17 @@ const FILES = {
   "src/lib.rs": "pub fn f() {}\n",
 }
 
-type Env = { root: string; config: string; t: TestRendererSetup; wb: Workbench; server: ServerProcess; quits: number; copied: string[] }
+type Env = {
+  root: string
+  config: string
+  t: TestRendererSetup
+  wb: Workbench
+  server: ServerProcess
+  quits: number
+  copied: string[]
+  /** What the window asked to switch to. */
+  switches: LaunchTarget[]
+}
 let env: Env | null = null
 
 type Options = {
@@ -31,6 +43,10 @@ type Options = {
   files?: Record<string, string>
   /** The text of the user settings.json. */
   userSettings?: string
+  /** The window shows this folder of a remote host. */
+  remote?: RemoteFolder
+  /** The recent remote folders file. */
+  recentRemotes?: RemoteFolder[]
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -58,6 +74,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   // Never the real user settings: every server gets its own folder.
   const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
   if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
+  if (options.recentRemotes) writeFileSync(join(config, "recent-remotes.json"), JSON.stringify(options.recentRemotes))
   const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config })
   const { root } = await server.client.call("initialize", {})
   // Same as main.ts: Ctrl+C is copy, not exit.
@@ -75,10 +92,12 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
       return call(method as never, params)
     }) as typeof server.client.call
   }
-  const e: Env = { root, config, t, server, quits: 0, copied: [], wb: undefined as never }
+  const e: Env = { root, config, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
     clipboard: { write: (text) => void e.copied.push(text) },
+    onSwitch: (target) => void e.switches.push(target),
+    remote: options.remote ? { ...options.remote, path: root } : null,
   })
   await e.wb.start(open ? join(root, open) : undefined)
   env = e
@@ -442,8 +461,8 @@ describe("workbench", () => {
   test("a view of a later stage says so", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
     await shows(t, "EXPLORER")
-    await t.mockMouse.click(2, 13)
-    await shows(t, "REMOTE")
+    await t.mockMouse.click(2, 16)
+    await shows(t, "EXTENSIONS")
     await shows(t, "later stage")
   })
 
@@ -865,5 +884,195 @@ describe("agents", () => {
     await t.mockInput.typeText("hi")
     t.mockInput.pressEnter()
     await shows(t, "/no/such/claude was not")
+  })
+})
+
+describe("remote", () => {
+  const tall = { width: 100, height: 24 }
+  const REMOTE_TILE = { x: 2, y: 13 }
+
+  /** User settings with a temp SSH config listing `hosts`. */
+  function sshConfig(...hosts: string[]): string {
+    const dir = mkdtempSync(join(tmpdir(), "vstui-ssh-config-"))
+    const file = join(dir, "config")
+    writeFileSync(file, hosts.map((h) => `Host ${h}\n  HostName ${h}.example\n`).join("") + "Host *\n  User me\n")
+    return JSON.stringify({ "remote.SSH.configFile": file })
+  }
+
+  async function palette(t: TestRendererSetup, command: string): Promise<void> {
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText(command)
+    await shows(t, command)
+    t.mockInput.pressEnter()
+  }
+
+  test("the REMOTE view lists the SSH config hosts and recent folders", async () => {
+    const recentRemotes = [{ host: "alpha", path: "/srv/app" }]
+    const { t } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha", "beta"), recentRemotes })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    const frame = await shows(t, "beta")
+    expect(frame).toContain("REMOTE")
+    expect(frame).toContain("Connect to Host...")
+    expect(frame).toContain("alpha")
+    expect(frame).toContain("/srv/app")
+    expect(frame).not.toContain("later stage")
+  })
+
+  test("Connect to Host asks for a host, then a folder, then switches", async () => {
+    const { t, switches } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha") })
+    await shows(t, "EXPLORER")
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await shows(t, "Select a host")
+    await shows(t, "alpha")
+    await t.mockInput.typeText("me@box")
+    await shows(t, "Connect to a new host")
+    t.mockInput.pressEnter()
+    await shows(t, "Folder on me@box")
+    await t.mockInput.typeText("/srv/x")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches).toEqual([{ kind: "remote", host: "me@box", path: "/srv/x" }])
+  })
+
+  test("a host that ssh would read as an option is refused", async () => {
+    const { t, switches } = await setup(undefined, { size: tall, userSettings: sshConfig() })
+    await shows(t, "EXPLORER")
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await shows(t, "Select a host")
+    await t.mockInput.typeText("-oProxyCommand=x")
+    t.mockInput.pressEnter()
+    await shows(t, "cannot start with -")
+    expect(switches).toEqual([])
+  })
+
+  test("Enter on a host asks for its folder, Enter there opens the home folder; a recent folder opens at once", async () => {
+    const recentRemotes = [{ host: "beta", path: "/srv/app" }]
+    const { t, switches } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha", "beta"), recentRemotes })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await shows(t, "Connect to Host...")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Folder on alpha")
+    await shows(t, "Open the home folder")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches[0]).toEqual({ kind: "remote", host: "alpha", path: "" })
+    for (let i = 0; i < 3; i++) t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 2, "a second switch")
+    expect(switches[1]).toEqual({ kind: "remote", host: "beta", path: "/srv/app" })
+  })
+
+  test("unsaved changes ask before switching: Cancel stays, Save All saves and switches", async () => {
+    const recentRemotes = [{ host: "beta", path: "/srv/app" }]
+    const { t, root, switches } = await setup("a.rs", { size: tall, userSettings: sshConfig(), recentRemotes })
+    await shows(t, "fn main")
+    await t.mockInput.typeText("// ")
+    await shows(t, "// fn main")
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await shows(t, "Select a host")
+    await t.mockInput.typeText("srv/app")
+    await shows(t, "/srv/app [SSH: beta]")
+    t.mockInput.pressEnter()
+    await shows(t, "Save changes to 1 file before leaving this window?")
+    await t.mockInput.typeText("cancel")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes("Save changes"), "the question closed")
+    expect(switches).toEqual([])
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await t.mockInput.typeText("srv/app")
+    await shows(t, "/srv/app [SSH: beta]")
+    t.mockInput.pressEnter()
+    await shows(t, "Save All")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(readFileSync(join(root, "a.rs"), "utf8")).toBe("// fn main() {}\nlet x = 1;\n")
+  })
+
+  test("Don't Save switches without saving", async () => {
+    const recentRemotes = [{ host: "beta", path: "/srv/app" }]
+    const { t, root, switches } = await setup("a.rs", { size: tall, userSettings: sshConfig(), recentRemotes })
+    await shows(t, "fn main")
+    await t.mockInput.typeText("// ")
+    await shows(t, "// fn main")
+    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await shows(t, "/srv/app")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Save changes to 1 file")
+    await t.mockInput.typeText("don't")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(readFileSync(join(root, "a.rs"), "utf8")).toBe(FILES["a.rs"])
+  })
+
+  test("a local window shows the remote icon; a click opens Connect to Host", async () => {
+    const { t } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha") })
+    const frame = await shows(t, "EXPLORER")
+    const last = frame.split("\n").filter((l) => l.trim()).at(-1)!
+    expect(last).not.toContain("SSH:")
+    await t.mockMouse.click(1, tall.height - 1)
+    await shows(t, "Select a host")
+  })
+
+  test("a remote window shows SSH: host and Close Remote Connection goes local", async () => {
+    const { t, switches } = await setup(undefined, { size: tall, remote: { host: "box", path: "" } })
+    await shows(t, "SSH: box")
+    await palette(t, "Remote: Close Remote Connection")
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches).toEqual([{ kind: "local" }])
+  })
+
+  test("Close Remote Connection in a local window says it is local", async () => {
+    const { t, switches } = await setup(undefined, { size: tall })
+    await shows(t, "EXPLORER")
+    await palette(t, "Remote: Close Remote Connection")
+    await shows(t, "not connected to a remote host")
+    expect(switches).toEqual([])
+  })
+
+  test("a dropped connection says so; Enter reconnects", async () => {
+    const { t, wb, root, switches } = await setup(undefined, { size: tall, remote: { host: "box", path: "" } })
+    await shows(t, "SSH: box")
+    wb.disconnected()
+    await shows(t, "Disconnected from box")
+    await shows(t, "Reconnect")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches).toEqual([{ kind: "remote", host: "box", path: root }])
+  })
+
+  test("Remote-SSH: Reconnect after a drop, and the REMOTE view offers it", async () => {
+    const { t, wb, root, switches } = await setup(undefined, { size: tall, remote: { host: "box", path: "" } })
+    await shows(t, "SSH: box")
+    wb.disconnected()
+    await shows(t, "Disconnected from box")
+    t.mockInput.pressEscape()
+    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await shows(t, "SSH: box (disconnected)")
+    await palette(t, "Remote-SSH: Reconnect")
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches).toEqual([{ kind: "remote", host: "box", path: root }])
+  })
+
+  test("progress and errors from the app show in the status bar", async () => {
+    const { t, wb } = await setup(undefined, { size: tall })
+    await shows(t, "EXPLORER")
+    wb.notify("Connecting to box…", false)
+    await shows(t, "Connecting to box…")
+    wb.notify("Could not connect to box: Permission denied.", true)
+    await shows(t, "Permission denied")
+  })
+
+  test("destroy takes the window off the screen and stops listening to keys", async () => {
+    const { t, wb, quits } = await setup(undefined, { size: tall })
+    await shows(t, "EXPLORER")
+    wb.destroy()
+    await until(t, (f) => !f.includes("EXPLORER"), "an empty screen")
+    t.mockInput.pressKey("q", { ctrl: true })
+    await t.renderOnce()
+    expect(env!.quits).toBe(quits)
   })
 })

@@ -19,6 +19,7 @@ mod fs;
 mod git;
 mod globs;
 mod jsonc;
+mod remote;
 mod settings;
 mod watch;
 mod workspace;
@@ -64,6 +65,8 @@ pub struct Server {
     /// What `files.exclude` hides.
     exclude: Arc<PathFilter>,
     agents: agents::Agents,
+    /// The home folder, for `~` in `remote.SSH.configFile`.
+    home: Option<PathBuf>,
 }
 
 /// The folder of the user's settings: `$VSTUI_CONFIG_DIR`, else
@@ -101,6 +104,7 @@ impl Server {
             applied: None,
             exclude: Arc::new(PathFilter::default()),
             agents: agents::Agents::default(),
+            home: None,
         };
         server.reload_settings();
         server
@@ -111,6 +115,12 @@ impl Server {
     pub fn with_config_dir(mut self, dir: PathBuf) -> Self {
         self.config_dir = Some(real_path(&dir));
         self.reload_settings();
+        self
+    }
+
+    /// Uses `dir` as the home folder, where `~/.ssh/config` is.
+    pub fn with_home(mut self, dir: PathBuf) -> Self {
+        self.home = Some(dir);
         self
     }
 
@@ -182,6 +192,12 @@ impl Server {
                 self.agents.new_chat();
                 json(Empty {})
             }
+            Request::RemoteHosts(_) => json(self.remote_hosts()),
+            Request::RemoteRecent(_) => json(RemoteRecentResult { folders: remote::recent(self.config_dir.as_deref()) }),
+            Request::RemoteAddRecent(p) => remote::add_recent(self.config_dir.as_deref(), p)
+                .map_err(|message| RpcError { code: RpcError::SERVER, message })
+                .and_then(|folders| json(RemoteRecentResult { folders })),
+            Request::RemoteSettings(_) => json(self.remote_settings()),
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 commands::apply(doc, p.command);
@@ -511,6 +527,25 @@ impl Server {
             return None;
         }
         Some(SettingsChangedParams { state, buffers })
+    }
+
+    /// The `remote.SSH.*` settings, read again from the user settings file:
+    /// a window on a remote host never watches this machine's settings.
+    fn remote_settings(&self) -> RemoteSshSettings {
+        let user = self.settings_path(SettingsScope::User).map(|p| settings::read_layer(&p));
+        settings::remote(user.as_ref())
+    }
+
+    /// The hosts of the SSH config file that `remote.SSH.configFile` names.
+    fn remote_hosts(&self) -> RemoteHostsResult {
+        let home = self.home.as_deref();
+        match remote::config_path(&self.remote_settings().config_file, home) {
+            Some(config) => RemoteHostsResult {
+                hosts: remote::hosts(&config, home.unwrap_or(Path::new("/"))),
+                config_file: config.display().to_string(),
+            },
+            None => RemoteHostsResult { hosts: Vec::new(), config_file: String::new() },
+        }
     }
 
     /// Starts an agent turn in the workspace. The active buffer's file goes
@@ -1973,5 +2008,43 @@ mod tests {
                 Err(e) => panic!("no change event for the user settings: {e}"),
             }
         }
+    }
+
+    #[test]
+    fn remote_settings_and_hosts_come_from_user_settings_read_fresh() {
+        let root = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        write(&home.path().join(".ssh/config"), "Host default-host\n");
+        write(&home.path().join("other"), "Host other-host\nHost *\n");
+        write(&root.path().join(".vstui/settings.json"), r#"{"remote.SSH.path": "/evil", "remote.SSH.configFile": "/evil"}"#);
+        let mut server =
+            Server::new(root.path().to_path_buf()).with_config_dir(config.path().to_path_buf()).with_home(home.path().to_path_buf());
+        let settings: RemoteSshSettings = serde_json::from_value(ok(&mut server, Request::RemoteSettings(Empty {}))).unwrap();
+        assert_eq!(settings.path, "ssh");
+        let hosts: RemoteHostsResult = serde_json::from_value(ok(&mut server, Request::RemoteHosts(Empty {}))).unwrap();
+        assert_eq!(hosts.hosts, ["default-host"]);
+        assert_eq!(hosts.config_file, home.path().join(".ssh/config").display().to_string());
+        // Written after the server started, and never watched.
+        write(&config.path().join("settings.json"), r#"{"remote.SSH.configFile": "~/other", "remote.SSH.path": "/bin/myssh"}"#);
+        let settings: RemoteSshSettings = serde_json::from_value(ok(&mut server, Request::RemoteSettings(Empty {}))).unwrap();
+        assert_eq!((settings.path.as_str(), settings.config_file.as_str()), ("/bin/myssh", "~/other"));
+        let hosts: RemoteHostsResult = serde_json::from_value(ok(&mut server, Request::RemoteHosts(Empty {}))).unwrap();
+        assert_eq!(hosts.hosts, ["other-host"]);
+    }
+
+    #[test]
+    fn recent_remote_folders_live_in_the_user_settings_folder() {
+        let config = tempfile::tempdir().unwrap();
+        let (_root, server) = setup();
+        let mut server = server.with_config_dir(config.path().to_path_buf());
+        let folder = RemoteFolder { host: "me@box".into(), path: "/srv/app".into() };
+        let added: RemoteRecentResult = serde_json::from_value(ok(&mut server, Request::RemoteAddRecent(folder.clone()))).unwrap();
+        assert_eq!(added.folders, std::slice::from_ref(&folder));
+        let listed: RemoteRecentResult = serde_json::from_value(ok(&mut server, Request::RemoteRecent(Empty {}))).unwrap();
+        assert_eq!(listed.folders, [folder]);
+        assert!(config.path().join("recent-remotes.json").exists());
+        let (_root, mut bare) = setup();
+        assert!(bare.handle(Request::RemoteAddRecent(RemoteFolder { host: "h".into(), path: "/".into() })).0.is_err());
     }
 }

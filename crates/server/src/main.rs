@@ -4,10 +4,18 @@ use std::sync::mpsc;
 use vstui_server::{Server, config_dir_from, read_requests, serve};
 
 fn main() -> io::Result<()> {
+    // Remote-SSH compares this with the copy on a remote host.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("vstui-server {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let root = std::env::current_dir()?;
     let (tx, rx) = mpsc::channel();
     let mut server = Server::with_watch(root, tx.clone());
     let var = std::env::var_os;
+    if let Some(home) = var("HOME").filter(|h| !h.is_empty()) {
+        server = server.with_home(home.into());
+    }
     if let Some(dir) = config_dir_from(var("VSTUI_CONFIG_DIR"), var("XDG_CONFIG_HOME"), var("HOME")) {
         // Created so it can be watched for a settings file to appear.
         match std::fs::create_dir_all(&dir) {

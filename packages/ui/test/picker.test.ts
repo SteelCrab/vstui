@@ -81,3 +81,57 @@ describe("fileItem", () => {
     expect(item.detail).toBe("문서")
   })
 })
+
+describe("PickerModel prompts", () => {
+  const hosts: PickerItem[] = ["alpha", "beta", "gamma"].map((h) => ({ id: h, label: h, labelMatches: [] }))
+  const typedHost = (text: string): PickerItem | null => (text ? { id: text, label: text, labelMatches: [], detail: "new host" } : null)
+
+  test("a prompt shows its placeholder and its own items, not files or commands", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "Select a host", items: hosts })
+    expect(p.open).toBe(true)
+    expect(p.mode).toBe("prompt")
+    expect(p.placeholder()).toBe("Select a host")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["alpha", "beta", "gamma"])
+    // A leading > is text here, not the command palette.
+    p.input.set(">x")
+    expect(p.mode).toBe("prompt")
+  })
+
+  test("typing filters the items and marks the matched chars", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: hosts })
+    p.input.set("bt")
+    expect(p.promptItems()).toEqual([{ id: "beta", label: "beta", labelMatches: [0, 2] }])
+  })
+
+  test("a typed item comes after matching items, first when none match, never as a repeat", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: hosts, typed: typedHost })
+    expect(p.promptItems().map((i) => i.id)).toEqual(["alpha", "beta", "gamma"])
+    p.input.set("me@box")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["me@box"])
+    p.input.set("alp")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["alpha", "alp"])
+    p.input.set("alpha")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["alpha"])
+  })
+
+  test("a prompt can put the typed item first, as an input box does", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: hosts, typed: typedHost, typedFirst: true })
+    p.input.set("a")
+    expect(p.promptItems()[0]!.id).toBe("a")
+  })
+
+  test("a prompt can start with text; showing quick open drops the prompt", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "Folder", items: [], typed: typedHost }, "/srv")
+    expect(p.query()).toBe("/srv")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["/srv"])
+    p.show(">")
+    expect(p.mode).toBe("commands")
+    expect(p.prompt).toBeNull()
+    expect(p.placeholder()).toBe("Go to file. Type > for commands.")
+  })
+})
