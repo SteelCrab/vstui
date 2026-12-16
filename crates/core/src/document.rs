@@ -295,6 +295,19 @@ impl Document {
         self.view.scroll_by(&self.buffer, lines);
     }
 
+    /// See [`Buffer::set_indent`].
+    pub fn set_indent(&mut self, tab_width: usize, insert_spaces: bool) -> bool {
+        self.buffer.set_indent(tab_width, insert_spaces)
+    }
+
+    /// Cleans the text up before a save; see [`Buffer::clean_up`]. The view
+    /// does not move.
+    pub fn clean_up_for_save(&mut self, trim_trailing_whitespace: bool, insert_final_newline: bool) -> bool {
+        let mut changed = false;
+        self.apply(|b| changed = b.clean_up(trim_trailing_whitespace, insert_final_newline));
+        changed
+    }
+
     pub fn save(&mut self) -> io::Result<()> {
         let content = self.buffer.content_for_save();
         std::fs::write(&self.path, &content)?;
@@ -609,5 +622,54 @@ mod tests {
         doc.select_in_line(999, 999, 999);
         let end = doc.buffer().text().len_chars();
         assert_eq!(doc.buffer().primary(), Selection { anchor: end, head: end });
+    }
+
+    #[test]
+    fn clean_up_trims_trailing_whitespace() {
+        let (_dir, mut doc) = doc("a  \nb\t\n  \nc ");
+        assert!(doc.clean_up_for_save(true, false));
+        assert_eq!(doc.buffer().text().to_string(), "a\nb\n\nc");
+    }
+
+    #[test]
+    fn clean_up_adds_final_newline() {
+        let (_dir, mut doc) = doc("a\nb");
+        assert!(doc.clean_up_for_save(false, true));
+        assert_eq!(doc.buffer().text().to_string(), "a\nb\n");
+    }
+
+    #[test]
+    fn clean_up_leaves_empty_text_alone() {
+        let (_dir, mut doc) = doc("");
+        assert!(!doc.clean_up_for_save(true, true));
+        assert_eq!(doc.buffer().text().to_string(), "");
+    }
+
+    #[test]
+    fn clean_up_is_one_undo_step() {
+        let (_dir, mut doc) = doc("a \nb ");
+        doc.edit(|b| b.move_cursors(Motion::DocEnd, false));
+        assert!(doc.clean_up_for_save(true, true));
+        assert_eq!(doc.buffer().text().to_string(), "a\nb\n");
+        let end = doc.buffer().text().len_chars();
+        assert!(doc.buffer().selections().iter().all(|s| s.head <= end));
+        doc.edit(|b| b.undo());
+        assert_eq!(doc.buffer().text().to_string(), "a \nb ");
+    }
+
+    #[test]
+    fn clean_up_reports_no_change() {
+        let (_dir, mut doc) = doc("a\nb\n");
+        assert!(!doc.clean_up_for_save(true, true));
+        assert!(!doc.clean_up_for_save(false, false));
+        assert!(!doc.buffer().is_dirty());
+    }
+
+    #[test]
+    fn clean_up_keeps_crlf_files_crlf() {
+        let (dir, mut doc) = doc("a \r\nb");
+        assert!(doc.clean_up_for_save(true, true));
+        doc.save().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("f.txt")).unwrap(), "a\r\nb\r\n");
     }
 }

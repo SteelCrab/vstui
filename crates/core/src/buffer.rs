@@ -76,6 +76,8 @@ pub struct Buffer {
     goals: Vec<Option<usize>>,
     line_ending: LineEnding,
     tab_width: usize,
+    /// Whether Tab inserts spaces; otherwise it inserts a tab character.
+    insert_spaces: bool,
     history: History,
     edits: Vec<AppliedEdit>,
 }
@@ -119,6 +121,7 @@ impl Buffer {
             goals: vec![None],
             line_ending,
             tab_width: 4,
+            insert_spaces: true,
             history: History::default(),
             edits: Vec::new(),
         }
@@ -146,6 +149,16 @@ impl Buffer {
 
     pub fn tab_width(&self) -> usize {
         self.tab_width
+    }
+
+    /// Sets the columns of a tab character (clamped to 1..=16) and whether
+    /// Tab inserts spaces. Returns whether either changed.
+    pub fn set_indent(&mut self, tab_width: usize, insert_spaces: bool) -> bool {
+        let tab_width = tab_width.clamp(1, 16);
+        let changed = tab_width != self.tab_width || insert_spaces != self.insert_spaces;
+        self.tab_width = tab_width;
+        self.insert_spaces = insert_spaces;
+        changed
     }
 
     /// Replaces all selections. They are clamped, sorted and merged where they
@@ -254,9 +267,13 @@ impl Buffer {
             .selections
             .iter()
             .map(|s| {
-                let col = self.col_at(s.start());
-                let spaces = self.tab_width - col % self.tab_width;
-                Change { start: s.start(), end: s.end(), text: " ".repeat(spaces) }
+                let text = if self.insert_spaces {
+                    let col = self.col_at(s.start());
+                    " ".repeat(self.tab_width - col % self.tab_width)
+                } else {
+                    "\t".to_string()
+                };
+                Change { start: s.start(), end: s.end(), text }
             })
             .collect();
         self.edit(changes, EditKind::Other);
@@ -410,6 +427,54 @@ impl Buffer {
         let text = new[start..new_end].iter().collect();
         self.edit_placing(vec![Change { start, end: old_end, text }], EditKind::Other, |_, _| selections);
         self.mark_saved();
+    }
+
+    /// Removes spaces and tabs at line ends and adds a final line break to
+    /// text that is not empty, as asked, in one undo step. Selections keep
+    /// their characters; one in removed blanks moves to where they were.
+    /// Returns whether the text changed.
+    pub fn clean_up(&mut self, trim_trailing_whitespace: bool, insert_final_newline: bool) -> bool {
+        let mut changes = Vec::new();
+        let last = self.text.len_lines() - 1;
+        let mut last_len = self.line_len(last);
+        if trim_trailing_whitespace {
+            for line in 0..=last {
+                let start = self.text.line_to_char(line);
+                let len = self.line_len(line);
+                let text = self.text.line(line);
+                let blanks = (0..len).rev().take_while(|&i| matches!(text.char(i), ' ' | '\t')).count();
+                if blanks > 0 {
+                    changes.push(Change { start: start + len - blanks, end: start + len, text: String::new() });
+                }
+                if line == last {
+                    last_len = len - blanks;
+                }
+            }
+        }
+        if insert_final_newline && last_len > 0 {
+            let end = self.text.len_chars();
+            changes.push(Change { start: end, end, text: "\n".to_string() });
+        }
+        if changes.is_empty() {
+            return false;
+        }
+        let map = |pos: usize| {
+            let mut shift: isize = 0;
+            for c in &changes {
+                if pos <= c.start {
+                    break;
+                }
+                if pos < c.end {
+                    return c.start.checked_add_signed(shift).expect("position inside text");
+                }
+                shift += c.text.chars().count() as isize - (c.end - c.start) as isize;
+            }
+            pos.checked_add_signed(shift).expect("position inside text")
+        };
+        let selections: Vec<Selection> = self.selections.iter().map(|s| Selection { anchor: map(s.anchor), head: map(s.head) }).collect();
+        self.history.close_group();
+        self.edit_placing(changes, EditKind::Other, |_, _| selections);
+        true
     }
 
     /// Lines that hold a cursor head, ascending, each once.
@@ -861,6 +926,44 @@ pub(crate) mod tests {
     fn tab_inserts_spaces_to_next_stop() {
         assert_eq!(after("ab|", |b| b.insert_tab()), "ab  |");
         assert_eq!(after("|x", |b| b.insert_tab()), "    |x");
+    }
+
+    #[test]
+    fn tab_inserts_spaces_to_the_next_stop_of_the_set_width() {
+        let mut b = buf("a|");
+        assert!(b.set_indent(2, true));
+        b.insert_tab();
+        assert_eq!(show(&b), "a |");
+    }
+
+    #[test]
+    fn tab_inserts_a_tab_character_without_insert_spaces() {
+        let mut b = buf("a|b");
+        b.set_indent(4, false);
+        b.insert_tab();
+        assert_eq!(show(&b), "a\t|b");
+    }
+
+    #[test]
+    fn set_indent_reports_change() {
+        let mut b = buf("|");
+        assert!(!b.set_indent(4, true));
+        assert!(b.set_indent(4, false));
+        assert!(b.set_indent(8, false));
+        assert!(!b.set_indent(8, false));
+        assert!(b.set_indent(99, false));
+        assert_eq!(b.tab_width(), 16);
+        b.set_indent(0, true);
+        assert_eq!(b.tab_width(), 1);
+    }
+
+    #[test]
+    fn set_indent_changes_columns() {
+        let mut b = buf("\tx|");
+        b.set_indent(8, true);
+        assert_eq!(b.col_at(1), 8);
+        b.set_indent(2, true);
+        assert_eq!(b.col_at(1), 2);
     }
 
     #[test]

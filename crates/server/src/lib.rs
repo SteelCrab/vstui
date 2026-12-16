@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -16,11 +17,14 @@ mod files;
 mod fs;
 mod git;
 mod globs;
+mod jsonc;
+mod settings;
 mod watch;
 mod workspace;
 
 use files::FileIndex;
 use globs::PathFilter;
+use settings::{Effective, Settings};
 use vstui_core::search::Matcher;
 
 /// What the main loop handles, one at a time.
@@ -48,6 +52,26 @@ pub struct Server {
     repo: Option<git::Repo>,
     /// The `git` command was not found the last time it ran.
     git_missing: bool,
+    /// The folder of the user's `settings.json`; `None` means no user
+    /// settings (tests).
+    config_dir: Option<PathBuf>,
+    settings: Settings,
+    /// The settings the server applied last.
+    applied: Option<Effective>,
+    /// What `files.exclude` hides.
+    exclude: Arc<PathFilter>,
+}
+
+/// The folder of the user's settings: `$VSTUI_CONFIG_DIR`, else
+/// `$XDG_CONFIG_HOME/vstui`, else `$HOME/.config/vstui`. Empty values do
+/// not count.
+pub fn config_dir_from(
+    vstui: Option<std::ffi::OsString>,
+    xdg: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    set(vstui).or_else(|| set(xdg).map(|d| d.join("vstui"))).or_else(|| set(home).map(|h| h.join(".config").join("vstui")))
 }
 
 /// What the main loop does after a request.
@@ -59,7 +83,7 @@ pub enum Flow {
 
 impl Server {
     pub fn new(root: PathBuf) -> Self {
-        Self {
+        let mut server = Self {
             files: FileIndex::new(root.clone()),
             root,
             docs: HashMap::new(),
@@ -68,7 +92,21 @@ impl Server {
             watcher: None,
             repo: None,
             git_missing: false,
-        }
+            config_dir: None,
+            settings: Settings::default(),
+            applied: None,
+            exclude: Arc::new(PathFilter::default()),
+        };
+        server.reload_settings();
+        server
+    }
+
+    /// Reads user settings from `dir`, which should exist so it can be
+    /// watched.
+    pub fn with_config_dir(mut self, dir: PathBuf) -> Self {
+        self.config_dir = Some(real_path(&dir));
+        self.reload_settings();
+        self
     }
 
     /// A server that watches its root, from `initialize` on, and sends the
@@ -112,7 +150,11 @@ impl Server {
             Request::Initialize(p) => self.initialize(p).and_then(json),
             Request::FsList(p) => {
                 let path = self.resolve(&p.path);
-                fs::list(&path).map_err(|e| io_error(&path, e)).and_then(|entries| json(FsListResult { entries }))
+                let rel = real_path(&path).strip_prefix(&self.root).ok().map(Path::to_path_buf);
+                fs::list(&path).map_err(|e| io_error(&path, e)).and_then(|entries| {
+                    let entries = entries.into_iter().filter(|e| rel.as_ref().is_none_or(|rel| self.shown(&rel.join(&e.name)))).collect();
+                    json(FsListResult { entries })
+                })
             }
             Request::FilesSearch(p) => json(self.files.search(&p.query, p.limit as usize)),
             Request::WorkspaceSearch(p) => json(self.workspace_search(p)),
@@ -123,6 +165,9 @@ impl Server {
             Request::ScmDiscard(p) => json(self.scm_action(|repo| repo.discard(&p.paths))),
             Request::ScmCommit(p) => json(self.scm_action(|repo| repo.commit(&p.message, p.all).map(|_| Vec::new()))),
             Request::ScmInit(_) => json(self.scm_init()),
+            Request::SettingsGet(_) => json(self.settings.state()),
+            Request::SettingsUpdate(p) => json(self.settings_update(&p)),
+            Request::SettingsFile(p) => self.settings_file(p.scope).and_then(json),
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 commands::apply(doc, p.command);
@@ -139,10 +184,15 @@ impl Server {
                 }
                 json(CopyResult { text, linewise, state: state(id, doc) })
             }),
-            Request::BufferSave(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
-                doc.save().map_err(|e| io_error(doc.path(), e))?;
-                json(state(id, doc))
-            }),
+            Request::BufferSave(p) => {
+                let (trim, final_newline) =
+                    self.applied.as_ref().map_or((false, false), |e| (e.trim_trailing_whitespace, e.insert_final_newline));
+                self.doc(p.buffer_id).and_then(|(id, doc)| {
+                    doc.clean_up_for_save(trim, final_newline);
+                    doc.save().map_err(|e| io_error(doc.path(), e))?;
+                    json(state(id, doc))
+                })
+            }
             Request::BufferClose(p) => match self.docs.remove(&p.buffer_id) {
                 Some(_) => json(Empty {}),
                 None => Err(unknown_buffer(p.buffer_id)),
@@ -157,9 +207,11 @@ impl Server {
         self.root = root.canonicalize().map_err(|e| io_error(&root, e))?;
         self.files.set_root(self.root.clone());
         self.find_repo();
+        self.reload_settings();
         if let Some(events) = &self.events {
             let git_dir = self.repo.as_ref().map(|r| r.git_dir.clone());
-            self.watcher = Some(watch::start(self.root.clone(), git_dir, events.clone()));
+            let extra = self.config_dir.iter().cloned().collect();
+            self.watcher = Some(watch::start(self.root.clone(), git_dir, extra, events.clone()));
         }
         Ok(InitializeResult { root: self.root.display().to_string(), server_version: env!("CARGO_PKG_VERSION").into() })
     }
@@ -334,6 +386,9 @@ impl Server {
             return Ok(state(id, doc));
         }
         let mut doc = Document::open(&path).map_err(|e| io_error(&path, e))?;
+        if let Some(e) = &self.applied {
+            doc.set_indent(e.tab_size, e.insert_spaces);
+        }
         doc.resize(params.width as usize, params.height as usize);
         doc.set_diff_base(staged_text(self.repo.as_ref(), &path).as_deref());
         let id = self.next_id;
@@ -341,6 +396,110 @@ impl Server {
         let result = state(id, &doc);
         self.docs.insert(id, doc);
         Ok(result)
+    }
+
+    /// The path of a settings file; `None` for user settings without a
+    /// folder for them.
+    fn settings_path(&self, scope: SettingsScope) -> Option<PathBuf> {
+        match scope {
+            SettingsScope::User => self.config_dir.as_ref().map(|d| d.join("settings.json")),
+            SettingsScope::Workspace => Some(self.root.join(".vstui").join("settings.json")),
+        }
+    }
+
+    /// Reads both settings files and applies what changed: indentation
+    /// to open buffers, `files.exclude` to the explorer and the file list.
+    /// Returns the buffers drawn again.
+    fn reload_settings(&mut self) -> Vec<BufferState> {
+        self.settings = Settings {
+            user: self.settings_path(SettingsScope::User).map(|p| settings::read_layer(&p)),
+            workspace: settings::read_layer(&self.root.join(".vstui").join("settings.json")),
+        };
+        let effective = self.settings.effective();
+        let mut states = Vec::new();
+        if self.applied.as_ref().is_none_or(|a| a.exclude != effective.exclude) {
+            // Every pattern was checked when the file was read.
+            self.exclude = Arc::new(PathFilter::excluding(&effective.exclude).unwrap_or_default());
+            self.files.set_exclude(Arc::clone(&self.exclude));
+        }
+        let mut ids: Vec<u32> = self.docs.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let Some(doc) = self.docs.get_mut(&id) else { continue };
+            if doc.set_indent(effective.tab_size, effective.insert_spaces) {
+                states.push(state(id, doc));
+            }
+        }
+        self.applied = Some(effective);
+        states
+    }
+
+    /// Writes one setting to its file, then reads the settings again.
+    fn settings_update(&mut self, params: &SettingsUpdateParams) -> SettingsResult {
+        let error = self.write_setting(params).err();
+        let buffers = self.reload_settings();
+        SettingsResult { state: self.settings.state(), error, buffers }
+    }
+
+    /// Changes only the member of `key`; comments and other members stay.
+    /// A file that does not parse is not written.
+    fn write_setting(&self, params: &SettingsUpdateParams) -> Result<(), String> {
+        let setting = settings::find(&params.key).ok_or_else(|| format!("Unknown setting {}.", params.key))?;
+        let path = self.settings_path(params.scope).ok_or("There is no user settings folder.")?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let edited = match &params.value {
+            Some(value) => {
+                let value = serde_json::to_value(value).map_err(|e| e.to_string())?;
+                settings::validate(&setting, &value)?;
+                jsonc::set(&text, &params.key, &value)
+            }
+            None => jsonc::remove(&text, &params.key),
+        };
+        let edited = edited.map_err(|_| format!("Fix the errors in {} first.", path.display()))?;
+        if edited == text {
+            return Ok(());
+        }
+        write_file(&path, &edited)
+    }
+
+    /// The path of a settings file, which is created when missing.
+    fn settings_file(&self, scope: SettingsScope) -> Result<SettingsFileResult, RpcError> {
+        let bad = |message: String| RpcError { code: RpcError::SERVER, message };
+        let path = self.settings_path(scope).ok_or_else(|| bad("There is no user settings folder.".into()))?;
+        if !path.exists() {
+            write_file(&path, "{\n}\n").map_err(bad)?;
+        }
+        Ok(SettingsFileResult { path: real_path(&path).display().to_string() })
+    }
+
+    /// Reads the settings again when one of `paths` is a settings file or
+    /// a folder above one. `None` when nothing that applies changed.
+    pub fn settings_changed(&mut self, paths: &[PathBuf]) -> Option<SettingsChangedParams> {
+        let files: Vec<PathBuf> = [SettingsScope::User, SettingsScope::Workspace]
+            .into_iter()
+            .filter_map(|scope| self.settings_path(scope))
+            .map(|p| nfc(&real_path(&p)))
+            .collect();
+        if !paths.iter().map(|p| nfc(&real_path(p))).any(|p| files.iter().any(|f| f.starts_with(&p))) {
+            return None;
+        }
+        let before = self.settings.state();
+        let buffers = self.reload_settings();
+        let state = self.settings.state();
+        if state == before && buffers.is_empty() {
+            return None;
+        }
+        Some(SettingsChangedParams { state, buffers })
+    }
+
+    /// Whether the explorer shows `rel`, a path in the workspace:
+    /// `files.exclude` does not match it.
+    fn shown(&self, rel: &Path) -> bool {
+        self.exclude.allows(&rel.to_string_lossy().replace('\\', "/"))
     }
 
     fn doc(&mut self, id: u32) -> Result<(u32, &mut Document), RpcError> {
@@ -351,6 +510,12 @@ impl Server {
         let path = Path::new(path);
         if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) }
     }
+}
+
+/// Writes `text` to `path`, creating its folder.
+fn write_file(path: &Path, text: &str) -> Result<(), String> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(folder).and_then(|_| std::fs::write(path, text)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `path` with symlinks resolved. A file that does not exist yet gets its
@@ -490,14 +655,35 @@ pub fn serve(server: &mut Server, events: Receiver<Event>, mut output: impl Writ
 
 /// Handles one event and writes what it produces.
 fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Result<Flow> {
-    let (line, flow) = match event {
+    let (lines, flow) = match event {
         Event::Request(line) if line.trim().is_empty() => return Ok(Flow::Continue),
-        Event::Request(line) => reply_to(server, &line),
-        Event::FsChanged(paths) => (notification(Notification::FsChanged(server.fs_changed(&paths))), Flow::Continue),
-        Event::GitChanged => (notification(Notification::ScmChanged(server.git_changed())), Flow::Continue),
+        Event::Request(line) => {
+            let (reply, flow) = reply_to(server, &line);
+            (vec![reply], flow)
+        }
+        Event::FsChanged(paths) => {
+            let mut lines = Vec::new();
+            let settings = server.settings_changed(&paths);
+            // Every path is checked against the open buffers (the user
+            // settings file may be open in a tab), but the client hears only
+            // of paths in the workspace.
+            let mut changed = server.fs_changed(&paths);
+            let root = real_path(&server.root);
+            changed.paths.retain(|p| Path::new(p).starts_with(&root));
+            if !changed.paths.is_empty() || !changed.buffers.is_empty() || !changed.conflicts.is_empty() {
+                lines.push(notification(Notification::FsChanged(changed)));
+            }
+            if let Some(settings) = settings {
+                lines.push(notification(Notification::SettingsChanged(settings)));
+            }
+            (lines, Flow::Continue)
+        }
+        Event::GitChanged => (vec![notification(Notification::ScmChanged(server.git_changed()))], Flow::Continue),
         Event::Closed => return Ok(Flow::Exit),
     };
-    writeln!(output, "{line}")?;
+    for line in lines {
+        writeln!(output, "{line}")?;
+    }
     output.flush()?;
     Ok(flow)
 }
@@ -598,6 +784,7 @@ mod tests {
     }
 
     fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
@@ -1453,5 +1640,306 @@ mod tests {
         assert_eq!(result.conflicts, vec![b]);
         assert_eq!(server.docs[&b].buffer().text().to_string(), "xB\n");
         assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).unwrap(), "b\n");
+    }
+
+    /// A server on a fresh workspace with its own user settings folder.
+    fn with_settings() -> (TempDir, TempDir, Server) {
+        let root = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let mut server = Server::new(root.path().to_path_buf()).with_config_dir(config.path().to_path_buf());
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        (root, config, server)
+    }
+
+    fn settings_get(server: &mut Server) -> SettingsState {
+        serde_json::from_value(ok(server, Request::SettingsGet(Empty {}))).unwrap()
+    }
+
+    fn update(server: &mut Server, scope: SettingsScope, key: &str, value: Option<SettingValue>) -> SettingsResult {
+        let v = ok(server, Request::SettingsUpdate(SettingsUpdateParams { scope, key: key.into(), value }));
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn workspace_settings(root: &TempDir) -> PathBuf {
+        root.path().join(".vstui/settings.json")
+    }
+
+    #[test]
+    fn server_without_config_dir_has_no_user_layer() {
+        let (dir, mut server) = setup();
+        let state = settings_get(&mut server);
+        assert_eq!(state.user, None);
+        assert!(state.workspace.path.ends_with(".vstui/settings.json"), "{}", state.workspace.path);
+        assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(4)));
+        let v = server.handle(Request::SettingsUpdate(SettingsUpdateParams {
+            scope: SettingsScope::User,
+            key: "editor.tabSize".into(),
+            value: Some(SettingValue::Int(2)),
+        }));
+        let result: SettingsResult = serde_json::from_value(v.0.unwrap()).unwrap();
+        assert_eq!(result.error.as_deref(), Some("There is no user settings folder."));
+        assert!(!dir.path().join(".vstui").exists());
+    }
+
+    #[test]
+    fn config_dir_prefers_vstui_then_xdg_then_home() {
+        let s = |v: &str| Some(std::ffi::OsString::from(v));
+        assert_eq!(config_dir_from(s("/v"), s("/x"), s("/h")), Some(PathBuf::from("/v")));
+        assert_eq!(config_dir_from(s(""), s("/x"), s("/h")), Some(PathBuf::from("/x/vstui")));
+        assert_eq!(config_dir_from(None, None, s("/h")), Some(PathBuf::from("/h/.config/vstui")));
+        assert_eq!(config_dir_from(None, None, None), None);
+    }
+
+    #[test]
+    fn settings_get_reads_both_layers() {
+        let (root, config, mut server) = with_settings();
+        write(&config.path().join("settings.json"), r#"{"editor.tabSize": 2, "editor.insertSpaces": false}"#);
+        write(&workspace_settings(&root), "{\n  // here\n  \"editor.tabSize\": 8\n}");
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        let state = settings_get(&mut server);
+        assert_eq!(state.user.as_ref().unwrap().values.get("editor.tabSize"), Some(&SettingValue::Int(2)));
+        assert_eq!(state.workspace.values.get("editor.tabSize"), Some(&SettingValue::Int(8)));
+        assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
+        assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
+    }
+
+    #[test]
+    fn settings_update_writes_and_answers_state() {
+        let (root, config, mut server) = with_settings();
+        let result = update(&mut server, SettingsScope::User, "editor.tabSize", Some(SettingValue::Int(2)));
+        assert_eq!(result.error, None);
+        assert_eq!(std::fs::read_to_string(config.path().join("settings.json")).unwrap(), "{\n  \"editor.tabSize\": 2\n}\n");
+        assert_eq!(result.state.effective.get("editor.tabSize"), Some(&SettingValue::Int(2)));
+        let result = update(&mut server, SettingsScope::Workspace, "files.exclude", Some(SettingValue::List(vec!["out".into()])));
+        assert_eq!(result.error, None);
+        assert_eq!(std::fs::read_to_string(workspace_settings(&root)).unwrap(), "{\n  \"files.exclude\": [\"out\"]\n}\n");
+    }
+
+    #[test]
+    fn settings_update_reset_removes_the_member() {
+        let (_root, config, mut server) = with_settings();
+        let path = config.path().join("settings.json");
+        write(&path, "{\n  // mine\n  \"editor.tabSize\": 2,\n  \"other.key\": 1\n}\n");
+        let result = update(&mut server, SettingsScope::User, "editor.tabSize", None);
+        assert_eq!(result.error, None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n  // mine\n  \"other.key\": 1\n}\n");
+        assert_eq!(result.state.effective.get("editor.tabSize"), Some(&SettingValue::Int(4)));
+    }
+
+    #[test]
+    fn settings_update_refuses_a_broken_file() {
+        let (_root, config, mut server) = with_settings();
+        let path = config.path().canonicalize().unwrap().join("settings.json");
+        write(&path, "{ \"editor.tabSize\": }");
+        let result = update(&mut server, SettingsScope::User, "editor.insertSpaces", Some(SettingValue::Bool(false)));
+        assert_eq!(result.error, Some(format!("Fix the errors in {} first.", path.display())));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ \"editor.tabSize\": }");
+        assert_eq!(result.state.user.unwrap().errors.len(), 1);
+        assert_eq!(result.state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(true)));
+    }
+
+    #[test]
+    fn settings_update_rejects_a_wrong_value() {
+        let (root, _config, mut server) = with_settings();
+        let result = update(&mut server, SettingsScope::Workspace, "editor.tabSize", Some(SettingValue::Int(0)));
+        assert_eq!(result.error.as_deref(), Some("editor.tabSize: expected an integer from 1 to 16"));
+        assert!(!workspace_settings(&root).exists());
+        let result = update(&mut server, SettingsScope::Workspace, "editor.nope", Some(SettingValue::Int(1)));
+        assert_eq!(result.error.as_deref(), Some("Unknown setting editor.nope."));
+    }
+
+    #[test]
+    fn settings_file_creates_a_missing_file() {
+        let (root, config, mut server) = with_settings();
+        let v = ok(&mut server, Request::SettingsFile(SettingsFileParams { scope: SettingsScope::Workspace }));
+        let result: SettingsFileResult = serde_json::from_value(v).unwrap();
+        assert_eq!(PathBuf::from(&result.path), real_path(&workspace_settings(&root)));
+        assert_eq!(std::fs::read_to_string(&result.path).unwrap(), "{\n}\n");
+        let user = config.path().join("settings.json");
+        write(&user, "{ \"editor.tabSize\": 3 }");
+        let v = ok(&mut server, Request::SettingsFile(SettingsFileParams { scope: SettingsScope::User }));
+        let result: SettingsFileResult = serde_json::from_value(v).unwrap();
+        assert_eq!(std::fs::read_to_string(&result.path).unwrap(), "{ \"editor.tabSize\": 3 }");
+    }
+
+    #[test]
+    fn tab_size_change_rerenders_open_buffers() {
+        let (root, _config, mut server) = with_settings();
+        let path = root.path().join("a.txt");
+        write(&path, "\tx");
+        let id = open(&mut server, &path).buffer_id;
+        command(&mut server, id, EditorCommand::Move { motion: MotionKind::LineEnd, extend: false });
+        let result = update(&mut server, SettingsScope::Workspace, "editor.tabSize", Some(SettingValue::Int(8)));
+        let state = result.buffers.iter().find(|b| b.buffer_id == id).expect("the open buffer re-renders");
+        assert_eq!(state.frame.lines[0].text, "        x");
+        assert_eq!(state.cursor_col, 10);
+        let state = command(&mut server, id, EditorCommand::Move { motion: MotionKind::LineStart, extend: false });
+        assert_eq!(state.cursor_col, 9);
+        let state = command(&mut server, id, EditorCommand::Move { motion: MotionKind::LineStart, extend: false });
+        let state2 = command(&mut server, state.buffer_id, EditorCommand::Tab);
+        assert_eq!(state2.frame.lines[0].text, format!("{}        x", " ".repeat(8)));
+        let unchanged = update(&mut server, SettingsScope::Workspace, "editor.lineNumbers", Some(SettingValue::Text("off".into())));
+        assert!(unchanged.buffers.is_empty());
+    }
+
+    #[test]
+    fn buffers_opened_later_get_the_settings() {
+        let (root, _config, mut server) = with_settings();
+        write(&workspace_settings(&root), r#"{"editor.tabSize": 2}"#);
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        let path = root.path().join("a.txt");
+        write(&path, "\tx");
+        assert_eq!(open(&mut server, &path).frame.lines[0].text, "  x");
+    }
+
+    #[test]
+    fn insert_spaces_false_makes_tab_insert_a_tab() {
+        let (root, _config, mut server) = with_settings();
+        update(&mut server, SettingsScope::Workspace, "editor.insertSpaces", Some(SettingValue::Bool(false)));
+        let path = root.path().join("a.txt");
+        write(&path, "x");
+        let id = open(&mut server, &path).buffer_id;
+        command(&mut server, id, EditorCommand::Tab);
+        ok(&mut server, Request::BufferSave(BufferRef { buffer_id: id }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\tx");
+    }
+
+    #[test]
+    fn save_trims_and_adds_final_newline_when_set() {
+        let (root, _config, mut server) = with_settings();
+        let path = root.path().join("a.txt");
+        write(&path, "a  \nb\t");
+        let id = open(&mut server, &path).buffer_id;
+        ok(&mut server, Request::BufferSave(BufferRef { buffer_id: id }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a  \nb\t");
+        update(&mut server, SettingsScope::Workspace, "files.trimTrailingWhitespace", Some(SettingValue::Bool(true)));
+        update(&mut server, SettingsScope::Workspace, "files.insertFinalNewline", Some(SettingValue::Bool(true)));
+        let v = ok(&mut server, Request::BufferSave(BufferRef { buffer_id: id }));
+        let state: BufferState = serde_json::from_value(v).unwrap();
+        assert!(!state.dirty);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
+    }
+
+    #[test]
+    fn files_exclude_hides_in_list_index_and_search() {
+        let (root, _config, mut server) = with_settings();
+        write(&root.path().join("out/gen.txt"), "needle");
+        write(&root.path().join("src/a.txt"), "needle");
+        write(&root.path().join("src/b.log"), "needle");
+        let kept = open(&mut server, &root.path().join("out/gen.txt")).buffer_id;
+        let result =
+            update(&mut server, SettingsScope::Workspace, "files.exclude", Some(SettingValue::List(vec!["out".into(), "*.log".into()])));
+        assert_eq!(result.error, None);
+        let v = ok(&mut server, Request::FsList(FsListParams { path: root.path().display().to_string() }));
+        let names: Vec<String> = serde_json::from_value::<FsListResult>(v).unwrap().entries.into_iter().map(|e| e.name).collect();
+        assert_eq!(names, [".vstui", "src"]);
+        let v = ok(&mut server, Request::FsList(FsListParams { path: root.path().join("src").display().to_string() }));
+        let names: Vec<String> = serde_json::from_value::<FsListResult>(v).unwrap().entries.into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["a.txt"]);
+        let v = ok(&mut server, Request::FilesSearch(FilesSearchParams { query: "".into(), limit: 50 }));
+        let paths: Vec<String> = serde_json::from_value::<FilesSearchResult>(v).unwrap().items.into_iter().map(|i| i.path).collect();
+        assert_eq!(paths, [".vstui/settings.json", "src/a.txt"]);
+        let query = FindQuery { text: "needle".into(), case_sensitive: false, whole_word: false, regex: false };
+        let v = ok(&mut server, Request::WorkspaceSearch(WorkspaceSearchParams { query, include: String::new(), exclude: String::new() }));
+        let found: Vec<String> = serde_json::from_value::<WorkspaceSearchResult>(v).unwrap().files.into_iter().map(|f| f.path).collect();
+        assert_eq!(found, ["src/a.txt"]);
+        let state = command(&mut server, kept, EditorCommand::Insert { text: "x".into() });
+        assert!(state.dirty);
+        ok(&mut server, Request::BufferSave(BufferRef { buffer_id: kept }));
+        assert_eq!(std::fs::read_to_string(root.path().join("out/gen.txt")).unwrap(), "xneedle");
+    }
+
+    #[test]
+    fn settings_file_change_on_disk_sends_settings_changed() {
+        let (root, _config, mut server) = with_settings();
+        let path = root.path().join("a.txt");
+        write(&path, "\tx");
+        let id = open(&mut server, &path).buffer_id;
+        let settings = workspace_settings(&root);
+        write(&settings, r#"{"editor.tabSize": 2}"#);
+        let mut out = Vec::new();
+        step(&mut server, Event::FsChanged(vec![settings.clone()]), &mut out).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let changed = lines.iter().find(|l| l["method"] == "settings/changed").expect("a settings/changed notification");
+        let params: SettingsChangedParams = serde_json::from_value(changed["params"].clone()).unwrap();
+        assert_eq!(params.state.effective.get("editor.tabSize"), Some(&SettingValue::Int(2)));
+        assert_eq!(params.buffers.iter().map(|b| b.buffer_id).collect::<Vec<_>>(), [id]);
+        let mut out = Vec::new();
+        step(&mut server, Event::FsChanged(vec![settings]), &mut out).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains("settings/changed"), "no change, no notification");
+    }
+
+    #[test]
+    fn user_settings_paths_are_not_sent_as_fs_changed() {
+        let (_root, config, mut server) = with_settings();
+        let user = config.path().join("settings.json");
+        write(&user, r#"{"editor.tabSize": 3}"#);
+        let mut out = Vec::new();
+        step(&mut server, Event::FsChanged(vec![user]), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let methods: Vec<String> =
+            text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["method"].as_str().unwrap().to_string()).collect();
+        assert_eq!(methods, ["settings/changed"]);
+    }
+
+    /// The notifications `step` writes for a change of `paths`.
+    fn notifications(server: &mut Server, paths: Vec<PathBuf>) -> Vec<Value> {
+        let mut out = Vec::new();
+        step(server, Event::FsChanged(paths), &mut out).unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn an_open_user_settings_file_follows_changes_on_disk() {
+        let (_root, config, mut server) = with_settings();
+        let path = config.path().join("settings.json");
+        write(&path, "{\n}\n");
+        let id = open(&mut server, &path).buffer_id;
+        update(&mut server, SettingsScope::User, "editor.insertSpaces", Some(SettingValue::Bool(false)));
+        let lines = notifications(&mut server, vec![path.clone()]);
+        let fs = lines.iter().find(|l| l["method"] == "fs/changed").expect("an fs/changed for the open buffer");
+        let params: FsChangedParams = serde_json::from_value(fs["params"].clone()).unwrap();
+        assert_eq!(params.paths, Vec::<String>::new(), "paths outside the workspace are not sent");
+        assert_eq!(params.buffers.iter().map(|b| b.buffer_id).collect::<Vec<_>>(), [id]);
+        assert_eq!(params.buffers[0].frame.lines[1].text, "  \"editor.insertSpaces\": false");
+
+        command(&mut server, id, EditorCommand::Insert { text: " ".into() });
+        update(&mut server, SettingsScope::User, "editor.tabSize", Some(SettingValue::Int(2)));
+        let lines = notifications(&mut server, vec![path]);
+        let fs = lines.iter().find(|l| l["method"] == "fs/changed").expect("an fs/changed for the conflict");
+        let params: FsChangedParams = serde_json::from_value(fs["params"].clone()).unwrap();
+        assert_eq!(params.conflicts, [id]);
+    }
+
+    #[test]
+    fn a_workspace_inside_the_config_folder_still_gets_fs_changed() {
+        let config = tempfile::tempdir().unwrap();
+        let root = config.path().join("work");
+        std::fs::create_dir(&root).unwrap();
+        let mut server = Server::new(root.clone()).with_config_dir(config.path().to_path_buf());
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        write(&root.join("a.txt"), "x");
+        let lines = notifications(&mut server, vec![root.join("a.txt")]);
+        assert_eq!(lines.iter().filter(|l| l["method"] == "fs/changed").count(), 1);
+    }
+
+    #[test]
+    fn initialize_watches_the_user_settings_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut server = Server::with_watch(root.path().to_path_buf(), tx).with_config_dir(config.path().to_path_buf());
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        write(&config.path().join("settings.json"), "{}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(Event::FsChanged(paths)) if paths.iter().any(|p| p.ends_with("settings.json")) => break,
+                Ok(_) => continue,
+                Err(e) => panic!("no change event for the user settings: {e}"),
+            }
+        }
     }
 }

@@ -1,12 +1,15 @@
 //! The workspace's file list for quick open, ranked by fuzzy match.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ignore::WalkBuilder;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use unicode_normalization::UnicodeNormalization;
 use vstui_protocol::{FileMatch, FilesSearchResult};
+
+use crate::globs::PathFilter;
 
 /// A walk stops here, so opening a huge folder such as `~` stays usable.
 const MAX_FILES: usize = 200_000;
@@ -17,12 +20,26 @@ pub struct FileIndex {
     files: Option<Vec<String>>,
     /// Files changed since the walk; see [`FileIndex::invalidate`].
     stale: bool,
+    /// Paths `files.exclude` hides; the walk does not go into them.
+    exclude: Arc<PathFilter>,
     matcher: Matcher,
 }
 
 impl FileIndex {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, files: None, stale: false, matcher: Matcher::new(Config::DEFAULT.match_paths()) }
+        Self {
+            root,
+            files: None,
+            stale: false,
+            exclude: Arc::new(PathFilter::default()),
+            matcher: Matcher::new(Config::DEFAULT.match_paths()),
+        }
+    }
+
+    /// Hides what `exclude` matches from the next walk on.
+    pub fn set_exclude(&mut self, exclude: Arc<PathFilter>) {
+        self.exclude = exclude;
+        self.files = None;
     }
 
     pub fn set_root(&mut self, root: PathBuf) {
@@ -43,7 +60,7 @@ impl FileIndex {
             self.files = None;
             self.stale = false;
         }
-        self.files.get_or_insert_with(|| walk(&self.root))
+        self.files.get_or_insert_with(|| walk(&self.root, &self.exclude))
     }
 
     pub fn search(&mut self, query: &str, limit: usize) -> FilesSearchResult {
@@ -51,7 +68,7 @@ impl FileIndex {
             self.files = None;
             self.stale = false;
         }
-        let files = self.files.get_or_insert_with(|| walk(&self.root));
+        let files = self.files.get_or_insert_with(|| walk(&self.root, &self.exclude));
         if query.trim().is_empty() {
             let items = files.iter().take(limit).map(|path| FileMatch { path: path.clone(), indices: Vec::new() }).collect();
             return FilesSearchResult { items, total: files.len() as u32 };
@@ -92,13 +109,18 @@ fn haystack<'a>(path: &'a str, chars: &'a mut Vec<char>) -> Utf32Str<'a> {
     Utf32Str::Unicode(chars)
 }
 
-/// Files under `root` that `.gitignore` and similar files do not hide.
-/// Dotfiles are listed; the `.git` folder is not.
-fn walk(root: &Path) -> Vec<String> {
+/// Files under `root` that `.gitignore` and similar files, and `exclude`,
+/// do not hide. Dotfiles are listed; the `.git` folder is not.
+fn walk(root: &Path, exclude: &Arc<PathFilter>) -> Vec<String> {
+    let exclude = Arc::clone(exclude);
+    let base = root.to_path_buf();
     let mut files: Vec<String> = WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
-        .filter_entry(|e| e.file_name() != ".git")
+        .filter_entry(move |e| {
+            e.file_name() != ".git"
+                && e.path().strip_prefix(&base).map_or(true, |rel| exclude.allows(&rel.to_string_lossy().replace('\\', "/")))
+        })
         .build()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))

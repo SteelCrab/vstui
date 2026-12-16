@@ -54,7 +54,8 @@ describe("spawnServer", () => {
   test("talks to the real server binary", async () => {
     const root = mkdtempSync(join(tmpdir(), "vstui-rpc-"))
     writeFileSync(join(root, "a.txt"), "hello")
-    const server = spawnServer(SERVER, root, join(root, "server.log"))
+    const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
+    const server = spawnServer(SERVER, root, join(root, "server.log"), { VSTUI_CONFIG_DIR: config })
     try {
       const init = await server.client.call("initialize", {})
       expect(init.serverVersion).toBeString()

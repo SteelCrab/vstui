@@ -11,10 +11,11 @@ import { color, theme } from "./theme"
 export const ACTIVITY_WIDTH = 5
 export const SIDEBAR_WIDTH = 28
 
-export type SidebarView = "explorer" | "search" | "scm" | "agents" | "remote" | "extensions"
-export type ActivityItem = SidebarView | "settings"
+/** Settings is a view too: the gear at the bottom of the activity bar shows it. */
+export type SidebarView = "explorer" | "search" | "scm" | "agents" | "remote" | "extensions" | "settings"
+export type ActivityItem = SidebarView
 
-/** The views in activity bar order. */
+/** The views in activity bar order, from the top; the gear is not one. */
 export const SIDEBAR_VIEWS: SidebarView[] = ["explorer", "search", "scm", "agents", "remote", "extensions"]
 
 export const VIEW_TITLES: Record<SidebarView, string> = {
@@ -24,6 +25,7 @@ export const VIEW_TITLES: Record<SidebarView, string> = {
   agents: "AGENTS",
   remote: "REMOTE",
   extensions: "EXTENSIONS",
+  settings: "SETTINGS",
 }
 
 /** VS Code's own icons (codicons) as a Nerd Font has them, and plain
@@ -97,7 +99,7 @@ export class ActivityBar extends Renderable {
       const badge = badgeText(this.badges[view] ?? 0)
       if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), top + TILE - 1, color(theme.bright), color(theme.badge))
     })
-    if (this.height >= TILE * 2) this.tile(buf, this.icons.settings, this.y + this.height - TILE, false)
+    if (this.height >= TILE * 2) this.tile(buf, this.icons.settings, this.y + this.height - TILE, this.active === "settings")
   }
 
   /** One icon in a tile: bright with the accent bar when active, else dim. */

@@ -15,8 +15,9 @@ Opens the folder, or the file and its folder. A file that does not exist
 yet is created when you save it.
 
 Environment:
-  VSTUI_SERVER   path of the vstui-server binary
-  VSTUI_ICONS    "unicode" draws plain symbols instead of Nerd Font icons`
+  VSTUI_SERVER      path of the vstui-server binary
+  VSTUI_ICONS       "unicode" draws plain symbols instead of Nerd Font icons
+  VSTUI_CONFIG_DIR  folder of the user settings.json (default ~/.config/vstui)`
 
 function serverBinary(): string {
   const candidates = [

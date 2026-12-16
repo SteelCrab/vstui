@@ -20,13 +20,14 @@ type Watcher = Debouncer<RecommendedWatcher>;
 /// dropped, also if that happens before the start is done.
 pub struct Watching(#[allow(dead_code)] Arc<Mutex<Option<Watcher>>>);
 
-/// Starts watching `root`, and the repository's `git_dir` when it is
-/// outside `root`, on another thread: on Linux, inotify adds a watch for
-/// every folder, which takes long in a big tree. Errors go to stderr.
-pub fn start(root: PathBuf, git_dir: Option<PathBuf>, tx: Sender<Event>) -> Watching {
+/// Starts watching `root`, the repository's `git_dir` when it is outside
+/// `root`, and each `extra` folder outside `root` without its subfolders,
+/// on another thread: on Linux, inotify adds a watch for every folder,
+/// which takes long in a big tree. Errors go to stderr.
+pub fn start(root: PathBuf, git_dir: Option<PathBuf>, extra: Vec<PathBuf>, tx: Sender<Event>) -> Watching {
     let slot = Arc::new(Mutex::new(None));
     let weak = Arc::downgrade(&slot);
-    thread::spawn(move || match start_now(&root, git_dir, tx) {
+    thread::spawn(move || match start_now(&root, git_dir, &extra, tx) {
         // If the server already dropped its handle, the watcher drops here.
         Ok(watcher) => {
             if let Some(slot) = weak.upgrade() {
@@ -41,7 +42,7 @@ pub fn start(root: PathBuf, git_dir: Option<PathBuf>, tx: Sender<Event>) -> Watc
 /// Sends `Event::FsChanged` for changes under `root` outside git's folder,
 /// and `Event::GitChanged` for changes inside it. When the watcher lost
 /// track of events, it sends `root` itself and `GitChanged`.
-fn start_now(root: &Path, git_dir: Option<PathBuf>, tx: Sender<Event>) -> Result<Watcher, String> {
+fn start_now(root: &Path, git_dir: Option<PathBuf>, extra: &[PathBuf], tx: Sender<Event>) -> Result<Watcher, String> {
     let watched = root.to_path_buf();
     let outside = git_dir.clone().filter(|dir| !dir.starts_with(root));
     let mut debouncer = new_debouncer(DEBOUNCE, move |result: DebounceEventResult| {
@@ -64,6 +65,11 @@ fn start_now(root: &Path, git_dir: Option<PathBuf>, tx: Sender<Event>) -> Result
     debouncer.watcher().watch(root, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
     if let Some(dir) = outside {
         debouncer.watcher().watch(&dir, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+    }
+    for dir in extra.iter().filter(|d| !d.starts_with(root)) {
+        if let Err(e) = debouncer.watcher().watch(dir, RecursiveMode::NonRecursive) {
+            eprintln!("cannot watch {}: {e}", dir.display());
+        }
     }
     Ok(debouncer)
 }
