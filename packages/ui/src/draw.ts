@@ -19,6 +19,35 @@ export function fit(s: string, max: number): string {
   return out + "…"
 }
 
+/** Lines of at most `max` cells, broken at spaces; a longer word is cut. */
+export function wrap(s: string, max: number): string[] {
+  const lines: string[] = []
+  let line = ""
+  for (const word of s.split(/\s+/).filter((w) => w)) {
+    let rest = word
+    while (width(rest) > max) {
+      if (line) lines.push(line)
+      line = ""
+      let head = ""
+      for (const ch of rest) {
+        if (width(head + ch) > max) break
+        head += ch
+      }
+      lines.push(head)
+      rest = rest.slice(head.length)
+    }
+    if (!rest) continue
+    if (!line) line = rest
+    else if (width(`${line} ${rest}`) <= max) line = `${line} ${rest}`
+    else {
+      lines.push(line)
+      line = rest
+    }
+  }
+  if (line) lines.push(line)
+  return lines
+}
+
 export function fill(buf: OptimizedBuffer, x: number, y: number, w: number, h: number, bg: RGBA): void {
   if (w > 0 && h > 0) buf.fillRect(x, y, w, h, bg)
 }

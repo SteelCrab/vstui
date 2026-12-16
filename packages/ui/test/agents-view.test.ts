@@ -25,6 +25,19 @@ describe("wrapText", () => {
   test("drops a trailing line break and turns tabs into spaces", () => {
     expect(wrapText("a\tb\n", 10)).toEqual(["a    b"])
   })
+
+  test("wide chars take two cells and indentation is not a break point", () => {
+    expect(wrapText("가나다라", 5)).toEqual(["가나", "다라"])
+    expect(wrapText("  abcdef", 4)).toEqual(["  ab", "cdef"])
+    expect(wrapText("ab cd", 1)).toEqual(["a", "b", "c", "d"])
+  })
+
+  test("a long line takes linear time", () => {
+    const start = performance.now()
+    const lines = wrapText("x".repeat(200_000), 26)
+    expect(performance.now() - start).toBeLessThan(50)
+    expect(lines.length).toBe(Math.ceil(200_000 / 26))
+  })
 })
 
 describe("AgentsModel transcript", () => {
@@ -40,10 +53,10 @@ describe("AgentsModel transcript", () => {
   test("a turn shows the message, its context, streamed text, tools and a working line", () => {
     const m = new AgentsModel()
     m.begin(1, "fix the bug", "src/main.rs:12", 1000)
-    m.apply(1, { type: "text", text: "Look" }, 1000)
-    m.apply(1, { type: "text", text: "ing." }, 1000)
-    m.apply(1, { type: "tool", name: "Edit", detail: "src/main.rs" }, 1000)
-    m.apply(1, { type: "text", text: "Fixed." }, 1000)
+    m.apply(1, { type: "text", text: "Look" })
+    m.apply(1, { type: "text", text: "ing." })
+    m.apply(1, { type: "tool", name: "Edit", detail: "src/main.rs" })
+    m.apply(1, { type: "text", text: "Fixed." })
     expect(m.lines(30, 4500)).toEqual([
       { text: "› fix the bug", style: "user" },
       { text: "  ↳ src/main.rs:12", style: "context" },
@@ -53,7 +66,7 @@ describe("AgentsModel transcript", () => {
       { text: "Fixed.", style: "agent" },
       { text: "Working… 3s", style: "working" },
     ])
-    m.apply(1, { type: "done", ok: true, stopped: false }, 5000)
+    m.apply(1, { type: "done", ok: true, stopped: false })
     expect(m.running).toBeNull()
     expect(shown(m, 30, 6000).at(-1)).toBe("Fixed.")
   })
@@ -61,10 +74,10 @@ describe("AgentsModel transcript", () => {
   test("errors and a stop are shown; a second message is set apart", () => {
     const m = new AgentsModel()
     m.begin(1, "one", null, 0)
-    m.apply(1, { type: "error", message: "claude was not found." }, 0)
-    m.apply(1, { type: "done", ok: false, stopped: false }, 0)
+    m.apply(1, { type: "error", message: "claude was not found." })
+    m.apply(1, { type: "done", ok: false, stopped: false })
     m.begin(2, "two", null, 0)
-    m.apply(2, { type: "done", ok: false, stopped: true }, 0)
+    m.apply(2, { type: "done", ok: false, stopped: true })
     expect(m.lines(30, 0)).toEqual([
       { text: "› one", style: "user" },
       { text: "", style: "agent" },
@@ -79,16 +92,16 @@ describe("AgentsModel transcript", () => {
   test("long messages wrap to the width, the person's under the marker", () => {
     const m = new AgentsModel()
     m.begin(1, "please make the tests pass", null, 0)
-    m.apply(1, { type: "tool", name: "Bash", detail: "cargo test --workspace --all-targets" }, 0)
-    m.apply(1, { type: "done", ok: true, stopped: false }, 0)
+    m.apply(1, { type: "tool", name: "Bash", detail: "cargo test --workspace --all-targets" })
+    m.apply(1, { type: "done", ok: true, stopped: false })
     expect(shown(m, 14)).toEqual(["› please make", "  the tests", "  pass", "", "• Bash cargo …"])
   })
 
   test("events of another turn are ignored", () => {
     const m = new AgentsModel()
     m.begin(2, "hi", null, 0)
-    m.apply(1, { type: "text", text: "old" }, 0)
-    m.apply(1, { type: "done", ok: true, stopped: false }, 0)
+    m.apply(1, { type: "text", text: "old" })
+    m.apply(1, { type: "done", ok: true, stopped: false })
     expect(m.running?.turn).toBe(2)
     expect(shown(m).join("\n")).not.toContain("old")
   })
@@ -96,7 +109,7 @@ describe("AgentsModel transcript", () => {
   test("terminal escapes and control chars in output are dropped", () => {
     const m = new AgentsModel()
     m.begin(1, "hi", null, 0)
-    m.apply(1, { type: "text", text: "\u001b[31mred\u001b[0m\r\n\u0007ok" }, 0)
+    m.apply(1, { type: "text", text: "\u001b[31mred\u001b[0m\r\n\u0007ok" })
     expect(shown(m, 30, 0).slice(2, 4)).toEqual(["red", "ok"])
   })
 
@@ -114,8 +127,8 @@ describe("AgentsModel scrolling", () => {
   function long(n: number): AgentsModel {
     const m = new AgentsModel()
     m.begin(1, "go", null, 0)
-    m.apply(1, { type: "text", text: Array.from({ length: n }, (_, i) => String(i)).join("\n") }, 0)
-    m.apply(1, { type: "done", ok: true, stopped: false }, 0)
+    m.apply(1, { type: "text", text: Array.from({ length: n }, (_, i) => String(i)).join("\n") })
+    m.apply(1, { type: "done", ok: true, stopped: false })
     return m
   }
 
@@ -123,7 +136,7 @@ describe("AgentsModel scrolling", () => {
     const m = long(20)
     expect(m.visible(10, 5, 0).map((l) => l.text)).toEqual(["15", "16", "17", "18", "19"])
     m.begin(2, "more", null, 0)
-    m.apply(2, { type: "text", text: "new" }, 0)
+    m.apply(2, { type: "text", text: "new" })
     expect(m.visible(10, 5, 0).at(-2)?.text).toBe("new")
   })
 
@@ -133,11 +146,11 @@ describe("AgentsModel scrolling", () => {
     m.visible(10, 5, 0)
     m.scroll(-6)
     expect(m.visible(10, 5, 0).map((l) => l.text)).toEqual(["13", "14", "15", "16", "17"])
-    m.apply(2, { type: "text", text: "new" }, 0)
+    m.apply(2, { type: "text", text: "new" })
     expect(m.visible(10, 5, 0)[0]?.text).toBe("13")
     m.scroll(100)
     expect(m.visible(10, 5, 0).at(-1)?.text).toBe("Working… 0s")
-    m.apply(2, { type: "text", text: "\nnext" }, 0)
+    m.apply(2, { type: "text", text: "\nnext" })
     expect(m.visible(10, 5, 0).at(-2)?.text).toBe("next")
   })
 
@@ -192,6 +205,26 @@ test("providerName names the agent the hint talks about", () => {
   expect(providerName("custom", [])).toBe("a custom command")
 })
 
+describe("AgentsModel wrapping", () => {
+  test("a drawn entry is not wrapped again until its text grows or the width changes", () => {
+    const m = new AgentsModel()
+    m.begin(1, "first", null, 0)
+    m.apply(1, { type: "text", text: "word ".repeat(40_000) })
+    m.apply(1, { type: "done", ok: true, stopped: false })
+    m.begin(2, "second", null, 0)
+    m.apply(2, { type: "text", text: "start" })
+    m.lines(30, 0)
+    const before = m.wraps
+    expect(m.lines(30, 0).length).toBeGreaterThan(1000)
+    expect(m.wraps).toBe(before)
+    m.apply(2, { type: "text", text: " more" })
+    expect(shown(m).at(-2)).toBe("start more")
+    expect(m.wraps).toBe(before + 1)
+    m.lines(31, 0)
+    expect(m.wraps).toBe(before + 1 + 4)
+  })
+})
+
 describe("AgentsView", () => {
   let t: TestRendererSetup | null = null
   afterEach(async () => {
@@ -214,7 +247,7 @@ describe("AgentsView", () => {
   test("draws the title, the transcript and the input at the bottom", async () => {
     const m = new AgentsModel()
     m.begin(1, "hello", null, Date.now())
-    m.apply(1, { type: "text", text: "Hi there." }, 0)
+    m.apply(1, { type: "text", text: "Hi there." })
     m.input.set("next question")
     const { t } = await view(m)
     const rows = t.captureCharFrame().split("\n")
@@ -232,11 +265,28 @@ describe("AgentsView", () => {
     expect(t.captureCharFrame().split("\n")[11]).toContain("Ask Codex")
   })
 
+  test("only the wheel up and down scroll", async () => {
+    const m = new AgentsModel()
+    m.begin(1, "go", null, 0)
+    m.apply(1, { type: "text", text: Array.from({ length: 30 }, (_, i) => `row ${i}`).join("\n") })
+    m.apply(1, { type: "done", ok: true, stopped: false })
+    const { t } = await view(m)
+    await t.mockMouse.scroll(5, 5, "up")
+    await t.renderOnce()
+    const scrolled = t.captureCharFrame()
+    expect(scrolled).not.toContain("row 29")
+    // Sideways scrolling (a trackpad, Shift+wheel) leaves the transcript.
+    await t.mockMouse.scroll(5, 5, "left")
+    await t.mockMouse.scroll(5, 5, "right")
+    await t.renderOnce()
+    expect(t.captureCharFrame()).toBe(scrolled)
+  })
+
   test("the wheel scrolls the transcript and a click focuses the input", async () => {
     const m = new AgentsModel()
     m.begin(1, "go", null, 0)
-    m.apply(1, { type: "text", text: Array.from({ length: 30 }, (_, i) => `row ${i}`).join("\n") }, 0)
-    m.apply(1, { type: "done", ok: true, stopped: false }, 0)
+    m.apply(1, { type: "text", text: Array.from({ length: 30 }, (_, i) => `row ${i}`).join("\n") })
+    m.apply(1, { type: "done", ok: true, stopped: false })
     const { t, focused } = await view(m)
     expect(t.captureCharFrame()).toContain("row 29")
     await t.mockMouse.scroll(5, 5, "up")

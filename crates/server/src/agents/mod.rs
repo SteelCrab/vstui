@@ -1,7 +1,7 @@
 //! The AGENTS view's chat: runs an agent CLI in the workspace, one turn
 //! at a time, and turns its output into `agents/event` notifications.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use vstui_core::document::Document;
@@ -14,6 +14,9 @@ use process::{Format, Handle, Launch};
 mod claude;
 mod codex;
 mod process;
+
+#[cfg(unix)]
+pub use process::{NEW_SESSION_FLAG, exec_in_new_session};
 // The fakes are `sh` scripts.
 #[cfg(all(test, unix))]
 mod tests;
@@ -33,11 +36,14 @@ pub struct Agents {
     chat_start: u32,
     session: Option<String>,
     running: Option<(u32, Handle)>,
+    /// The server binary, which starts agents in a new session; see
+    /// `process::exec_in_new_session`.
+    pub launcher: Option<PathBuf>,
 }
 
 impl Default for Agents {
     fn default() -> Self {
-        Self { next_turn: 1, chat_start: 1, session: None, running: None }
+        Self { next_turn: 1, chat_start: 1, session: None, running: None, launcher: None }
     }
 }
 
@@ -63,7 +69,7 @@ impl Agents {
         };
         match launch(settings, self.session.as_deref()) {
             Ok(launch) => {
-                if let Some(handle) = process::start(launch, root, text, turn, tx) {
+                if let Some(handle) = process::start(launch, root, text, turn, tx, self.launcher.as_deref()) {
                     self.running = Some((turn, handle));
                 }
             }
@@ -121,13 +127,18 @@ fn launch(settings: &AgentSettings, session: Option<&str>) -> Result<Launch, Str
     let owned = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     match settings.provider.as_str() {
         "codex" => {
+            let path = program_path(&settings.codex_path, "agents.codex.path", "Codex")?;
+            let sandbox = &settings.codex_sandbox;
+            // Codex refuses to run outside a git repository without
+            // --skip-git-repo-check; `exec resume` has no --sandbox flag.
             let args = match session {
-                Some(id) => owned(&["exec", "resume", "--json", id, "-"]),
-                None => owned(&["exec", "--json", "-"]),
+                Some(id) => {
+                    owned(&["exec", "resume", "--json", "--skip-git-repo-check", "-c", &format!("sandbox_mode=\"{sandbox}\""), id, "-"])
+                }
+                None => owned(&["exec", "--json", "--skip-git-repo-check", "--sandbox", sandbox, "-"]),
             };
-            let path = &settings.codex_path;
             let missing = format!("{path} was not found. Install Codex, or change agents.codex.path or agents.provider.");
-            Ok(Launch { program: path.clone(), args, format: Format::Codex, missing })
+            Ok(Launch { program: path, args, format: Format::Codex, missing })
         }
         "custom" => {
             let (program, args) =
@@ -144,10 +155,19 @@ fn launch(settings: &AgentSettings, session: Option<&str>) -> Result<Launch, Str
             if let Some(id) = session {
                 args.extend(["--resume".to_string(), id.to_string()]);
             }
-            let path = &settings.claude_path;
+            let path = program_path(&settings.claude_path, "agents.claude.path", "Claude Code")?;
             let missing = format!("{path} was not found. Install Claude Code, or change agents.claude.path or agents.provider.");
-            Ok(Launch { program: path.clone(), args, format: Format::Claude, missing })
+            Ok(Launch { program: path, args, format: Format::Claude, missing })
         }
+    }
+}
+
+/// The program a path setting names; an error naming the setting when it
+/// is empty.
+fn program_path(path: &str, key: &str, name: &str) -> Result<String, String> {
+    match path.trim() {
+        "" => Err(format!("{key} is empty. Set it to the {name} program.")),
+        _ => Ok(path.to_string()),
     }
 }
 

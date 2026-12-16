@@ -26,6 +26,8 @@ mod workspace;
 
 use files::FileIndex;
 use globs::PathFilter;
+#[cfg(unix)]
+pub use agents::{NEW_SESSION_FLAG, exec_in_new_session};
 use settings::{Effective, Settings};
 use vstui_core::search::Matcher;
 
@@ -121,6 +123,13 @@ impl Server {
     /// Uses `dir` as the home folder, where `~/.ssh/config` is.
     pub fn with_home(mut self, dir: PathBuf) -> Self {
         self.home = Some(dir);
+        self
+    }
+
+    /// Starts agents through `launcher`, the server binary, in a session of
+    /// their own (see `agents::exec_in_new_session`).
+    pub fn with_agent_launcher(mut self, launcher: PathBuf) -> Self {
+        self.agents.launcher = Some(launcher);
         self
     }
 
@@ -445,8 +454,8 @@ impl Server {
     /// Returns the buffers drawn again.
     fn reload_settings(&mut self) -> Vec<BufferState> {
         self.settings = Settings {
-            user: self.settings_path(SettingsScope::User).map(|p| settings::read_layer(&p)),
-            workspace: settings::read_layer(&self.root.join(".vstui").join("settings.json")),
+            user: self.settings_path(SettingsScope::User).map(|p| settings::read_layer(SettingsScope::User, &p)),
+            workspace: settings::read_layer(SettingsScope::Workspace, &self.root.join(".vstui").join("settings.json")),
         };
         let effective = self.settings.effective();
         let mut states = Vec::new();
@@ -478,6 +487,7 @@ impl Server {
     /// A file that does not parse is not written.
     fn write_setting(&self, params: &SettingsUpdateParams) -> Result<(), String> {
         let setting = settings::find(&params.key).ok_or_else(|| format!("Unknown setting {}.", params.key))?;
+        settings::allowed_in(&setting, params.scope)?;
         let path = self.settings_path(params.scope).ok_or("There is no user settings folder.")?;
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -532,7 +542,7 @@ impl Server {
     /// The `remote.SSH.*` settings, read again from the user settings file:
     /// a window on a remote host never watches this machine's settings.
     fn remote_settings(&self) -> RemoteSshSettings {
-        let user = self.settings_path(SettingsScope::User).map(|p| settings::read_layer(&p));
+        let user = self.settings_path(SettingsScope::User).map(|p| settings::read_layer(SettingsScope::User, &p));
         settings::remote(user.as_ref())
     }
 

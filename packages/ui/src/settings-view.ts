@@ -3,7 +3,7 @@
 
 import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
 import type { SettingSchema, SettingsLayer, SettingsScope, SettingsState, SettingValue } from "@vstui/protocol"
-import { fill, fit, text, width } from "./draw"
+import { fill, fit, text, width, wrap } from "./draw"
 import { isPrintable, type KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
 import { plural } from "./search-view"
@@ -66,35 +66,6 @@ export function parseValue(schema: SettingSchema, typed: string): { value: Setti
     return { error: `${schema.title} must be an integer from ${kind.min} to ${kind.max}.` }
   }
   return { value: typed.trim() }
-}
-
-/** Lines of at most `max` cells, broken at spaces; a longer word is cut. */
-export function wrap(s: string, max: number): string[] {
-  const lines: string[] = []
-  let line = ""
-  for (const word of s.split(/\s+/).filter((w) => w)) {
-    let rest = word
-    while (width(rest) > max) {
-      if (line) lines.push(line)
-      line = ""
-      let head = ""
-      for (const ch of rest) {
-        if (width(head + ch) > max) break
-        head += ch
-      }
-      lines.push(head)
-      rest = rest.slice(head.length)
-    }
-    if (!rest) continue
-    if (!line) line = rest
-    else if (width(`${line} ${rest}`) <= max) line = `${line} ${rest}`
-    else {
-      lines.push(line)
-      line = rest
-    }
-  }
-  if (line) lines.push(line)
-  return lines
 }
 
 export class SettingsModel {
@@ -166,12 +137,18 @@ export class SettingsModel {
     const row = this.current()
     if (row?.kind === "errors") return { kind: "openFile", scope: this.scope }
     if (row?.kind !== "setting") return null
+    const refused = this.refusal(row.schema)
+    if (refused) return refused
     switch (row.schema.kind.type) {
       case "boolean":
         return this.set(row.schema, !row.value)
       case "enum":
         return this.cycle(1)
       default:
+        // Editing splits the list at commas, which would split such an item.
+        if (Array.isArray(row.value) && row.value.some((item) => item.includes(","))) {
+          return { kind: "invalid", message: "This list has an item with a comma. Edit it in settings.json." }
+        }
         this.field = "edit"
         this.edit.set(editText(row.value))
         return null
@@ -182,6 +159,8 @@ export class SettingsModel {
   cycle(step: 1 | -1): SettingsIntent | null {
     const row = this.current()
     if (row?.kind !== "setting" || row.schema.kind.type !== "enum") return null
+    const refused = this.refusal(row.schema)
+    if (refused) return refused
     const options = row.schema.kind.options
     const i = options.indexOf(String(row.value))
     return this.set(row.schema, options[(i + step + options.length) % options.length]!)
@@ -191,6 +170,8 @@ export class SettingsModel {
   reset(): SettingsIntent | null {
     const row = this.current()
     if (row?.kind !== "setting") return null
+    const refused = this.refusal(row.schema)
+    if (refused) return refused
     if (!row.modified) return { kind: "notSet", message: `${row.schema.title} is not set in ${SCOPE_NAMES[this.scope]} settings.` }
     return this.set(row.schema, null)
   }
@@ -205,6 +186,13 @@ export class SettingsModel {
     const before = this.current()
     this.scope = scope
     this.reselect(before)
+  }
+
+  /** Why the shown file cannot set the setting: only user settings may
+   * set a user-only one. */
+  private refusal(schema: SettingSchema): SettingsIntent | null {
+    if (!schema.userOnly || this.scope !== "workspace") return null
+    return { kind: "invalid", message: `${schema.title} can only be set in User settings.` }
   }
 
   private set(schema: SettingSchema, value: SettingValue | null): SettingsIntent {
@@ -456,7 +444,9 @@ export class SettingsView extends Renderable {
       text(buf, this.x + 1, top + 3, "Enter applies, Escape cancels", w - 2, color(theme.faint), bg)
       return
     }
-    const lines = wrap(row.schema.description, w - 2)
+    // First, so a cut description still shows it.
+    const description = row.schema.userOnly ? `Only user settings can set it. ${row.schema.description}` : row.schema.description
+    const lines = wrap(description, w - 2)
     const shown = lines.slice(0, FOOTER - 2)
     if (lines.length > shown.length) shown[shown.length - 1] = fit(`${shown.at(-1)} …`, w - 2)
     shown.forEach((line, i) => text(buf, this.x + 1, top + 2 + i, line, w - 2, color(theme.fg), bg))

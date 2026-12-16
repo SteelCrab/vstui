@@ -9,9 +9,20 @@ fn main() -> io::Result<()> {
         println!("vstui-server {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    #[cfg(unix)]
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if args.get(1).is_some_and(|a| a == vstui_server::NEW_SESSION_FLAG) {
+            vstui_server::exec_in_new_session(&args[2..]);
+        }
+    }
     let root = std::env::current_dir()?;
     let (tx, rx) = mpsc::channel();
     let mut server = Server::with_watch(root, tx.clone());
+    #[cfg(unix)]
+    if let Ok(exe) = std::env::current_exe() {
+        server = server.with_agent_launcher(exe);
+    }
     let var = std::env::var_os;
     if let Some(home) = var("HOME").filter(|h| !h.is_empty()) {
         server = server.with_home(home.into());

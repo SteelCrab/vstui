@@ -3,10 +3,9 @@
 
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { AgentEvent } from "@vstui/protocol"
-import { fill, fit, text, width } from "./draw"
+import { fill, fit, text, width, wrap } from "./draw"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
-import { wrap } from "./settings-view"
 import { color, theme } from "./theme"
 
 export type AgentEntry =
@@ -34,25 +33,38 @@ function clean(s: string): string {
 }
 
 /** Lines of at most `max` cells. Line breaks and indentation stay; a long
- * line breaks at its last space that fits, a long word is cut. */
+ * line breaks at its last space that fits, a long word is cut. Each char
+ * is measured once, so a long line takes linear time. */
 export function wrapText(s: string, max: number): string[] {
   const out: string[] = []
   for (const line of s.replace(/\t/g, TAB).replace(/\n$/, "").split("\n")) {
-    let rest = [...line]
-    while (width(rest.join("")) > max) {
-      let cut = 0
-      while (cut < rest.length && width(rest.slice(0, cut + 1).join("")) <= max) cut++
-      const indent = rest.findIndex((c) => c !== " ")
-      const space = rest.lastIndexOf(" ", cut)
-      if (space > indent && space > 0) {
-        out.push(rest.slice(0, space).join(""))
-        rest = rest.slice(space + 1)
-      } else {
-        out.push(rest.slice(0, Math.max(1, cut)).join(""))
-        rest = rest.slice(Math.max(1, cut))
+    const chars = [...line]
+    const cells = chars.map((c) => width(c))
+    let rest = cells.reduce((a, b) => a + b, 0)
+    let lastWord = -1
+    for (let i = chars.length - 1; i >= 0 && lastWord < 0; i--) if (chars[i] !== " ") lastWord = i
+    let start = 0
+    while (rest > max) {
+      // The chars that fit, and the last space after the indentation at
+      // which the line can break (the first char that does not fit counts).
+      const spacesOnly = start > lastWord
+      let word = false
+      let space = -1
+      let used = 0
+      let end = start
+      for (; end <= chars.length; end++) {
+        if (end > start && chars[end] === " " && (word || spacesOnly)) space = end
+        if (end === chars.length || used + cells[end]! > max) break
+        if (chars[end] !== " ") word = true
+        used += cells[end]!
       }
+      const next = space > start ? space + 1 : start + Math.max(1, end - start)
+      const stop = space > start ? space : next
+      out.push(chars.slice(start, stop).join(""))
+      for (let k = start; k < next; k++) rest -= cells[k]!
+      start = next
     }
-    out.push(rest.join(""))
+    out.push(chars.slice(start).join(""))
   }
   return out
 }
@@ -75,6 +87,11 @@ export class AgentsModel {
   private top: number | null = null
   /** The size last shown, for scrolling by keys. */
   private size = { width: 1, height: 1 }
+  /** Each entry's lines at the width last drawn, so a redraw wraps only
+   * the entry that grew. */
+  private wrapped = new WeakMap<AgentEntry, { text: string; width: number; lines: string[] }>()
+  /** How many times an entry was wrapped, for tests. */
+  wraps = 0
 
   /** Starts showing a turn: the person's message and its context. */
   begin(turn: number, prompt: string, context: string | null, now: number): void {
@@ -84,7 +101,7 @@ export class AgentsModel {
   }
 
   /** Adds an event of the running turn. Events of other turns are old. */
-  apply(turn: number, event: AgentEvent, _now: number): void {
+  apply(turn: number, event: AgentEvent): void {
     if (this.running?.turn !== turn) return
     const last = this.entries.at(-1)
     switch (event.type) {
@@ -124,18 +141,18 @@ export class AgentsModel {
       switch (entry.kind) {
         case "user":
           if (i > 0) add("", "agent")
-          wrapText(entry.text, Math.max(1, w - 2)).forEach((line, j) => add(`${j === 0 ? "›" : " "} ${line}`, "user"))
+          this.wrap(entry, Math.max(1, w - 2)).forEach((line, j) => add(`${j === 0 ? "›" : " "} ${line}`, "user"))
           if (entry.context) add(fit(`  ↳ ${entry.context}`, w), "context")
           add("", "agent")
           return
         case "agent":
-          for (const line of wrapText(entry.text.replace(/\n+$/, ""), w)) add(line, "agent")
+          for (const line of this.wrap(entry, w)) add(line, "agent")
           return
         case "tool":
           add(fit(`• ${entry.name} ${entry.detail}`.trimEnd(), w), "tool")
           return
         case "error":
-          for (const line of wrapText(entry.text, w)) add(line, "error")
+          for (const line of this.wrap(entry, w)) add(line, "error")
           return
         case "note":
           add(entry.text, "note")
@@ -144,6 +161,18 @@ export class AgentsModel {
     })
     if (this.running) add(`Working… ${Math.max(0, Math.floor((now - this.running.since) / 1000))}s`, "working")
     return out
+  }
+
+  /** The entry's text in lines of `w` cells, wrapped again only when the
+   * text or the width changed. */
+  private wrap(entry: AgentEntry & { text: string }, w: number): string[] {
+    const cached = this.wrapped.get(entry)
+    if (cached && cached.text === entry.text && cached.width === w) return cached.lines
+    this.wraps++
+    const text = entry.kind === "agent" ? entry.text.replace(/\n+$/, "") : entry.text
+    const lines = wrapText(text, w)
+    this.wrapped.set(entry, { text: entry.text, width: w, lines })
+    return lines
   }
 
   private hint(w: number): TranscriptLine[] {
@@ -217,7 +246,9 @@ export class AgentsView extends Renderable {
       if (e.button === 0) events.focus()
     }
     this.onMouseScroll = (e) => {
-      this.model.scroll(e.scroll?.direction === "up" ? -3 : 3)
+      const direction = e.scroll?.direction
+      if (direction !== "up" && direction !== "down") return
+      this.model.scroll(direction === "up" ? -3 : 3)
       this.requestRender()
     }
   }
