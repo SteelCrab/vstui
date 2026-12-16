@@ -135,6 +135,22 @@ describe("the Run and Debug view", () => {
     expect(m.missing()).toEqual([])
   })
 
+  test("children asked for before the next stop are dropped when they come after it", () => {
+    const m = new DebugViewModel()
+    m.setState(stopped())
+    select(m, (r) => r.kind === "variable" && r.variable.name === "p")
+    expect(m.key(key("right"))).toEqual({ kind: "fetch", reference: 500 })
+    const asked = m.generation
+    m.setState(stopped(2))
+    expect(m.missing()).toEqual([500])
+    // The answer for the first stop comes late: reference 500 is another variable now.
+    m.setChildren(500, [{ name: "x", value: "1", type: "int", reference: 0, evaluateName: "p.x" }], asked)
+    expect(texts(m)).not.toContain("x: 1")
+    expect(texts(m)).toContain("loading…")
+    m.setChildren(500, [{ name: "x", value: "5", type: "int", reference: 0, evaluateName: "p.x" }], m.generation)
+    expect(texts(m)).toContain("x: 5")
+  })
+
   test("the selection stays on its row while the rows change under it", () => {
     const m = new DebugViewModel()
     m.setState(stopped())
@@ -206,6 +222,15 @@ describe("the Run and Debug view", () => {
     m.setState(stopped())
     select(m, (r) => r.kind === "variable" && r.variable.name === "argc")
     expect(m.key(key("f2"))).toEqual({ kind: "setValue", reference: 100, variable: stopped().scopes[0]!.variables![0]! })
+  })
+
+  test("Enter on a variable without children sets its value; a click does not", () => {
+    const m = new DebugViewModel()
+    m.setState(stopped())
+    select(m, (r) => r.kind === "variable" && r.variable.name === "argc")
+    expect(m.key(key("return"))).toEqual({ kind: "setValue", reference: 100, variable: stopped().scopes[0]!.variables![0]! })
+    const index = m.rows().findIndex((r) => r.kind === "variable" && r.variable.name === "argc")
+    expect(m.click(index, 6)).toBeNull()
   })
 
   test("a section header collapses its rows; Escape leaves the view", () => {

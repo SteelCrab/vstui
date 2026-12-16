@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use vstui_protocol::{DebugFrame, DebugRunState, DebugScope, DebugThread, DebugVariable};
+use vstui_protocol::{DebugFrame, DebugRunState, DebugScope, DebugStartParams, DebugThread, DebugVariable};
 
 use super::transport::{Adapter, Transport};
 
@@ -21,6 +21,8 @@ pub struct Launch {
     pub arguments: Value,
     pub adapter: Adapter,
     pub cwd: PathBuf,
+    /// How it was started: Restart resolves the configuration again.
+    pub params: DebugStartParams,
 }
 
 /// What a request to the adapter was for. `generation` tells answers for
@@ -29,7 +31,13 @@ pub struct Launch {
 pub enum Pending {
     Initialize,
     Launch,
-    SetBreakpoints(PathBuf),
+    /// The breakpoints of a file, by id in the order sent; `request`
+    /// counts the file's requests, so an answer to an older one is dropped.
+    SetBreakpoints {
+        path: PathBuf,
+        ids: Vec<u32>,
+        request: u32,
+    },
     Threads {
         generation: u32,
     },
@@ -102,6 +110,8 @@ pub struct Session {
     pub stopped_by_user: bool,
     /// It ended by itself in a way already reported.
     pub reported: bool,
+    /// The last `setBreakpoints` request of each file.
+    pub breakpoint_requests: HashMap<PathBuf, u32>,
 }
 
 impl Session {
@@ -129,7 +139,16 @@ impl Session {
             restart: false,
             stopped_by_user: false,
             reported: false,
+            breakpoint_requests: HashMap::new(),
         }
+    }
+
+    /// Sends a file's breakpoints, `ids` in the order of `arguments`.
+    pub fn set_breakpoints(&mut self, path: PathBuf, arguments: Value, ids: Vec<u32>) {
+        let count = self.breakpoint_requests.entry(path.clone()).or_default();
+        *count += 1;
+        let request = *count;
+        self.request("setBreakpoints", arguments, Pending::SetBreakpoints { path, ids, request });
     }
 
     /// Sends a request; returns its seq.
@@ -166,6 +185,11 @@ impl Session {
     }
 
     /// Closes the connection and ends the adapter.
+    /// What the adapter last printed for people.
+    pub fn last_lines(&self) -> Vec<String> {
+        self.transport.as_ref().map(|t| t.last_lines()).unwrap_or_default()
+    }
+
     pub fn stop_transport(&mut self) {
         if let Some(mut transport) = self.transport.take() {
             transport.stop();

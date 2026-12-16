@@ -17,8 +17,11 @@ pub const STATE_FILE: &str = "debug-state.json";
 pub struct Breakpoint {
     pub id: u32,
     pub path: PathBuf,
-    /// From 1.
+    /// The user's line, from 1. The adapter's answers never change it.
     pub line: u32,
+    /// The line the adapter set it on, while a session runs: shown in
+    /// place of `line`, as VS Code does.
+    pub shown_line: Option<u32>,
     pub enabled: bool,
     pub condition: Option<String>,
     pub hit_condition: Option<String>,
@@ -66,9 +69,15 @@ impl Breakpoints {
         files
     }
 
-    /// Adds a breakpoint on the line, or removes the one there.
+    /// The breakpoint shown on a line: the adapter's line first, else the user's.
+    fn at(&self, path: &Path, line: u32) -> Option<usize> {
+        let shown = self.list.iter().position(|b| b.path == path && b.shown_line == Some(line));
+        shown.or_else(|| self.list.iter().position(|b| b.path == path && b.shown_line.is_none() && b.line == line))
+    }
+
+    /// Adds a breakpoint on the line, or removes the one shown there.
     pub fn toggle(&mut self, path: &Path, line: u32) {
-        match self.list.iter().position(|b| b.path == path && b.line == line) {
+        match self.at(path, line) {
             Some(i) => {
                 self.list.remove(i);
             }
@@ -76,12 +85,17 @@ impl Breakpoints {
         }
     }
 
-    /// Puts a breakpoint with these fields on the line, in place of one there.
+    /// Puts a breakpoint with these fields on the line, in place of the
+    /// one shown there (which keeps its own line).
     pub fn set(&mut self, params: &DebugSetBreakpointParams) {
         let path = Path::new(&params.path);
-        self.list.retain(|b| !(b.path == path && b.line == params.line));
+        let line = match self.at(path, params.line) {
+            Some(i) => self.list.remove(i).line,
+            None => params.line,
+        };
+        self.list.retain(|b| !(b.path == path && b.line == line));
         let some = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
-        self.add(path, params.line, some(&params.condition), some(&params.hit_condition), some(&params.log_message));
+        self.add(path, line, some(&params.condition), some(&params.hit_condition), some(&params.log_message));
     }
 
     fn add(&mut self, path: &Path, line: u32, condition: Option<String>, hit_condition: Option<String>, log_message: Option<String>) {
@@ -90,6 +104,7 @@ impl Breakpoints {
             id: self.next_id,
             path: path.to_path_buf(),
             line: line.max(1),
+            shown_line: None,
             enabled: true,
             condition,
             hit_condition,
@@ -158,6 +173,7 @@ impl Breakpoints {
             let line = moved_line(old, new, b.line as usize - 1) as u32 + 1;
             moved |= line != b.line;
             b.line = line;
+            b.shown_line = b.shown_line.map(|l| moved_line(old, new, l as usize - 1) as u32 + 1);
         }
         let mut seen = Vec::new();
         self.list.retain(|b| {
@@ -171,8 +187,9 @@ impl Breakpoints {
         moved
     }
 
-    /// The `setBreakpoints` arguments of a file: its enabled breakpoints.
-    pub fn arguments(&self, path: &Path) -> Value {
+    /// The `setBreakpoints` arguments of a file: its enabled breakpoints,
+    /// at the user's lines; and their ids, in the order the answer has them.
+    pub fn arguments(&self, path: &Path) -> (Value, Vec<u32>) {
         let enabled: Vec<&Breakpoint> = self.in_file(path).into_iter().filter(|b| b.enabled).collect();
         let breakpoints: Vec<Value> = enabled
             .iter()
@@ -187,20 +204,21 @@ impl Breakpoints {
             })
             .collect();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        json!({
+        let arguments = json!({
             "source": {"path": path.display().to_string(), "name": name},
             "breakpoints": breakpoints,
             "lines": enabled.iter().map(|b| b.line).collect::<Vec<_>>(),
             "sourceModified": false,
-        })
+        });
+        (arguments, enabled.iter().map(|b| b.id).collect())
     }
 
     /// Takes the adapter's answer to `setBreakpoints`: one entry per
-    /// enabled breakpoint of the file, in order.
-    pub fn verified(&mut self, path: &Path, answers: &[Value]) {
-        let ids: Vec<u32> = self.in_file(path).into_iter().filter(|b| b.enabled).map(|b| b.id).collect();
-        for (id, answer) in ids.into_iter().zip(answers) {
-            let Some(b) = self.list.iter_mut().find(|b| b.id == id) else { continue };
+    /// breakpoint `ids` of the request, in order. Breakpoints removed or
+    /// disabled since are skipped.
+    pub fn verified(&mut self, ids: &[u32], answers: &[Value]) {
+        for (id, answer) in ids.iter().zip(answers) {
+            let Some(b) = self.list.iter_mut().find(|b| b.id == *id && b.enabled) else { continue };
             b.adapter_id = answer.get("id").and_then(Value::as_i64);
             apply(b, answer);
         }
@@ -221,6 +239,7 @@ impl Breakpoints {
             b.verified = false;
             b.message = None;
             b.adapter_id = None;
+            b.shown_line = None;
         }
     }
 
@@ -230,7 +249,7 @@ impl Breakpoints {
             .map(|b| DebugBreakpoint {
                 id: b.id,
                 path: b.path.display().to_string(),
-                line: b.line,
+                line: b.shown_line.unwrap_or(b.line),
                 enabled: b.enabled,
                 verified: b.verified,
                 condition: b.condition.clone(),
@@ -272,11 +291,12 @@ impl Breakpoints {
     }
 }
 
-/// Takes what an adapter says of a breakpoint: verified, line, message.
+/// Takes what an adapter says of a breakpoint: verified, the line it
+/// is on for this session, message.
 fn apply(b: &mut Breakpoint, answer: &Value) {
     b.verified = answer.get("verified").and_then(Value::as_bool).unwrap_or(false);
     if let Some(line) = answer.get("line").and_then(Value::as_u64).filter(|l| *l > 0) {
-        b.line = line as u32;
+        b.shown_line = (line as u32 != b.line).then_some(line as u32);
     }
     b.message = answer.get("message").and_then(Value::as_str).map(String::from);
 }
@@ -365,8 +385,11 @@ mod tests {
         bps.toggle(Path::new("/w/a.rs"), 9);
         let off = bps.in_file(Path::new("/w/a.rs"))[2].id;
         bps.enable(off, false);
+        let (arguments, ids) = bps.arguments(Path::new("/w/a.rs"));
+        let enabled: Vec<u32> = bps.in_file(Path::new("/w/a.rs"))[..2].iter().map(|b| b.id).collect();
+        assert_eq!(ids, enabled);
         assert_eq!(
-            bps.arguments(Path::new("/w/a.rs")),
+            arguments,
             json!({
                 "source": {"path": "/w/a.rs", "name": "a.rs"},
                 "breakpoints": [{"line": 2, "logMessage": "i is {i}"}, {"line": 4, "condition": "i == 3", "hitCondition": "2"}],
@@ -381,18 +404,20 @@ mod tests {
         let mut bps = Breakpoints::default();
         bps.toggle(Path::new("/w/a.rs"), 2);
         bps.toggle(Path::new("/w/a.rs"), 5);
-        bps.verified(
-            Path::new("/w/a.rs"),
-            &[json!({"id": 7, "verified": true, "line": 3}), json!({"id": 8, "verified": false, "message": "no code"})],
-        );
+        let (_, ids) = bps.arguments(Path::new("/w/a.rs"));
+        bps.verified(&ids, &[json!({"id": 7, "verified": true, "line": 3}), json!({"id": 8, "verified": false, "message": "no code"})]);
         let list = bps.to_protocol();
         assert_eq!((list[0].line, list[0].verified), (3, true));
         assert_eq!((list[1].line, list[1].verified, list[1].message.as_deref()), (5, false, Some("no code")));
         assert!(bps.changed(&json!({"id": 8, "verified": true, "line": 6})));
         assert!(!bps.changed(&json!({"id": 99, "verified": true})));
         assert_eq!((bps.to_protocol()[1].line, bps.to_protocol()[1].verified), (6, true));
+        // The user's lines stay: what is saved and sent.
+        assert_eq!(bps.all().iter().map(|b| b.line).collect::<Vec<_>>(), [2, 5]);
+        assert_eq!(bps.arguments(Path::new("/w/a.rs")).0["lines"], json!([2, 5]));
         bps.unverify();
         assert!(bps.to_protocol().iter().all(|b| !b.verified));
+        assert_eq!(bps.to_protocol().iter().map(|b| b.line).collect::<Vec<_>>(), [2, 5]);
     }
 
     #[test]

@@ -89,6 +89,84 @@ pub fn set(text: &str, key: &str, value: &Value) -> Result<String, JsoncError> {
     parse(&out).map(|_| out)
 }
 
+/// An item of the top-level array, and the 1-based line it starts on.
+#[derive(Debug)]
+pub struct Item {
+    pub value: Value,
+    pub line: usize,
+    /// Bytes of the value in the text.
+    range: Range<usize>,
+}
+
+/// The top-level array of a text, such as `keybindings.json`.
+#[derive(Debug)]
+pub struct Array {
+    pub items: Vec<Item>,
+    /// Bytes of `[` and `]`; `None` for blank text.
+    brackets: Option<(usize, usize)>,
+}
+
+/// Parses a text whose top level is an array. Blank text, or text with
+/// only comments, is an empty array.
+pub fn parse_array(text: &str) -> Result<Array, JsoncError> {
+    let blank = blank(text)?;
+    if blank.trim().is_empty() {
+        return Ok(Array { items: Vec::new(), brackets: None });
+    }
+    let value: Value = serde_json::from_str(&blank).map_err(|e| from_serde(&e))?;
+    if !value.is_array() {
+        return Err(error_at(text, skip_blank(text.as_bytes(), 0), "expected an array"));
+    }
+    let t = blank.as_bytes();
+    let open = skip_blank(t, 0);
+    let mut i = skip_blank(t, open + 1);
+    let mut items = Vec::new();
+    while t[i] != b']' {
+        let end = value_end(t, i);
+        let value = serde_json::from_str(&blank[i..end]).expect("a valid item");
+        items.push(Item { value, line: error_at(text, i, "").line, range: i..end });
+        i = skip_blank(t, end);
+        if t[i] == b',' {
+            i = skip_blank(t, i + 1);
+        }
+    }
+    Ok(Array { items, brackets: Some((open, i)) })
+}
+
+/// Adds `item`, JSON text that may span lines, at the end of the top-level
+/// array, indented like the first item (or by four spaces). Comments stay.
+pub fn push(text: &str, item: &str) -> Result<String, JsoncError> {
+    let array = parse_array(text)?;
+    let indent = array.items.first().map_or("    ", |i| indent_of(text, i.range.start)).to_string();
+    let item = item.replace('\n', &format!("\n{indent}"));
+    let Some((open, close)) = array.brackets else {
+        let mut out = text.to_string();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&format!("[\n{indent}{item}\n]\n"));
+        return Ok(out);
+    };
+    let t = text.as_bytes();
+    let out = match array.items.last() {
+        None => {
+            let after = if line_break_after(t, open + 1, close).is_some() { "" } else { "\n" };
+            splice(text, open + 1..open + 1, &format!("\n{indent}{item}{after}"))
+        }
+        Some(last) => {
+            let after = last.range.end;
+            let comma = skip_blank(t, after);
+            let has_comma = t[comma] == b',';
+            let anchor = if has_comma { comma + 1 } else { after };
+            let line_end = line_break_after(t, anchor, close).unwrap_or(close);
+            let out = splice(text, line_end..line_end, &format!("\n{indent}{item}{}", if line_end == close { "\n" } else { "" }));
+            if has_comma { out } else { splice(&out, after..after, ",") }
+        }
+    };
+    // Never hand back text that does not parse.
+    parse_array(&out).map(|_| out)
+}
+
 /// Removes every member with `key`, with its comma, and its line when the
 /// member is alone on it. Text without the key comes back unchanged.
 pub fn remove(text: &str, key: &str) -> Result<String, JsoncError> {
@@ -431,5 +509,34 @@ mod tests {
     fn jsonc_edits_refuse_broken_text() {
         assert!(set("{ \"a\": }", "a", &json!(1)).is_err());
         assert!(remove("{ \"a\": }", "a").is_err());
+    }
+    #[test]
+    fn jsonc_array_items_with_their_lines() {
+        let text = "// mine\n[\n  {\"key\": \"a\"},\n  // two\n  {\"key\": \"b\",},\n]\n";
+        let array = parse_array(text).unwrap();
+        let values: Vec<&Value> = array.items.iter().map(|i| &i.value).collect();
+        assert_eq!(values, [&json!({"key": "a"}), &json!({"key": "b"})]);
+        assert_eq!(array.items.iter().map(|i| i.line).collect::<Vec<_>>(), [3, 5]);
+        assert!(parse_array("  // only a comment\n").unwrap().items.is_empty());
+        let e = parse_array("{}").unwrap_err();
+        assert_eq!((e.line, e.column, e.message.as_str()), (1, 1, "expected an array"));
+        assert_eq!(parse_array("[\n  {\"a\": }\n]").unwrap_err().line, 2);
+    }
+
+    #[test]
+    fn jsonc_push_adds_an_item_after_the_last_one() {
+        let text = "// mine\n[\n    {\n        \"key\": \"a\"\n    } // first\n]\n";
+        let out = push(text, "{\n  \"key\": \"b\"\n}").unwrap();
+        assert_eq!(out, "// mine\n[\n    {\n        \"key\": \"a\"\n    }, // first\n    {\n      \"key\": \"b\"\n    }\n]\n");
+        let out = push("[\n  1,\n]", "2").unwrap();
+        assert_eq!(out, "[\n  1,\n  2\n]");
+    }
+
+    #[test]
+    fn jsonc_push_to_empty_and_blank_text() {
+        assert_eq!(push("// c\n[\n]\n", "1").unwrap(), "// c\n[\n    1\n]\n");
+        assert_eq!(push("[]", "1").unwrap(), "[\n    1\n]");
+        assert_eq!(push("", "1").unwrap(), "[\n    1\n]\n");
+        assert!(push("[1,", "2").is_err());
     }
 }

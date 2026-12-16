@@ -146,6 +146,8 @@ export class DebugViewModel {
   private children = new Map<number, DebugVariable[]>()
   /** References asked for and not answered yet. */
   private requested = new Set<number>()
+  /** Counts refreshes: children asked for before one are for an older stop. */
+  generation = 0
   private selectedRow = 0
   /** The selected row's key: the selection follows its row when rows come and go. */
   private selectedKey: string | null = null
@@ -173,9 +175,14 @@ export class DebugViewModel {
   refresh(): void {
     this.children.clear()
     this.requested.clear()
+    this.generation++
   }
 
-  setChildren(reference: number, variables: DebugVariable[]): void {
+  /** The children of `reference`, as asked for in `generation`: dropped
+   * when the program moved on since, as the reference may be another
+   * variable's now. */
+  setChildren(reference: number, variables: DebugVariable[], generation = this.generation): void {
+    if (generation !== this.generation) return
     this.children.set(reference, variables)
     this.requested.delete(reference)
   }
@@ -298,6 +305,8 @@ export class DebugViewModel {
     this.selectRow(index)
     if (row?.kind === "config") return { kind: col < 3 ? "start" : "selectAndStart" }
     if (row?.kind === "breakpoint" && col < 3) return this.toggleEnabled()
+    // A click on a value selects it; Enter or F2 changes it.
+    if (row?.kind === "variable" && row.variable.reference === 0) return null
     return this.activate()
   }
 
@@ -317,8 +326,10 @@ export class DebugViewModel {
       case "section":
         this.sections[row.section] = !row.open
         return null
-      case "scope":
       case "variable":
+        // A value without children: Enter changes it, as in VS Code.
+        return row.variable.reference === 0 ? this.rename() : this.expand(!row.open)
+      case "scope":
       case "watch":
         return this.expand(!row.open)
       case "addWatch":

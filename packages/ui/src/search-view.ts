@@ -6,7 +6,7 @@ import { fill, text, width } from "./draw"
 import type { FindOption } from "./find-widget"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
-import { color, theme } from "./theme"
+import { color, rowFg, theme } from "./theme"
 
 export type SearchField = "query" | "replace" | "include" | "exclude" | "results"
 
@@ -313,12 +313,14 @@ export class SearchView extends Renderable {
       const isSelected = index === selected
       const bg = isSelected ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : color(theme.panel)
       fill(buf, this.x, y, w, 1, bg)
-      if (row.kind === "file") this.drawFileRow(buf, y, w, row, bg)
-      else this.drawMatchRow(buf, y, w, row.match, bg)
+      const sel = focused && isSelected
+      if (row.kind === "file") this.drawFileRow(buf, y, w, row, bg, sel)
+      else this.drawMatchRow(buf, y, w, row.match, bg, sel)
     }
   }
 
-  private drawFileRow(buf: OptimizedBuffer, y: number, w: number, row: ResultRow & { kind: "file" }, bg: RGBA): void {
+  private drawFileRow(buf: OptimizedBuffer, y: number, w: number, row: ResultRow & { kind: "file" }, bg: RGBA, selected: boolean): void {
+    const ink = (hex: string) => rowFg(selected, hex)
     const path = row.path.normalize("NFC")
     const slash = path.lastIndexOf("/")
     const name = path.slice(slash + 1)
@@ -326,14 +328,15 @@ export class SearchView extends Renderable {
     const count = String(row.count)
     const room = w - 1 - width(count) - 1
     let x = this.x + 1
-    x += text(buf, x, y, `${row.collapsed ? "▸" : "▾"} ${name}`, room, color(theme.bright), bg)
-    if (folder && x - this.x + 1 < room) text(buf, x + 1, y, folder, room - (x - this.x) - 1, color(theme.dim), bg)
-    buf.drawText(count, this.x + w - 1 - width(count), y, color(theme.fg), bg)
+    x += text(buf, x, y, `${row.collapsed ? "▸" : "▾"} ${name}`, room, ink(theme.bright), bg)
+    if (folder && x - this.x + 1 < room) text(buf, x + 1, y, folder, room - (x - this.x) - 1, ink(theme.dim), bg)
+    buf.drawText(count, this.x + w - 1 - width(count), y, ink(theme.fg), bg)
   }
 
   /** A match: its preview with the match marked, shifted so the match stays
    * in view in the narrow sidebar. */
-  private drawMatchRow(buf: OptimizedBuffer, y: number, w: number, match: LineMatch, bg: RGBA): void {
+  private drawMatchRow(buf: OptimizedBuffer, y: number, w: number, match: LineMatch, bg: RGBA, selected: boolean): void {
+    const ink = (hex: string) => rowFg(selected, hex)
     const indent = 4
     const room = w - indent - 1
     let chars = [...match.preview.replace(/\t/g, " ")]
@@ -349,13 +352,13 @@ export class SearchView extends Renderable {
       lead = "…"
     }
     let x = this.x + indent
-    if (lead) x += text(buf, x, y, lead, room, color(theme.dim), bg)
+    if (lead) x += text(buf, x, y, lead, room, ink(theme.dim), bg)
     let used = x - this.x - indent
     chars.forEach((ch, i) => {
       const cw = width(ch)
       if (used + cw > room) return
       const hit = i >= start && i < end
-      buf.drawText(ch, this.x + indent + used, y, color(hit ? theme.bright : theme.fg), hit ? color(theme.findMatch) : bg)
+      buf.drawText(ch, this.x + indent + used, y, ink(hit ? theme.bright : theme.fg), hit ? color(theme.findMatch) : bg)
       used += cw
     })
   }

@@ -182,7 +182,7 @@ export class CompletionWidget extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.widget)
+    const bg = color(theme.suggestBg)
     fill(buf, this.x, this.y, this.width, this.height, bg)
     const { shown, selected } = this.model
     const detail = this.detail()
@@ -193,7 +193,9 @@ export class CompletionWidget extends Renderable {
       const s = shown[this.scrollTop + row]
       if (!s) break
       const y = this.y + row
-      const rowBg = color(this.scrollTop + row === selected ? theme.treeSelectedFocused : theme.widget)
+      const isSelected = this.scrollTop + row === selected
+      const rowBg = color(isSelected ? theme.suggestSelectedBg : theme.suggestBg)
+      const rowFg = isSelected ? theme.suggestSelectedFg : theme.suggestFg
       fill(buf, this.x, y, this.width, 1, rowBg)
       buf.drawText(kindLetter(s.item.kind), this.x + 1, y, color(theme.accent), rowBg)
       const hit = new Set(s.matches)
@@ -203,7 +205,7 @@ export class CompletionWidget extends Renderable {
       for (const ch of s.item.label) {
         const w = width(ch)
         if (used + w > room) break
-        buf.drawText(ch, this.x + 3 + used, y, color(hit.has(i) ? theme.accent : theme.fg), rowBg, hit.has(i) ? 1 : 0)
+        buf.drawText(ch, this.x + 3 + used, y, color(hit.has(i) ? theme.suggestHighlight : rowFg), rowBg, hit.has(i) ? 1 : 0)
         used += w
         i++
       }

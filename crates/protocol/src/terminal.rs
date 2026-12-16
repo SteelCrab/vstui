@@ -27,10 +27,16 @@ pub struct TerminalCreateParams {
     #[ts(optional)]
     #[serde(default)]
     pub command: Option<Vec<String>>,
-    /// More environment variables, over `terminal.integrated.env`.
+    /// More environment variables, over `terminal.integrated.env`; null
+    /// removes one.
     #[ts(optional)]
     #[serde(default)]
-    pub env: Option<BTreeMap<String, String>>,
+    pub env: Option<BTreeMap<String, Option<String>>>,
+    /// Also send all the program's output as `terminal/output`, as tasks
+    /// read it.
+    #[ts(optional)]
+    #[serde(default)]
+    pub tap: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -142,4 +148,14 @@ pub struct TerminalScreenParams {
 pub struct TerminalExitParams {
     pub id: u32,
     pub code: Option<i32>,
+}
+
+/// Output of a terminal created with `tap`: every byte the program wrote,
+/// as UTF-8 text in order. The last comes before the terminal's
+/// `terminal/exit`.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOutputParams {
+    pub id: u32,
+    pub data: String,
 }

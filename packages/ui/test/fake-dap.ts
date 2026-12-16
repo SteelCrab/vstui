@@ -1,7 +1,7 @@
 // A debug adapter for the end-to-end tests: it speaks DAP on stdin and
 // stdout and "runs" the launch configuration's `program` file line by line.
 // It stops at the first breakpoint, steps one line per Step Over, and ends
-// on Continue.
+// on Continue. It never answers the expression `hang`.
 
 export {}
 
@@ -52,6 +52,8 @@ function handle(request: { seq: number; command: string; arguments?: Record<stri
     case "variables":
       return reply({ variables: [{ name: "count", value: String(line * 10), type: "int", variablesReference: 0 }] })
     case "evaluate":
+      // An expression that never ends, as `time.sleep(30)` would.
+      if (args.expression === "hang") return
       return reply({ result: `${args.expression}=${line}`, variablesReference: 0 })
     case "next":
       reply()

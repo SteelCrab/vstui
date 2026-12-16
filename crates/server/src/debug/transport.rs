@@ -2,11 +2,14 @@
 //! `Content-Length`, as LSP's) over the adapter's stdio or over a TCP
 //! socket. A `Spawner` makes the connection; tests use fakes.
 
+use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,6 +38,13 @@ pub enum Incoming {
     Timeout {
         session: u32,
     },
+    /// Time to send the output gathered since the last one.
+    Flush,
+    /// A UI request's time to wait for request `seq` ran out.
+    Late {
+        session: u32,
+        seq: i64,
+    },
 }
 
 /// One connection to an adapter.
@@ -43,10 +53,37 @@ pub trait Transport: Send {
     /// Closes the connection and makes sure the adapter ends: it gets a
     /// short time to exit, then it is killed with what it started.
     fn stop(&mut self);
+    /// The last lines the adapter printed for people (its stderr, and a
+    /// socket adapter's stdout): why it failed, when it did.
+    fn last_lines(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Lines kept of what an adapter prints for people.
+const TAIL_LINES: usize = 20;
+
+/// The last lines of an adapter's output streams.
+#[derive(Clone, Default)]
+struct Tail(Arc<Mutex<VecDeque<String>>>);
+
+impl Tail {
+    fn push(&self, line: String) {
+        let mut lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if lines.len() == TAIL_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(line);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+    }
 }
 
 /// An adapter to start: a program over stdio, a program that listens on
-/// `port`, or (no program) an adapter already listening on `port`.
+/// `port` (0: on the port it prints, as dlv's `listening at` line), or
+/// (no program) an adapter already listening on `port`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adapter {
     pub program: Option<PathBuf>,
@@ -66,20 +103,27 @@ pub trait Spawner: Send {
 /// Reads messages until the connection ends, then sends `Closed`. A
 /// message that is not JSON is skipped.
 pub fn read_loop(reader: impl Read, session: u32, events: &Sender<Event>) {
+    if read_messages(reader, session, events) {
+        let _ = events.send(Event::Debug(Incoming::Closed { session }));
+    }
+}
+
+/// Sends the messages until the connection ends; false when the main loop
+/// is gone.
+fn read_messages(reader: impl Read, session: u32, events: &Sender<Event>) -> bool {
     let mut reader = BufReader::new(reader);
     loop {
         match read_message(&mut reader) {
             Ok(Some(message)) => {
                 if events.send(Event::Debug(Incoming::Message { session, message })).is_err() {
-                    return;
+                    return false;
                 }
             }
-            Ok(None) => break,
+            Ok(None) => return true,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => eprintln!("[debug adapter] bad message: {e}"),
-            Err(_) => break,
+            Err(_) => return true,
         }
     }
-    let _ = events.send(Event::Debug(Incoming::Closed { session }));
 }
 
 /// Adapters as child processes. With a `launcher` (the server binary) each
@@ -108,26 +152,40 @@ impl Spawner for Processes {
             Some(program) => Some(self.spawn(program, &adapter.args, cwd, stdio)?),
             None => None,
         };
+        let tail = Tail::default();
+        // Counts the streams for people still open: none open, the process ended.
+        let open = Arc::new(AtomicUsize::new(0));
+        let (done_tx, done) = channel();
         let mut process = child.map(|mut child| {
             if let Some(stderr) = child.stderr.take() {
-                thread::spawn(move || log_lines(stderr));
+                log_lines(stderr, &tail, &open, done_tx.clone(), None);
             }
-            Process { stdin: child.stdin.take(), stdout: child.stdout.take(), child, stopped: false }
+            Process { stdin: child.stdin.take(), stdout: child.stdout.take(), child, stopped: false, tail: tail.clone() }
         });
         match adapter.port {
             None => {
                 let mut process = process.ok_or_else(|| io::Error::other("the adapter has neither a command nor a port"))?;
                 if let Some(stdout) = process.stdout.take() {
-                    thread::spawn(move || read_loop(stdout, session, &events));
+                    thread::spawn(move || {
+                        if read_messages(stdout, session, &events) {
+                            // Its last words on stderr come before the end.
+                            let _ = done.recv_timeout(GRACE);
+                            let _ = events.send(Event::Debug(Incoming::Closed { session }));
+                        }
+                    });
                 }
                 Ok(Box::new(process))
             }
             Some(port) => {
+                // Port 0: the adapter picks one and says which on stdout.
+                let (announce, announced) = channel();
                 if let Some(stdout) = process.as_mut().and_then(|p| p.stdout.take()) {
-                    thread::spawn(move || log_lines(stdout));
+                    log_lines(stdout, &tail, &open, done_tx, (port == 0).then_some(announce));
                 }
+                let port = if port == 0 { Port::Announced(announced) } else { Port::Fixed(port) };
+                let ended = process.as_ref().map(|_| open);
                 let (tx, rx) = channel();
-                thread::spawn(move || connect_and_write(port, rx, session, events));
+                thread::spawn(move || connect_and_write(port, rx, session, events, ended));
                 Ok(Box::new(Socket { messages: Some(tx), process }))
             }
         }
@@ -155,19 +213,48 @@ impl Processes {
     }
 }
 
+/// The port of a socket adapter: given, or the one it prints.
+enum Port {
+    Fixed(u16),
+    Announced(Receiver<u16>),
+}
+
+/// The port of a line such as dlv's `DAP server listening at: 127.0.0.1:41235`.
+fn listening_port(line: &str) -> Option<u16> {
+    let (_, at) = line.split_once("listening at")?;
+    let (_, port) = at.trim().rsplit_once(':')?;
+    port.trim().parse().ok().filter(|p| *p != 0)
+}
+
 /// Connects to a socket adapter, trying until it listens, then writes
-/// what `messages` brings. A failure comes as `Failed`.
-fn connect_and_write(port: u16, messages: Receiver<Value>, session: u32, events: Sender<Event>) {
+/// what `messages` brings. A failure comes as `Failed`: at once when the
+/// adapter process ends first (`open` streams of it drop to none).
+fn connect_and_write(port: Port, messages: Receiver<Value>, session: u32, events: Sender<Event>, open: Option<Arc<AtomicUsize>>) {
     let deadline = Instant::now() + CONNECT_TIME;
+    let fail = |message: String| {
+        let _ = events.send(Event::Debug(Incoming::Failed { session, message }));
+    };
+    let mut known = match &port {
+        Port::Fixed(port) => Some(*port),
+        Port::Announced(_) => None,
+    };
     let stream = loop {
+        let exited = open.as_ref().is_some_and(|o| o.load(Ordering::SeqCst) == 0);
+        if let (None, Port::Announced(announced)) = (known, &port) {
+            known = announced.try_recv().ok();
+        }
+        let Some(port) = known else {
+            if exited || Instant::now() >= deadline {
+                return fail("The debug adapter did not say which port it listens on.".into());
+            }
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        };
         match TcpStream::connect(("127.0.0.1", port)) {
             Ok(stream) => break stream,
-            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            Err(e) => {
-                let message = format!("Could not connect to the debug adapter on port {port}: {e}");
-                let _ = events.send(Event::Debug(Incoming::Failed { session, message }));
-                return;
-            }
+            Err(_) if exited => return fail(format!("The debug adapter exited before it listened on port {port}.")),
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Err(e) => return fail(format!("Could not connect to the debug adapter on port {port}: {e}")),
         }
     };
     match stream.try_clone() {
@@ -189,13 +276,32 @@ fn connect_and_write(port: u16, messages: Receiver<Value>, session: u32, events:
     let _ = stream.shutdown(Shutdown::Both);
 }
 
-/// Writes an adapter's stderr (or a socket adapter's stdout) to the log.
-fn log_lines(output: impl Read) {
+/// Writes an adapter's stderr (or a socket adapter's stdout) to the log,
+/// keeping its last lines in `tail`, on a thread of its own. `open`
+/// counts the streams being read; `done` hears when this one ends;
+/// `announce` gets the port of a `listening at` line.
+fn log_lines(
+    output: impl Read + Send + 'static,
+    tail: &Tail,
+    open: &Arc<AtomicUsize>,
+    done: Sender<()>,
+    mut announce: Option<Sender<u16>>,
+) {
     use std::io::BufRead;
-    for line in BufReader::new(output).lines() {
-        let Ok(line) = line else { break };
-        eprintln!("[debug adapter] {line}");
-    }
+    let (tail, open) = (tail.clone(), Arc::clone(open));
+    open.fetch_add(1, Ordering::SeqCst);
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            let Ok(line) = line else { break };
+            eprintln!("[debug adapter] {line}");
+            if let Some(port) = announce.as_ref().and_then(|_| listening_port(&line)) {
+                let _ = announce.take().map(|a| a.send(port));
+            }
+            tail.push(line);
+        }
+        open.fetch_sub(1, Ordering::SeqCst);
+        let _ = done.send(());
+    });
 }
 
 /// An adapter process.
@@ -204,9 +310,14 @@ struct Process {
     stdout: Option<std::process::ChildStdout>,
     child: Child,
     stopped: bool,
+    tail: Tail,
 }
 
 impl Transport for Process {
+    fn last_lines(&self) -> Vec<String> {
+        self.tail.lines()
+    }
+
     fn send(&mut self, message: &Value) -> io::Result<()> {
         match &mut self.stdin {
             Some(stdin) => write_message(stdin, message),
@@ -251,6 +362,10 @@ struct Socket {
 }
 
 impl Transport for Socket {
+    fn last_lines(&self) -> Vec<String> {
+        self.process.as_ref().map(|p| p.tail.lines()).unwrap_or_default()
+    }
+
     fn send(&mut self, message: &Value) -> io::Result<()> {
         let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "the connection is closed");
         self.messages.as_ref().ok_or_else(closed)?.send(message.clone()).map_err(|_| closed())
@@ -268,6 +383,24 @@ impl Drop for Socket {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Sends `Flush` after `delay`.
+pub fn flush_after(events: &Sender<Event>, delay: Duration) {
+    let events = events.clone();
+    thread::spawn(move || {
+        thread::sleep(delay);
+        let _ = events.send(Event::Debug(Incoming::Flush));
+    });
+}
+
+/// Sends `Late` for request `seq` of `session` after `delay`.
+pub fn late_after(events: &Sender<Event>, delay: Duration, session: u32, seq: i64) {
+    let events = events.clone();
+    thread::spawn(move || {
+        thread::sleep(delay);
+        let _ = events.send(Event::Debug(Incoming::Late { session, seq }));
+    });
 }
 
 /// Sends `Timeout` for `session` after `delay`.
@@ -349,6 +482,41 @@ cat >/dev/null
         transport.stop();
         assert!(matches!(next(&rx), Incoming::Closed { session: 3 }));
         fake.join().unwrap();
+    }
+
+    #[test]
+    fn port_0_connects_to_the_port_the_adapter_says_it_listens_at() {
+        // As `dlv dap --listen 127.0.0.1:0` prints it.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let request = read_message(&mut reader).unwrap().unwrap();
+            let mut writer = &stream;
+            write_message(&mut writer, &json!({"type": "response", "request_seq": request["seq"], "success": true})).unwrap();
+            assert_eq!(read_message(&mut reader).unwrap(), None);
+        });
+        let script = format!("echo 'starting'; echo 'DAP server listening at: 127.0.0.1:{port}'; sleep 5");
+        let (tx, rx) = channel();
+        let adapter = Adapter { program: Some("/bin/sh".into()), args: vec!["-c".into(), script], port: Some(0) };
+        let mut transport = Processes::default().start(&adapter, Path::new("/"), 5, tx).unwrap();
+        transport.send(&json!({"seq": 1, "type": "request", "command": "initialize"})).unwrap();
+        match next(&rx) {
+            Incoming::Message { message, .. } => assert_eq!(message["request_seq"], json!(1)),
+            other => panic!("{other:?}"),
+        }
+        transport.stop();
+        assert!(matches!(next(&rx), Incoming::Closed { session: 5 }));
+        fake.join().unwrap();
+    }
+
+    #[test]
+    fn the_listening_line_gives_the_port() {
+        assert_eq!(listening_port("DAP server listening at: 127.0.0.1:41235"), Some(41235));
+        assert_eq!(listening_port("API server listening at: [::1]:5000"), Some(5000));
+        assert_eq!(listening_port("listening at: 127.0.0.1:0"), None);
+        assert_eq!(listening_port("Type 'help' for list of commands."), None);
     }
 
     #[test]

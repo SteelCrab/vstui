@@ -185,12 +185,23 @@ fn user_settings(dir: &Path) {
 }
 
 fn harness_in(dir: TempDir, config: &Path, handler: Handler) -> Harness {
-    let (tx, rx) = std::sync::mpsc::channel();
     let received = Arc::new(Mutex::new(Vec::new()));
     let started = Arc::new(Mutex::new(Vec::new()));
     let spawner =
         FakeSpawner { handler, received: Arc::clone(&received), started: Arc::clone(&started), missing: vec!["not-there".into()] };
-    let server = Server::new(dir.path().to_path_buf()).with_config_dir(config.to_path_buf()).with_debug(Box::new(spawner), tx);
+    harness_with(dir, config, Box::new(spawner), received, started)
+}
+
+/// A harness with another spawner, such as real processes.
+fn harness_with(
+    dir: TempDir,
+    config: &Path,
+    spawner: Box<dyn Spawner>,
+    received: Arc<Mutex<Vec<Value>>>,
+    started: Arc<Mutex<Vec<Adapter>>>,
+) -> Harness {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let server = Server::new(dir.path().to_path_buf()).with_config_dir(config.to_path_buf()).with_debug(spawner, tx);
     let mut h = Harness { dir, server, rx, out: Vec::new(), next_id: 0, received, started };
     h.request("initialize", json!({}));
     h.request("workspace/setTrust", json!({"trusted": true}));
@@ -350,6 +361,8 @@ fn start_sends_initialize_launch_breakpoints_and_configuration_done_in_order() {
     assert_eq!(launch["program"], json!(format!("{}/prog", h.root().display())));
     assert_eq!(launch["args"], json!(["--fast"]));
     assert_eq!(launch["name"], json!("Run"));
+    // The adapter runs outside the workspace: the program runs in it unless told otherwise.
+    assert_eq!(launch["cwd"], json!(h.root().display().to_string()));
     let bps = h.arguments("setBreakpoints");
     assert_eq!(bps["source"]["path"], json!(file));
     assert_eq!(bps["breakpoints"], json!([{"line": 4, "condition": "i > 2", "hitCondition": "3"}, {"line": 9, "logMessage": "i={i}"}]));
@@ -684,6 +697,9 @@ fn a_second_session_is_refused() {
 fn restart_ends_the_session_and_starts_it_again() {
     let (mut h, _config) = harness(handler(|_, _| None));
     h.stopped();
+    // launch.json changed meanwhile: Restart reads it again, as VS Code does.
+    let changed = LAUNCH.replace("${workspaceFolder}/prog", "${workspaceFolder}/other");
+    std::fs::write(h.root().join(".vscode/launch.json"), changed).unwrap();
     h.request("debug/restart", json!({}));
     let deadline = Instant::now() + Duration::from_secs(5);
     while h.commands().iter().filter(|c| *c == "initialize").count() < 2 {
@@ -696,6 +712,15 @@ fn restart_ends_the_session_and_starts_it_again() {
     let disconnect = commands.iter().position(|c| c == "disconnect").unwrap();
     assert!(disconnect < commands.iter().rposition(|c| c == "initialize").unwrap());
     assert_eq!(h.started.lock().unwrap().len(), 2);
+    while h.commands().iter().filter(|c| *c == "launch").count() < 2 {
+        assert!(Instant::now() < deadline, "{:?}", h.commands());
+        if let Ok(e) = h.rx.recv_timeout(Duration::from_millis(20)) {
+            h.write_lines(e);
+        }
+    }
+    let launch = h.arguments("launch");
+    assert_eq!(launch["program"], json!(format!("{}/other", h.root().display())));
+    assert_eq!(launch["args"], json!(["--fast"]), "the inputs stay");
 }
 
 #[test]
@@ -756,4 +781,227 @@ fn hover_evaluates_the_expression_at_the_cursor() {
         h.call("debug/hover", json!({"bufferId": id, "at": {"row": 0, "col": 30}})),
         Err("There is no expression at the cursor.".into())
     );
+}
+
+#[test]
+fn a_late_set_breakpoints_answer_changes_neither_lines_nor_conditions() {
+    // The first answer is held until the second request comes: it is for
+    // the breakpoints of the first request, and older than the second.
+    let held: Arc<Mutex<Option<Value>>> = Arc::default();
+    let (mut h, _config) = harness(handler(move |m, out| {
+        if command(m) != "setBreakpoints" {
+            return None;
+        }
+        let mut held = held.lock().unwrap();
+        match held.take() {
+            None => {
+                let moved: Vec<Value> = m["arguments"]["breakpoints"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| json!({"id": 100 + i, "verified": true, "line": b["line"].as_u64().unwrap() + 1}))
+                    .collect();
+                *held = Some(response(m, json!({"breakpoints": moved})));
+                Some(true)
+            }
+            Some(late) => {
+                out.push(late);
+                None
+            }
+        }
+    }));
+    let file = h.root().join("main.c");
+    let set = |line: u32, condition: Option<&str>| json!({"path": file, "line": line, "condition": condition, "hitCondition": null, "logMessage": null});
+    h.request("debug/setBreakpoint", set(3, Some("a")));
+    h.request("debug/setBreakpoint", set(9, Some("b")));
+    h.start(0, "Run");
+    h.wait_for_command("setBreakpoints");
+    h.request("debug/toggleBreakpoint", json!({"path": file, "line": 5}));
+    let state = h.wait_state(|s| s.breakpoints.len() == 3 && s.breakpoints.iter().all(|b| b.verified), "verified breakpoints");
+    let mut lines: Vec<(u32, Option<String>)> = state.breakpoints.iter().map(|b| (b.line, b.condition.clone())).collect();
+    lines.sort();
+    assert_eq!(lines, [(3, Some("a".into())), (5, None), (9, Some("b".into()))]);
+    assert_eq!(h.arguments("setBreakpoints")["lines"], json!([3, 5, 9]));
+}
+
+#[test]
+fn the_adapters_line_shows_during_the_session_only() {
+    let (mut h, config) = harness(handler(|m, out| {
+        (command(m) == "setBreakpoints").then(|| {
+            out.push(response(m, json!({"breakpoints": [{"id": 100, "verified": true, "line": 7}]})));
+            true
+        })
+    }));
+    h.request("debug/toggleBreakpoint", json!({"path": "/src/main.c", "line": 5}));
+    h.stopped();
+    let state = h.wait_state(|s| s.breakpoints.first().is_some_and(|b| b.verified), "the verified breakpoint");
+    assert_eq!(state.breakpoints[0].line, 7, "the line the adapter set it on");
+    let saved = std::fs::read_to_string(config.path().join("debug-state.json")).unwrap();
+    assert!(saved.contains("\"line\": 5"), "{saved}");
+    h.request("debug/stop", json!({}));
+    let state = h.wait_end();
+    assert_eq!(state.breakpoints[0].line, 5, "the user's line");
+    // Toggling the line it shows on during a session removes it.
+    h.out.clear();
+    h.stopped();
+    h.wait_state(|s| s.breakpoints.first().is_some_and(|b| b.line == 7), "the moved breakpoint");
+    h.request("debug/toggleBreakpoint", json!({"path": "/src/main.c", "line": 7}));
+    let state = h.wait_state(|s| s.breakpoints.is_empty(), "no breakpoint");
+    assert!(state.breakpoints.is_empty());
+}
+
+#[test]
+fn a_flood_of_output_sends_few_states_and_batched_output() {
+    let (mut h, _config) = harness(handler(|m, out| {
+        (command(m) == "configurationDone").then(|| {
+            out.push(response(m, json!({})));
+            for i in 0..10_000 {
+                out.push(event("output", json!({"category": "stdout", "output": format!("line {i}\n")})));
+            }
+            out.push(event("output", json!({"category": "stderr", "output": "done\n"})));
+            true
+        })
+    }));
+    h.start(0, "Run");
+    h.pump_until(
+        |out| out.iter().any(|m| m["method"] == json!("debug/output") && m["params"]["output"] == json!("done\n")),
+        "the last output",
+    );
+    let outputs = h.outputs();
+    let stdout: String = outputs.iter().filter(|(c, _)| c == "stdout").map(|(_, o)| o.as_str()).collect();
+    let want: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
+    assert!(stdout == want, "the output comes whole and in order");
+    assert!(outputs.len() < 1_000, "{} output notifications", outputs.len());
+    let states = h.notes("debug/state").len();
+    assert!(states < 20, "{states} debug/state notifications");
+}
+
+#[test]
+fn a_hover_the_adapter_never_answers_ends_in_time_and_a_repl_evaluation_waits() {
+    let (mut h, _config) =
+        harness(handler(|m, _| (command(m) == "evaluate" && m["arguments"]["expression"] == json!("hang")).then_some(true)));
+    let file = h.root().join("main.c");
+    std::fs::write(&file, "hang = 1\n").unwrap();
+    let opened = h.request("buffer/open", json!({"path": file, "width": 40, "height": 10}));
+    let id = opened["bufferId"].clone();
+    h.stopped();
+    let started = Instant::now();
+    assert_eq!(h.call("debug/hover", json!({"bufferId": id})), Err("The debug adapter did not answer in time.".into()));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // A repl evaluation has no time limit: the server goes on meanwhile.
+    h.next_id += 1;
+    let waiting = h.next_id;
+    let line = json!({"jsonrpc": "2.0", "id": waiting, "method": "debug/evaluate", "params": {"expression": "hang", "context": "repl"}});
+    h.write_lines(Event::Request(line.to_string()));
+    assert_eq!(h.request("debug/evaluate", json!({"expression": "x", "context": "repl"}))["result"], json!("=x"));
+    h.request("debug/stop", json!({}));
+    h.wait_end();
+    let late = h.out.iter().find(|m| m["id"] == json!(waiting)).cloned().expect("the waiting evaluation ends with the session");
+    assert_eq!(late["error"]["message"], json!("The debug session ended."));
+}
+
+/// A workspace whose "sh" debug type runs `script` in /bin/sh as its adapter
+/// (with `port`, as a socket adapter), with real processes.
+#[cfg(unix)]
+fn process_harness(script: &str, port: Option<u16>) -> (Harness, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".vscode")).unwrap();
+    let launch = json!({"configurations": [{"type": "sh", "request": "launch", "name": "Py"}]});
+    std::fs::write(dir.path().join(".vscode/launch.json"), launch.to_string()).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut adapter = json!({"command": ["/bin/sh", "-c", script]});
+    if let Some(port) = port {
+        adapter["port"] = json!(port);
+    }
+    std::fs::write(config.path().join("settings.json"), json!({"vstui.debugAdapters": {"sh": adapter}}).to_string()).unwrap();
+    let h = harness_with(dir, config.path(), Box::new(super::Processes::default()), Arc::default(), Arc::default());
+    (h, config)
+}
+
+#[cfg(unix)]
+#[test]
+fn an_adapter_that_exits_at_once_shows_its_last_error_lines() {
+    let script = "echo starting; echo 'Traceback (most recent call last):' >&2; echo \"No module named 'debugpy'\" >&2; exit 1";
+    let (mut h, _config) = process_harness(script, None);
+    h.request("debug/start", json!({"index": 0, "name": "Py", "bufferId": null, "inputs": {}}));
+    h.wait_end();
+    let outputs = h.outputs();
+    assert!(outputs.contains(&("stderr".into(), "Traceback (most recent call last):\nNo module named 'debugpy'\n".into())), "{outputs:?}");
+    assert!(outputs.contains(&("important".into(), "The debug adapter of Py exited unexpectedly.".into())), "{outputs:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_socket_adapter_that_exits_fails_at_once_with_its_output() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (mut h, _config) = process_harness("echo 'cannot listen' >&2; echo 'out line'; exit 2", Some(port));
+    let started = Instant::now();
+    h.request("debug/start", json!({"index": 0, "name": "Py", "bufferId": null, "inputs": {}}));
+    h.wait_end();
+    assert!(started.elapsed() < Duration::from_millis(400), "it failed after {:?}", started.elapsed());
+    let outputs = h.outputs();
+    let text: String = outputs.iter().filter(|(c, _)| c == "stderr").map(|(_, o)| o.as_str()).collect();
+    assert!(text.contains("cannot listen") && text.contains("out line"), "{outputs:?}");
+    assert!(outputs.iter().any(|(c, o)| c == "important" && o.contains("exited")), "{outputs:?}");
+}
+
+#[test]
+fn a_stop_while_stopping_keeps_stopping_and_refuses_steps() {
+    let (mut h, _config) = harness(handler(|m, out| {
+        (command(m) == "disconnect").then(|| {
+            out.push(event("stopped", json!({"reason": "pause", "threadId": 1})));
+            true
+        })
+    }));
+    h.stopped();
+    h.out.clear();
+    h.request("debug/stop", json!({}));
+    h.wait_state(|s| s.session.as_ref().is_some_and(|s| s.state == DebugRunState::Stopping), "stopping");
+    h.wait_for_command("disconnect");
+    // The adapter's `stopped` event comes meanwhile.
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        if let Ok(e) = h.rx.recv_timeout(Duration::from_millis(20)) {
+            h.write_lines(e);
+        }
+    }
+    let state = h.request("debug/getState", json!({}));
+    assert_eq!(state["session"]["state"], json!("stopping"));
+    assert_eq!(h.call("debug/control", json!({"action": "next"})), Err("The program is not paused.".into()));
+    let state = h.wait_end();
+    assert!(state.session.is_none(), "the time to stop still ends it");
+}
+
+#[test]
+fn exception_filters_on_by_default_are_set() {
+    let (mut h, _config) = harness(handler(|m, out| {
+        (command(m) == "initialize").then(|| {
+            let filters = json!([
+                {"filter": "raised", "label": "Raised Exceptions", "default": false},
+                {"filter": "uncaught", "label": "Uncaught Exceptions", "default": true},
+                {"filter": "userUnhandled", "label": "User Uncaught Exceptions"},
+            ]);
+            out.push(response(m, json!({"supportsConfigurationDoneRequest": true, "exceptionBreakpointFilters": filters})));
+            true
+        })
+    }));
+    h.start(0, "Run");
+    h.wait_for_command("setExceptionBreakpoints");
+    assert_eq!(h.arguments("setExceptionBreakpoints"), json!({"filters": ["uncaught"]}));
+}
+
+#[cfg(unix)]
+#[test]
+fn adapters_run_outside_the_workspace_so_its_files_cannot_stand_in_for_theirs() {
+    // `python3 -m debugpy.adapter` imports from its working folder first: a
+    // repo's own `debugpy/` would run in place of the real one.
+    let (mut h, config) = process_harness("pwd >&2; exit 1", None);
+    h.request("debug/start", json!({"index": 0, "name": "Py", "bufferId": null, "inputs": {}}));
+    h.wait_end();
+    let outputs = h.outputs();
+    let (_, cwd) = outputs.iter().find(|(c, _)| c == "stderr").expect("the adapter's pwd");
+    let cwd = PathBuf::from(cwd.trim()).canonicalize().unwrap();
+    assert!(!cwd.starts_with(h.root()), "{cwd:?} is in the workspace");
+    assert_eq!(cwd, config.path().canonicalize().unwrap());
 }

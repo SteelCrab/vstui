@@ -5,7 +5,7 @@ import type { BufferState, CellRange, LineChange, ProblemMark, ProblemSeverity, 
 import { breakpointColor, breakpointGlyph } from "./debug-view"
 import type { EditorDebug } from "./debug-ui"
 import { fill, text, width } from "./draw"
-import { color, styleColor, theme } from "./theme"
+import { color, styleAttributes, styleColor, theme } from "./theme"
 
 export type EditorEvents = {
   click: (row: number, col: number, extend: boolean) => void
@@ -23,12 +23,19 @@ export type EditorEvents = {
 /** OpenTUI's text attribute for an underline. */
 const UNDERLINE = 8
 const SEVERITY_ORDER: ProblemSeverity[] = ["error", "warning", "info", "hint"]
-/** Colors of a problem: its gutter dot and the tint under its text. */
-const MARKS: Record<ProblemSeverity, { dot: string; bg: string | null }> = {
-  error: { dot: theme.error, bg: theme.errorBg },
-  warning: { dot: theme.warning, bg: theme.warningBg },
-  info: { dot: theme.info, bg: theme.infoBg },
-  hint: { dot: theme.dim, bg: null },
+/** Colors of a problem: its gutter dot and the tint under its text, from
+ * the color theme that applies now. */
+function markColors(severity: ProblemSeverity): { dot: string; bg: string | null } {
+  switch (severity) {
+    case "error":
+      return { dot: theme.editorError, bg: theme.errorBg }
+    case "warning":
+      return { dot: theme.editorWarning, bg: theme.warningBg }
+    case "info":
+      return { dot: theme.editorInfo, bg: theme.infoBg }
+    case "hint":
+      return { dot: theme.dim, bg: null }
+  }
 }
 
 const WELCOME = [
@@ -45,11 +52,11 @@ const WELCOME = [
 ]
 
 /** Gutter marks of lines that differ from the staged file (VS Code). */
-const CHANGE_MARKS: Record<LineChange, { glyph: string; color: string }> = {
-  added: { glyph: "▎", color: theme.gutterAdded },
-  modified: { glyph: "▎", color: theme.gutterModified },
-  removedBelow: { glyph: "▁", color: theme.gutterRemoved },
-  removedAbove: { glyph: "▔", color: theme.gutterRemoved },
+const CHANGE_MARKS: Record<LineChange, { glyph: string; color: "gutterAdded" | "gutterModified" | "gutterRemoved" }> = {
+  added: { glyph: "▎", color: "gutterAdded" },
+  modified: { glyph: "▎", color: "gutterModified" },
+  removedBelow: { glyph: "▁", color: "gutterRemoved" },
+  removedAbove: { glyph: "▔", color: "gutterRemoved" },
 }
 
 export class EditorView extends Renderable {
@@ -137,16 +144,16 @@ export class EditorView extends Renderable {
       fill(buf, this.x, y, this.width, 1, rowBg)
       if (this.lineNumbers) {
         const number = String(line.number).padStart(g - 2)
-        buf.drawText(number, this.x + 1, y, color(current ? theme.bright : theme.lineNumber), rowBg)
+        buf.drawText(number, this.x + 1, y, color(current ? theme.lineNumberActive : theme.lineNumber), rowBg)
       }
       const mark = line.change && this.changeMarks ? CHANGE_MARKS[line.change] : null
-      if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(mark.color), rowBg)
+      if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(theme[mark.color]), rowBg)
       const worst = SEVERITY_ORDER.find((sev) => line.marks?.some((m) => m.severity === sev))
-      if (worst && worst !== "hint") buf.drawText("●", this.x, y, color(MARKS[worst].dot), rowBg)
+      if (worst && worst !== "hint") buf.drawText("●", this.x, y, color(markColors(worst).dot), rowBg)
       // Breakpoints and the stopped line take the first column over problems, as VS Code's glyph margin.
       const bp = this.debug?.breakpoints.get(line.number)
       if (bp) buf.drawText(breakpointGlyph(bp.log, bp.condition), this.x, y, color(breakpointColor(bp, this.debug!.debugging)), rowBg)
-      if (stopped) buf.drawText("→", this.x, y, color(stopped.top ? theme.stackFrame : theme.ok), rowBg)
+      if (stopped) buf.drawText("→", this.x, y, color(stopped.top ? theme.stackFrame : theme.stackFrameOther), rowBg)
       this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
     })
 
@@ -169,17 +176,26 @@ export class EditorView extends Renderable {
     const match = color(theme.findMatch)
     for (const m of line.matches) fill(buf, x + m.start, y, Math.min(m.end, maxCells) - m.start, 1, match)
     for (const s of line.selections) fill(buf, x + s.start, y, Math.min(s.end, maxCells) - s.start, 1, selected)
+    const spanAt = (col: number) => line.spans.find((s) => s.start <= col && col < s.end)
+    const covers = (ranges: CellRange[], col: number) => ranges.some((r) => r.start <= col && col < r.end)
+    // A theme may give selected text a color of its own (high contrast).
+    const selectedFg = theme.selectionFg ? color(theme.selectionFg) : null
     const fgAt = (col: number) => {
-      const span = line.spans.find((s) => s.start <= col && col < s.end)
+      if (selectedFg && covers(line.selections, col)) return selectedFg
+      const span = spanAt(col)
       return span ? styleColor(span.style) : color(theme.fg)
     }
-    const covers = (ranges: CellRange[], col: number) => ranges.some((r) => r.start <= col && col < r.end)
+    const attrAt = (col: number) => {
+      const span = spanAt(col)
+      return (span ? styleAttributes(span.style) : 0) | (markAt(col) ? UNDERLINE : 0)
+    }
     const marks = line.marks ?? []
     const markAt = (col: number) => worstMark(marks, col)
     const bgAt = (col: number) => {
       if (covers(line.selections, col)) return selected
       if (covers(line.matches, col)) return match
-      const tint = markAt(col) && MARKS[markAt(col)!.severity].bg
+      const mark = markAt(col)
+      const tint = mark && markColors(mark.severity).bg
       return tint ? color(tint) : rowBg
     }
 
@@ -195,7 +211,7 @@ export class EditorView extends Renderable {
     let col = 0
     const draw = (ch: string, fg: RGBA) => {
       const bg = bgAt(col)
-      const attr = markAt(col) ? UNDERLINE : 0
+      const attr = attrAt(col)
       if (fg !== runFg || bg !== runBg || attr !== runAttr) {
         flush()
         runCol = col

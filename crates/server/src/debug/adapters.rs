@@ -11,7 +11,8 @@ pub struct AdapterConfig {
     /// The program and its arguments; `${port}` in them is the port.
     /// Empty: connect to `port` only.
     pub command: Vec<String>,
-    /// A socket adapter's port; 0 picks a free one.
+    /// A socket adapter's port; 0: the adapter listens on a port it picks
+    /// and prints (`listening at …:port`, as dlv does).
     pub port: Option<u16>,
     /// Programs to try in turn when the first one is not found.
     pub fallbacks: Vec<String>,

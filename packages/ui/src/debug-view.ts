@@ -8,6 +8,7 @@ import { basename } from "node:path"
 import type { DebugIntent } from "./debug-commands"
 import { rowText, SECTION_TITLES, watchValue, type DebugRow, type DebugViewModel } from "./debug-model"
 import { fill, text, width } from "./draw"
+import type { ThemeField } from "./color-theme"
 import { color, theme } from "./theme"
 
 export class DebugView extends Renderable {
@@ -54,12 +55,15 @@ export class DebugView extends Renderable {
   }
 
   private drawRow(buf: OptimizedBuffer, row: DebugRow, y: number, w: number, bg: RGBA, on: boolean): void {
-    const fg = color(on ? theme.bright : theme.fg)
+    const fg = color(theme.fg)
     const dim = color(theme.dim)
-    const put = (x: number, s: string, c: RGBA, bold = false) => x + text(buf, this.x + x, y, s, w - x, c, bg, bold)
+    // The focused selected row is in the list's selection color, as VS Code draws it.
+    const selected = on && this.hasFocus
+    const put = (x: number, s: string, c: RGBA, bold = false) =>
+      x + text(buf, this.x + x, y, s, w - x, selected ? color(theme.listSelectionFg) : c, bg, bold)
     switch (row.kind) {
       case "config": {
-        const x = put(1, "▷ ", color(theme.ok))
+        const x = put(1, "▷ ", color(theme.debugStart))
         put(x, `${row.config.name} ▾`, fg)
         return
       }
@@ -79,7 +83,7 @@ export class DebugView extends Renderable {
       case "variable": {
         const v = row.variable
         let x = put(2 + row.depth * 2, v.reference > 0 ? (row.open ? "▾ " : "▸ ") : "  ", dim)
-        x = put(x, v.name, color(theme.variableName))
+        x = put(x, v.name, color(theme.debugName))
         x = put(x, ": ", fg)
         put(x, v.value, color(valueColor(v.value, v.type)))
         return
@@ -89,7 +93,7 @@ export class DebugView extends Renderable {
         return
       case "watch": {
         let x = put(2, row.watch.reference > 0 ? (row.open ? "▾ " : "▸ ") : "  ", dim)
-        x = put(x, row.watch.expression, color(theme.variableName))
+        x = put(x, row.watch.expression, color(theme.debugName))
         x = put(x, ": ", fg)
         const value = watchValue(row.watch)
         put(x, value, row.watch.value === null ? dim : color(valueColor(value, null)))
@@ -139,7 +143,7 @@ export function breakpointGlyph(log: boolean, condition: boolean): string {
 
 /** Red; gray when disabled, or when the adapter could not set it. */
 export function breakpointColor(b: { enabled: boolean; verified: boolean }, debugging = true): string {
-  if (!b.enabled) return theme.dim
+  if (!b.enabled) return theme.breakpointDisabled
   return b.verified || !debugging ? theme.breakpoint : theme.breakpointUnverified
 }
 
@@ -148,19 +152,19 @@ function valueColor(value: string, type: string | null): string {
   if (/^-?\d/.test(value)) return theme.debugNumber
   if (value === "true" || value === "false" || type === "bool") return theme.debugBoolean
   if (/^["']/.test(value)) return theme.debugString
-  return theme.fg
+  return theme.debugValue
 }
 
-type Button = { intent: DebugIntent; glyph: { nerd: string; unicode: string }; color: string; title: string }
+type Button = { intent: DebugIntent; glyph: { nerd: string; unicode: string }; color: ThemeField; title: string }
 
 const BUTTONS = {
-  continue: { intent: "continue", glyph: { nerd: "", unicode: "▶" }, color: theme.debugIcon, title: "Continue (F5)" },
-  pause: { intent: "pause", glyph: { nerd: "", unicode: "‖" }, color: theme.debugIcon, title: "Pause (F6)" },
-  stepOver: { intent: "stepOver", glyph: { nerd: "", unicode: "↷" }, color: theme.debugIcon, title: "Step Over (F10)" },
-  stepInto: { intent: "stepInto", glyph: { nerd: "", unicode: "↓" }, color: theme.debugIcon, title: "Step Into (F11)" },
-  stepOut: { intent: "stepOut", glyph: { nerd: "", unicode: "↑" }, color: theme.debugIcon, title: "Step Out (Shift+F11)" },
-  restart: { intent: "restart", glyph: { nerd: "", unicode: "↻" }, color: theme.debugRestart, title: "Restart (Ctrl+Shift+F5)" },
-  stop: { intent: "stop", glyph: { nerd: "", unicode: "■" }, color: theme.debugStop, title: "Stop (Shift+F5)" },
+  continue: { intent: "continue", glyph: { nerd: "", unicode: "▶" }, color: "debugContinue", title: "Continue (F5)" },
+  pause: { intent: "pause", glyph: { nerd: "", unicode: "‖" }, color: "debugPause", title: "Pause (F6)" },
+  stepOver: { intent: "stepOver", glyph: { nerd: "", unicode: "↷" }, color: "debugStepOver", title: "Step Over (F10)" },
+  stepInto: { intent: "stepInto", glyph: { nerd: "", unicode: "↓" }, color: "debugStepInto", title: "Step Into (F11)" },
+  stepOut: { intent: "stepOut", glyph: { nerd: "", unicode: "↑" }, color: "debugStepOut", title: "Step Out (Shift+F11)" },
+  restart: { intent: "restart", glyph: { nerd: "", unicode: "↻" }, color: "debugRestart", title: "Restart (Ctrl+Shift+F5)" },
+  stop: { intent: "stop", glyph: { nerd: "", unicode: "■" }, color: "debugStop", title: "Stop (Shift+F5)" },
 } satisfies Record<string, Button>
 
 /** Cells per button: the icon between spaces, for icons drawn two cells wide. */
@@ -197,12 +201,12 @@ export class DebugToolbar extends Renderable {
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     if (!this.state?.session) return
-    const bg = color(theme.widget)
+    const bg = color(theme.debugToolBar)
     fill(buf, this.x, this.y, this.width, 1, bg)
     buf.drawText("⋮", this.x, this.y, color(theme.dim), bg)
     toolbarButtons(this.state).forEach((button, i) => {
       const glyph = this.nerd ? button.glyph.nerd : button.glyph.unicode
-      const fg = color(this.enabled(button) ? button.color : theme.faint)
+      const fg = color(this.enabled(button) ? theme[button.color] : theme.faint)
       const x = this.x + 1 + i * BUTTON_WIDTH + 1
       if (width(glyph) <= 2) buf.drawText(glyph, x, this.y, fg, bg)
     })

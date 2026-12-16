@@ -6,6 +6,7 @@ import type {
   BufferState,
   DebugAction,
   DebugConfiguration,
+  DebugOutputParams,
   DebugRunInTerminalParams,
   DebugState,
   HoverResult,
@@ -20,7 +21,7 @@ import type { PickRequest } from "./extensions/service"
 import type { LanguageProvider } from "./language-providers"
 import type { PickerItem } from "./picker"
 import type { RpcClient } from "./rpc"
-import type { CommandSpec } from "./terminal-ui"
+import type { TaskTerminalSpec } from "./workbench"
 
 /** What debugging needs from the workbench. */
 export interface DebugHost {
@@ -41,7 +42,7 @@ export interface DebugHost {
   showView(focus: boolean): void
   /** Asks to trust the folder; `after` runs once it is trusted. */
   askTrust(after: () => Promise<void>): void
-  runInTerminal(spec: CommandSpec): Promise<{ id: number }>
+  runInTerminal(spec: TaskTerminalSpec): Promise<{ id: number }>
 }
 
 /** A breakpoint or the stopped line, as the editor's gutter draws it. */
@@ -61,15 +62,11 @@ const CONTROLS: Partial<Record<DebugIntent, DebugAction>> = {
   stepOut: "stepOut",
 }
 
-/**
- * The terminal an adapter's `runInTerminal` asks for, in the shape
- * `Workbench.runInTerminal` takes. The one place to change when it takes
- * more: debugging wants `reveal: "always", focus: false, reuse: true`, and
- * env values of `null` to unset variables (today they are left out).
- */
-export function terminalSpec(p: DebugRunInTerminalParams, configName: string): CommandSpec {
-  const env = Object.fromEntries(Object.entries(p.env).filter((e): e is [string, string] => e[1] !== null))
-  return { command: p.args, name: p.title ?? `Debug: ${configName}`, cwd: p.cwd, env }
+/** The terminal an adapter's `runInTerminal` asks for, as VS Code opens
+ * it: shown but not focused, the ended terminal of the same name reused,
+ * and env values of `null` unsetting variables. */
+export function terminalSpec(p: DebugRunInTerminalParams, configName: string): TaskTerminalSpec {
+  return { command: p.args, name: p.title ?? `Debug: ${configName}`, cwd: p.cwd, env: p.env, reveal: "always", focus: false, reuse: true }
 }
 
 /** The expression at a column of a line: a name with the names before it
@@ -87,7 +84,16 @@ export function expressionAt(line: string, col: number): string | null {
 
 const option = (label: string): { label: string } => ({ label })
 
+/** Output is added to the console at most this often. */
+const OUTPUT_FRAME_MS = 16
+/** Important output flashes at most this often. */
+const FLASH_GAP_MS = 1000
+
 export class DebugUi {
+  /** Output not added to the console yet, and the timer that adds it. */
+  private output: DebugOutputParams[] = []
+  private outputTimer: ReturnType<typeof setTimeout> | null = null
+  private flashedAt = -Infinity
   state: DebugState = { session: null, threads: [], threadId: null, frames: [], frameId: null, scopes: [], watches: [], breakpoints: [], stop: 0 }
   readonly model = new DebugViewModel()
   readonly console = new DebugConsoleModel()
@@ -100,13 +106,28 @@ export class DebugUi {
     private readonly host: DebugHost,
   ) {
     rpc.on("debug/state", (params) => host.run(async () => this.onState(params)))
-    rpc.on("debug/output", (params) =>
-      host.run(async () => {
-        this.console.append(params.category, params.output)
-        if (params.category === "important") host.flash(params.output.trim(), !/exit code 0\.$/.test(params.output.trim()))
-      }),
-    )
+    rpc.on("debug/output", (params) => {
+      this.output.push(params)
+      this.outputTimer ??= setTimeout(() => {
+        this.outputTimer = null
+        host.run(async () => this.addOutput())
+      }, OUTPUT_FRAME_MS)
+    })
     rpc.on("debug/runInTerminal", (params) => host.run(async () => this.runInTerminal(params)))
+  }
+
+  /** Adds the output that came since the last frame. Important output
+   * flashes, at most once a second. */
+  private addOutput(): void {
+    const output = this.output
+    this.output = []
+    for (const p of output) this.console.append(p.category, p.output)
+    const important = output.findLast((p) => p.category === "important")?.output.trim()
+    const now = Date.now()
+    if (important && now - this.flashedAt >= FLASH_GAP_MS) {
+      this.flashedAt = now
+      this.host.flash(important, !/exit code 0\.$/.test(important))
+    }
   }
 
   /** Reads the breakpoints, watches and configurations at start. */
@@ -154,10 +175,11 @@ export class DebugUi {
   }
 
   private fetch(reference: number): void {
+    const generation = this.model.generation
     void this.rpc
       .call("debug/variables", { reference })
-      .then((result) => this.host.run(async () => this.model.setChildren(reference, result.variables)))
-      .catch(() => this.host.run(async () => this.model.setChildren(reference, [])))
+      .then((result) => this.host.run(async () => this.model.setChildren(reference, result.variables, generation)))
+      .catch(() => this.host.run(async () => this.model.setChildren(reference, [], generation)))
   }
 
   /** postDebugTask: tasks come with a later stage of vstui. */
@@ -263,13 +285,20 @@ export class DebugUi {
     }
     const index = this.model.configurations.indexOf(config)
     const bufferId = tab && !tab.isVirtual ? tab.bufferId : null
-    void this.launch(config, index, bufferId).catch((e: unknown) =>
+    this.launchAside(config, index, bufferId, false)
+  }
+
+  /** Runs `launch` outside the queue; its error is flashed. */
+  private launchAside(config: DebugConfiguration, index: number, bufferId: number | null, asked: boolean): void {
+    void this.launch(config, index, bufferId, asked).catch((e: unknown) =>
       this.host.run(async () => this.host.flash(e instanceof Error ? e.message : String(e), true)),
     )
   }
 
-  private async launch(config: DebugConfiguration, index: number, bufferId: number | null): Promise<void> {
-    if (!(await this.beforeLaunch(config))) return
+  /** `asked`: the preLaunchTask question was answered already (before
+   * the trust question). */
+  private async launch(config: DebugConfiguration, index: number, bufferId: number | null, asked: boolean): Promise<void> {
+    if (!asked && !(await this.beforeLaunch(config))) return
     const inputs: Record<string, string> = {}
     for (;;) {
       const result = await this.rpc.call("debug/start", { index, name: config.name, bufferId, inputs })
@@ -278,7 +307,7 @@ export class DebugUi {
         return this.host.run(async () => this.host.showConsole(false))
       }
       if (result.kind === "untrusted") {
-        return this.host.run(async () => this.host.askTrust(async () => void this.launch(config, index, bufferId)))
+        return this.host.run(async () => this.host.askTrust(async () => this.launchAside(config, index, bufferId, true)))
       }
       for (const input of result.inputs) {
         const value = await this.askInput(input)
@@ -396,14 +425,14 @@ export class DebugUi {
       })
   }
 
-  /** The DEBUG CONSOLE's line: evaluates it in the selected frame. */
-  async evaluate(expression: string): Promise<void> {
-    try {
-      const result = await this.rpc.call("debug/evaluate", { expression, context: "repl" })
-      this.console.append("result", `${result.result}\n`)
-    } catch (e) {
-      this.console.append("stderr", `${e instanceof Error ? e.message : String(e)}\n`)
-    }
+  /** The DEBUG CONSOLE's line: evaluates it in the selected frame. The
+   * answer is added when it comes: an expression that runs long blocks
+   * no key. */
+  evaluate(expression: string): void {
+    void this.rpc.call("debug/evaluate", { expression, context: "repl" }).then(
+      (result) => this.host.run(async () => this.console.append("result", `${result.result}\n`)),
+      (e: unknown) => this.host.run(async () => this.console.append("stderr", `${e instanceof Error ? e.message : String(e)}\n`)),
+    )
   }
 
   /** The adapter's `runInTerminal`: runs the program in a terminal of the panel. */

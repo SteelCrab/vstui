@@ -1,7 +1,7 @@
 // The terminals' side of the workbench: creates and closes them on the
 // server, sends them keys, pastes and wheel steps, and applies their screens.
 
-import type { TerminalCreateParams, TerminalExitParams } from "@vstui/protocol"
+import type { TerminalExitParams } from "@vstui/protocol"
 import { PANEL_HEIGHT } from "./panel"
 import type { KeyInput } from "./keymap"
 import type { RpcClient } from "./rpc"
@@ -16,8 +16,20 @@ export type TerminalHost = {
   empty: () => void
 }
 
-/** What to start instead of the shell, for tasks. */
-export type CommandSpec = Pick<TerminalCreateParams, "command" | "name" | "cwd" | "env">
+/** What a new terminal runs: the shell, or a command (a task). */
+export type CreateSpec = {
+  command?: string[]
+  name?: string
+  cwd?: string
+  /** Over `terminal.integrated.env`; null removes a variable. */
+  env?: Record<string, string | null>
+  /** Gets all the program's output, in order, before its exit. */
+  onOutput?: (data: string) => void
+  /** Makes it the active terminal; the default. */
+  activate?: boolean
+  /** A terminal whose place in the list it takes; that one is closed. */
+  replace?: number
+}
 
 export class TerminalUi {
   readonly model = new TerminalModel()
@@ -26,9 +38,15 @@ export class TerminalUi {
   private size = { cols: 80, rows: PANEL_HEIGHT - 1 }
   /** Who waits for a terminal's program to end. */
   private waiting = new Map<number, ((code: number | null) => void)[]>()
-  /** The exit codes of the programs that ended; none when killed or ended
-   * by a signal. */
-  private ended = new Map<number, number | null>()
+  /** Who gets a terminal's output. */
+  private taps = new Map<number, (data: string) => void>()
+  /** Output that came before its terminal's tap was set: the server may
+   * send it right after the reply that creates the terminal. */
+  private early = new Map<number, string[]>()
+  /** Creations with a tap that wait for their reply. */
+  private tapping = 0
+  /** The server or the window is gone: nothing more runs. */
+  private gone = false
 
   constructor(
     private readonly rpc: RpcClient,
@@ -40,7 +58,14 @@ export class TerminalUi {
         this.model.find(params.id)?.screen.apply(params)
       }),
     )
+    // Not queued: output comes in order, and before the queued exit.
+    rpc.on("terminal/output", (params) => {
+      const tap = this.taps.get(params.id)
+      if (tap) tap(params.data)
+      else if (this.tapping > 0) this.early.set(params.id, [...(this.early.get(params.id) ?? []), params.data])
+    })
     rpc.on("terminal/exit", (params) => host.run(async () => this.onExit(params)))
+    rpc.onClose(() => this.dispose())
   }
 
   /** Sets the size new terminals get, before the panel is drawn. */
@@ -48,37 +73,70 @@ export class TerminalUi {
     if (this.content.size().cols === 0) this.size.cols = Math.max(10, cols)
   }
 
-  /** Starts a shell, or a command, and makes it the active terminal. */
-  async create(command: CommandSpec = {}): Promise<TerminalEntry> {
-    const { id, name } = await this.rpc.call("terminal/create", { ...this.size, ...command })
-    return this.model.add(id, name, command.command !== undefined)
+  /** Starts a shell, or a command; it becomes the active terminal unless
+   * `activate` is false. */
+  async create(spec: CreateSpec = {}): Promise<TerminalEntry> {
+    const { onOutput, activate, replace, ...params } = spec
+    if (onOutput) this.tapping++
+    let created: { id: number; name: string }
+    try {
+      created = await this.rpc.call("terminal/create", { ...this.size, ...params, tap: onOutput !== undefined })
+    } finally {
+      if (onOutput && --this.tapping === 0) this.early.clear()
+    }
+    const { id, name } = created
+    if (onOutput) {
+      for (const data of this.early.get(id) ?? []) onOutput(data)
+      this.early.delete(id)
+      this.taps.set(id, onOutput)
+    }
+    if (replace !== undefined) await this.close(replace, false)
+    return this.model.add(id, name, spec.command !== undefined, activate ?? true, replace)
   }
 
-  /** Resolves with the exit code when the terminal's program ends, or
-   * ended already; with none when it is killed. */
+  /** Resolves with the exit code when the terminal's program ends, at once
+   * when it ended already; with none when it is killed, or unknown. */
   exited(id: number): Promise<number | null> {
-    const code = this.ended.get(id)
-    if (code !== undefined) return Promise.resolve(code)
-    if (!this.model.find(id)) return Promise.resolve(null)
+    const entry = this.model.find(id)
+    if (!entry) return Promise.resolve(null)
+    if (entry.exited) return Promise.resolve(entry.code)
     return new Promise((resolve) => this.waiting.set(id, [...(this.waiting.get(id) ?? []), resolve]))
   }
 
   /** Closes the active terminal and its program. */
   async kill(): Promise<void> {
     const entry = this.model.current()
+    if (entry) await this.close(entry.id)
+  }
+
+  /** Closes a terminal and its program; who waits for it gets no code.
+   * Without `leave`, it stays in the list for a terminal to replace. */
+  async close(id: number, leave = true): Promise<void> {
+    const entry = this.model.find(id)
     if (!entry) return
-    this.model.remove(entry.id)
-    this.end(entry.id, null)
+    if (leave) this.model.remove(id)
+    this.end(entry, null)
+    this.taps.delete(id)
     if (this.model.list.length === 0) this.host.empty()
-    await this.rpc.call("terminal/kill", { id: entry.id }).catch(() => {})
+    await this.rpc.call("terminal/kill", { id }).catch(() => {})
+  }
+
+  /** The server or the window is gone: every terminal ends with no code. */
+  dispose(): void {
+    this.gone = true
+    for (const entry of this.model.list) this.end(entry, null)
+    this.taps.clear()
+    this.early.clear()
   }
 
   /** Notes how a terminal's program ended, once, and tells who waits. */
-  private end(id: number, code: number | null): void {
-    if (this.ended.has(id)) return
-    this.ended.set(id, code)
-    for (const resolve of this.waiting.get(id) ?? []) resolve(code)
-    this.waiting.delete(id)
+  private end(entry: TerminalEntry, code: number | null): void {
+    if (!entry.exited) {
+      entry.exited = true
+      entry.code = code
+    }
+    for (const resolve of this.waiting.get(entry.id) ?? []) resolve(entry.code)
+    this.waiting.delete(entry.id)
   }
 
   async clear(): Promise<void> {
@@ -108,6 +166,12 @@ export class TerminalUi {
     if (data !== null) await this.input(entry, data)
   }
 
+  /** Text as it is, such as `sendSequence` gives: no paste brackets. */
+  async send(text: string): Promise<void> {
+    const entry = this.model.current()
+    if (entry && !entry.exited) await this.input(entry, text)
+  }
+
   async paste(text: string): Promise<void> {
     const entry = this.model.current()
     if (entry && !entry.exited) await this.input(entry, encodePaste(text, entry.screen.modes))
@@ -116,7 +180,7 @@ export class TerminalUi {
   /** A wheel step on a cell of the active terminal. */
   async wheel(direction: number, row: number, col: number): Promise<void> {
     const entry = this.model.current()
-    if (!entry) return
+    if (!entry || this.gone) return
     const step = encodeWheel(direction, row, col, entry.screen.modes)
     if ("scroll" in step) await this.rpc.call("terminal/scroll", { id: entry.id, lines: step.scroll })
     else if (!entry.exited && step.input) await this.input(entry, step.input)
@@ -129,7 +193,7 @@ export class TerminalUi {
   /** Every terminal takes the content area's size, as VS Code resizes them
    * all with the panel. */
   private async resize(cols: number, rows: number): Promise<void> {
-    if (cols < 1 || rows < 1) return
+    if (cols < 1 || rows < 1 || this.gone) return
     this.size = { cols, rows }
     for (const entry of this.model.list) {
       if (!sized(entry, cols, rows)) await this.rpc.call("terminal/resize", { id: entry.id, cols, rows }).catch(() => {})
@@ -138,13 +202,11 @@ export class TerminalUi {
 
   /** A shell's terminal closes with it; a task's stays until a key. */
   private onExit(params: TerminalExitParams): void {
-    this.end(params.id, params.code)
     const entry = this.model.find(params.id)
     if (!entry) return
-    if (entry.command) {
-      entry.exited = true
-      return
-    }
+    this.end(entry, params.code)
+    this.taps.delete(entry.id)
+    if (entry.command) return
     this.model.remove(entry.id)
     if (this.model.list.length === 0) this.host.empty()
     if (params.code !== 0 && params.code !== null) {

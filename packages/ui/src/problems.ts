@@ -8,7 +8,7 @@ import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
 import type { PanelContent } from "./panel"
-import { color, theme } from "./theme"
+import { color, rowFg, theme } from "./theme"
 
 export type ProblemCounts = { errors: number; warnings: number; infos: number }
 export type ProblemRow =
@@ -17,11 +17,12 @@ export type ProblemRow =
 export type ProblemsIntent = "open" | "close"
 
 export const SEVERITY_ICONS: Record<ProblemSeverity, string> = { error: "⊗", warning: "⚠", info: "ⓘ", hint: "ⓘ" }
-export const SEVERITY_COLORS: Record<ProblemSeverity, string> = {
-  error: theme.error,
-  warning: theme.modified,
-  info: theme.accent,
-  hint: theme.dim,
+/** The color of a severity's icon, from the current theme. */
+export function severityColor(severity: ProblemSeverity): string {
+  if (severity === "error") return theme.editorError
+  if (severity === "warning") return theme.editorWarning
+  if (severity === "info") return theme.editorInfo
+  return theme.dim
 }
 
 /** The status bar item: `⊗ 2 ⚠ 1`, and infos when there are any. */
@@ -148,7 +149,7 @@ export class ProblemsContent implements PanelContent {
   }
 
   draw(buf: OptimizedBuffer, x: number, y: number, w: number, h: number, focused: boolean): { x: number; y: number } | null {
-    const bg = color(theme.panel)
+    const bg = color(theme.panelBg)
     fill(buf, x, y, w, h, bg)
     const fieldBg = color(focused ? theme.inputFocused : theme.input)
     const fieldWidth = Math.min(40, w - 2)
@@ -172,23 +173,24 @@ export class ProblemsContent implements PanelContent {
       const row = rows[index]
       if (!row) break
       const rowY = y + 1 + i
-      const rowBg = color(index === selected ? (focused ? theme.treeSelectedFocused : theme.treeSelected) : theme.panel)
+      const rowBg = color(index === selected ? (focused ? theme.treeSelectedFocused : theme.treeSelected) : theme.panelBg)
+      const ink = (hex: string) => rowFg(focused && index === selected, hex)
       fill(buf, x, rowY, w, 1, rowBg)
       if (row.kind === "file") {
         let at = x + 1
-        at += text(buf, at, rowY, `▾ ${row.name}`, w - 2, color(theme.bright), rowBg)
-        if (row.folder) at += 1 + text(buf, at + 1, rowY, row.folder, x + w - at - 6, color(theme.dim), rowBg)
+        at += text(buf, at, rowY, `▾ ${row.name}`, w - 2, ink(theme.bright), rowBg)
+        if (row.folder) at += 1 + text(buf, at + 1, rowY, row.folder, x + w - at - 6, ink(theme.dim), rowBg)
         const count = ` ${row.count} `
-        buf.drawText(count, Math.min(at + 1, x + w - width(count)), rowY, color(theme.bright), color(theme.badge))
+        buf.drawText(count, Math.min(at + 1, x + w - width(count)), rowY, color(theme.countBadgeFg), color(theme.countBadgeBg))
         continue
       }
       const p = row.problem
-      buf.drawText(SEVERITY_ICONS[p.severity], x + 4, rowY, color(SEVERITY_COLORS[p.severity]), rowBg)
+      buf.drawText(SEVERITY_ICONS[p.severity], x + 4, rowY, color(severityColor(p.severity)), rowBg)
       let at = x + 6
       const message = p.message.replace(/\s*\n\s*/g, " ")
-      at += text(buf, at, rowY, message, w - 7, color(theme.fg), rowBg)
+      at += text(buf, at, rowY, message, w - 7, ink(theme.fg), rowBg)
       const where = `${p.source ? `${p.source}${p.code ? `(${p.code})` : ""} ` : ""}[Ln ${p.line + 1}, Col ${p.column + 1}]`
-      if (at + 2 < x + w) text(buf, at + 2, rowY, where, x + w - at - 3, color(theme.dim), rowBg)
+      if (at + 2 < x + w) text(buf, at + 2, rowY, where, x + w - at - 3, ink(theme.dim), rowBg)
     }
     return focused ? { x: x + 2 + view.cursor, y } : null
   }

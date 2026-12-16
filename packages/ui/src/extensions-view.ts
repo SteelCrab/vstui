@@ -7,7 +7,7 @@ import type { GalleryExtension } from "./extensions/gallery"
 import type { ExtensionInfo } from "./extensions/protocol"
 import { isPrintable, type KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
-import { color, theme } from "./theme"
+import { color, rowFg, theme } from "./theme"
 
 export type ExtensionsField = "query" | "list"
 
@@ -272,27 +272,29 @@ export class ExtensionsView extends Renderable {
       const y = this.y + HEADER + i
       const rowBg = index === selected && m.field === "list" ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : bg
       fill(buf, this.x, y, w, 1, rowBg)
-      if (row.kind === "installed") this.drawInstalled(buf, y, w, row.info, rowBg)
-      else this.drawResult(buf, y, w, row.result, rowBg)
+      const sel = focused && index === selected
+      if (row.kind === "installed") this.drawInstalled(buf, y, w, row.info, rowBg, sel)
+      else this.drawResult(buf, y, w, row.result, rowBg, sel)
     }
   }
 
-  private drawInstalled(buf: OptimizedBuffer, y: number, w: number, info: ExtensionInfo, bg: RGBA): void {
-    const fg = color(info.enabled ? theme.fg : theme.faint)
+  private drawInstalled(buf: OptimizedBuffer, y: number, w: number, info: ExtensionInfo, bg: RGBA, selected: boolean): void {
+    const fg = rowFg(selected, info.enabled ? theme.fg : theme.faint)
     const mark = info.activationError ? "⚠" : !info.enabled ? "Disabled" : info.restricted ? "Restricted" : ""
     const right = mark || `v${info.version}`
     const rightWidth = width(right)
     text(buf, this.x + 1, y, info.displayName || info.name, Math.max(0, w - rightWidth - 3), fg, bg)
-    buf.drawText(right, this.x + w - 1 - rightWidth, y, color(info.activationError ? theme.error : theme.dim), bg)
+    buf.drawText(right, this.x + w - 1 - rightWidth, y, rowFg(selected, info.activationError ? theme.error : theme.dim), bg)
   }
 
-  private drawResult(buf: OptimizedBuffer, y: number, w: number, result: GalleryExtension, bg: RGBA): void {
+  private drawResult(buf: OptimizedBuffer, y: number, w: number, result: GalleryExtension, bg: RGBA, selected: boolean): void {
+    const ink = (hex: string) => rowFg(selected, hex)
     const installed = this.model.installedAs(result)
     const right = installed ? "Installed" : `↓${formatCount(result.downloadCount)}`
     const rightWidth = width(right)
-    const used = text(buf, this.x + 1, y, result.displayName || result.name, Math.max(0, w - rightWidth - 3), color(theme.fg), bg)
-    text(buf, this.x + 2 + used, y, result.namespace, Math.max(0, w - rightWidth - used - 4), color(theme.dim), bg)
-    buf.drawText(right, this.x + w - 1 - rightWidth, y, color(theme.dim), bg)
+    const used = text(buf, this.x + 1, y, result.displayName || result.name, Math.max(0, w - rightWidth - 3), ink(theme.fg), bg)
+    text(buf, this.x + 2 + used, y, result.namespace, Math.max(0, w - rightWidth - used - 4), ink(theme.dim), bg)
+    buf.drawText(right, this.x + w - 1 - rightWidth, y, ink(theme.dim), bg)
   }
 
   private drawFooter(buf: OptimizedBuffer, w: number, bg: RGBA): void {

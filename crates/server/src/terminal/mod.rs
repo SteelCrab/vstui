@@ -2,7 +2,9 @@
 //! server's machine, their screens sent as `terminal/screen`.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::File;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -11,12 +13,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vstui_protocol::{
-    Notification, TerminalCreateParams, TerminalCreateResult, TerminalExitParams, TerminalInputParams, TerminalResizeParams,
-    TerminalScrollParams,
+    Notification, TerminalCreateParams, TerminalCreateResult, TerminalExitParams, TerminalInputParams, TerminalOutputParams,
+    TerminalResizeParams, TerminalScrollParams,
 };
 
 use crate::Event;
-use crate::agents::find_program;
 use crate::settings::TerminalSettings;
 use emulator::Emulator;
 use pty::Process;
@@ -37,6 +38,8 @@ pub enum Output {
     Changed(u32),
     /// The program ended; `code` is none when a signal ended it.
     Exited { id: u32, code: Option<i32> },
+    /// Output of a tapped terminal, before `Exited`.
+    Data { id: u32, data: String },
 }
 
 /// A running terminal. Dropping it closes it: its program gets SIGHUP and
@@ -95,11 +98,11 @@ impl Terminals {
                 (shell, settings.shell_args.clone(), missing)
             }
         };
-        let path = find_program(&program).ok_or(missing)?;
         let cwd = working_folder(params.cwd.as_deref().unwrap_or(&settings.cwd), root)?;
+        let env = pty::environment(std::env::vars_os(), &settings.env, params.env.as_ref());
+        let path = find_program(&program, &cwd, &env).ok_or(missing)?;
         let name = params.name.clone().unwrap_or_else(|| file_name(&program));
         let (rows, cols) = (cells(params.rows), cells(params.cols));
-        let env = pty::environment(std::env::vars_os(), &settings.env, params.env.as_ref());
         let spawn = pty::Spawn { program: &path, args: &args, cwd: &cwd, env, rows, cols, launcher: self.launcher.as_deref() };
         let pty = pty::spawn(spawn).map_err(|e| format!("{program}: {e}"))?;
         let io = |e: std::io::Error| format!("{program}: {e}");
@@ -121,6 +124,7 @@ impl Terminals {
             child: pty.child,
             process: Arc::clone(&process),
             command,
+            tap: params.tap.unwrap_or(false),
         };
         thread::spawn(move || reader::read(reader));
         thread::spawn(move || reader::write(writer, input_rx));
@@ -185,6 +189,11 @@ impl Terminals {
     pub fn event(&mut self, output: Output) {
         match output {
             Output::Changed(id) => self.send_screen(id),
+            Output::Data { id, data } => {
+                if self.terminals.contains_key(&id) {
+                    self.notes.push(Notification::TerminalOutput(TerminalOutputParams { id, data }));
+                }
+            }
             Output::Exited { id, code } => {
                 let Some(terminal) = self.terminals.get(&id) else { return };
                 let command = terminal.command;
@@ -237,6 +246,21 @@ fn working_folder(cwd: &str, root: &Path) -> Result<PathBuf, String> {
         true => Ok(path),
         false => Err(format!("The terminal's starting folder {} does not exist.", path.display())),
     }
+}
+
+/// The program the terminal runs, as its shell would find it (VS Code
+/// does the same): a path with a slash from the terminal's folder, a bare
+/// name on the terminal's own PATH.
+fn find_program(program: &str, cwd: &Path, env: &[(OsString, OsString)]) -> Option<PathBuf> {
+    let runnable = |path: PathBuf| {
+        let mode = std::fs::metadata(&path).ok().filter(|m| m.is_file())?.permissions().mode();
+        (mode & 0o111 != 0).then_some(path)
+    };
+    if program.contains('/') {
+        return runnable(cwd.join(program));
+    }
+    let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_os_str())?;
+    std::env::split_paths(path).filter(|dir| !dir.as_os_str().is_empty()).find_map(|dir| runnable(dir.join(program)))
 }
 
 fn file_name(program: &str) -> String {

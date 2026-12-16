@@ -30,6 +30,14 @@ pub use transport::{Incoming, Processes, Spawner};
 
 /// How long a stopping adapter gets to answer `disconnect`.
 const DISCONNECT_TIME: Duration = Duration::from_secs(2);
+/// Output is gathered this long and sent as one notification per category
+/// run, so a chatty program does not flood the UI.
+const OUTPUT_SLICE: Duration = Duration::from_millis(16);
+/// How long a hover waits for its value: the hover shows without it after.
+#[cfg(not(test))]
+const HOVER_TIME: Duration = Duration::from_millis(1500);
+#[cfg(test)]
+const HOVER_TIME: Duration = Duration::from_millis(300);
 
 pub struct Debugger {
     spawner: Box<dyn Spawner>,
@@ -47,6 +55,11 @@ pub struct Debugger {
     root: PathBuf,
     /// Counts the stops shown (`DebugState::stop`).
     stops: u32,
+    /// Output not sent yet, and whether a `Flush` will come for it.
+    output: Vec<DebugOutputParams>,
+    flush_due: bool,
+    /// A session ended for Restart: the server starts it again.
+    restart: Option<DebugStartParams>,
 }
 
 impl Default for Debugger {
@@ -63,6 +76,9 @@ impl Default for Debugger {
             state_file: None,
             root: PathBuf::new(),
             stops: 0,
+            output: Vec::new(),
+            flush_due: false,
+            restart: None,
         }
     }
 }
@@ -136,6 +152,9 @@ impl Debugger {
     /// What the main loop writes: replies, notifications, and the state
     /// when it changed.
     pub fn take_outbox(&mut self, docs: &HashMap<u32, Document>) -> Vec<Out> {
+        if self.events.is_none() {
+            self.flush_output();
+        }
         let moved = self.breakpoints.track(docs);
         if !moved.is_empty() {
             self.save();
@@ -150,8 +169,27 @@ impl Debugger {
         std::mem::take(&mut self.outbox)
     }
 
+    /// Adds output for the next `Flush`: text of the category before it
+    /// joins that.
     fn output(&mut self, category: &str, output: impl Into<String>) {
-        self.outbox.push(Out::Note(Notification::DebugOutput(DebugOutputParams { category: category.into(), output: output.into() })));
+        let output = output.into();
+        match self.output.last_mut() {
+            Some(last) if last.category == category => last.output.push_str(&output),
+            _ => self.output.push(DebugOutputParams { category: category.into(), output }),
+        }
+        if !self.flush_due
+            && let Some(events) = &self.events
+        {
+            transport::flush_after(events, OUTPUT_SLICE);
+            self.flush_due = true;
+        }
+    }
+
+    fn flush_output(&mut self) {
+        self.flush_due = false;
+        for params in self.output.drain(..) {
+            self.outbox.push(Out::Note(Notification::DebugOutput(params)));
+        }
     }
 
     /// Starts a session.
@@ -203,10 +241,18 @@ impl Debugger {
         }
         self.breakpoints.unverify();
         self.dirty = true;
-        if s.restart
-            && let Err(e) = self.start(s.launch)
-        {
-            self.output("important", e);
+        // The last words of the session come before its end.
+        self.flush_output();
+        if s.restart {
+            self.restart = Some(s.launch.params);
+        }
+    }
+
+    /// Shows what the adapter last printed for people, after it failed.
+    fn last_words(&mut self) {
+        let lines = self.session.as_ref().map(Session::last_lines).unwrap_or_default();
+        if !lines.is_empty() {
+            self.output("stderr", lines.join("\n") + "\n");
         }
     }
 
@@ -230,9 +276,9 @@ impl Debugger {
 
     /// Sends a file's breakpoints when the session takes them.
     fn send_breakpoints(&mut self, path: &Path) {
-        let arguments = self.breakpoints.arguments(path);
+        let (arguments, ids) = self.breakpoints.arguments(path);
         let Some(s) = self.session.as_mut().filter(|s| s.configured) else { return };
-        s.request("setBreakpoints", arguments, Pending::SetBreakpoints(path.to_path_buf()));
+        s.set_breakpoints(path.to_path_buf(), arguments, ids);
     }
 
     /// Breakpoints changed in `files`: saves them and tells the adapter.
@@ -253,11 +299,22 @@ impl Debugger {
                 if s.state != DebugRunState::Stopping && !s.reported {
                     let name = s.launch.name.clone();
                     s.restart = false;
+                    self.last_words();
                     self.output("important", format!("The debug adapter of {name} exited unexpectedly."));
                 }
                 self.end();
             }
-            Incoming::Failed { session, message } if Some(session) == current => self.fail(message),
+            Incoming::Failed { session, message } if Some(session) == current => {
+                self.last_words();
+                self.fail(message)
+            }
+            Incoming::Flush => self.flush_output(),
+            Incoming::Late { session, seq } if Some(session) == current => {
+                let s = self.session.as_mut().expect("the current session");
+                if let Some(Pending::Ui { ui, .. }) = s.pending.remove(&seq) {
+                    self.outbox.push(Out::Reply(ui, Err(server_error("The debug adapter did not answer in time.".into()))));
+                }
+            }
             Incoming::Timeout { session }
                 if Some(session) == current && self.session.as_ref().is_some_and(|s| s.state == DebugRunState::Stopping) =>
             {
@@ -288,11 +345,21 @@ impl Debugger {
             }
             _ => {}
         }
-        self.dirty = true;
     }
 
     fn response(&mut self, pending: Pending, result: Result<Value, String>) {
         let Some(s) = self.session.as_mut() else { return };
+        // What the state shows changes with the answers to the requests
+        // for it; a UI request's answer goes to the UI alone.
+        let shows = matches!(
+            pending,
+            Pending::Threads { .. }
+                | Pending::StackTrace { .. }
+                | Pending::Scopes { .. }
+                | Pending::ScopeVariables { .. }
+                | Pending::Watch { .. }
+        );
+        self.dirty |= shows;
         let generation = s.generation;
         let fresh = |g: u32| g == generation;
         match (pending, result) {
@@ -306,9 +373,14 @@ impl Debugger {
                 s.reported = true;
                 self.fail(message);
             }
-            (Pending::SetBreakpoints(path), Ok(body)) => {
+            (Pending::SetBreakpoints { path, ids, request }, Ok(body)) => {
+                // An answer to an older request is about other breakpoints.
+                if s.breakpoint_requests.get(&path) != Some(&request) {
+                    return;
+                }
                 let answers = body.get("breakpoints").and_then(Value::as_array).cloned().unwrap_or_default();
-                self.breakpoints.verified(&path, &answers);
+                self.breakpoints.verified(&ids, &answers);
+                self.dirty = true;
             }
             (Pending::Threads { generation }, Ok(body)) if fresh(generation) => {
                 s.threads = session::threads(&body);
@@ -388,17 +460,30 @@ impl Debugger {
     }
 
     fn adapter_event(&mut self, name: &str, body: &Value) {
+        // Output goes to the console only: no new state for it.
+        self.dirty |= matches!(name, "initialized" | "stopped" | "continued" | "breakpoint" | "thread" | "capabilities");
         match name {
             "initialized" => {
                 for path in self.breakpoints.files() {
-                    let arguments = self.breakpoints.arguments(&path);
+                    let (arguments, ids) = self.breakpoints.arguments(&path);
                     if let Some(s) = self.session.as_mut() {
-                        s.request("setBreakpoints", arguments, Pending::SetBreakpoints(path));
+                        s.set_breakpoints(path, arguments, ids);
                     }
                 }
                 let Some(s) = self.session.as_mut() else { return };
                 s.configured = true;
-                s.request("setExceptionBreakpoints", json!({"filters": []}), Pending::Other);
+                // The filters on by default, as VS Code sets them: debugpy's
+                // "uncaught", for one.
+                let filters: Vec<Value> = s
+                    .capabilities
+                    .get("exceptionBreakpointFilters")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| f.get("default").and_then(Value::as_bool) == Some(true))
+                    .filter_map(|f| f.get("filter").cloned())
+                    .collect();
+                s.request("setExceptionBreakpoints", json!({"filters": filters}), Pending::Other);
                 if s.supports("supportsConfigurationDoneRequest") {
                     s.request("configurationDone", json!({}), Pending::Other);
                 }
@@ -407,7 +492,8 @@ impl Debugger {
                 }
             }
             "stopped" => {
-                let Some(s) = self.session.as_mut() else { return };
+                // A stopping session stays so until it ends or has had its time.
+                let Some(s) = self.session.as_mut().filter(|s| s.state != DebugRunState::Stopping) else { return };
                 s.running();
                 s.state = DebugRunState::Stopped;
                 s.reason = session::text(body, "description").or_else(|| session::text(body, "reason"));
@@ -536,10 +622,15 @@ impl Debugger {
         Ok(())
     }
 
-    /// Sends a request a UI request waits for.
+    /// Sends a request a UI request waits for. A hover waits a short
+    /// time only; the rest wait for the answer or the end of the session.
     fn ask(&mut self, ui: u64, command: &str, arguments: Value, ask: UiAsk) -> Result<Value, RpcError> {
         let s = self.session.as_mut().ok_or_else(|| server_error(not_debugging()))?;
-        s.request(command, arguments, Pending::Ui { ui, ask });
+        let hover = matches!(ask, UiAsk::Hover { .. });
+        let seq = s.request(command, arguments, Pending::Ui { ui, ask });
+        if hover && let Some(events) = &self.events {
+            transport::late_after(events, HOVER_TIME, s.id, seq);
+        }
         Err(RpcError { code: crate::LATER, message: "answered later".into() })
     }
 
@@ -705,6 +796,20 @@ impl Server {
 
     pub(crate) fn debug_event(&mut self, incoming: Incoming) {
         self.debug.event(incoming);
+        // Restart reads launch.json and finds the adapter again: either may
+        // have changed (a new port, for one).
+        if let Some(params) = self.debug.restart.take() {
+            let name = params.name.clone();
+            let problem = match self.debug_start(params) {
+                Ok(DebugStartResult::Started) => None,
+                Ok(DebugStartResult::Untrusted) => Some("The folder is not trusted.".to_string()),
+                Ok(DebugStartResult::NeedsInputs { .. }) => Some("launch.json asks for new inputs: start it again (F5).".to_string()),
+                Err(e) => Some(e),
+            };
+            if let Some(problem) = problem {
+                self.debug.output("important", format!("{name} did not restart: {problem}"));
+            }
+        }
     }
 
     /// Starts a launch configuration, unless the folder is not trusted or
@@ -723,8 +828,16 @@ impl Server {
         if !needed.is_empty() {
             return Ok(DebugStartResult::NeedsInputs { inputs: needed });
         }
-        let ctx = self.var_context(params.buffer_id, params.inputs);
-        let arguments = variables::substitute_json(&config.value, &ctx).map_err(|e| format!("{}: {e}", config.info.name))?;
+        let ctx = self.var_context(params.buffer_id, params.inputs.clone());
+        let mut arguments = variables::substitute_json(&config.value, &ctx).map_err(|e| format!("{}: {e}", config.info.name))?;
+        // The adapter runs outside the workspace (see `adapter_cwd`); the
+        // program runs in it unless the configuration says where, as VS
+        // Code's debug extensions default it.
+        if config.info.request == "launch"
+            && let Some(object) = arguments.as_object_mut()
+        {
+            object.entry("cwd").or_insert_with(|| json!(self.root.display().to_string()));
+        }
         if let Some(s) = &self.debug.session {
             return Err(format!("{} is being debugged. Stop it first (Shift+F5).", s.launch.name));
         }
@@ -735,20 +848,18 @@ impl Server {
             request: config.info.request,
             arguments,
             adapter,
-            cwd: self.root.clone(),
+            cwd: self.adapter_cwd(),
+            params,
         };
         self.debug.start(launch)?;
         Ok(DebugStartResult::Started)
     }
 
-    /// The adapter of a debug type, with its program found and its port
-    /// chosen.
+    /// The adapter of a debug type, with its program found. With port 0
+    /// the adapter picks its port and prints it.
     fn debug_adapter(&self, debug_type: &str) -> Result<Adapter, String> {
         let config = adapters::adapter_for(debug_type, &self.settings.effective().debug_adapters)?;
-        let port = match config.port {
-            Some(0) => Some(free_port()?),
-            other => other,
-        };
+        let port = config.port;
         let with_port = |s: &String| port.map_or_else(|| s.clone(), |p| s.replace("${port}", &p.to_string()));
         let Some((program, args)) = config.command.split_first() else {
             return Ok(Adapter { program: None, args: Vec::new(), port });
@@ -757,6 +868,13 @@ impl Server {
             format!("The debug adapter {program} was not found. Install it, or set vstui.debugAdapters in the user settings.")
         })?;
         Ok(Adapter { program: Some(found), args: args.iter().map(with_port).collect(), port })
+    }
+
+    /// Where adapters run: never in the workspace, whose files must not
+    /// stand in for an adapter's own (`python3 -m debugpy.adapter` imports
+    /// from its working folder first). The user config folder, else `/`.
+    fn adapter_cwd(&self) -> PathBuf {
+        self.config_dir.clone().filter(|d| d.is_dir()).unwrap_or_else(|| PathBuf::from("/"))
     }
 
     /// What `${…}` variables are made of: the workspace, the active
@@ -792,12 +910,6 @@ impl Server {
     pub(crate) fn debug_outbox(&mut self) -> Vec<Out> {
         self.debug.take_outbox(&self.docs)
     }
-}
-
-/// A port nothing listens on now, for an adapter to listen on.
-fn free_port() -> Result<u16, String> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("No free port for the debug adapter: {e}"))?;
-    listener.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
