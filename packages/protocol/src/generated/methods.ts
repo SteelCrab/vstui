@@ -40,6 +40,7 @@ import type { HoverParams } from "./HoverParams";
 import type { HoverResult } from "./HoverResult";
 import type { InitializeParams } from "./InitializeParams";
 import type { InitializeResult } from "./InitializeResult";
+import type { InsertCompletionParams } from "./InsertCompletionParams";
 import type { LanguageEditedParams } from "./LanguageEditedParams";
 import type { LanguageMessageParams } from "./LanguageMessageParams";
 import type { LanguagePositionParams } from "./LanguagePositionParams";
@@ -121,6 +122,7 @@ export interface Methods {
   "language/position": { params: LanguagePositionParams; result: LanguagePositionResult };
   "language/describeLocations": { params: DescribeLocationsParams; result: LocationsResult };
   "language/setDiagnostics": { params: SetDiagnosticsParams; result: Empty };
+  "language/insertCompletion": { params: InsertCompletionParams; result: BufferState };
   "workspace/trust": { params: Empty; result: TrustState };
   "workspace/setTrust": { params: SetTrustParams; result: TrustState };
   "buffer/text": { params: BufferTextParams; result: BufferTextResult };

@@ -571,6 +571,73 @@ exports.activate = (context) => {
     expect(r.port.flashes).toContain("Extension test.spin is not responding; the extension host was restarted.")
   })
 
+  test("in Restricted Mode an extension that does not support it waits for trust", async () => {
+    r = await rig({
+      files: { "x.marker": "" },
+      before: (dir) => {
+        writeExtension(dir, {
+          name: "strict",
+          manifest: {
+            activationEvents: ["workspaceContains:x.marker"],
+            capabilities: { untrustedWorkspaces: { supported: false } },
+            contributes: { commands: [{ command: "strict.go", title: "Go" }] },
+          },
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  vscode.window.showInformationMessage("strict on " + vscode.workspace.isTrusted)
+  vscode.commands.registerCommand("strict.go", () => vscode.window.showInformationMessage("strict went"))
+}`,
+        })
+        writeExtension(dir, {
+          name: "limited",
+          manifest: { activationEvents: ["*"], capabilities: { untrustedWorkspaces: { supported: "limited" } } },
+          main: `exports.activate = () => require("vscode").window.showInformationMessage("limited on")`,
+        })
+      },
+    })
+    r.port.trust = false
+    await start(r)
+    await until(() => r!.port.flashes.includes("limited on"), "the limited extension")
+    await Bun.sleep(50)
+    expect(r.port.flashes).toEqual(["limited on"])
+    const strict = () => r!.service.extensions().find((e) => e.id === "test.strict")!
+    expect([strict().active, strict().restricted]).toEqual([false, true])
+    await expect(r.service.execute("strict.go")).rejects.toThrow("This extension is disabled in Restricted Mode")
+    r.service.trustChanged(true)
+    await until(() => r!.port.flashes.includes("strict on true"), "the activation after the grant")
+    await until(() => strict().active && !strict().restricted, "the new state")
+    await r.service.execute("strict.go")
+    await until(() => r!.port.flashes.includes("strict went"), "the command")
+  })
+
+  test("a snippet completion goes in as text, with the cursor at its final tab stop", async () => {
+    r = await rig({
+      files: { "a.rs": "fn main() { lo }\n" },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { activationEvents: ["onLanguage:rust"] },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  vscode.window.showInformationMessage("ready")
+  const item = new vscode.CompletionItem("log")
+  item.insertText = new vscode.SnippetString("log(\${1:msg})$0")
+  context.subscriptions.push(vscode.languages.registerCompletionItemProvider("rust", { provideCompletionItems: () => [item] }))
+}`,
+        }),
+    })
+    await start(r)
+    let state = await openRust(r)
+    await until(() => r!.port.flashes.includes("ready"), "activation")
+    state = await r.server.client.call("buffer/command", { bufferId: state.bufferId, command: { type: "select", line: 0, start: 14, end: 14 } })
+    const provider = r.service.languageProvider()
+    const list = await provider.completion!(state, null)
+    expect(list!.items.map((i) => i.label)).toEqual(["log"])
+    const after = await provider.applyCompletion!(state.bufferId, list!.resultId, 0)
+    const text = await r.server.client.call("buffer/text", { bufferId: state.bufferId, includeText: true })
+    expect(text.text).toBe("fn main() { log(msg) }\n")
+    expect(after.cursorCol).toBe(21)
+  })
+
   test("disabling an extension takes its diagnostics away", async () => {
     r = await rig({
       files: { "a.rs": "fn main() {}\n" },

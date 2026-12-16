@@ -15,6 +15,8 @@ export interface TrustHost {
   flash(text: string, error: boolean): void
   /** The trust changed (Workspace Trust turned off counts as trusted). */
   trustChanged(trusted: boolean): void
+  /** A picker or question is open: a question of its own would close it. */
+  busy(): boolean
 }
 
 const item = (label: string, index: number): PickerItem => ({ id: String(index), label, labelMatches: [] })
@@ -32,7 +34,14 @@ export class WorkspaceTrust {
     rpc.on("workspace/trustRequired", (params) =>
       host.run(async () => {
         this.state = params
-        if (!this.asked) this.ask()
+        if (this.asked) return
+        if (host.busy()) {
+          // The person is answering something else; the status item asks later.
+          this.asked = true
+          host.flash("Restricted Mode: click Restricted Mode in the status bar to trust this folder.", false)
+          return
+        }
+        this.ask()
       }),
     )
     rpc.on("workspace/trustChanged", (params) =>
@@ -52,6 +61,11 @@ export class WorkspaceTrust {
     return this.state !== null && !this.state.trusted
   }
 
+  /** Code from the folder may run; not while the trust is unknown. */
+  get trusted(): boolean {
+    return this.state?.trusted === true
+  }
+
   /** Asks whether to trust the folder. */
   ask(): void {
     this.asked = true
@@ -68,13 +82,23 @@ export class WorkspaceTrust {
       return
     }
     if (this.restricted) return this.ask()
+    // Trust from a folder above: only that folder's trust can be stopped, and
+    // the person sees which folder it is.
+    const parent = this.state?.trustedBy && this.state.trustedBy !== this.state.folder ? this.state.trustedBy : null
+    if (parent) {
+      const items = [item(`Keep trusting ${parent}`, 0), item(`Stop trusting ${parent} (Restricted Mode)`, 1)]
+      this.host.pick(`This folder is trusted because ${parent} is trusted.`, items, async (index) => {
+        if (index === 1) await this.set(false, parent)
+      })
+      return
+    }
     const items = [item("Keep trusting this folder", 0), item("Stop trusting this folder (Restricted Mode)", 1)]
     this.host.pick("This folder is trusted. Language servers can run code from it.", items, async (index) => {
       if (index === 1) await this.set(false)
     })
   }
 
-  private async set(trusted: boolean): Promise<void> {
-    this.state = await this.rpc.call("workspace/setTrust", { trusted })
+  private async set(trusted: boolean, folder?: string): Promise<void> {
+    this.state = await this.rpc.call("workspace/setTrust", folder ? { trusted, folder } : { trusted })
   }
 }

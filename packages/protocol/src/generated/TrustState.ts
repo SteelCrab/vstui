@@ -12,4 +12,9 @@ enabled: boolean, trusted: boolean,
 /**
  * The workspace folder.
  */
-folder: string, };
+folder: string, 
+/**
+ * The listed folder that gives the trust: the workspace folder or a
+ * folder above it.
+ */
+trustedBy: string | null, };

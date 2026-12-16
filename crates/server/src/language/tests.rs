@@ -843,6 +843,7 @@ fn an_edit_made_while_renaming_drops_the_rename() {
 }
 
 const TRUST_ON: &str = r#"{"security.workspace.trust.enabled": true}"#;
+const OUTSIDE: &str = "Restricted Mode: language features are off for files outside trusted folders.";
 
 #[test]
 fn no_server_starts_before_the_folder_is_trusted() {
@@ -896,10 +897,20 @@ fn trust_is_kept_covers_subfolders_and_can_be_turned_off() {
     let state = trust(config.path());
     assert!(state.trusted, "a trusted parent trusts the workspace");
     assert_eq!(PathBuf::from(state.folder), work.canonicalize().unwrap());
+    let parent_entry = parent.path().canonicalize().unwrap().display().to_string();
+    assert_eq!(state.trusted_by.as_deref(), Some(parent_entry.as_str()));
+    // Stopping the trust of the workspace keeps the parent's: the parent
+    // goes only when named.
+    let mut server = Server::new(work.clone()).with_config_dir(config.path().to_path_buf());
+    server.initialize(InitializeParams { root: None }).unwrap();
+    assert!(server.set_trust(false, None).unwrap().trusted);
+    assert!(server.set_trust(false, Some("/elsewhere".into())).is_err(), "only a folder above the workspace");
+    let state = server.set_trust(false, Some(parent_entry.clone())).unwrap();
+    assert!(!state.trusted && state.trusted_by.is_none());
     std::fs::remove_file(config.path().join("trusted-folders.json")).unwrap();
     let mut server = Server::new(work.clone()).with_config_dir(config.path().to_path_buf());
     server.initialize(InitializeParams { root: None }).unwrap();
-    assert!(server.set_trust(true).unwrap().trusted);
+    assert!(server.set_trust(true, None).unwrap().trusted);
     assert!(trust(config.path()).trusted, "the choice is kept for the next session");
     std::fs::write(config.path().join("settings.json"), r#"{"security.workspace.trust.enabled": false}"#).unwrap();
     let other = tempfile::tempdir().unwrap();
@@ -910,13 +921,44 @@ fn trust_is_kept_covers_subfolders_and_can_be_turned_off() {
 }
 
 #[test]
-fn a_file_outside_the_workspace_follows_the_workspace_trust() {
+fn a_file_outside_the_trusted_folders_starts_no_server() {
     let outside = tempfile::tempdir().unwrap();
-    let file = outside.path().canonicalize().unwrap().join("x.rs");
-    std::fs::write(&file, "x\n").unwrap();
-    let mut h = H::with(&[("a.rs", "a\n")], Some(TRUST_ON), handler(|_, _| None), &[]);
-    h.call("buffer/open", json!({"path": file, "width": 40, "height": 10}));
-    h.note("workspace/trustRequired", |_| true);
+    let o = outside.path().canonicalize().unwrap();
+    for (name, text) in [("x.rs", "x\n"), ("proj/Cargo.toml", ""), ("proj/src/z.rs", "z\n")] {
+        std::fs::create_dir_all(o.join(name).parent().unwrap()).unwrap();
+        std::fs::write(o.join(name), text).unwrap();
+    }
+    let settings = r#"{"security.workspace.trust.enabled": true,
+        "vstui.languageServers": {"rust": {"command": ["rust-analyzer"], "rootMarkers": ["Cargo.toml"]}}}"#;
+    let mut h = H::with(&[("a.rs", "a\n")], Some(settings), handler(|_, _| None), &[]);
+    assert_eq!(h.call("workspace/setTrust", json!({"trusted": true}))["trusted"], true);
+    // No server runs yet: a file outside does not start one, nor does a
+    // project its root marker finds there.
+    h.call("buffer/open", json!({"path": o.join("x.rs"), "width": 40, "height": 10}));
+    h.call("buffer/open", json!({"path": o.join("proj/src/z.rs"), "width": 40, "height": 10}));
+    let outside_only = |p: &Value| {
+        let servers = p["servers"].as_array().unwrap();
+        servers.len() == 2 && servers.iter().all(|s| s["state"] == "stopped" && s["message"] == OUTSIDE)
+    };
+    h.note("language/status", outside_only);
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 0);
+    assert!(!h.lines.iter().any(|l| l["method"] == "workspace/trustRequired"), "no question: trusting the workspace does not help");
+    // Trusting the project's folder (here, by another window) starts its server.
+    let listed = json!({"folders": [h.root, o.join("proj")]});
+    std::fs::write(h._config.path().join("trusted-folders.json"), listed.to_string()).unwrap();
+    h.call("workspace/trust", json!({}));
+    assert_eq!(h.received("initialize", 1)["params"]["rootUri"], uri::from_path(&o.join("proj")));
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn buffers_without_a_file_keep_no_language_when_associations_change() {
+    let mut h = H::new(&[("a.txt", "a\n")], handler(|_, _| None));
+    let params = json!({"name": "notes.rs", "text": "x\n", "language": null, "readOnly": false, "width": 40, "height": 10});
+    let id = h.call("buffer/openVirtual", params)["bufferId"].clone();
+    let associations = json!({"scope": "workspace", "key": "files.associations", "value": {"*.md": "markdown"}});
+    assert_eq!(h.call("settings/update", associations)["error"], Value::Null);
+    assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": false}))["languageId"], Value::Null);
     assert_eq!(h.spawns.load(Ordering::SeqCst), 0);
 }
 
@@ -978,4 +1020,19 @@ fn extension_diagnostics_show_with_the_servers() {
     // An empty list takes them away.
     h.call("language/setDiagnostics", json!({"source": "test.lint:words", "path": path, "diagnostics": []}));
     h.note("language/diagnostics", |p| p["problems"] == json!([]));
+}
+
+#[test]
+fn an_extension_snippet_takes_the_place_of_the_word_before_the_cursor() {
+    let mut h = H::new(&[("a.txt", "x lo\n")], handler(|_, _| None));
+    let id = h.open("a.txt");
+    h.select(id, 0, 4);
+    let state = h.call("language/insertCompletion", json!({"bufferId": id, "text": "log(${1:msg}, $0)", "snippet": true}));
+    assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": true}))["text"], "x log(msg, )\n");
+    assert_eq!((state["cursorLine"].as_u64(), state["cursorCol"].as_u64()), (Some(1), Some(12)));
+    // Plain text goes in as it is; the cursor ends after it.
+    h.select(id, 0, 1);
+    let state = h.call("language/insertCompletion", json!({"bufferId": id, "text": "y$0", "snippet": false}));
+    assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": true}))["text"], "y$0 log(msg, )\n");
+    assert_eq!(state["cursorCol"].as_u64(), Some(4));
 }

@@ -3,4 +3,9 @@
 /**
  * Trusts the workspace folder, or stops trusting it.
  */
-export type SetTrustParams = { trusted: boolean, };
+export type SetTrustParams = { trusted: boolean, 
+/**
+ * When stopping the trust: the listed folder above the workspace to
+ * stop trusting. Without it only the workspace folder's own entry goes.
+ */
+folder?: string, };

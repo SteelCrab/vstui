@@ -371,3 +371,14 @@ pub struct SetDiagnosticsParams {
     pub path: String,
     pub diagnostics: Vec<ExternalDiagnostic>,
 }
+
+/// Puts an extension's completion in place of the word before the cursor.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InsertCompletionParams {
+    pub buffer_id: u32,
+    pub text: String,
+    /// `text` is a snippet: placeholders become their default text and the
+    /// cursor goes to `$0`, else to the end.
+    pub snippet: bool,
+}

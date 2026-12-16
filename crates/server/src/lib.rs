@@ -318,12 +318,19 @@ impl Server {
             Request::LanguageRestart(p) => self.ask(Ask::Restart(p)),
             Request::LanguagePosition(p) => self.doc(p.buffer_id).and_then(|(_, doc)| json(language::position_for_extensions(doc, p.at))),
             Request::LanguageDescribeLocations(p) => json(language::describe_locations(&p.locations, &self.docs)),
+            Request::LanguageInsertCompletion(p) => self
+                .doc(p.buffer_id)
+                .map(|(id, doc)| {
+                    language::insert_completion(doc, &p);
+                    state(id, doc)
+                })
+                .and_then(json),
             Request::LanguageSetDiagnostics(p) => {
                 self.language.set_external_diagnostics(p, &mut self.docs);
                 json(Empty {})
             }
-            Request::WorkspaceTrust(_) => json(self.trust_state()),
-            Request::WorkspaceSetTrust(p) => self.set_trust(p.trusted).and_then(json),
+            Request::WorkspaceTrust(_) => json(self.current_trust()),
+            Request::WorkspaceSetTrust(p) => self.set_trust(p.trusted, p.folder).and_then(json),
         };
         (result, flow)
     }
@@ -598,19 +605,38 @@ impl Server {
     /// the trusted folders.
     fn trust_state(&self) -> TrustState {
         let enabled = self.applied.as_ref().is_none_or(|a| a.trust_enabled);
-        TrustState { enabled, trusted: !enabled || self.trust.trusts(&self.root), folder: self.root.display().to_string() }
+        let trusted_by = self.trust.trusted_by(&self.root).filter(|_| enabled).map(|f| f.display().to_string());
+        TrustState { enabled, trusted: !enabled || trusted_by.is_some(), folder: self.root.display().to_string(), trusted_by }
     }
 
     /// Lets language servers run, or stops them, as the trust says.
     fn apply_trust(&mut self) {
         let state = self.trust_state();
-        self.language.set_trust(state, &mut self.docs);
+        self.language.set_trust(state, self.trust.folders().to_vec(), &mut self.docs);
     }
 
-    /// Trusts the workspace folder, or stops trusting it, for good.
-    fn set_trust(&mut self, trusted: bool) -> Result<TrustState, RpcError> {
+    /// The trust as the list says now: another window may have changed it.
+    fn current_trust(&mut self) -> TrustState {
+        self.trust.reload();
+        self.apply_trust();
+        self.trust_state()
+    }
+
+    /// Trusts the workspace folder, or stops trusting it (or, named in
+    /// `folder`, a listed folder above it), for good.
+    fn set_trust(&mut self, trusted: bool, folder: Option<String>) -> Result<TrustState, RpcError> {
         let file = self.config_dir.as_ref().map_or_else(|| self.root.clone(), |d| d.join(trust::FILE_NAME));
-        self.trust.set(&self.root, trusted).map_err(|e| io_error(&file, e))?;
+        let target = match folder {
+            Some(folder) if !trusted && Path::new(&folder).is_absolute() && self.root.starts_with(&folder) => PathBuf::from(folder),
+            Some(folder) => {
+                return Err(RpcError {
+                    code: RpcError::SERVER,
+                    message: format!("{folder} is not the workspace folder or a folder above it."),
+                });
+            }
+            None => self.root.clone(),
+        };
+        self.trust.set(&target, trusted).map_err(|e| io_error(&file, e))?;
         self.apply_trust();
         Ok(self.trust_state())
     }

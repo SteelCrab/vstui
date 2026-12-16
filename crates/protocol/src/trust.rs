@@ -13,6 +13,9 @@ pub struct TrustState {
     pub trusted: bool,
     /// The workspace folder.
     pub folder: String,
+    /// The listed folder that gives the trust: the workspace folder or a
+    /// folder above it.
+    pub trusted_by: Option<String>,
 }
 
 /// Trusts the workspace folder, or stops trusting it.
@@ -20,4 +23,9 @@ pub struct TrustState {
 #[serde(rename_all = "camelCase")]
 pub struct SetTrustParams {
     pub trusted: bool,
+    /// When stopping the trust: the listed folder above the workspace to
+    /// stop trusting. Without it only the workspace folder's own entry goes.
+    #[ts(optional)]
+    #[serde(default)]
+    pub folder: Option<String>,
 }

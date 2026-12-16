@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs"
 import { join, sep } from "node:path"
 import { Gallery, DEFAULT_GALLERY } from "./gallery"
 import { knownLanguages, languageIdOf } from "./languages"
-import { contributedSettings, type LanguageContribution } from "./manifest"
+import { contributedSettings, runsUntrusted, type LanguageContribution } from "./manifest"
 import { Peer } from "./peer"
 import type {
   CompletionData,
@@ -66,6 +66,8 @@ const NOT_RESPONDING = "not responding"
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+const RESTRICTED = "This extension is disabled in Restricted Mode. Trust the folder to use it."
+
 export class ExtensionHost implements DocumentOwner, ConfigSource {
   root = ""
   store: ExtensionStore | null = null
@@ -78,6 +80,8 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   activeUri: string | null = null
   private revision = 0
   private trusted = true
+  /** Extensions whose activation waits for the folder's trust. */
+  private readonly waitingForTrust = new Set<LoadedExtension>()
   private providerMs = 3000
   settingsState: SettingsState | null = null
   readonly sessionId = randomUUID()
@@ -118,6 +122,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     ui.handle("commands/execute", async ({ command, args }) => {
       await this.synced()
       await this.activateByEvent(`onCommand:${command}`)
+      if (!this.commands.has(command) && this.contributors(command).some((e) => this.restricted(e))) throw new Error(RESTRICTED)
       const owner = this.commands.get(command)?.owner
       const ext = owner ? this.extensions.get(owner) : undefined
       const done = ext ? await this.running(ext, "command") : () => {}
@@ -212,6 +217,16 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     }
   }
 
+  /** It does not run in Restricted Mode, and the folder is not trusted. */
+  private restricted(ext: LoadedExtension): boolean {
+    return !this.trusted && !runsUntrusted(ext.installed.manifest)
+  }
+
+  /** Enabled extensions that contribute `command`. */
+  private contributors(command: string): LoadedExtension[] {
+    return [...this.extensions.values()].filter((e) => e.installed.enabled && e.installed.manifest.commands.some((c) => c.command === command))
+  }
+
   private events(ext: LoadedExtension): string[] {
     return ext.installed.manifest.activationEvents
   }
@@ -244,6 +259,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
         active: e.state === "active",
         source: e.installed.source,
         activationError: e.error,
+        restricted: e.installed.enabled && e.state !== "active" && this.restricted(e),
         commands: m.commands,
         keybindings: m.keybindings,
         settings: contributedSettings(m),
@@ -309,6 +325,11 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
 
   async activate(ext: LoadedExtension): Promise<void> {
     if (ext.state === "active" || !ext.installed.enabled || !ext.installed.manifest.main) return
+    // It starts once the folder is trusted.
+    if (this.restricted(ext)) {
+      this.waitingForTrust.add(ext)
+      return
+    }
     // It hung an earlier host of this window.
     if (ext.error === NOT_RESPONDING) return
     if (ext.activating) return ext.activating
@@ -644,10 +665,17 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     return this.trusted
   }
 
+  /** Takes the folder's trust. Granting it fires `onDidGrantWorkspaceTrust`
+   * and starts the extensions that waited for it. */
   private setTrusted(trusted: boolean): void {
     const granted = trusted && !this.trusted
     this.trusted = trusted
-    if (granted) this.onDidGrantWorkspaceTrust.fire()
+    this.changed()
+    if (!granted) return
+    this.onDidGrantWorkspaceTrust.fire()
+    const waiting = [...this.waitingForTrust]
+    this.waitingForTrust.clear()
+    for (const ext of waiting) void this.activate(ext).then(() => this.changed())
   }
 
   // Configuration
@@ -730,6 +758,8 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
           detail: typeof item.detail === "string" ? item.detail : null,
           documentation: markdownText(item.documentation),
           insertText: typeof insert === "string" ? insert : insert && typeof insert === "object" ? String((insert as { value: string }).value) : label,
+          // A `SnippetString` is the one kind of object `insertText` may be.
+          snippet: !!insert && typeof insert === "object",
         }
       })
     })

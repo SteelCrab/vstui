@@ -3,7 +3,7 @@
 // through the workbench), and keeps what the workbench shows: the
 // installed extensions, status bar items and output channels.
 
-import type { BufferState, CellPosition, CompletionEntry, LocationKind, SettingsResult, SettingsState, TextPosition } from "@vstui/protocol"
+import type { BufferState, CellPosition, CompletionEntry, LocationKind, SettingsResult, SettingsState } from "@vstui/protocol"
 import { spawn } from "node:child_process"
 import type { RpcClient } from "../rpc"
 import type { HostConnection, HostLauncher } from "./client"
@@ -444,15 +444,12 @@ export class ExtensionsService {
     return (await this.rpc.call("language/describeLocations", { locations: answer.result })).locations
   }
 
-  /** Puts an item of an extension's list in place of the word before the cursor. */
+  /** Puts an item of an extension's list in place of the word before the
+   * cursor; the server turns a snippet into text. */
   private async applyCompletion(bufferId: number, resultId: number, index: number): Promise<BufferState> {
     const item = this.completions.get(resultId)?.[index]
     if (!item) throw new Error("The completion list is gone.")
-    const where = await this.rpc.call("language/position", { bufferId })
-    const end = where.position ?? { line: 0, character: 0 }
-    // String lengths count UTF-16 units, as positions do.
-    const start: TextPosition = { line: end.line, character: end.character - where.prefix.length }
-    return this.rpc.call("buffer/edit", { bufferId, edits: [{ range: { start, end }, text: item.insertText }] })
+    return this.rpc.call("language/insertCompletion", { bufferId, text: item.insertText, snippet: item.snippet })
   }
 
   /** A diagnostic collection's problems for a document, to the server,

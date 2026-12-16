@@ -20,6 +20,8 @@ export type ExtensionInfo = {
   source: InstallSource
   /** Why activation failed, if it did. */
   activationError: string | null
+  /** It does not run in Restricted Mode and waits for the folder's trust. */
+  restricted: boolean
   commands: CommandContribution[]
   keybindings: KeybindingContribution[]
   settings: SettingSchema[]
@@ -87,7 +89,15 @@ export type StatusItemData = {
 export type RunKind = "activate" | "command" | "provider"
 
 /** Results of extensions' language providers. */
-export type CompletionData = { label: string; kind: number | null; detail: string | null; documentation: string | null; insertText: string }
+export type CompletionData = {
+  label: string
+  kind: number | null
+  detail: string | null
+  documentation: string | null
+  insertText: string
+  /** `insertText` is a snippet (from a `SnippetString`). */
+  snippet: boolean
+}
 export type LocationData = { uri: string; range: TextRange }
 export type DiagnosticData = { range: TextRange; message: string; severity: number; source: string | null; code: string | null }
 

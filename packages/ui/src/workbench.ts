@@ -427,6 +427,7 @@ export class Workbench {
       pick,
       flash: (text, error) => this.flash(text, error),
       trustChanged: (trusted) => this.extensions?.trustChanged(trusted),
+      busy: () => this.picker.open,
     })
     this.panel = new PanelView(renderer, {
       click: (row) =>
@@ -579,7 +580,8 @@ export class Workbench {
     this.renderer.keyInput.on("paste", this.onPasteEvent)
     this.run(async () => {
       await this.applySettings(await this.rpc.call("settings/get", {}))
-      await this.trust.load()
+      // Without an answer the trust stays unknown: extensions see an untrusted folder.
+      await this.trust.load().catch((e: unknown) => this.flash(`Workspace Trust: ${errorText(e)}`, true))
       await this.tree.load()
       await this.refreshScm()
       if (openPath) await this.openFile(openPath)
@@ -644,7 +646,7 @@ export class Workbench {
         for (const state of result.buffers) this.update(state)
       },
       changed: () => this.run(async () => this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])),
-      trusted: () => !this.trust.restricted,
+      trusted: () => this.trust.trusted,
     }
   }
 

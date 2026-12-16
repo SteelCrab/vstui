@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use ropey::Rope;
 use serde_json::{Value, json};
-use vstui_core::buffer::Buffer;
+use vstui_core::buffer::{Buffer, Selection};
 use vstui_core::document::Document;
 use vstui_protocol::*;
 
@@ -135,8 +135,10 @@ pub struct Languages {
     answer_limit: Duration,
     /// The time limit of the UI request being handled.
     deadline: Instant,
-    /// The workspace's trust: servers start only when it is trusted.
+    /// The workspace's trust; with Workspace Trust on, a server starts only
+    /// in a folder of `trusted_folders`.
     trust: TrustState,
+    trusted_folders: Vec<PathBuf>,
     /// The UI was told a server waits for trust.
     trust_asked: bool,
     changes: watchers::Changes,
@@ -164,7 +166,8 @@ impl Languages {
             waiting: Vec::new(),
             answer_limit: ANSWER_LIMIT,
             deadline: Instant::now(),
-            trust: TrustState { enabled: true, trusted: false, folder: String::new() },
+            trust: TrustState { enabled: true, trusted: false, folder: String::new(), trusted_by: None },
+            trusted_folders: Vec::new(),
             trust_asked: false,
             changes: watchers::Changes::new(),
             external: HashMap::new(),
@@ -176,35 +179,46 @@ impl Languages {
         self.answer_limit = limit;
     }
 
-    /// Takes the workspace's trust. Servers that waited for it start; when
-    /// it is taken away, every server stops.
-    pub fn set_trust(&mut self, trust: TrustState, docs: &mut HashMap<u32, Document>) {
-        if trust == self.trust {
+    /// Takes the workspace's trust and the trusted folders. Servers whose
+    /// folder became trusted start; servers whose folder is no longer
+    /// trusted stop.
+    pub fn set_trust(&mut self, trust: TrustState, folders: Vec<PathBuf>, docs: &mut HashMap<u32, Document>) {
+        if trust == self.trust && folders == self.trusted_folders {
             return;
         }
         let was = std::mem::replace(&mut self.trust, trust.clone());
+        self.trusted_folders = folders;
         if (was.enabled, was.trusted) != (trust.enabled, trust.trusted) {
             self.outbox.push(Out::Note(Notification::WorkspaceTrustChanged(trust)));
         }
-        let trust = &self.trust;
-        match (was.trusted, trust.trusted) {
-            (false, true) => {
-                self.trust_asked = false;
-                for index in 0..self.clients.len() {
-                    if self.clients[index].blocked {
-                        self.start(index, Some(docs));
-                    }
-                }
+        if self.trust.trusted && !was.trusted {
+            self.trust_asked = false;
+        }
+        for index in 0..self.clients.len() {
+            let trusted = self.trusts(&self.clients[index].root);
+            if self.clients[index].blocked && trusted {
+                self.start(index, Some(docs));
+            } else if !self.clients[index].blocked && !trusted {
+                self.stop(index, docs);
+                let message = self.restricted_message(index);
+                let client = &mut self.clients[index];
+                client.blocked = true;
+                client.message = Some(message.to_string());
             }
-            (true, false) => {
-                for index in 0..self.clients.len() {
-                    self.stop(index, docs);
-                    let client = &mut self.clients[index];
-                    client.blocked = true;
-                    client.message = Some(RESTRICTED.to_string());
-                }
-            }
-            _ => {}
+        }
+    }
+
+    /// Whether a server may run in `folder`: Workspace Trust is off, or a
+    /// trusted folder has it.
+    fn trusts(&self, folder: &Path) -> bool {
+        !self.trust.enabled || self.trusted_folders.iter().any(|f| folder.starts_with(f))
+    }
+
+    /// Why the server of `clients[index]` does not start.
+    fn restricted_message(&self, index: usize) -> &'static str {
+        match self.clients[index].root.starts_with(&self.root) {
+            true => RESTRICTED,
+            false => RESTRICTED_OUTSIDE,
         }
     }
 
@@ -241,6 +255,10 @@ impl Languages {
         let mut changed = Vec::new();
         for id in ids {
             let Some(doc) = docs.get_mut(&id) else { continue };
+            // Output and untitled buffers have no file to name their language.
+            if doc.is_virtual() {
+                continue;
+            }
             let language = self.language_id(doc.path());
             if doc.language_id() != language.as_deref() {
                 self.detach(id);
@@ -333,12 +351,14 @@ impl Languages {
     /// its documents there, with their text from `docs` after a restart.
     fn start(&mut self, index: usize, docs: Option<&HashMap<u32, Document>>) {
         let Some(events) = self.events.clone() else { return };
-        if !self.trust.trusted {
+        if !self.trusts(&self.clients[index].root) {
+            let message = self.restricted_message(index);
             let client = &mut self.clients[index];
             client.state = LanguageServerState::Stopped;
             client.blocked = true;
-            client.message = Some(RESTRICTED.to_string());
-            if !self.trust_asked {
+            client.message = Some(message.to_string());
+            // Trusting the workspace helps only a server inside it.
+            if message == RESTRICTED && !self.trust_asked {
                 self.trust_asked = true;
                 self.outbox.push(Out::Note(Notification::WorkspaceTrustRequired(self.trust.clone())));
             }
@@ -1308,6 +1328,23 @@ pub fn position_for_extensions(doc: &Document, at: Option<CellPosition>) -> Lang
     LanguagePositionResult { position: Some(crate::documents::position(doc.buffer(), pos)), prefix: text.slice(word..pos).to_string() }
 }
 
+/// Puts an extension's completion item in place of the word before the
+/// cursor, as one undo step; the cursor goes to the snippet's `$0` or the end.
+pub fn insert_completion(doc: &mut Document, p: &InsertCompletionParams) {
+    let head = doc.buffer().primary().head;
+    let word = convert::word_start(doc.buffer().text(), head);
+    let (text, cursor) = match p.snippet {
+        true => snippet::with_cursor(&p.text),
+        false => (p.text.clone(), None),
+    };
+    doc.edit(|b| {
+        b.apply_edits(vec![(word..head, text)], Some(0));
+        if let Some(cursor) = cursor {
+            b.set_selections(vec![Selection::cursor(word + cursor)], 0);
+        }
+    });
+}
+
 /// Extensions' locations as the UI lists them.
 pub fn describe_locations(locations: &[ExternalLocation], docs: &HashMap<u32, Document>) -> LocationsResult {
     let items = locations.iter().filter_map(|l| location_item(&l.uri, &json!(l.range), Encoding::Utf16, docs)).collect();
@@ -1396,6 +1433,7 @@ fn stop_later(transport: Option<Box<dyn Transport>>) {
 
 /// The status of a server that waits for the workspace to be trusted.
 const RESTRICTED: &str = "Restricted Mode: language servers start once you trust this folder.";
+const RESTRICTED_OUTSIDE: &str = "Restricted Mode: language features are off for files outside trusted folders.";
 
 fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())

@@ -55,6 +55,7 @@ export * from "./FsRenameParams";
 export * from "./FsStatResult";
 export * from "./FsWriteFileParams";
 export * from "./InitializeParams";
+export * from "./InsertCompletionParams";
 export * from "./InitializeResult";
 export * from "./LanguageEditedParams";
 export * from "./LanguageMessageParams";

@@ -72,6 +72,7 @@ methods! {
     "language/position" => LanguagePosition(LanguagePositionParams) -> LanguagePositionResult;
     "language/describeLocations" => LanguageDescribeLocations(DescribeLocationsParams) -> LocationsResult;
     "language/setDiagnostics" => LanguageSetDiagnostics(SetDiagnosticsParams) -> Empty;
+    "language/insertCompletion" => LanguageInsertCompletion(InsertCompletionParams) -> BufferState;
     "workspace/trust" => WorkspaceTrust(Empty) -> TrustState;
     "workspace/setTrust" => WorkspaceSetTrust(SetTrustParams) -> TrustState;
     "buffer/text" => BufferText(BufferTextParams) -> BufferTextResult;

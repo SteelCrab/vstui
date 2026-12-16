@@ -85,6 +85,7 @@ pub fn generate() -> Vec<(String, String)> {
         FsStatResult,
         FsWriteFileParams,
         InitializeParams,
+        InsertCompletionParams,
         InitializeResult,
         LanguageEditedParams,
         LanguageMessageParams,

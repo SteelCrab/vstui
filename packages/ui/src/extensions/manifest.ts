@@ -66,6 +66,14 @@ function restrictedSettings(manifest: ExtensionManifest): string[] {
   return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : []
 }
 
+/** Whether the extension may run in Restricted Mode: `false` only when its
+ * manifest says `capabilities.untrustedWorkspaces.supported: false`. */
+export function runsUntrusted(manifest: ExtensionManifest): boolean {
+  const capabilities = manifest.packageJSON.capabilities
+  const untrusted = isObject(capabilities) ? capabilities.untrustedWorkspaces : undefined
+  return !isObject(untrusted) || untrusted.supported !== false
+}
+
 /** A publisher or extension name as VS Code takes it. */
 export function isExtensionName(value: string): boolean {
   return /^[a-z0-9][a-z0-9-]*$/i.test(value)

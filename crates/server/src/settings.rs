@@ -172,7 +172,8 @@ pub fn schema() -> Vec<SettingSchema> {
             "security.workspace.trust.enabled",
             "Workspace Trust",
             "Security",
-            "Ask before running code from a folder: language servers start only in trusted folders. When off, every folder is trusted.",
+            "Ask before running code from a folder: language servers start only in trusted folders. When off, every folder is trusted. \
+             In a remote window, the trusted folders are kept on the remote host.",
             SettingKind::Boolean,
             SettingValue::Bool(true),
         )),
@@ -604,6 +605,12 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn the_trust_setting_says_where_a_remote_window_keeps_trust() {
+        let trust = schema().into_iter().find(|s| s.key == "security.workspace.trust.enabled").unwrap();
+        assert!(trust.description.contains("remote window"), "{}", trust.description);
     }
 
     #[test]
