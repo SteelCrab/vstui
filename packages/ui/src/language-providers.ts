@@ -22,7 +22,8 @@ export interface LanguageProvider {
    * that may start them, or `null` when asked for. */
   completion?(tab: BufferState, trigger: string | null): Promise<CompletionResult | null>
   /** Applies item `index` of the list `resultId` to the buffer. */
-  applyCompletion?(bufferId: number, resultId: number, index: number): Promise<BufferState>
+  /** `clipboard` is for `$CLIPBOARD` in a snippet. */
+  applyCompletion?(bufferId: number, resultId: number, index: number, clipboard?: string): Promise<BufferState>
   resolveCompletion?(resultId: number, index: number): Promise<CompletionResolveResult>
 }
 
@@ -33,7 +34,8 @@ export function serverProvider(rpc: RpcClient): LanguageProvider {
     locations: async (tab, kind) => (await rpc.call("language/locations", { bufferId: tab.bufferId, kind })).locations,
     completion: (tab, trigger) =>
       rpc.call("language/completion", trigger ? { bufferId: tab.bufferId, triggerCharacter: trigger } : { bufferId: tab.bufferId }),
-    applyCompletion: (bufferId, resultId, index) => rpc.call("language/completionApply", { bufferId, resultId, index }),
+    applyCompletion: (bufferId, resultId, index, clipboard) =>
+      rpc.call("language/completionApply", clipboard === undefined ? { bufferId, resultId, index } : { bufferId, resultId, index, clipboard }),
     resolveCompletion: (resultId, index) => rpc.call("language/completionResolve", { resultId, index }),
   }
 }
@@ -86,10 +88,10 @@ export class LanguageProviders {
   }
 
   /** Applies item `index` of a merged list; `null` when its provider cannot. */
-  async applyCompletion(set: CompletionSet, bufferId: number, index: number): Promise<BufferState | null> {
+  async applyCompletion(set: CompletionSet, bufferId: number, index: number, clipboard?: string): Promise<BufferState | null> {
     const source = set.sources[index]
     if (!source?.provider.applyCompletion) return null
-    return source.provider.applyCompletion(bufferId, source.resultId, source.index)
+    return source.provider.applyCompletion(bufferId, source.resultId, source.index, clipboard)
   }
 
   async resolveCompletion(set: CompletionSet, index: number): Promise<CompletionResolveResult | null> {

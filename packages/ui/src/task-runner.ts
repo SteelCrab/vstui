@@ -8,14 +8,19 @@
 import type { ExternalDiagnostic, TaskInfo, TasksListResult, TasksResolveResult, VariableInput } from "@vstui/protocol"
 import { MatcherRegistry, OutputLines, type Matcher } from "./problem-matchers"
 
-/** What a task's terminal runs. */
+/** What a task's terminal runs: `Workbench.runInTerminal`'s spec. */
 export type TaskTerminalSpec = {
   command: string[]
   name: string
   cwd?: string
-  env?: Record<string, string>
-  /** Every output chunk of the program, in order. */
-  onOutput: (data: string) => void
+  /** Over `terminal.integrated.env`; null removes a variable. */
+  env?: Record<string, string | null>
+  reveal?: "always" | "silent" | "never"
+  focus?: boolean
+  /** An ended terminal of the same name is replaced in its place. */
+  reuse?: boolean
+  /** Gets every piece of the command's output, in order, before `exited`. */
+  onOutput?: (data: string) => void
 }
 
 /** Starts a program in a new terminal of the panel; `exited` resolves with
@@ -82,12 +87,35 @@ export class TaskRunner {
   last: string | null = null
   /** The files each task reported problems for, to clear them. */
   private reported = new Map<string, Set<string>>()
+  /** Tasks on their way to run (dependencies, inputs, the command), by
+   * label: set before the first wait, so a task never starts twice. */
+  private starting = new Map<string, Promise<TaskOutcome>>()
 
   constructor(private readonly host: TaskHost) {}
 
   /** Runs a task and what it depends on. Resolves when it ended, or a
-   * watcher is ready. */
-  async run(label: string): Promise<TaskOutcome> {
+   * watcher is ready. A task that is active already does not run again,
+   * as in VS Code. */
+  run(label: string): Promise<TaskOutcome> {
+    if (this.running.has(label) || this.starting.has(label)) {
+      const message = `The task "${label}" is already active.`
+      this.host.message(message, false)
+      return Promise.resolve({ ok: false, message })
+    }
+    return this.track(label, this.execute(label))
+  }
+
+  /** Keeps `outcome` as the way of `label` until it ends. */
+  private track(label: string, outcome: Promise<TaskOutcome>): Promise<TaskOutcome> {
+    this.starting.set(label, outcome)
+    const forget = () => {
+      if (this.starting.get(label) === outcome) this.starting.delete(label)
+    }
+    outcome.then(forget, forget)
+    return outcome
+  }
+
+  private async execute(label: string): Promise<TaskOutcome> {
     let list: TasksListResult
     try {
       list = await this.host.list()
@@ -95,13 +123,9 @@ export class TaskRunner {
       return this.fail(messageOf(e))
     }
     if (!list.tasks.some((t) => t.label === label)) return this.fail(`There is no task "${label}".`)
-    if (this.running.has(label)) {
-      const message = `The task "${label}" is already running. Terminate or restart it first.`
-      this.host.message(message, false)
-      return { ok: false, message }
-    }
     this.last = label
-    return this.runWithDependencies(label, list.tasks, [])
+    // One execution runs each task once, as VS Code's encountered tasks.
+    return this.runWithDependencies(label, list.tasks, [], new Map())
   }
 
   private fail(message: string): TaskOutcome {
@@ -109,24 +133,37 @@ export class TaskRunner {
     return { ok: false, message }
   }
 
-  private async runWithDependencies(label: string, tasks: TaskInfo[], path: string[]): Promise<TaskOutcome> {
-    if (path.includes(label)) return this.fail(`The tasks depend on each other: ${[...path, label].join(" -> ")}.`)
+  /** Runs a task after its dependencies. `encountered` has the tasks this
+   * execution met, so a task two others depend on runs once. */
+  private runWithDependencies(label: string, tasks: TaskInfo[], path: string[], encountered: Map<string, Promise<TaskOutcome>>): Promise<TaskOutcome> {
+    if (path.includes(label)) return Promise.resolve(this.fail(`The tasks depend on each other: ${[...path, label].join(" -> ")}.`))
+    const met = encountered.get(label)
+    if (met) return met
     const task = tasks.find((t) => t.label === label)
-    if (!task) return this.fail(`There is no task "${label}"${path.length ? ` (a dependency of "${path[path.length - 1]}")` : ""}.`)
+    if (!task) return Promise.resolve(this.fail(`There is no task "${label}"${path.length ? ` (a dependency of "${path[path.length - 1]}")` : ""}.`))
+    // A watcher that runs already is reused; a task that runs, or is on its
+    // way (from another run), is waited for. The task asked for is on its
+    // way under this run.
     const running = this.running.get(label)
-    // A watcher that runs already is reused; a task that runs is waited for.
     if (running) return running.readied
-    const inner = [...path, label]
+    const starting = path.length ? this.starting.get(label) : undefined
+    if (starting) return starting
+    const outcome = this.track(label, this.afterDependencies(task, tasks, [...path, label], encountered))
+    encountered.set(label, outcome)
+    return outcome
+  }
+
+  private async afterDependencies(task: TaskInfo, tasks: TaskInfo[], inner: string[], encountered: Map<string, Promise<TaskOutcome>>): Promise<TaskOutcome> {
     const deps = task.dependsOn
     if (task.dependsInSequence) {
       for (const dep of deps) {
-        const outcome = await this.runWithDependencies(dep, tasks, inner)
-        if (!outcome.ok) return this.dependencyFailed(label, dep, outcome)
+        const outcome = await this.runWithDependencies(dep, tasks, inner, encountered)
+        if (!outcome.ok) return this.dependencyFailed(task.label, dep, outcome)
       }
     } else {
-      const outcomes = await Promise.all(deps.map((dep) => this.runWithDependencies(dep, tasks, inner)))
+      const outcomes = await Promise.all(deps.map((dep) => this.runWithDependencies(dep, tasks, inner, encountered)))
       const failed = outcomes.findIndex((o) => !o.ok)
-      if (failed >= 0) return this.dependencyFailed(label, deps[failed]!, outcomes[failed]!)
+      if (failed >= 0) return this.dependencyFailed(task.label, deps[failed]!, outcomes[failed]!)
     }
     return this.start(task)
   }
@@ -183,6 +220,7 @@ export class TaskRunner {
         name: `Task - ${task.label}`,
         cwd: command.cwd,
         env: Object.keys(command.env).length ? command.env : undefined,
+        ...presentation(task),
         onOutput: (data) => read(lines.push(data)),
       })
     } catch (e) {
@@ -198,10 +236,11 @@ export class TaskRunner {
     void started.exited.then((code) => {
       read(lines.end())
       this.running.delete(task.label)
+      this.starting.delete(task.label)
       const outcome: TaskOutcome = run.terminated ? { ok: false, code: null, message: "terminated" } : { ok: code === 0, code }
       if (run.terminated) this.host.message(`The task "${task.label}" was terminated.`, false)
-      else if (code === 0) this.host.message(`The task "${task.label}" finished.`, false)
-      else this.host.message(`The task "${task.label}" ended with exit code ${code ?? "none (killed)"}.`, true)
+      else if (code === null) this.host.message(`Task ${task.label} finished without an exit code.`, true)
+      else this.host.message(`Task ${task.label} finished with exit code ${code}.`, code !== 0)
       run.end(outcome)
       this.host.changed()
     })
@@ -279,6 +318,15 @@ class Problems {
     this.changed = new Set()
     return changed
   }
+}
+
+/** How the terminal shows a task, from its `presentation`: `reveal` and
+ * `focus` as VS Code; `panel` "new" gives a new terminal each run, the
+ * others reuse the task's ended one (which also clears it, as `clear`). */
+function presentation(task: TaskInfo): Pick<TaskTerminalSpec, "reveal" | "focus" | "reuse"> {
+  const p = task.presentation
+  const reveal = p.reveal === "silent" || p.reveal === "never" ? p.reveal : "always"
+  return { reveal, focus: p.focus === true, reuse: p.panel !== "new" }
 }
 
 function messageOf(e: unknown): string {

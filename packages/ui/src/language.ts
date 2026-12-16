@@ -41,6 +41,8 @@ export interface LanguageHost {
   run(task: () => Promise<void>): void
   /** Shows a list in the picker; accepting calls `accept` with an index. */
   pick(placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>): void
+  /** The clipboard text, for `$CLIPBOARD` in a snippet. */
+  clipboard?(): string
 }
 
 const NOT_FOUND: Record<LocationKind, string> = {
@@ -232,7 +234,7 @@ export class LanguageUi {
     const set = this.completionSet
     this.cancelCompletion()
     if (!accepted || !set) return
-    const state = await this.providers.applyCompletion(set, accepted.bufferId, accepted.index)
+    const state = await this.providers.applyCompletion(set, accepted.bufferId, accepted.index, this.host.clipboard?.())
     if (state) this.host.update(state)
   }
 

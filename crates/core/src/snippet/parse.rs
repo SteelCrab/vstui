@@ -58,9 +58,13 @@ pub enum GroupFormat {
     IfElse(String, String),
 }
 
+/// Placeholders nested deeper than this are text: no input can make the
+/// parser, or what walks its tree, run out of stack.
+pub const MAX_DEPTH: usize = 100;
+
 /// Parses a snippet. It never fails: what is not snippet syntax is text.
 pub fn parse(snippet: &str) -> Vec<Node> {
-    let mut p = Parser { chars: snippet.chars().collect(), pos: 0 };
+    let mut p = Parser { chars: snippet.chars().collect(), pos: 0, depth: 0, choice_fails_from: usize::MAX, transform_fails_from: usize::MAX };
     let mut out = Vec::new();
     while !p.eof() {
         p.any(&mut out);
@@ -71,10 +75,17 @@ pub fn parse(snippet: &str) -> Vec<Node> {
 struct Parser {
     chars: Vec<char>,
     pos: usize,
+    /// Placeholders open around `pos`.
+    depth: usize,
+    /// A choice, or a transform, that starts here or later has no end: one
+    /// that ran to the end of the text tells it, so the next one does not
+    /// read to the end again (which would make the parse quadratic).
+    choice_fails_from: usize,
+    transform_fails_from: usize,
 }
 
 /// Adds text to `out`, joined to text before it.
-fn push_text(out: &mut Vec<Node>, text: &str) {
+pub(crate) fn push_text(out: &mut Vec<Node>, text: &str) {
     match out.last_mut() {
         Some(Node::Text(last)) => last.push_str(text),
         _ => out.push(Node::Text(text.into())),
@@ -114,13 +125,19 @@ impl Parser {
         self.pos += 1;
     }
 
+    /// A tab stop number; none (and nothing read) without digits, or when
+    /// they do not fit, so `$99999999999abc` stays text.
     fn int(&mut self) -> Option<u32> {
         let start = self.pos;
         while self.peek().is_some_and(|c| c.is_ascii_digit()) {
             self.pos += 1;
         }
         let digits: String = self.chars[start..self.pos].iter().collect();
-        digits.parse().ok()
+        let n = digits.parse().ok();
+        if n.is_none() {
+            self.pos = start;
+        }
+        n
     }
 
     fn name(&mut self) -> Option<String> {
@@ -162,6 +179,9 @@ impl Parser {
                 return true;
             }
             if self.accept(':') {
+                if self.depth >= MAX_DEPTH {
+                    return false;
+                }
                 let children = self.children(out, start);
                 if let Some(children) = children {
                     out.push(Node::Placeholder { index, children });
@@ -194,6 +214,9 @@ impl Parser {
             return true;
         }
         if self.accept(':') {
+            if self.depth >= MAX_DEPTH {
+                return false;
+            }
             if let Some(children) = self.children(out, start) {
                 out.push(Node::Variable { name, children: Some(children), transform: None });
             }
@@ -216,12 +239,15 @@ impl Parser {
     fn children(&mut self, out: &mut Vec<Node>, start: usize) -> Option<Vec<Node>> {
         let opening: String = self.chars[start..self.pos].iter().collect();
         let mut children = Vec::new();
+        self.depth += 1;
         while !self.eof() {
             if self.accept('}') {
+                self.depth -= 1;
                 return Some(children);
             }
             self.any(&mut children);
         }
+        self.depth -= 1;
         out.push(Node::Text(opening));
         out.extend(children);
         None
@@ -229,6 +255,18 @@ impl Parser {
 
     /// The options of a choice, after `${1|`, through `|}`.
     fn choice(&mut self) -> Option<Vec<String>> {
+        let start = self.pos;
+        if start >= self.choice_fails_from {
+            return None;
+        }
+        let options = self.choice_options();
+        if options.is_none() {
+            self.choice_fails_from = start;
+        }
+        options
+    }
+
+    fn choice_options(&mut self) -> Option<Vec<String>> {
         let mut options = Vec::new();
         let mut option = String::new();
         loop {
@@ -257,6 +295,18 @@ impl Parser {
     /// A transform after its first `/`, through the closing `}`; its regex
     /// must compile.
     fn transform(&mut self) -> Option<Transform> {
+        let start = self.pos;
+        if start >= self.transform_fails_from {
+            return None;
+        }
+        let transform = self.transform_parts();
+        if transform.is_none() && self.eof() {
+            self.transform_fails_from = start;
+        }
+        transform
+    }
+
+    fn transform_parts(&mut self) -> Option<Transform> {
         let mut regex = String::new();
         loop {
             match self.peek()? {

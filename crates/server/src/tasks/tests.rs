@@ -209,3 +209,47 @@ fn configure_keeps_the_file_s_indent() {
     assert!(text.contains("\n      \"label\": \"npm: x\",\n"), "{text}");
     assert!(text.ends_with("  ]\n}\n"), "{text}");
 }
+
+#[test]
+fn resolve_keeps_variable_values_from_the_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), ".vscode/tasks.json", r#"{ "tasks": [ { "label": "show", "type": "shell", "command": "cat ${file} && echo ${selectedText}" } ] }"#);
+    let ctx = VarContext {
+        workspace_folder: dir.path().into(),
+        file: Some(dir.path().join("$(touch${IFS}pwned).js")),
+        selected_text: Some("x;rm${IFS}-rf${IFS}~".into()),
+        ..VarContext::default()
+    };
+    let command = resolve(dir.path(), "show", &ctx, "/bin/sh").unwrap().command.unwrap();
+    let file = dir.path().join("$(touch${IFS}pwned).js").display().to_string();
+    assert_eq!(command.argv[2], format!("cat '{file}' && echo 'x;rm${{IFS}}-rf${{IFS}}~'"));
+}
+
+
+#[test]
+fn vstui_tasks_json_is_read_and_wins_for_the_same_label() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), ".vscode/tasks.json", r#"{ "tasks": [ { "label": "a", "type": "shell", "command": "vscode-a" }, { "label": "b", "type": "shell", "command": "vscode-b" } ] }"#);
+    write(dir.path(), ".vstui/tasks.json", r#"{ "tasks": [ { "label": "b", "type": "shell", "command": "vstui-b" }, { "label": "c", "type": "shell", "command": "vstui-c" } ] }"#);
+    let labels: Vec<String> = list(dir.path()).tasks.into_iter().map(|t| t.label).collect();
+    assert_eq!(labels, ["a", "b", "c"]);
+    let command = |label: &str| resolve(dir.path(), label, &ctx(dir.path()), "/bin/sh").unwrap().command.unwrap().argv[2].clone();
+    assert_eq!([command("a"), command("b"), command("c")], ["vscode-a", "vstui-b", "vstui-c"]);
+    // Configure opens the file that has the task.
+    let found = configure(dir.path(), &TasksConfigureParams { label: Some("c".into()), default_group: None }).unwrap();
+    assert!(found.path.ends_with(".vstui/tasks.json"), "{}", found.path);
+}
+
+#[test]
+fn configure_writes_to_vstui_only_when_only_it_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "package.json", r#"{ "scripts": { "x": "echo" } }"#);
+    write(dir.path(), ".vstui/tasks.json", "{\n\t\"tasks\": []\n}\n");
+    let result = configure(dir.path(), &TasksConfigureParams { label: Some("npm: x".into()), default_group: None }).unwrap();
+    assert!(result.path.ends_with(".vstui/tasks.json"), "{}", result.path);
+    assert!(!dir.path().join(".vscode/tasks.json").exists());
+    write(dir.path(), ".vscode/tasks.json", "{\n\t\"tasks\": []\n}\n");
+    write(dir.path(), "package.json", r#"{ "scripts": { "x": "echo", "y": "echo" } }"#);
+    let result = configure(dir.path(), &TasksConfigureParams { label: Some("npm: y".into()), default_group: None }).unwrap();
+    assert!(result.path.ends_with(".vscode/tasks.json"), "{}", result.path);
+}

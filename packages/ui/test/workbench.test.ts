@@ -1875,7 +1875,7 @@ describe("tasks", () => {
       started.push(spec)
       const exited = (async () => {
         await Bun.sleep(1)
-        spec.onOutput(output)
+        spec.onOutput?.(output)
         return code
       })()
       return { id: started.length, exited }
@@ -1889,7 +1889,7 @@ describe("tasks", () => {
     const { t, root } = await setup("src/a.ts", { files, size, kitty: true, taskTerminal: fakeTerminal(output, 2, started) })
     await shows(t, "let x: number")
     t.mockInput.pressKey("b", { ctrl: true, shift: true })
-    await shows(t, 'The task "build" ended with exit code 2.')
+    await shows(t, "Task build finished with exit code 2.")
     expect(started.map((s) => s.name)).toEqual(["Task - build"])
     expect(started[0]!.command.at(-1)).toBe("tsc -p .")
     expect(started[0]!.cwd).toBe(root)
@@ -1909,7 +1909,7 @@ describe("tasks", () => {
     await shows(t, "Select the task to run")
     await t.mockInput.typeText("lint")
     t.mockInput.pressEnter()
-    await shows(t, 'The task "lint" finished.')
+    await shows(t, "Task lint finished with exit code 0.")
     t.mockInput.pressKey("F1")
     await shows(t, ">")
     await t.mockInput.typeText("Tasks: Rerun Last Task")
@@ -1919,16 +1919,23 @@ describe("tasks", () => {
     expect(started.map((s) => s.name)).toEqual(["Task - lint", "Task - lint"])
   })
 
-  test("in Restricted Mode a task does not run", async () => {
+  test("in Restricted Mode a task runs only once the folder is trusted", async () => {
     const started: TaskTerminalSpec[] = []
     const userSettings = JSON.stringify({ "security.workspace.trust.enabled": true })
     const files = { ".vscode/tasks.json": tasksJson }
-    const { t } = await setup(undefined, { files, size, kitty: true, trusted: false, userSettings, taskTerminal: fakeTerminal("", 0, started) })
+    const { t, config, root } = await setup(undefined, { files, size, kitty: true, trusted: false, userSettings, taskTerminal: fakeTerminal("", 0, started) })
     // The trust question comes first; Escape leaves the folder untrusted.
     t.mockInput.pressEscape()
     t.mockInput.pressKey("b", { ctrl: true, shift: true })
     await shows(t, "Tasks are disabled in Restricted Mode.")
     expect(started).toEqual([])
+    // Manage Workspace Trust, then yes: the task the person asked for runs.
+    t.mockInput.pressEnter()
+    await shows(t, "Do you trust the authors")
+    t.mockInput.pressEnter()
+    await until(t, () => started.length === 1, "the task running")
+    expect(started[0]?.name).toBe("Task - build")
+    expect(JSON.parse(readFileSync(join(config, "trusted-folders.json"), "utf8")).folders).toEqual([root])
   })
 })
 

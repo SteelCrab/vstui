@@ -7,7 +7,8 @@ import { SNIPPET_COMMANDS } from "./snippets-ui"
 import { TASK_COMMANDS } from "./tasks-ui"
 
 /** `id` tells apart commands with one title (extensions'); else the title is the id. */
-export type Command = { id?: string; title: string; keys?: string; action: GlobalAction | EditorAction }
+/** `aliases` are other names the palette finds the command by. */
+export type Command = { id?: string; title: string; keys?: string; aliases?: string[]; action: GlobalAction | EditorAction }
 
 const editor = (type: "undo" | "redo" | "selectAll" | "addCursorAbove" | "addCursorBelow"): EditorAction => ({
   kind: "command",
@@ -82,7 +83,7 @@ export const COMMANDS: Command[] = [
   { title: "Terminal: Rename", action: terminal("rename") },
   { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },
   ...TASK_COMMANDS.map((c) => ({ title: c.title, keys: c.keys?.map(displayKey).join(" "), action: { kind: "tasks" as const, command: c.command } })),
-  ...SNIPPET_COMMANDS.flatMap((c) => (c.title ? [{ title: c.title, action: { kind: "snippets" as const, command: c.command } }] : [])),
+  ...SNIPPET_COMMANDS.flatMap((c) => (c.title ? [{ title: c.title, aliases: c.aliases, action: { kind: "snippets" as const, command: c.command } }] : [])),
 ]
 
 /** `ctrl+shift+b` as the palette shows keys: `Ctrl+Shift+B`. */
@@ -97,7 +98,10 @@ function displayKey(key: string): string {
 export function commandItems(query: string, extra: Command[] = []): PickerItem[] {
   return [...COMMANDS, ...extra].flatMap((command, order) => {
     const match = fuzzyMatch(query, command.title)
-    return match ? [{ command, order, match }] : []
+    if (match) return [{ command, order, match }]
+    // Found by another name: nothing of the title to mark.
+    const scores = (command.aliases ?? []).flatMap((alias) => fuzzyMatch(query, alias)?.score ?? [])
+    return scores.length ? [{ command, order, match: { score: Math.max(...scores), indices: [] as number[] } }] : []
   })
     .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
     .map(({ command, match }) => ({ id: command.id ?? command.title, label: command.title, labelMatches: match.indices, keys: command.keys }))

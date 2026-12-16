@@ -440,6 +440,7 @@ export class Workbench {
       flash: (text, error) => this.flash(text, error),
       run: (task) => this.run(task),
       pick,
+      clipboard: () => this.clip?.text ?? "",
     })
     this.trust = new WorkspaceTrust(rpc, {
       run: (task) => this.run(task),
@@ -458,8 +459,14 @@ export class Workbench {
     // The panel's terminals do not give a task its output yet (the
     // terminal's `tap`); until they do, only `taskTerminal` feeds the
     // problem matchers.
+    // This terminal has no reveal, focus or reuse yet, and no variable to
+    // take away (tasks give none): main's `runInTerminal` takes the spec whole.
     const taskTerminal: TaskTerminal =
-      options.taskTerminal ?? ((spec) => this.queued(() => this.runInTerminal({ command: spec.command, name: spec.name, cwd: spec.cwd, env: spec.env })))
+      options.taskTerminal ??
+      ((spec) => {
+        const env = spec.env && Object.fromEntries(Object.entries(spec.env).filter((e): e is [string, string] => e[1] !== null))
+        return this.queued(() => this.runInTerminal({ command: spec.command, name: spec.name, cwd: spec.cwd, env }))
+      })
     this.tasks = new TasksUi(rpc, {
       root,
       pick: (request) => this.pick(request),
@@ -472,7 +479,6 @@ export class Workbench {
         }),
       activeBufferId: () => this.tabs[this.active]?.bufferId ?? null,
       openAt: (path, line) => this.queued(() => this.openAt(path, line, 0, 0)),
-      manageTrust: () => this.queued(async () => this.trust.manage()),
       changed: () => this.run(async () => {}),
     })
     this.snippets = new SnippetsUi(rpc, {

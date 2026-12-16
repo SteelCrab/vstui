@@ -55,7 +55,7 @@ class FakeHost implements TaskHost {
     const id = this.nextId++
     let exit!: (code: number | null) => void
     const exited = new Promise<number | null>((resolve) => (exit = resolve))
-    const program = { spec, id, write: (data: string) => spec.onOutput(data), exit }
+    const program = { spec, id, write: (data: string) => spec.onOutput?.(data), exit }
     this.programs.push(program)
     const label = spec.name.replace(/^Task - /, "")
     if (label in this.autoExit) queueMicrotask(() => exit(this.autoExit[label]!))
@@ -95,7 +95,7 @@ describe("TaskRunner", () => {
     expect(runner.running.has("build")).toBe(true)
     host.programs[0]!.exit(2)
     expect(await outcome).toEqual({ ok: false, code: 2 })
-    expect(host.messages).toEqual(['The task "build" ended with exit code 2.'])
+    expect(host.messages).toEqual(["Task build finished with exit code 2."])
     expect(runner.running.size).toBe(0)
     expect(runner.last).toBe("build")
   })
@@ -229,7 +229,7 @@ describe("TaskRunner", () => {
     const first = runner.run("server")
     await tick()
     expect((await runner.run("server")).ok).toBe(false)
-    expect(host.messages[0]).toContain("is already running")
+    expect(host.messages[0]).toBe('The task "server" is already active.')
     const second = runner.restart("server")
     await tick()
     expect(host.killed).toEqual([1])
@@ -239,5 +239,45 @@ describe("TaskRunner", () => {
     await runner.terminate("server")
     expect((await second).ok).toBe(false)
     expect(host.messages).toContain('The task "server" was terminated.')
+  })
+
+  test("a dependency that two tasks share runs once, in parallel and in sequence", async () => {
+    for (const dependsInSequence of [false, true]) {
+      const host = new FakeHost()
+      host.tasks = [task("all", { dependsOn: ["a", "b"], dependsInSequence }), task("a", { dependsOn: ["c"] }), task("b", { dependsOn: ["c"] }), task("c")]
+      host.autoExit = { a: 0, b: 0, c: 0, all: 0 }
+      const runner = new TaskRunner(host)
+      expect((await runner.run("all")).ok).toBe(true)
+      expect(host.started().filter((l) => l === "c")).toEqual(["c"])
+      expect(host.started().sort()).toEqual(["a", "all", "b", "c"])
+    }
+  })
+
+  test("two runs of a task in one tick start it once", async () => {
+    const host = new FakeHost()
+    host.tasks = [task("w")]
+    const runner = new TaskRunner(host)
+    const first = runner.run("w")
+    const second = runner.run("w")
+    expect(await second).toEqual({ ok: false, message: 'The task "w" is already active.' })
+    await tick()
+    expect(host.started()).toEqual(["w"])
+    host.programs[0]!.exit(0)
+    expect((await first).ok).toBe(true)
+    expect(host.messages).toEqual(['The task "w" is already active.', "Task w finished with exit code 0."])
+  })
+
+  test("the terminal shows the task as its presentation says", async () => {
+    const host = new FakeHost()
+    host.tasks = [task("quiet", { presentation: { reveal: "silent", focus: true, panel: "new" } }), task("plain")]
+    host.autoExit = { quiet: 0, plain: 0 }
+    const runner = new TaskRunner(host)
+    await runner.run("quiet")
+    await runner.run("plain")
+    const shown = host.programs.map(({ spec }) => ({ reveal: spec.reveal, focus: spec.focus, reuse: spec.reuse }))
+    expect(shown).toEqual([
+      { reveal: "silent", focus: true, reuse: false },
+      { reveal: "always", focus: false, reuse: true },
+    ])
   })
 })

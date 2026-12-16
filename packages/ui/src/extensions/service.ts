@@ -442,7 +442,7 @@ export class ExtensionsService {
         this.completions.delete(resultId - COMPLETION_LISTS)
         return { resultId, items: answer.result.map(completionEntry), isIncomplete: false, prefix: answer.prefix }
       },
-      applyCompletion: (bufferId, resultId, index) => this.applyCompletion(bufferId, resultId, index),
+      applyCompletion: (bufferId, resultId, index, clipboard) => this.applyCompletion(bufferId, resultId, index, clipboard),
     }
   }
 
@@ -475,10 +475,11 @@ export class ExtensionsService {
 
   /** Puts an item of an extension's list in place of the word before the
    * cursor; the server turns a snippet into text. */
-  private async applyCompletion(bufferId: number, resultId: number, index: number): Promise<BufferState> {
+  private async applyCompletion(bufferId: number, resultId: number, index: number, clipboard?: string): Promise<BufferState> {
     const item = this.completions.get(resultId)?.[index]
     if (!item) throw new Error("The completion list is gone.")
-    return this.rpc.call("language/insertCompletion", { bufferId, text: item.insertText, snippet: item.snippet })
+    const params = { bufferId, text: item.insertText, snippet: item.snippet }
+    return this.rpc.call("language/insertCompletion", clipboard === undefined ? params : { ...params, clipboard })
   }
 
   /** A diagnostic collection's problems for a document, to the server,

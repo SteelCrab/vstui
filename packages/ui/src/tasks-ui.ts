@@ -6,6 +6,7 @@ import type { TaskInfo, VariableInput } from "@vstui/protocol"
 import type { PickRequest } from "./extensions/service"
 import type { RpcClient } from "./rpc"
 import { TaskRunner, type TaskTerminal } from "./task-runner"
+import { TRUST_QUESTION } from "./trust"
 
 export type TaskCommand =
   | "runTask"
@@ -47,8 +48,6 @@ export interface TasksHost {
   activeBufferId(): number | null
   /** Opens a file with the cursor at the start of a 0-based line. */
   openAt(path: string, line: number): Promise<void>
-  /** Workspaces: Manage Workspace Trust. */
-  manageTrust(): Promise<void>
   /** The running tasks changed. */
   changed(): void
 }
@@ -135,8 +134,12 @@ export class TasksUi {
       const answer = await this.host.pick(
         items([{ label: "Manage Workspace Trust" }, { label: "Cancel" }], "Tasks are disabled in Restricted Mode. Trust this folder to run them."),
       )
-      if (Array.isArray(answer) && answer[0] === 0) await this.host.manageTrust()
-      return false
+      if (!Array.isArray(answer) || answer[0] !== 0) return false
+      // The trust question; once the folder is trusted the task runs.
+      const yes = await this.host.pick(items([{ label: "Yes, I trust the authors" }, { label: "No, stay in Restricted Mode" }], TRUST_QUESTION))
+      if (!Array.isArray(yes) || yes[0] !== 0) return false
+      const state = await this.rpc.call("workspace/setTrust", { trusted: true })
+      if (!state.trusted) return false
     }
     const outcome = await this.runner.run(label)
     return outcome.ok

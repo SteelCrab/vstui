@@ -1043,3 +1043,22 @@ fn an_extension_snippet_takes_the_place_of_the_word_before_the_cursor() {
     assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": true}))["text"], "y$0 log(msg, )\n");
     assert_eq!(state["cursorCol"].as_u64(), Some(4));
 }
+
+#[test]
+fn clipboard_goes_into_language_server_and_extension_snippets() {
+    let complete = handler(|m, out| {
+        (method(m) == "textDocument/completion").then(|| {
+            out.push(reply(m, json!([{"label": "paste", "insertTextFormat": 2, "insertText": "p(${CLIPBOARD})$0"}])));
+            true
+        })
+    });
+    let mut h = H::new(&[("a.rs", "fn f() { pa }\n")], complete);
+    let id = h.open("a.rs");
+    h.select(id, 0, 11);
+    let list = h.call("language/completion", json!({"bufferId": id}));
+    h.call("language/completionApply", json!({"bufferId": id, "resultId": list["resultId"], "index": 0, "clipboard": "copied"}));
+    assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": true}))["text"], "fn f() { p(copied) }\n");
+    h.select(id, 0, 0);
+    h.call("language/insertCompletion", json!({"bufferId": id, "text": "[$CLIPBOARD]", "snippet": true, "clipboard": "c2"}));
+    assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": true}))["text"], "[c2]fn f() { p(copied) }\n");
+}

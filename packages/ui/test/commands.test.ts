@@ -64,3 +64,9 @@ test("the terminal commands have VS Code's titles and keys", () => {
   expect(terminal("Terminal: Clear")).toEqual({ kind: "terminal", command: "clear" })
   expect(terminal("Terminal: Rename")).toEqual({ kind: "terminal", command: "rename" })
 })
+
+test("Configure User Snippets finds Snippets: Configure Snippets", () => {
+  const labels = commandItems("configure user snippets").map((i) => i.label)
+  expect(labels[0]).toBe("Snippets: Configure Snippets")
+  expect(commandItems("configure snippets")[0]?.labelMatches.length).toBeGreaterThan(0)
+})

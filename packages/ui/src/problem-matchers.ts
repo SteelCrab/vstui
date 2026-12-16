@@ -257,7 +257,8 @@ function severityOf(text: string | undefined, fallback: string | undefined): num
   if (word.startsWith("warn") || word === "w") return 1
   if (word.startsWith("info") || word === "i" || word === "note") return 2
   if (word === "hint") return 3
-  return text === undefined || text === "" ? severityOf(fallback ?? "error", "error") : 0
+  // A word it does not know, or none: the matcher's severity, as VS Code.
+  return fallback === undefined ? 0 : severityOf(fallback, undefined)
 }
 
 function joinPath(folder: string, file: string): string {
@@ -341,22 +342,44 @@ export class MatcherRegistry {
 
 /** Terminal output as lines: escape sequences and carriage returns
  * removed, a line that has not ended kept for the next chunk. */
+/** The most chars of a line the matchers read. */
+export const MAX_LINE = 4096
+
+/** The most chars kept of a line that has not ended: enough for the
+ * escape sequences of `MAX_LINE` chars of text. */
+const MAX_REST = 4 * MAX_LINE
+
+/** Splits output into clean lines of at most `MAX_LINE` chars. Each chunk
+ * costs about its own length: of a line that has not ended only what a
+ * carriage return did not start over is kept, and at most `MAX_REST`. */
 export class OutputLines {
   private rest = ""
 
   push(data: string): string[] {
-    const text = this.rest + data
-    const lines = text.split("\n")
-    this.rest = lines.pop() ?? ""
-    return lines.map(clean)
+    const lines = (this.rest + data).split("\n")
+    this.rest = unended(lines.pop() ?? "")
+    return lines.map(line)
   }
 
   /** The last line, when the output ends without a line break. */
   end(): string[] {
     const rest = this.rest
     this.rest = ""
-    return rest === "" ? [] : [clean(rest)]
+    return rest === "" ? [] : [line(rest)]
   }
+}
+
+/** What a line that has not ended shows from: after the last carriage
+ * return, but one at its end may be half a CRLF, so it stays. */
+function unended(text: string): string {
+  const at = text.lastIndexOf("\r", text.length - 2)
+  const shown = at < 0 ? text : text.slice(at + 1)
+  return shown.length > MAX_REST ? shown.slice(0, MAX_REST) : shown
+}
+
+function line(text: string): string {
+  const plain = clean(text)
+  return plain.length > MAX_LINE ? plain.slice(0, MAX_LINE) : plain
 }
 
 /** A line without terminal escape sequences, as a person reads it. */

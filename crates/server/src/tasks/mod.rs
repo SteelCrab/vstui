@@ -26,15 +26,50 @@ struct Loaded {
     errors: Vec<String>,
 }
 
-fn tasks_file(root: &Path) -> PathBuf {
+/// VS Code's tasks file, and vstui's own.
+fn vscode_file(root: &Path) -> PathBuf {
     root.join(".vscode").join("tasks.json")
 }
 
+fn vstui_file(root: &Path) -> PathBuf {
+    root.join(".vstui").join("tasks.json")
+}
+
+/// The file new tasks go in: `.vstui/tasks.json` when only it exists, as
+/// vstui's own settings folder; else VS Code's.
+fn tasks_file(root: &Path) -> PathBuf {
+    let vstui = vstui_file(root);
+    if vstui.exists() && !vscode_file(root).exists() { vstui } else { vscode_file(root) }
+}
+
+fn read_config(path: &Path) -> Option<config::Config> {
+    std::fs::read_to_string(path).ok().map(|text| config::parse(&text))
+}
+
+/// Both tasks files: `.vscode/tasks.json`, then `.vstui/tasks.json`, whose
+/// task (or input) wins over one of the same label (or id); its other
+/// tasks come after.
+fn read_both(root: &Path) -> config::Config {
+    let mut config = read_config(&vscode_file(root)).unwrap_or_default();
+    let Some(own) = read_config(&vstui_file(root)) else { return config };
+    config.errors.extend(own.errors.into_iter().map(|e| format!(".vstui/{e}")));
+    for task in own.tasks {
+        match config.tasks.iter_mut().find(|t| t.label == task.label) {
+            Some(old) => *old = task,
+            None => config.tasks.push(task),
+        }
+    }
+    for input in own.inputs {
+        match config.inputs.iter_mut().find(|i| i.id == input.id) {
+            Some(old) => *old = input,
+            None => config.inputs.push(input),
+        }
+    }
+    config
+}
+
 fn load(root: &Path) -> Loaded {
-    let mut config = match std::fs::read_to_string(tasks_file(root)) {
-        Ok(text) => config::parse(&text),
-        Err(_) => config::Config::default(),
-    };
+    let mut config = read_both(root);
     let (detected, detect_errors) = detect::detect(root);
     config.errors.extend(detect_errors);
     let mut tasks = Vec::new();
@@ -72,12 +107,15 @@ pub fn resolve(root: &Path, label: &str, ctx: &VarContext, shell: &str) -> Resul
     if !needed.is_empty() {
         return Ok(TasksResolveResult { inputs: needed, command: None });
     }
-    let Value::Object(substituted) = variables::substitute_json(&subject, ctx).map_err(|e| e.to_string())? else {
-        return Err("The task could not be read.".into());
-    };
+    // `options` and `path` take their values here; the command and its
+    // arguments in `command::build`, which keeps values from the shell.
     let mut def = task.def.clone();
-    def.extend(substituted);
-    let command = command::build(&def, root, shell)?;
+    for key in ["options", "path"] {
+        if let Some(value) = task.def.get(key) {
+            def.insert(key.into(), variables::substitute_json(value, ctx).map_err(|e| e.to_string())?);
+        }
+    }
+    let command = command::build(&def, root, shell, ctx)?;
     Ok(TasksResolveResult { inputs: Vec::new(), command })
 }
 
@@ -105,7 +143,13 @@ const TEMPLATE: &str = r#"{
 /// Configure Task: creates tasks.json, adds a detected task to it, or
 /// makes a task the default of its group. Answers where the task is.
 pub fn configure(root: &Path, p: &TasksConfigureParams) -> Result<TasksConfigureResult, String> {
-    let path = tasks_file(root);
+    // The file that has the task (vstui's wins), else the one for new tasks.
+    let has = |path: &Path, label: &str| read_config(path).is_some_and(|c| c.tasks.iter().any(|t| t.label == label));
+    let path = match &p.label {
+        Some(label) if has(&vstui_file(root), label) => vstui_file(root),
+        Some(label) if has(&vscode_file(root), label) => vscode_file(root),
+        _ => tasks_file(root),
+    };
     let existing = std::fs::read_to_string(&path).ok();
     let Some(label) = &p.label else {
         if existing.is_none() {

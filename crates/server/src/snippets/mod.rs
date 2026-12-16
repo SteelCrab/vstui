@@ -4,7 +4,10 @@
 mod env;
 mod load;
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use vstui_core::document::Document;
 use vstui_protocol::{
@@ -21,13 +24,34 @@ const SNIPPET_KIND: u32 = 15;
 /// asked for, so edits to them count at once.
 #[derive(Default)]
 pub struct Snippets {
-    contributed: Vec<ContributedSnippets>,
+    /// Extensions' snippets, parsed when they come, or why a file cannot
+    /// be read.
+    contributed: Vec<Result<Vec<Definition>, String>>,
+    /// The snippets of the files read so far, by path, with the size and
+    /// time of the file they were read from: a file is parsed again only
+    /// when it changed.
+    files: RefCell<HashMap<PathBuf, Cached>>,
+    parses: Cell<usize>,
+}
+
+struct Cached {
+    stamp: (Option<SystemTime>, u64),
+    snippets: Result<Vec<Definition>, String>,
 }
 
 impl Snippets {
+    /// How many snippet files were parsed.
+    #[cfg(test)]
+    pub fn parses(&self) -> usize {
+        self.parses.get()
+    }
+
     /// Sets the snippet files of the enabled extensions.
     pub fn contribute(&mut self, files: Vec<ContributedSnippets>) {
-        self.contributed = files;
+        self.contributed = files
+            .into_iter()
+            .map(|f| load::parse(&f.text, f.language.as_deref(), &f.extension).map_err(|e| format!("{} snippets:{e}", f.extension)))
+            .collect();
     }
 
     /// The snippets for a language, the user's first, then the
@@ -35,14 +59,24 @@ impl Snippets {
     fn load(&self, config_dir: Option<&Path>, root: &Path, language: Option<&str>) -> (Vec<Definition>, Vec<String>) {
         let mut defs = Vec::new();
         let mut errors = Vec::new();
+        let mut files = self.files.borrow_mut();
         let mut read = |path: &Path, language: Option<&str>, source: &str| {
-            let text = match std::fs::read_to_string(path) {
-                Ok(text) => text,
+            let meta = match std::fs::metadata(path) {
+                Ok(meta) => meta,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
                 Err(e) => return errors.push(format!("{}: {e}", path.display())),
             };
-            match load::parse(&text, language, source) {
-                Ok(found) => defs.extend(found),
+            let stamp = (meta.modified().ok(), meta.len());
+            let fresh = files.get(path).is_some_and(|c| c.stamp == stamp);
+            if !fresh {
+                self.parses.set(self.parses.get() + 1);
+                let snippets = std::fs::read_to_string(path)
+                    .map_err(|e| format!(" {e}"))
+                    .and_then(|text| load::parse(&text, language, source));
+                files.insert(path.to_path_buf(), Cached { stamp, snippets });
+            }
+            match &files[path].snippets {
+                Ok(found) => defs.extend(found.iter().cloned()),
                 Err(e) => errors.push(format!("{}:{e}", path.display())),
             }
         };
@@ -58,9 +92,9 @@ impl Snippets {
             read(&path, None, "Workspace");
         }
         for file in &self.contributed {
-            match load::parse(&file.text, file.language.as_deref(), &file.extension) {
-                Ok(found) => defs.extend(found),
-                Err(e) => errors.push(format!("{} snippets:{e}", file.extension)),
+            match file {
+                Ok(found) => defs.extend(found.iter().cloned()),
+                Err(e) => errors.push(e.clone()),
             }
         }
         defs.retain(|d| d.applies_to(language));
@@ -84,9 +118,11 @@ impl Snippets {
         let text = doc.buffer().text();
         let head = doc.buffer().primary().head;
         let prefix = text.slice(word_start(doc, head)..head).to_string();
+        // Only the items the typed word can match are expanded.
         let items = defs
             .iter()
             .flat_map(|d| d.prefixes.iter().map(move |p| (d, p)))
+            .filter(|(_, p)| matches_word(p, &prefix))
             .map(|(d, prefix)| CompletionEntry {
                 label: prefix.clone(),
                 kind: SNIPPET_KIND,
@@ -101,6 +137,13 @@ impl Snippets {
             .collect();
         CompletionResult { result_id: 0, items, is_incomplete: false, prefix }
     }
+}
+
+/// Whether a prefix can be what the typed word starts: its chars come in
+/// the prefix in order, case aside, as the completion list filters.
+fn matches_word(prefix: &str, typed: &str) -> bool {
+    let mut chars = prefix.chars().flat_map(char::to_lowercase);
+    typed.chars().flat_map(char::to_lowercase).all(|t| chars.any(|c| c == t))
 }
 
 /// Inserts a snippet over the selection, or over the word before the

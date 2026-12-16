@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { clean, MatcherRegistry, OutputLines, type Matcher } from "../src/problem-matchers"
+import { clean, MAX_LINE, MatcherRegistry, OutputLines, type Matcher } from "../src/problem-matchers"
 
 function matcher(value: unknown): Matcher {
   const { matchers, errors } = new MatcherRegistry().compile([value], "/w")
@@ -142,4 +142,40 @@ describe("output lines", () => {
     expect(clean("10%\r50%\r100%")).toBe("100%")
     expect(clean("done\r")).toBe("done")
   })
+
+  test("a severity word the matcher does not know takes the matcher's severity", () => {
+    const m = matcher({ owner: "mine", severity: "warning", pattern: { regexp: "^(\\w+) (.*)$", severity: 1, file: 2, message: 2 } })
+    expect(m.line("fatal a.txt")!.problem!.diagnostic.severity).toBe(1)
+    expect(m.line("error a.txt")!.problem!.diagnostic.severity).toBe(0)
+    const plain = matcher({ owner: "mine", pattern: { regexp: "^(\\w+) (.*)$", severity: 1, file: 2, message: 2 } })
+    expect(plain.line("fatal a.txt")!.problem!.diagnostic.severity).toBe(0)
+  })
+
+  test("progress output with carriage returns costs little and keeps the last state", () => {
+    const out = new OutputLines()
+    const start = performance.now()
+    let lines = 0
+    for (let i = 0; i < 100_000; i++) lines += out.push(`${"#".repeat(i % 80)} ${i}\r`).length
+    expect(lines).toBe(0)
+    expect(out.push("\n")).toEqual(["#".repeat(99_999 % 80) + " 99999"])
+    expect(performance.now() - start).toBeLessThan(500)
+    // A CRLF split between chunks still ends the line.
+    expect(out.push("abc\r")).toEqual([])
+    expect(out.push("\nnext")).toEqual(["abc"])
+  })
+
+  test("a long line reaches the matchers cut short, and takes milliseconds", () => {
+    const m = matcher("$eslint-compact")
+    const out = new OutputLines()
+    const long = "a: ".repeat(10_300)
+    const start = performance.now()
+    const lines = [...out.push(long), ...out.push(long + "\n"), ...out.end()]
+    for (const line of lines) m.line(line)
+    expect(lines.map((l) => l.length)).toEqual([MAX_LINE])
+    expect(performance.now() - start).toBeLessThan(200)
+    // Output with no line break at all does not grow without end.
+    for (let i = 0; i < 1000; i++) out.push("x".repeat(10_000))
+    expect(out.end()[0]!.length).toBe(MAX_LINE)
+  })
 })
+

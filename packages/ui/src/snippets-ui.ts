@@ -12,9 +12,10 @@ import type { RpcClient } from "./rpc"
 export type SnippetCommand = "insert" | "configure" | "next" | "prev" | "leave"
 
 /** The snippet commands as VS Code names them. */
-export const SNIPPET_COMMANDS: { id: string; title?: string; command: SnippetCommand; keys?: string[]; when?: string }[] = [
+export const SNIPPET_COMMANDS: { id: string; title?: string; aliases?: string[]; command: SnippetCommand; keys?: string[]; when?: string }[] = [
   { id: "editor.action.insertSnippet", title: "Snippets: Insert Snippet", command: "insert", when: "editorTextFocus && !editorReadonly" },
-  { id: "workbench.action.openSnippets", title: "Snippets: Configure Snippets", command: "configure" },
+  // VS Code's earlier name is still found.
+  { id: "workbench.action.openSnippets", title: "Snippets: Configure Snippets", aliases: ["Preferences: Configure User Snippets"], command: "configure" },
   { id: "jumpToNextSnippetPlaceholder", command: "next", keys: ["tab"], when: "editorTextFocus && hasNextTabstop && inSnippetMode" },
   { id: "jumpToPrevSnippetPlaceholder", command: "prev", keys: ["shift+tab"], when: "editorTextFocus && hasPrevTabstop && inSnippetMode" },
   { id: "leaveSnippet", command: "leave", keys: ["escape", "shift+escape"], when: "editorTextFocus && inSnippetMode" },

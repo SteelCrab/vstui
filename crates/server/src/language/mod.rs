@@ -1214,7 +1214,7 @@ impl Languages {
             // The main edit removed the word; the snippet goes where it was,
             // in snippet mode.
             let head = doc.buffer().primary().head;
-            let env = crate::snippets::env(Some(&self.root), None, doc.language_id());
+            let env = crate::snippets::env(Some(&self.root), p.clipboard.clone(), doc.language_id());
             doc.insert_snippet(head..head, &raw, &env);
         }
         json_ok(state(p.buffer_id, doc))
@@ -1343,7 +1343,7 @@ pub fn insert_completion(doc: &mut Document, p: &InsertCompletionParams, root: &
     let head = doc.buffer().primary().head;
     let word = convert::word_start(doc.buffer().text(), head);
     if p.snippet {
-        let env = crate::snippets::env(Some(root), None, doc.language_id());
+        let env = crate::snippets::env(Some(root), p.clipboard.clone(), doc.language_id());
         return doc.insert_snippet(word..head, &p.text, &env);
     }
     doc.edit(|b| b.apply_edits(vec![(word..head, p.text.clone())], Some(0)));

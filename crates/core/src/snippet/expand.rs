@@ -5,7 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::format;
+use super::parse::push_text;
 use super::parse::{Node, Transform};
+
+/// The most chars a snippet expands to; text past it is left out.
+pub const MAX_TEXT: usize = 1_000_000;
 
 /// The values of snippet variables.
 pub trait Resolver {
@@ -51,11 +55,12 @@ pub struct Occurrence {
 /// their placeholder, every line the indent; a final stop is added at the
 /// end when there is none.
 pub fn expand(nodes: &[Node], vars: &dyn Resolver, layout: &Layout) -> Expanded {
-    let mut next = max_index(nodes) + 1;
+    let mut next = max_index(nodes).checked_add(1);
     let nodes = resolve(nodes, vars, &mut next);
     let mut defs = HashMap::new();
     definitions(&nodes, &mut defs);
-    let mut r = Render { out: String::new(), len: 0, line_start: layout.line_start, layout, stops: BTreeMap::new(), defs: &defs, defined: HashSet::new() };
+    let texts = Texts::new(&defs);
+    let mut r = Render { out: String::new(), len: 0, line_start: layout.line_start, layout, stops: BTreeMap::new(), texts, defined: HashSet::new() };
     r.nodes(&nodes, true);
     let end = r.len;
     let mut stops = r.stops;
@@ -80,15 +85,20 @@ fn max_index(nodes: &[Node]) -> u32 {
 
 /// The nodes with variables replaced by their text, their default, or (for
 /// unknown names) a placeholder of the name.
-fn resolve(nodes: &[Node], vars: &dyn Resolver, next: &mut u32) -> Vec<Node> {
+/// `next` is the free stop index; none when the snippet used the last one,
+/// and then an unknown name stays text.
+fn resolve(nodes: &[Node], vars: &dyn Resolver, next: &mut Option<u32>) -> Vec<Node> {
     let mut out = Vec::new();
     for node in nodes {
         match node {
             Node::Variable { name, children, transform } => match vars.variable(name) {
-                None => {
-                    out.push(Node::Placeholder { index: *next, children: vec![Node::Text(name.clone())] });
-                    *next += 1;
-                }
+                None => match *next {
+                    Some(index) => {
+                        out.push(Node::Placeholder { index, children: vec![Node::Text(name.clone())] });
+                        *next = index.checked_add(1);
+                    }
+                    None => push_text(&mut out, name),
+                },
                 Some(value) => {
                     let value = value.filter(|v| !v.is_empty());
                     match (value, transform, children) {
@@ -135,14 +145,18 @@ struct Render<'a> {
     line_start: bool,
     layout: &'a Layout,
     stops: BTreeMap<u32, Stop>,
-    defs: &'a HashMap<u32, Def<'a>>,
+    texts: Texts<'a>,
     /// Stops whose placeholder was drawn with its own tab stops.
     defined: HashSet<u32>,
 }
 
 impl Render<'_> {
+    /// Adds text, up to `MAX_TEXT` chars in all.
     fn text(&mut self, text: &str) {
         for c in text.chars() {
+            if self.len >= MAX_TEXT {
+                return;
+            }
             match c {
                 '\n' => {
                     self.out.push('\n');
@@ -179,10 +193,12 @@ impl Render<'_> {
                     (*index, None, None)
                 }
                 Node::Tabstop { index, transform: Some(t) } => {
-                    let value = plain(self.defs.get(index), self.defs);
+                    let value = self.texts.stop(*index, 0);
                     self.text(&format::apply(t, &value));
                     (*index, Some(t.clone()), None)
                 }
+                // A placeholder on a cycle of mirrors is empty, as in VS Code.
+                Node::Placeholder { index, .. } if self.texts.cyclic.contains(index) => (*index, None, None),
                 Node::Placeholder { index, children } => {
                     if record && self.defined.insert(*index) {
                         self.nodes(children, true);
@@ -208,37 +224,98 @@ impl Render<'_> {
 
     /// The text of stop `index`, drawn as a mirror.
     fn definition(&mut self, index: u32) {
-        let text = plain(self.defs.get(&index), self.defs);
+        let text = self.texts.stop(index, 0);
         self.text(&text);
     }
 }
 
-/// The text a definition shows, with its own mirrors filled in.
-fn plain(def: Option<&Def>, defs: &HashMap<u32, Def>) -> String {
-    plain_at(def, defs, 0)
+/// Mirrors more stops deep than this show nothing: a chain of stops that
+/// mirror the next cannot run out of stack.
+const MAX_MIRROR_DEPTH: usize = 64;
+
+/// The text each tab stop shows, worked out once.
+struct Texts<'a> {
+    defs: &'a HashMap<u32, Def<'a>>,
+    done: HashMap<u32, String>,
+    /// The stops being worked out, in order.
+    busy: Vec<u32>,
+    /// Stops whose placeholder mirrors itself, maybe through others: they
+    /// are empty, as in VS Code.
+    cyclic: HashSet<u32>,
 }
 
-/// `plain`, `depth` mirrors deep: a stop that mirrors itself ends.
-fn plain_at(def: Option<&Def>, defs: &HashMap<u32, Def>, depth: usize) -> String {
-    if depth > 8 {
-        return String::new();
+impl<'a> Texts<'a> {
+    /// Finds the cycles first, then works out the texts with the stops on
+    /// them empty.
+    fn new(defs: &'a HashMap<u32, Def<'a>>) -> Self {
+        let mut texts = Texts { defs, done: HashMap::new(), busy: Vec::new(), cyclic: HashSet::new() };
+        let mut indexes: Vec<u32> = defs.keys().copied().collect();
+        indexes.sort_unstable();
+        for &index in &indexes {
+            texts.stop(index, 0);
+        }
+        texts.done = texts.cyclic.iter().map(|&i| (i, String::new())).collect();
+        for &index in &indexes {
+            texts.stop(index, 0);
+        }
+        texts
     }
-    match def {
-        None => String::new(),
-        Some(Def::Choice(options)) => options.first().cloned().unwrap_or_default(),
-        Some(Def::Children(children)) => children
-            .iter()
-            .map(|n| match n {
+
+    fn stop(&mut self, index: u32, depth: usize) -> String {
+        if let Some(text) = self.done.get(&index) {
+            return text.clone();
+        }
+        if let Some(at) = self.busy.iter().position(|&i| i == index) {
+            self.cyclic.extend(self.busy[at..].iter().copied());
+            return String::new();
+        }
+        if depth > MAX_MIRROR_DEPTH {
+            return String::new();
+        }
+        self.busy.push(index);
+        let text = match self.defs.get(&index) {
+            None => String::new(),
+            Some(Def::Choice(options)) => options.first().cloned().unwrap_or_default(),
+            Some(Def::Children(children)) => self.children(children, depth),
+        };
+        self.busy.pop();
+        self.done.insert(index, text.clone());
+        text
+    }
+
+    /// The text of a placeholder's children, at most `MAX_TEXT` chars.
+    fn children(&mut self, children: &[Node], depth: usize) -> String {
+        let mut out = String::new();
+        let mut len = 0;
+        for node in children {
+            let part = match node {
                 Node::Text(t) => t.clone(),
-                Node::Placeholder { children, .. } => plain_at(Some(&Def::Children(children)), defs, depth + 1),
+                Node::Placeholder { index, .. } if self.cyclic.contains(index) => String::new(),
+                Node::Placeholder { index, children } => {
+                    // A nested placeholder is part of the cycle of its own index too.
+                    if let Some(at) = self.busy.iter().position(|i| i == index) {
+                        self.cyclic.extend(self.busy[at..].iter().copied());
+                        String::new()
+                    } else {
+                        self.children(children, depth + 1)
+                    }
+                }
                 Node::Tabstop { index, transform } => {
-                    let value = plain_at(defs.get(index), defs, depth + 1);
+                    let value = self.stop(*index, depth + 1);
                     transform.as_ref().map_or(value.clone(), |t| format::apply(t, &value))
                 }
                 Node::Choice { options, .. } => options.first().cloned().unwrap_or_default(),
                 Node::Variable { .. } => String::new(),
-            })
-            .collect(),
+            };
+            let n = part.chars().count();
+            if len + n > MAX_TEXT {
+                out.extend(part.chars().take(MAX_TEXT - len));
+                break;
+            }
+            len += n;
+            out.push_str(&part);
+        }
+        out
     }
 }
 
@@ -248,7 +325,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::snippet::parse::parse;
+    use crate::snippet::parse::{MAX_DEPTH, parse};
 
     struct Vars(HashMap<&'static str, Option<&'static str>>);
 
@@ -325,7 +402,7 @@ mod tests {
         let e = run("${1:a} $FOO", &flat());
         assert_eq!(e.text, "a FOO");
         assert_eq!(stops(&e), [(1, vec![0..1]), (2, vec![2..5]), (0, vec![5..5])]);
-        assert_eq!(run("${1:a$1}", &flat()).text, "aaaaaaaaaa", "a stop that mirrors itself ends");
+        assert_eq!(run("${1:a$1}", &flat()).text, "", "a placeholder that mirrors itself is empty");
         let e = run("${TM_SELECTED_TEXT:${1:x}}", &flat());
         assert_eq!((e.text.as_str(), stops(&e)[0].clone()), ("x", (1, vec![0..1])));
     }
@@ -340,5 +417,51 @@ mod tests {
         assert_eq!(run("$CLIPBOARD\ta", &layout).text, "a\n    b\ta");
         let keep = Layout { indent: "\t".into(), tab: None, line_start: false };
         assert_eq!(run("a\n\tb", &keep).text, "a\n\t\tb");
+    }
+
+    /// Expands a hostile body and fails when it takes 100 ms or more.
+    fn quick(snippet: &str) -> Expanded {
+        let start = std::time::Instant::now();
+        let e = expand(&parse(snippet), &vars(), &flat());
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_millis(100), "{took:?} for a body of {} chars", snippet.len());
+        e
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let open = "${1:".repeat(100_000);
+        let e = quick(&open);
+        assert_eq!(e.text, open, "unclosed placeholders are text");
+        let opens: String = (1..=20_000).map(|i| format!("${{{i}:")).collect();
+        let closed = format!("{opens}x{}", "}".repeat(20_000));
+        let e = quick(&closed);
+        assert!(e.text.contains('x') && e.text.len() < closed.len(), "past the nesting limit the rest is text");
+        assert_eq!(e.stops.len(), MAX_DEPTH + 1, "{MAX_DEPTH} stops and the final one");
+    }
+
+    #[test]
+    fn self_mirrors_and_mirror_chains_are_cheap() {
+        assert_eq!(quick("${1:$1$1$1$1$1$1}").text, "");
+        assert_eq!(quick("${1:${2:$1$1$1}$2$2$2}$2").text, "");
+        let chain: String = (1..3000).map(|i| format!("${{{i}:${}}}", i + 1)).collect::<String>() + "${3000:x}";
+        assert!(quick(&chain).text.ends_with('x'));
+        let big = format!("${{1:{}}}{}", "x".repeat(100_000), "$1".repeat(10_000));
+        let e = quick(&big);
+        assert!(e.text.chars().count() <= MAX_TEXT, "the text has a size limit");
+    }
+
+    #[test]
+    fn huge_indexes_do_not_overflow() {
+        let e = quick("$4294967295 ${4294967295:x} $FOO");
+        assert_eq!(e.text, "x x FOO", "no index is left for FOO: it stays text");
+        assert_eq!(quick("$99999999999abc").text, "$99999999999abc", "digits past the limit are no variable name");
+    }
+
+    #[test]
+    fn unclosed_choices_and_transforms_are_linear() {
+        assert_eq!(quick(&"${1|a".repeat(50_000)).text, "${1|a".repeat(50_000));
+        assert_eq!(quick(&"${1/a".repeat(50_000)).text, "${1/a".repeat(50_000));
+        assert_eq!(quick(&"${A/a/b".repeat(50_000)).text, "${A/a/b".repeat(50_000));
     }
 }

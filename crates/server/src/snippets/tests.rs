@@ -38,8 +38,8 @@ fn user_workspace_and_extension_snippets_in_order() {
     assert_eq!(names, [("Log", "User"), ("Date", "User"), ("Hdr", "Workspace"), ("Arrow", "JS Kit")]);
     assert!(list.errors.is_empty());
 
-    let completion = snippets.completion(Some(config.path()), root.path(), &d);
-    assert_eq!(completion.prefix, "lo");
+    assert_eq!(snippets.completion(Some(config.path()), root.path(), &d).prefix, "lo");
+    let completion = snippets.completion(Some(config.path()), root.path(), &doc("|", "javascript"));
     let labels: Vec<&str> = completion.items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["log", "date", "hdr", "af", "arrow"]);
     let log = &completion.items[0];
@@ -109,4 +109,47 @@ fn configure_user_snippets_creates_files() {
 
     assert!(file(Some(config.path()), root.path(), &SnippetFileTarget::Global { name: "../x".into() }).is_err());
     assert!(file(None, root.path(), &target).is_err());
+}
+
+#[test]
+fn hostile_workspace_snippets_cannot_stall_completion() {
+    let config = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let hostile = serde_json::json!({
+        "deep": { "prefix": "zzdeep", "body": "${1:".repeat(100_000) },
+        "mirrors": { "prefix": "zzmirror", "body": "${1:$1$1$1$1$1$1}" },
+        "index": { "prefix": "zzindex", "body": "$4294967295 $FOO" },
+        "big": { "prefix": "zzbig", "body": format!("${{1:{}}}{}", "x".repeat(100_000), "$1".repeat(10_000)) },
+        "log": { "prefix": "log", "body": "console.log($1)" },
+    });
+    write(&root.path().join(".vscode/evil.code-snippets"), &hostile.to_string());
+    let snippets = Snippets::default();
+    for (typed, labels) in [("lo|", vec!["log"]), ("zz|", vec!["zzbig", "zzdeep", "zzindex", "zzmirror"])] {
+        let start = std::time::Instant::now();
+        let result = snippets.completion(Some(config.path()), root.path(), &doc(typed, "javascript"));
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_millis(500), "{took:?} for {typed}");
+        let got: Vec<&str> = result.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(got, labels, "only the prefixes that match the typed word");
+    }
+    let mut d = doc("|", "javascript");
+    let start = std::time::Instant::now();
+    insert(&mut d, &SnippetsInsertParams { buffer_id: 1, snippet: "${1:".repeat(100_000), replace_word: false, clipboard: None }, Path::new("/w"));
+    assert!(start.elapsed() < std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn snippet_files_are_read_again_only_when_they_change() {
+    let config = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let file = config.path().join("snippets/javascript.json");
+    write(&file, r#"{ "Log": { "prefix": "log", "body": "a" } }"#);
+    let snippets = Snippets::default();
+    let d = doc("|", "javascript");
+    assert_eq!(snippets.completion(Some(config.path()), root.path(), &d).items[0].insert_text, "a");
+    snippets.completion(Some(config.path()), root.path(), &d);
+    assert_eq!(snippets.parses(), 1, "the second request uses the file read before");
+    write(&file, r#"{ "Log": { "prefix": "log", "body": "bb" } }"#);
+    assert_eq!(snippets.completion(Some(config.path()), root.path(), &d).items[0].insert_text, "bb");
+    assert_eq!(snippets.parses(), 2);
 }
