@@ -4,9 +4,10 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import { ImageRenderable, type Renderable } from "@opentui/core"
+import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { spawnServer, type ServerProcess } from "../src/rpc"
-import { ACTIVITY_WIDTH, iconSet } from "../src/panels"
+import { ACTIVITY_WIDTH } from "../src/panels"
 import { Workbench } from "../src/workbench"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
@@ -358,17 +359,56 @@ describe("workbench", () => {
     expect(tabRow.split("notes.txt").length - 1).toBe(1)
   })
 
-  test("the activity bar draws each icon four cells wide on the lower two rows of its tile", async () => {
+  test("a terminal without images gets one-cell codicons in the middle row of each tile", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
-    const rows = (await shows(t, "EXPLORER")).split("\n")
-    const art = iconSet(undefined).art!
-    const at = (top: number) => [rows[top + 1]!.slice(1, 5), rows[top + 2]!.slice(1, 5)]
-    expect(at(0)).toEqual([...art.explorer])
-    expect(at(3)).toEqual([...art.search])
-    expect(at(6)).toEqual([...art.scm])
+    const frame = await shows(t, "EXPLORER")
+    const rows = frame.split("\n")
+    expect(rows[1]![2]).toBe("\ueaf0")
+    expect(rows[4]![2]).toBe("\uea6d")
+    expect(rows[7]![2]).toBe("\uea68")
     // Settings takes the bottom tile, above the status bar.
-    expect(at(20)).toEqual([...art.settings])
+    expect(rows[21]![2]).toBe("\ueb51")
     expect(rows[1]![0]).toBe("▌")
+    // No image drawn in blocks instead.
+    expect(frame).not.toContain("█")
+  })
+
+  test("with Kitty graphics the icons are images, not glyphs", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    await shows(t, "\ueaf0")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    const frame = await until(t, (f) => !f.includes("\ueaf0") && !f.includes("\ueb51"), "the glyphs replaced")
+    expect(frame.split("\n")[1]![0]).toBe("▌")
+    expect(frame).not.toContain("█")
+    // The images sit on the lower two rows of each tile, four cells wide;
+    // 23 rows fit six views and settings.
+    const images: ImageRenderable[] = []
+    const walk = (node: Renderable) => {
+      if (node instanceof ImageRenderable && node.source !== undefined) images.push(node)
+      for (const child of node.getChildren()) walk(child as Renderable)
+    }
+    walk(t.renderer.root)
+    expect(images.map((i) => [i.x, i.y, i.width, i.height])).toEqual(
+      [1, 4, 7, 10, 13, 16, 21].map((y) => [1, y, 4, 2]),
+    )
+    // Without Kitty graphics again, the glyphs come back.
+    setRendererCapabilities(t.renderer, { kitty_graphics: false })
+    await shows(t, "\ueaf0")
+  })
+
+  test("an icon image with no room in a short window has no source", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 12 } })
+    await shows(t, "\ueaf0")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    await until(t, (f) => !f.includes("\ueaf0"), "the glyphs replaced")
+    const shown: number[] = []
+    const walk = (node: Renderable) => {
+      if (node instanceof ImageRenderable && node.source !== undefined) shown.push(node.y)
+      for (const child of node.getChildren()) walk(child as Renderable)
+    }
+    walk(t.renderer.root)
+    // 11 rows hold three tiles: explorer and search, then settings at the bottom.
+    expect(shown).toEqual([1, 4, 9])
   })
 
   test("clicking the explorer icon hides and shows the sidebar", async () => {

@@ -17,7 +17,8 @@ yet is created when you save it.
 Environment:
   VSTUI_SERVER   path of the vstui-server binary
   VSTUI_ICONS    "nerd" draws one-cell Nerd Font icons, "unicode" plain
-                 symbols; by default the activity bar draws its icons in dots`
+                 symbols; by default the activity bar shows icon images
+                 where the terminal has Kitty graphics or Sixel`
 
 function serverBinary(): string {
   const candidates = [
