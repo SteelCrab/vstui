@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 vstui-core = { path = "crates/core" }
 vstui-protocol = { path = "crates/protocol" }
+globset = "0.4"
 ignore = "0.4"
 notify-debouncer-mini = "0.8"
 unicode-normalization = "0.1"

@@ -341,6 +341,124 @@ describe("workbench", () => {
     expect(tabRow.split("notes.txt").length - 1).toBe(1)
   })
 
+  test("clicking the explorer icon hides and shows the sidebar", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 1)
+    await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
+    await t.mockMouse.click(2, 1)
+    await shows(t, "EXPLORER")
+  })
+
+  test("clicking the search icon shows the search view", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 4)
+    await until(t, (f) => f.includes("SEARCH") && !f.includes("EXPLORER"), "the search view")
+  })
+
+  test("a view of a later stage says so", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 7)
+    await shows(t, "SOURCE CONTROL")
+    await shows(t, "later stage")
+  })
+
+  test("the gear opens the command palette", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 21)
+    await shows(t, "File: Save")
+  })
+
+  test("Ctrl+Shift+F searches the workspace and opens a match", async () => {
+    const { t } = await setup("notes.txt", { kitty: true, size: { width: 90, height: 24 } })
+    await shows(t, "hello")
+    t.mockInput.pressKey("f", { ctrl: true, shift: true })
+    await shows(t, "SEARCH")
+    await t.mockInput.typeText("let")
+    await shows(t, "1 result in 1 file")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Ln 2, Col 4")
+  })
+
+  test("results follow the latest query", async () => {
+    const { t } = await setup(undefined, { size: { width: 90, height: 24 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 4)
+    await shows(t, "SEARCH")
+    await t.mockInput.typeText("fn")
+    await shows(t, "2 results in 2 files")
+    await t.mockInput.typeText(" f")
+    await until(t, (f) => f.includes("1 result in 1 file") && f.includes("lib.rs"), "one result in lib.rs")
+  })
+
+  test("replace all in files asks first, then replaces", async () => {
+    const { t, root } = await setup(undefined, { size: { width: 90, height: 24 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 4)
+    await shows(t, "SEARCH")
+    await t.mockInput.typeText("hello")
+    await shows(t, "1 result in 1 file")
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("bye")
+    t.mockInput.pressEnter()
+    await shows(t, "Press Enter again")
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("hello\n")
+    t.mockInput.pressEnter()
+    await shows(t, "No results")
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("bye\n")
+  })
+
+  test("a bad regex shows the error in the search view", async () => {
+    const { t } = await setup(undefined, { size: { width: 90, height: 24 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 4)
+    await shows(t, "SEARCH")
+    t.mockInput.pressKey("r", { meta: true })
+    await t.mockInput.typeText("(")
+    await shows(t, "unclosed group")
+  })
+
+  test("after a click on replace all, Enter confirms instead of typing", async () => {
+    const { t } = await setup("notes.txt", { size: { width: 90, height: 24 } })
+    await shows(t, "hello")
+    await t.mockMouse.click(2, 4)
+    await shows(t, "SEARCH")
+    await t.mockInput.typeText("hello")
+    await shows(t, "1 result in 1 file")
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("bye")
+    await t.mockMouse.click(60, 5)
+    // The ⇊ button sits after the 16-cell replace field: 5 (activity bar) + 1 + 16 + 1.
+    await t.mockMouse.click(23, 2)
+    await shows(t, "Press Enter again")
+    t.mockInput.pressEnter()
+    await shows(t, "Replaced 1 match in 1 file")
+    await shows(t, "No results")
+  })
+
+  test("the wheel scrolls the search results", async () => {
+    const { t } = await setup(undefined, { size: { width: 90, height: 24 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 4)
+    await shows(t, "SEARCH")
+    await t.mockInput.typeText("line")
+    await shows(t, "60 results in 1 file")
+    for (let i = 0; i < 4; i++) await t.mockMouse.scroll(15, 12, "down")
+    await until(t, (f) => !f.includes("long.txt"), "the results scrolled")
+  })
+
+  test("the wheel scrolls the explorer", async () => {
+    const { t } = await setup(undefined, { size: { width: 90, height: 6 } })
+    await shows(t, "a.rs")
+    await t.mockMouse.scroll(10, 3, "down")
+    await until(t, (f) => !f.includes("a.rs"), "the explorer scrolled")
+  })
+
   test("Ctrl+B hides the sidebar", async () => {
     const { t } = await setup("a.rs")
     await shows(t, "EXPLORER")

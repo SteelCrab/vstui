@@ -3,7 +3,7 @@
 use vstui_core::buffer::{Buffer, Motion};
 use vstui_core::document::Document;
 use vstui_core::search::Query;
-use vstui_protocol::{EditorCommand, FindAction, MotionKind};
+use vstui_protocol::{EditorCommand, FindAction, FindQuery, MotionKind};
 
 pub fn apply(doc: &mut Document, command: EditorCommand) {
     match command {
@@ -35,17 +35,17 @@ pub fn apply(doc: &mut Document, command: EditorCommand) {
         }
         EditorCommand::Scroll { lines } => doc.scroll(lines as isize),
         EditorCommand::Resize { width, height } => doc.resize(width as usize, height as usize),
+        EditorCommand::Select { line, start, end } => doc.select_in_line(line as usize, start as usize, end as usize),
     }
+}
+
+pub fn query_of(query: FindQuery) -> Query {
+    Query { text: query.text, regex: query.regex, case_sensitive: query.case_sensitive, whole_word: query.whole_word }
 }
 
 pub fn find(doc: &mut Document, action: FindAction) {
     match action {
-        FindAction::Search { query } => doc.find_search(Query {
-            text: query.text,
-            regex: query.regex,
-            case_sensitive: query.case_sensitive,
-            whole_word: query.whole_word,
-        }),
+        FindAction::Search { query } => doc.find_search(query_of(query)),
         FindAction::Next => doc.find_next(),
         FindAction::Previous => doc.find_previous(),
         FindAction::Replace { replacement } => doc.find_replace(&replacement),

@@ -5,46 +5,112 @@ import type { FileTree } from "./file-tree"
 import { fill, fit, text, width } from "./draw"
 import { color, theme } from "./theme"
 
-/** Wide enough for a two-cell icon with a margin on each side. */
+/** Wide enough for an icon drawn two cells wide, with a margin on each side. */
 export const ACTIVITY_WIDTH = 5
 export const SIDEBAR_WIDTH = 28
 
-/** Rows per icon. A terminal cannot draw a larger glyph, so each icon gets
- * a two-cell emoji in a tall tile instead of one small symbol. */
-const TILE = 3
+export type SidebarView = "explorer" | "search" | "scm" | "agents" | "remote" | "extensions"
+export type ActivityItem = SidebarView | "settings"
 
-/** Explorer, search, source control, agents, remote, plugins. */
-const ICONS = ["📁", "🔍", "🔀", "🤖", "🌐", "🧩"]
-const SETTINGS = "🔧"
+/** The views in activity bar order. */
+export const SIDEBAR_VIEWS: SidebarView[] = ["explorer", "search", "scm", "agents", "remote", "extensions"]
+
+export const VIEW_TITLES: Record<SidebarView, string> = {
+  explorer: "EXPLORER",
+  search: "SEARCH",
+  scm: "SOURCE CONTROL",
+  agents: "AGENTS",
+  remote: "REMOTE",
+  extensions: "EXTENSIONS",
+}
+
+/** VS Code's own icons (codicons) as a Nerd Font has them, and plain
+ * symbols for terminals without a Nerd Font. */
+const ICONS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
+  nerd: {
+    explorer: "\ueaf0",
+    search: "\uea6d",
+    scm: "\uea68",
+    agents: "\ueb08",
+    remote: "\ueb39",
+    extensions: "\ueae6",
+    settings: "\ueb51",
+  },
+  unicode: { explorer: "▤", search: "⌕", scm: "⑂", agents: "✦", remote: "⇄", extensions: "⊞", settings: "⚙" },
+}
+
+/** The icons for `VSTUI_ICONS`: `unicode` for plain symbols, else codicons. */
+export function iconSet(env: string | undefined): Record<ActivityItem, string> {
+  return env === "unicode" ? ICONS.unicode : ICONS.nerd
+}
+
+/** Rows per icon tile. */
+const TILE = 3
+/** Column of the icon in its tile. A space follows it, so terminals that
+ * draw a Nerd Font icon two cells wide (Rio, Ghostty) have room for it. */
+const ICON_COLUMN = 2
+
+/** View tiles that fit above the settings tile. */
+function viewTiles(height: number): number {
+  return Math.max(0, Math.min(SIDEBAR_VIEWS.length, Math.floor(height / TILE) - 1))
+}
+
+/** The item at a row of a bar `height` rows tall. Views fill tiles from the
+ * top, settings takes the bottom tile, and a view that does not fit is not there. */
+export function activityItemAt(row: number, height: number): ActivityItem | null {
+  if (row < 0 || row >= height || height < TILE * 2) return null
+  if (row >= height - TILE) return "settings"
+  const tile = Math.floor(row / TILE)
+  return tile < viewTiles(height) ? SIDEBAR_VIEWS[tile]! : null
+}
 
 export class ActivityBar extends Renderable {
-  explorerOpen = true
+  /** The view the sidebar shows; null while the sidebar is hidden. */
+  active: SidebarView | null = "explorer"
 
-  constructor(ctx: RenderContext, onExplorer: () => void) {
+  constructor(
+    ctx: RenderContext,
+    private readonly icons: Record<ActivityItem, string>,
+    onClick: (item: ActivityItem) => void,
+  ) {
     super(ctx, { width: ACTIVITY_WIDTH, height: "100%" })
     this.onMouseDown = (e) => {
-      if (Math.floor((e.y - this.y) / TILE) === 0) onExplorer()
+      const item = e.button === 0 ? activityItemAt(e.y - this.y, this.height) : null
+      if (item) onClick(item)
     }
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.panel)
-    fill(buf, this.x, this.y, this.width, this.height, bg)
-    const tiles = Math.floor(this.height / TILE) - 1 // the last tile is settings
-    ICONS.slice(0, Math.max(0, tiles)).forEach((icon, i) => {
-      this.tile(buf, icon, this.y + i * TILE, i === 0 && this.explorerOpen)
+    fill(buf, this.x, this.y, this.width, this.height, color(theme.panel))
+    SIDEBAR_VIEWS.slice(0, viewTiles(this.height)).forEach((view, i) => {
+      this.tile(buf, this.icons[view], this.y + i * TILE, view === this.active)
     })
-    if (this.height >= TILE * 2) this.tile(buf, SETTINGS, this.y + this.height - TILE, false)
+    if (this.height >= TILE * 2) this.tile(buf, this.icons.settings, this.y + this.height - TILE, false)
   }
 
-  /** One icon in a tile of TILE rows. The active one has a lit background
-   * and an accent bar on the left. */
+  /** One icon in a tile: bright with the accent bar when active, else dim. */
   private tile(buf: OptimizedBuffer, icon: string, top: number, active: boolean): void {
-    const bg = color(active ? theme.treeSelected : theme.panel)
-    fill(buf, this.x, top, this.width, TILE, bg)
+    const bg = color(theme.panel)
     if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.accent), bg)
-    const x = this.x + Math.floor((this.width - width(icon)) / 2)
-    buf.drawText(icon, x, top + Math.floor(TILE / 2), color(theme.bright), bg)
+    buf.drawText(`${icon} `, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), color(active ? theme.bright : theme.dim), bg)
+  }
+}
+
+/** A view that a later stage builds: its title and a line saying so. */
+export class PlaceholderView extends Renderable {
+  title = ""
+
+  constructor(ctx: RenderContext) {
+    super(ctx, { width: SIDEBAR_WIDTH, height: "100%", visible: false })
+  }
+
+  protected override renderSelf(buf: OptimizedBuffer): void {
+    const bg = color(theme.panel)
+    const w = this.width - 1
+    fill(buf, this.x, this.y, this.width, this.height, bg)
+    fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
+    text(buf, this.x + 1, this.y, this.title, w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y + 2, "Coming in a later stage.", w - 1, color(theme.dim), bg)
   }
 }
 
@@ -52,6 +118,9 @@ export class ExplorerView extends Renderable {
   tree: FileTree | null = null
   hasFocus = false
   private scrollTop = 0
+  /** The selection the scroll last followed. The wheel scrolls freely
+   * until the selection changes. */
+  private followed = -1
   /** Rows above the tree: title and workspace name. */
   private static readonly HEADER = 2
 
@@ -82,8 +151,12 @@ export class ExplorerView extends Renderable {
 
     const rows = tree.rows()
     const visible = this.height - ExplorerView.HEADER
-    if (tree.selected < this.scrollTop) this.scrollTop = tree.selected
-    if (tree.selected >= this.scrollTop + visible) this.scrollTop = tree.selected - visible + 1
+    if (tree.selected !== this.followed) {
+      this.followed = tree.selected
+      if (tree.selected < this.scrollTop) this.scrollTop = tree.selected
+      if (tree.selected >= this.scrollTop + visible) this.scrollTop = tree.selected - visible + 1
+    }
+    this.scrollTop = Math.max(0, Math.min(this.scrollTop, Math.max(0, rows.length - 1)))
     for (let i = 0; i < visible; i++) {
       const index = this.scrollTop + i
       const row = rows[index]

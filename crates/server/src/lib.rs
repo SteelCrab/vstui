@@ -14,9 +14,13 @@ use vstui_protocol::*;
 mod commands;
 mod files;
 mod fs;
+mod globs;
 mod watch;
+mod workspace;
 
 use files::FileIndex;
+use globs::PathFilter;
+use vstui_core::search::Matcher;
 
 /// What the main loop handles, one at a time.
 #[derive(Debug)]
@@ -90,6 +94,8 @@ impl Server {
                 fs::list(&path).map_err(|e| io_error(&path, e)).and_then(|entries| json(FsListResult { entries }))
             }
             Request::FilesSearch(p) => json(self.files.search(&p.query, p.limit as usize)),
+            Request::WorkspaceSearch(p) => json(self.workspace_search(p)),
+            Request::WorkspaceReplace(p) => self.workspace_replace(p).and_then(json),
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 commands::apply(doc, p.command);
@@ -127,6 +133,77 @@ impl Server {
             self.watcher = Some(watch::start(self.root.clone(), events.clone()));
         }
         Ok(InitializeResult { root: self.root.display().to_string(), server_version: env!("CARGO_PKG_VERSION").into() })
+    }
+
+    fn workspace_search(&mut self, params: WorkspaceSearchParams) -> WorkspaceSearchResult {
+        let failed = |error: String| WorkspaceSearchResult { files: Vec::new(), match_count: 0, truncated: false, error: Some(error) };
+        if params.query.text.is_empty() {
+            return WorkspaceSearchResult { files: Vec::new(), match_count: 0, truncated: false, error: None };
+        }
+        let matcher = match Matcher::new(&commands::query_of(params.query)) {
+            Ok(m) => m,
+            Err(e) => return failed(e),
+        };
+        let filter = match PathFilter::new(&params.include, &params.exclude) {
+            Ok(f) => f,
+            Err(e) => return failed(e),
+        };
+        let open: HashMap<String, String> =
+            self.open_by_rel().into_iter().map(|(rel, id)| (rel, self.docs[&id].buffer().text().to_string())).collect();
+        let files: Vec<&str> = self.files.files().iter().map(String::as_str).filter(|f| filter.allows(f)).collect();
+        workspace::search(&self.root, &files, &open, &matcher)
+    }
+
+    /// Replaces every match in the workspace. An open buffer is edited as
+    /// one undo step and left unsaved; a closed file is rewritten.
+    fn workspace_replace(&mut self, params: WorkspaceReplaceParams) -> Result<WorkspaceReplaceResult, RpcError> {
+        let bad = |message: String| RpcError { code: RpcError::SERVER, message };
+        let matcher = Matcher::new(&commands::query_of(params.query)).map_err(bad)?;
+        let filter = PathFilter::new(&params.include, &params.exclude).map_err(bad)?;
+        let open = self.open_by_rel();
+        let files: Vec<String> = self.files.files().iter().filter(|f| filter.allows(f)).cloned().collect();
+        let mut result = WorkspaceReplaceResult { replaced: 0, files: 0, buffers: Vec::new(), errors: Vec::new() };
+        for rel in files {
+            let count = match open.get(&rel).and_then(|id| self.docs.get_mut(id).map(|doc| (*id, doc))) {
+                Some((id, doc)) => {
+                    let all = matcher.replacements(doc.buffer().text(), &params.replacement);
+                    let count = all.len();
+                    if count > 0 {
+                        doc.edit(|b| {
+                            b.replace_ranges(all);
+                            b.collapse_to_primary();
+                        });
+                        result.buffers.push(state(id, doc));
+                    }
+                    count
+                }
+                None => match workspace::replace_file(&self.root.join(&rel), &matcher, &params.replacement) {
+                    Ok(count) => count,
+                    Err(e) => {
+                        result.errors.push(format!("{rel}: {e}"));
+                        0
+                    }
+                },
+            };
+            if count > 0 {
+                result.replaced += count as u32;
+                result.files += 1;
+            }
+        }
+        Ok(result)
+    }
+
+    /// Open buffers by their path relative to the workspace, written as
+    /// the file list writes it.
+    fn open_by_rel(&self) -> HashMap<String, u32> {
+        let root = real_path(&self.root);
+        self.docs
+            .iter()
+            .filter_map(|(&id, doc)| {
+                let rel = doc.path().strip_prefix(&root).ok()?;
+                Some((rel.to_string_lossy().replace('\\', "/"), id))
+            })
+            .collect()
     }
 
     fn open(&mut self, params: OpenParams) -> Result<BufferState, RpcError> {
@@ -801,5 +878,158 @@ mod tests {
         assert_eq!(replies[1]["error"]["code"], RpcError::INVALID_REQUEST);
         assert_eq!(replies[2]["id"], 5);
         assert_eq!(replies[2]["result"], serde_json::json!({}));
+    }
+
+    fn files_in(dir: &TempDir, files: &[(&str, &str)]) {
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    }
+
+    fn search_with(server: &mut Server, query: FindQuery, include: &str, exclude: &str) -> WorkspaceSearchResult {
+        let params = WorkspaceSearchParams { query, include: include.into(), exclude: exclude.into() };
+        serde_json::from_value(ok(server, Request::WorkspaceSearch(params))).unwrap()
+    }
+
+    fn search(server: &mut Server, text: &str, include: &str, exclude: &str) -> WorkspaceSearchResult {
+        search_with(server, query(text), include, exclude)
+    }
+
+    fn replace(server: &mut Server, text: &str, replacement: &str) -> WorkspaceReplaceResult {
+        let params =
+            WorkspaceReplaceParams { query: query(text), replacement: replacement.into(), include: "".into(), exclude: "".into() };
+        serde_json::from_value(ok(server, Request::WorkspaceReplace(params))).unwrap()
+    }
+
+    fn paths(result: &WorkspaceSearchResult) -> Vec<&str> {
+        result.files.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    fn read(dir: &TempDir, name: &str) -> String {
+        std::fs::read_to_string(dir.path().join(name)).unwrap()
+    }
+
+    #[test]
+    fn workspace_search_finds_matches_sorted_by_path() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("b.txt", "x\n"), ("a.rs", "fn main() {}\nlet x = 1;\n")]);
+        let result = search(&mut server, "x", "", "");
+        assert_eq!(paths(&result), ["a.rs", "b.txt"]);
+        assert_eq!((result.match_count, result.truncated, result.error.as_deref()), (2, false, None));
+        let hit = LineMatch { line: 1, start: 4, end: 5, preview: "let x = 1;".into(), preview_start: 0 };
+        assert_eq!(result.files[0].matches, [hit]);
+    }
+
+    #[test]
+    fn workspace_search_honors_gitignore_and_globs() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[(".gitignore", "out/\n"), ("out/x.txt", "x"), ("a.rs", "x"), ("src/b.txt", "x")]);
+        assert_eq!(paths(&search(&mut server, "x", "", "")), ["a.rs", "src/b.txt"]);
+        assert_eq!(paths(&search(&mut server, "x", "*.rs", "")), ["a.rs"]);
+        assert_eq!(paths(&search(&mut server, "x", "", "src")), ["a.rs"]);
+    }
+
+    #[test]
+    fn workspace_search_uses_unsaved_buffer_text() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("a.rs", "fn main() {}\n")]);
+        let id = open(&mut server, &dir.path().join("a.rs")).buffer_id;
+        command(&mut server, id, EditorCommand::Insert { text: "zz".into() });
+        assert_eq!(paths(&search(&mut server, "zz", "", "")), ["a.rs"]);
+    }
+
+    #[test]
+    fn workspace_search_skips_large_and_binary_files() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("bin.dat", "x\0x"), ("ok.txt", "x")]);
+        std::fs::write(dir.path().join("big.txt"), "x".repeat(11 * 1024 * 1024)).unwrap();
+        assert_eq!(paths(&search(&mut server, "x", "", "")), ["ok.txt"]);
+    }
+
+    #[test]
+    fn workspace_search_bad_regex_reports_error() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("a.txt", "(")]);
+        let result = search_with(&mut server, FindQuery { regex: true, ..query("(") }, "", "");
+        assert!(result.error.unwrap().contains("unclosed group"));
+        assert!(result.files.is_empty());
+    }
+
+    #[test]
+    fn workspace_search_bad_glob_reports_error() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("a.txt", "x")]);
+        let result = search(&mut server, "x", "a[", "");
+        assert!(result.error.is_some());
+        assert!(result.files.is_empty());
+    }
+
+    #[test]
+    fn workspace_search_truncates() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("many.txt", &"x\n".repeat(10_001))]);
+        let result = search(&mut server, "x", "", "");
+        assert_eq!((result.match_count, result.truncated), (10_000, true));
+        assert_eq!(result.files[0].matches.len(), 10_000);
+    }
+
+    #[test]
+    fn workspace_replace_edits_open_buffers_and_writes_closed_files() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("a.rs", "let x = 1;\n"), ("b.txt", "x\n")]);
+        let id = open(&mut server, &dir.path().join("a.rs")).buffer_id;
+        let result = replace(&mut server, "x", "y");
+        assert_eq!((result.replaced, result.files), (2, 2));
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.buffers.len(), 1);
+        assert_eq!(result.buffers[0].frame.lines[0].text, "let y = 1;");
+        assert!(result.buffers[0].dirty);
+        assert_eq!(read(&dir, "a.rs"), "let x = 1;\n");
+        assert_eq!(read(&dir, "b.txt"), "y\n");
+        let undone = command(&mut server, id, EditorCommand::Undo);
+        assert_eq!(undone.frame.lines[0].text, "let x = 1;");
+        assert!(!undone.dirty);
+    }
+
+    #[test]
+    fn workspace_replace_keeps_crlf() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("c.txt", "x\r\ny\r\n")]);
+        replace(&mut server, "x", "z");
+        assert_eq!(read(&dir, "c.txt"), "z\r\ny\r\n");
+    }
+
+    fn replace_with(server: &mut Server, query: FindQuery, replacement: &str) -> WorkspaceReplaceResult {
+        let params = WorkspaceReplaceParams { query, replacement: replacement.into(), include: "".into(), exclude: "".into() };
+        serde_json::from_value(ok(server, Request::WorkspaceReplace(params))).unwrap()
+    }
+
+    #[test]
+    fn workspace_replace_regex_keeps_crlf() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("c.txt", "a=1\r\nb=2\r\n")]);
+        let result = replace_with(&mut server, FindQuery { regex: true, ..query("=(.*)") }, "= $1;");
+        assert_eq!(result.replaced, 2);
+        assert_eq!(read(&dir, "c.txt"), "a= 1;\r\nb= 2;\r\n");
+    }
+
+    #[test]
+    fn workspace_search_dollar_in_crlf() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("c.txt", "tail x\r\n")]);
+        let result = search_with(&mut server, FindQuery { regex: true, ..query("x$") }, "", "");
+        assert_eq!(result.match_count, 1);
+        assert_eq!(result.files[0].matches[0].preview, "tail x");
+    }
+
+    #[test]
+    fn select_command_selects_in_line() {
+        let (dir, mut server) = setup();
+        files_in(&dir, &[("a.rs", "fn main() {}\nlet x = 1;\n")]);
+        let id = open(&mut server, &dir.path().join("a.rs")).buffer_id;
+        let state = command(&mut server, id, EditorCommand::Select { line: 1, start: 4, end: 5 });
+        assert_eq!((state.cursor_line, state.cursor_col), (2, 6));
     }
 }

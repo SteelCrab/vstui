@@ -39,6 +39,7 @@ pub fn generate() -> Vec<(String, String)> {
         EditorCommand,
         Empty,
         FileMatch,
+        FileMatches,
         FilesSearchParams,
         FilesSearchResult,
         Frame,
@@ -51,11 +52,16 @@ pub fn generate() -> Vec<(String, String)> {
         FsListResult,
         InitializeParams,
         InitializeResult,
+        LineMatch,
         MotionKind,
         OpenParams,
         RenderLine,
         RpcError,
         StyleSpan,
+        WorkspaceReplaceParams,
+        WorkspaceReplaceResult,
+        WorkspaceSearchParams,
+        WorkspaceSearchResult,
     );
     files.push(("methods.ts".into(), methods_ts(&cfg)));
     let index: String = files

@@ -54,6 +54,8 @@ describe("global keys", () => {
     ["next tab", key("pagedown", { ctrl: true }), { kind: "nextTab" }],
     ["previous tab", key("pageup", { ctrl: true }), { kind: "prevTab" }],
     ["find", key("f", { ctrl: true }), { kind: "find" }],
+    ["show search", key("f", { ctrl: true, shift: true }), { kind: "showView", view: "search" }],
+    ["show explorer", key("e", { ctrl: true, shift: true }), { kind: "showView", view: "explorer" }],
     ["replace", key("h", { ctrl: true }), { kind: "replace" }],
     ["find next", key("f3"), { kind: "findNext" }],
     ["find previous", key("f3", { shift: true }), { kind: "findPrevious" }],

@@ -5,6 +5,7 @@ import { createCliRenderer } from "@opentui/core"
 import { existsSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { iconSet } from "./panels"
 import { spawnServer } from "./rpc"
 import { Workbench } from "./workbench"
 
@@ -14,7 +15,8 @@ Opens the folder, or the file and its folder. A file that does not exist
 yet is created when you save it.
 
 Environment:
-  VSTUI_SERVER   path of the vstui-server binary`
+  VSTUI_SERVER   path of the vstui-server binary
+  VSTUI_ICONS    "unicode" draws plain symbols instead of Nerd Font icons`
 
 function serverBinary(): string {
   const candidates = [
@@ -55,7 +57,10 @@ async function main(): Promise<void> {
     await server.stop()
     process.exit(0)
   }
-  const workbench = new Workbench(renderer, server.client, init.root, { onQuit: () => void quit() })
+  const workbench = new Workbench(renderer, server.client, init.root, {
+    onQuit: () => void quit(),
+    icons: iconSet(process.env.VSTUI_ICONS),
+  })
   await workbench.start(file)
 }
 
