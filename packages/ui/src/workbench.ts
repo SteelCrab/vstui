@@ -8,9 +8,21 @@ import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
 import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
 import { editorAction, explorerAction, globalAction, type EditorAction, type ExplorerAction, type GlobalAction } from "./keymap"
-import { ActivityBar, ExplorerView, StatusBar, TabBar, type StatusMessage } from "./panels"
+import {
+  ActivityBar,
+  ExplorerView,
+  iconSet,
+  PlaceholderView,
+  StatusBar,
+  TabBar,
+  VIEW_TITLES,
+  type ActivityItem,
+  type SidebarView,
+  type StatusMessage,
+} from "./panels"
 import { fileItem, PICKER_WIDTH, PickerModel, PickerView, type PickerIntent } from "./picker"
 import type { RpcClient } from "./rpc"
+import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 
 export type Clipboard = { write: (text: string) => void }
 
@@ -18,16 +30,22 @@ export type WorkbenchOptions = {
   onQuit: () => void
   /** The system clipboard. By default copies go to the terminal with OSC 52. */
   clipboard?: Clipboard
+  /** Activity bar icons; see `iconSet`. */
+  icons?: Record<ActivityItem, string>
 }
 
-type Focus = "editor" | "explorer" | "find"
-type Confirm = { kind: "close"; bufferId: number } | { kind: "quit" }
+type Focus = "editor" | "sidebar" | "find"
+type Confirm = { kind: "close"; bufferId: number } | { kind: "quit" } | { kind: "replaceAll" }
+
+/** Typing in the search view searches after this long without a key. */
+export const SEARCH_DELAY_MS = 250
 
 export class Workbench {
   private tabs: BufferState[] = []
   private active = -1
   private focus: Focus = "editor"
   private sidebarOpen = true
+  private sidebarView: SidebarView = "explorer"
   private message: StatusMessage | null = null
   private confirm: Confirm | null = null
   /** Tasks run one after another; see `run`. */
@@ -40,6 +58,11 @@ export class Workbench {
   private readonly tree: FileTree
   private readonly activity: ActivityBar
   private readonly explorer: ExplorerView
+  /** Shows the views that later stages build. */
+  private readonly placeholder: PlaceholderView
+  private readonly searchModel = new SearchModel()
+  private readonly searchView: SearchView
+  private searchTimer: ReturnType<typeof setTimeout> | null = null
   private readonly tabBar: TabBar
   private readonly editor: EditorView
   private readonly status: StatusBar
@@ -63,8 +86,38 @@ export class Workbench {
         this.picker.open = false
         await task(confirm)
       })
-    this.activity = new ActivityBar(renderer, () => click(async () => this.toggleSidebar()))
+    this.activity = new ActivityBar(renderer, options.icons ?? iconSet(undefined), (item) =>
+      click(async () => this.onActivity(item)),
+    )
     this.explorer = new ExplorerView(renderer, (row) => click(() => this.clickTreeRow(row)))
+    this.placeholder = new PlaceholderView(renderer)
+    this.searchView = new SearchView(renderer, this.searchModel, {
+      focus: (field) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.searchModel.field = field
+        }),
+      toggle: (option) =>
+        click(async () => {
+          this.searchModel.toggle(option)
+          await this.searchNow()
+        }),
+      // The question says "press Enter", so Enter must reach the replace field.
+      replaceAll: () =>
+        click(async (confirm) => {
+          this.focus = "sidebar"
+          this.searchModel.field = "replace"
+          await this.replaceAll(confirm)
+        }),
+      row: (index) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.searchModel.field = "results"
+          this.searchModel.selected = index
+          const intent = this.searchModel.activate()
+          if (intent) await this.onSearch(intent, null)
+        }),
+    })
     this.tabBar = new TabBar(renderer, {
       select: (i) => click(() => this.activate(i)),
       close: (i) =>
@@ -115,6 +168,8 @@ export class Workbench {
     const main = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
     main.add(this.activity)
     main.add(this.explorer)
+    main.add(this.placeholder)
+    main.add(this.searchView)
     main.add(editorColumn)
     const window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
     window.add(main)
@@ -172,11 +227,7 @@ export class Workbench {
       return
     }
     if (global) return this.onGlobal(global, confirm)
-    if (this.focus === "explorer") {
-      const action = explorerAction(k)
-      if (action) await this.onExplorer(action)
-      return
-    }
+    if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
     if (this.focus === "find") {
       const intent = this.findModel.key(k)
       if (intent) await this.onFind(intent)
@@ -184,6 +235,100 @@ export class Workbench {
     }
     const action = editorAction(k)
     if (action) await this.onEditor(action)
+  }
+
+  /** A key for the focused sidebar view. */
+  private async onSidebarKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
+    if (this.sidebarView === "explorer") {
+      const action = explorerAction(k)
+      if (action) await this.onExplorer(action)
+      return
+    }
+    if (this.sidebarView === "search") {
+      const intent = this.searchModel.key(k)
+      if (intent) await this.onSearch(intent, confirm)
+      return
+    }
+    if (k.name === "escape") this.focus = "editor"
+  }
+
+  private async onSearch(intent: SearchIntent, confirm: Confirm | null): Promise<void> {
+    switch (intent) {
+      case "close":
+        this.focus = "editor"
+        return
+      case "change":
+        return this.scheduleSearch()
+      case "searchNow":
+        return this.searchNow()
+      case "open":
+        return this.openMatch()
+      case "replaceAll":
+        return this.replaceAll(confirm)
+    }
+  }
+
+  /** Searches once typing pauses. The search runs in the queue and reads
+   * the fields then, so it always uses the latest query. */
+  private scheduleSearch(): void {
+    if (this.searchTimer) clearTimeout(this.searchTimer)
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = null
+      this.run(() => this.searchNow())
+    }, SEARCH_DELAY_MS)
+  }
+
+  private async searchNow(): Promise<void> {
+    if (this.searchTimer) clearTimeout(this.searchTimer)
+    this.searchTimer = null
+    const model = this.searchModel
+    if (!model.query.text) return model.setResult(null)
+    model.setResult(await this.rpc.call("workspace/search", model.params()))
+  }
+
+  /** Opens the selected match with it selected. */
+  private async openMatch(): Promise<void> {
+    const row = this.searchModel.current()
+    if (row?.kind !== "match") return
+    await this.openFile(join(this.root, row.path))
+    const { line, start, end } = row.match
+    await this.command({ type: "select", line, start, end })
+  }
+
+  /** Replaces every match in the workspace. The first press searches again
+   * and asks; the second replaces, then searches again. */
+  private async replaceAll(confirm: Confirm | null): Promise<void> {
+    const model = this.searchModel
+    if (confirm?.kind !== "replaceAll") {
+      await this.searchNow()
+      const r = model.result
+      if (!r || r.error || r.matchCount === 0) return
+      this.confirm = { kind: "replaceAll" }
+      return this.flash(replaceQuestion(r, model.replace.text), false)
+    }
+    const params = model.params()
+    const done = await this.rpc.call("workspace/replace", { ...params, replacement: model.replace.text })
+    for (const state of done.buffers) this.update(state)
+    if (done.errors.length > 0) this.flash(`Could not write ${done.errors.join(", ")}`, true)
+    else this.flash(`Replaced ${plural(done.replaced, "match", "matches")} in ${plural(done.files, "file")}`, false)
+    await this.searchNow()
+  }
+
+  /** A click on the activity bar (VS Code): the showing view's icon hides
+   * the sidebar, another view's icon shows that view, the gear opens the
+   * command palette until a settings editor exists. */
+  private async onActivity(item: ActivityItem): Promise<void> {
+    if (item === "settings") return this.openPicker(">")
+    if (this.sidebarOpen && this.sidebarView === item) return this.toggleSidebar()
+    return this.showView(item)
+  }
+
+  /** Shows the sidebar with `view` and focuses it. Search focuses its query. */
+  private async showView(view: SidebarView): Promise<void> {
+    this.sidebarOpen = true
+    this.sidebarView = view
+    this.focus = "sidebar"
+    if (view === "search") this.searchModel.field = "query"
   }
 
   private async onEditor(action: EditorAction): Promise<void> {
@@ -222,6 +367,12 @@ export class Workbench {
       if (field === "find") await this.onFind("search")
       return
     }
+    if (this.focus === "sidebar" && this.sidebarView === "search") {
+      const input = this.searchModel.input()
+      input?.insert(text)
+      if (input && this.searchModel.field !== "replace") this.scheduleSearch()
+      return
+    }
     if (this.focus !== "editor") return
     await this.command({ type: "insert", text })
   }
@@ -237,9 +388,11 @@ export class Workbench {
       case "toggleSidebar":
         return this.toggleSidebar()
       case "toggleFocus":
-        this.focus = this.focus === "editor" ? "explorer" : "editor"
-        if (this.focus === "explorer") this.sidebarOpen = true
+        this.focus = this.focus === "editor" ? "sidebar" : "editor"
+        if (this.focus === "sidebar") this.sidebarOpen = true
         return
+      case "showView":
+        return this.showView(action.view)
       case "nextTab":
         return this.activate(this.active + 1)
       case "prevTab":
@@ -361,7 +514,7 @@ export class Workbench {
   private async clickTreeRow(row: number): Promise<void> {
     if (row >= this.tree.rows().length) return
     this.tree.select(row)
-    this.focus = "explorer"
+    this.focus = "sidebar"
     await this.onExplorer({ kind: "activate" })
   }
 
@@ -463,9 +616,13 @@ export class Workbench {
     this.findWidget.status = tab?.find ?? null
     this.findWidget.height = this.findWidget.rows()
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
-    this.explorer.visible = this.sidebarOpen
-    this.explorer.hasFocus = this.focus === "explorer"
-    this.activity.explorerOpen = this.sidebarOpen
+    this.explorer.visible = this.sidebarOpen && this.sidebarView === "explorer"
+    this.explorer.hasFocus = this.focus === "sidebar"
+    this.placeholder.visible = this.sidebarOpen && this.sidebarView !== "explorer" && this.sidebarView !== "search"
+    this.searchView.visible = this.sidebarOpen && this.sidebarView === "search"
+    this.searchView.hasFocus = this.focus === "sidebar" && !this.picker.open
+    this.placeholder.title = VIEW_TITLES[this.sidebarView]
+    this.activity.active = this.sidebarOpen ? this.sidebarView : null
     this.tabBar.tabs = this.tabs.map((t) => ({ title: basename(t.path), dirty: t.dirty }))
     this.tabBar.activeIndex = this.active
     this.status.workspace = basename(this.root)

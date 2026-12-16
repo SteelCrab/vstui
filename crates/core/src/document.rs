@@ -231,6 +231,20 @@ impl Document {
         DiskChange::Reloaded
     }
 
+    /// Selects chars `start..end` of `line`, clamped to the text, with the
+    /// cursor at `end`. A line off screen is scrolled to a third of the way
+    /// down; a line on screen keeps the scroll.
+    pub fn select_in_line(&mut self, line: usize, start: usize, end: usize) {
+        let text = self.buffer.text();
+        let line = line.min(text.len_lines() - 1);
+        let first = text.line_to_char(line);
+        let len = self.buffer.line_len(line);
+        let range = first + start.min(len)..first + end.min(len);
+        self.apply(|b| b.select_ranges(&[range], 0));
+        self.view.reveal_line(line);
+        self.view.scroll_to_cursor(&self.buffer);
+    }
+
     /// Sets the size of the text area in cells.
     pub fn resize(&mut self, width: usize, height: usize) {
         self.view.width = width;
@@ -265,7 +279,7 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buffer::Motion;
+    use crate::buffer::{Motion, Selection};
 
     #[test]
     fn edit_and_save_keeps_crlf() {
@@ -480,5 +494,34 @@ mod tests {
         assert!(spans.iter().any(|s| s.style == "keyword" && (s.start, s.end) == (0, 2)), "{spans:?}");
         assert!(!doc.buffer().is_dirty());
     }
-}
 
+    fn numbered(lines: usize) -> String {
+        (0..lines).map(|i| format!("line {i}\n")).collect()
+    }
+
+    #[test]
+    fn select_in_line_selects_and_reveals() {
+        let (_dir, mut doc) = doc(&numbered(200));
+        doc.resize(80, 10);
+        doc.select_in_line(100, 2, 4);
+        let line_start = doc.buffer().text().line_to_char(100);
+        assert_eq!(doc.buffer().primary(), Selection { anchor: line_start + 2, head: line_start + 4 });
+        assert_eq!(doc.view.top, 97);
+    }
+
+    #[test]
+    fn select_in_line_keeps_scroll_when_visible() {
+        let (_dir, mut doc) = doc(&numbered(200));
+        doc.resize(80, 10);
+        doc.select_in_line(5, 0, 4);
+        assert_eq!(doc.view.top, 0);
+    }
+
+    #[test]
+    fn select_in_line_clamps() {
+        let (_dir, mut doc) = doc("ab\ncd");
+        doc.select_in_line(999, 999, 999);
+        let end = doc.buffer().text().len_chars();
+        assert_eq!(doc.buffer().primary(), Selection { anchor: end, head: end });
+    }
+}

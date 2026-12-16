@@ -29,6 +29,8 @@ methods! {
     "initialize" => Initialize(InitializeParams) -> InitializeResult;
     "fs/list" => FsList(FsListParams) -> FsListResult;
     "files/search" => FilesSearch(FilesSearchParams) -> FilesSearchResult;
+    "workspace/search" => WorkspaceSearch(WorkspaceSearchParams) -> WorkspaceSearchResult;
+    "workspace/replace" => WorkspaceReplace(WorkspaceReplaceParams) -> WorkspaceReplaceResult;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
     "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
@@ -236,6 +238,9 @@ pub enum EditorCommand {
     /// Clipboard text. `linewise` text goes above the line of each empty
     /// selection; see `CopyResult`.
     Paste { text: String, linewise: bool },
+    /// Selects chars `start..end` of a 0-based line, as a search result
+    /// gives them, and scrolls it into view.
+    Select { line: u32, start: u32, end: u32 },
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -298,6 +303,77 @@ pub struct FindStatus {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchParams {
+    pub query: FindQuery,
+    /// Comma-separated globs of the files to search. Empty means all.
+    pub include: String,
+    /// Comma-separated globs of the files to skip.
+    pub exclude: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchResult {
+    /// Files with matches, sorted by path.
+    pub files: Vec<FileMatches>,
+    pub match_count: u32,
+    /// The search stopped at its match limit (10,000).
+    pub truncated: bool,
+    /// Why the query or a glob is not valid.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMatches {
+    /// Relative to the workspace folder, with `/` between parts, as stored
+    /// on disk.
+    pub path: String,
+    pub matches: Vec<LineMatch>,
+}
+
+/// One match. Columns count chars.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LineMatch {
+    /// 0-based line where the match starts.
+    pub line: u32,
+    /// Columns of the match in its line; a match that goes on past the line
+    /// ends at the line's end.
+    pub start: u32,
+    pub end: u32,
+    /// The line around the match, without leading blanks.
+    pub preview: String,
+    /// Column of the line where `preview` starts.
+    pub preview_start: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceReplaceParams {
+    pub query: FindQuery,
+    pub replacement: String,
+    pub include: String,
+    pub exclude: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceReplaceResult {
+    /// Matches replaced, in all files.
+    pub replaced: u32,
+    /// Files that changed.
+    pub files: u32,
+    /// Open buffers that changed. They keep the change unsaved.
+    pub buffers: Vec<BufferState>,
+    /// Files that could not be written, as `path: reason`.
+    pub errors: Vec<String>,
 }
 
 /// Everything the UI needs to draw one buffer.

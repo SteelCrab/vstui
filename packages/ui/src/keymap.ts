@@ -1,6 +1,7 @@
 // Key bindings (VS Code style). Pure functions from a key to an action.
 
 import type { EditorCommand, MotionKind } from "@vstui/protocol"
+import type { SidebarView } from "./panels"
 
 /** The fields of OpenTUI's KeyEvent that the bindings read. */
 export type KeyInput = {
@@ -26,6 +27,7 @@ export type GlobalAction =
   | { kind: "findPrevious" }
   | { kind: "quickOpen" }
   | { kind: "commandPalette" }
+  | { kind: "showView"; view: SidebarView }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }
@@ -53,14 +55,14 @@ export function globalAction(k: KeyInput): GlobalAction | null {
       return { kind: "quit" }
     case "b":
       return { kind: "toggleSidebar" }
-    case "e":
-      return { kind: "toggleFocus" }
+    case "e": // Ctrl+Shift+E needs the Kitty keyboard protocol, as Ctrl+Shift+P does.
+      return k.shift ? { kind: "showView", view: "explorer" } : { kind: "toggleFocus" }
     case "pagedown":
       return { kind: "nextTab" }
     case "pageup":
       return { kind: "prevTab" }
     case "f":
-      return { kind: "find" }
+      return k.shift ? { kind: "showView", view: "search" } : { kind: "find" }
     case "p": // Without the Kitty keyboard protocol Ctrl+Shift+P arrives as Ctrl+P.
       return { kind: k.shift ? "commandPalette" : "quickOpen" }
     case "h": // Needs the Kitty keyboard protocol; elsewhere Ctrl+H arrives as Backspace.

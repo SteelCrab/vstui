@@ -14,12 +14,18 @@ import type { FsListResult } from "./FsListResult";
 import type { InitializeParams } from "./InitializeParams";
 import type { InitializeResult } from "./InitializeResult";
 import type { OpenParams } from "./OpenParams";
+import type { WorkspaceReplaceParams } from "./WorkspaceReplaceParams";
+import type { WorkspaceReplaceResult } from "./WorkspaceReplaceResult";
+import type { WorkspaceSearchParams } from "./WorkspaceSearchParams";
+import type { WorkspaceSearchResult } from "./WorkspaceSearchResult";
 
 /** Params and result of every request method. */
 export interface Methods {
   "initialize": { params: InitializeParams; result: InitializeResult };
   "fs/list": { params: FsListParams; result: FsListResult };
   "files/search": { params: FilesSearchParams; result: FilesSearchResult };
+  "workspace/search": { params: WorkspaceSearchParams; result: WorkspaceSearchResult };
+  "workspace/replace": { params: WorkspaceReplaceParams; result: WorkspaceReplaceResult };
   "buffer/open": { params: OpenParams; result: BufferState };
   "buffer/command": { params: CommandParams; result: BufferState };
   "buffer/copy": { params: CopyParams; result: CopyResult };

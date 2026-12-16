@@ -37,6 +37,15 @@ impl FileIndex {
         self.stale = true;
     }
 
+    /// The file list, sorted, walked again when it is missing or old.
+    pub fn files(&mut self) -> &[String] {
+        if self.stale {
+            self.files = None;
+            self.stale = false;
+        }
+        self.files.get_or_insert_with(|| walk(&self.root))
+    }
+
     pub fn search(&mut self, query: &str, limit: usize) -> FilesSearchResult {
         if self.stale && query.trim().is_empty() {
             self.files = None;
@@ -192,5 +201,15 @@ mod tests {
         assert_eq!(files.search("", 50).total, 1, "the list is cached");
         files.invalidate();
         assert_eq!(files.search("", 50).total, 2);
+    }
+
+    #[test]
+    fn files_walks_again_once_invalidated() {
+        let dir = tree(&["a.txt"]);
+        let mut files = index(dir.path());
+        assert_eq!(files.files(), ["a.txt"]);
+        std::fs::write(dir.path().join("b.txt"), "").unwrap();
+        files.invalidate();
+        assert_eq!(files.files(), ["a.txt", "b.txt"]);
     }
 }

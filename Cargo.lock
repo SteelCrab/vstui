@@ -644,6 +644,7 @@ dependencies = [
 name = "vstui-server"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "ignore",
  "notify-debouncer-mini",
  "nucleo-matcher",

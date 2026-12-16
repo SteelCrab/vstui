@@ -82,6 +82,14 @@ impl View {
         }
     }
 
+    /// Scrolls a line that is off screen to a third of the way down.
+    pub fn reveal_line(&mut self, line: usize) {
+        let height = self.height.max(1);
+        if line < self.top || line >= self.top + height {
+            self.top = line.saturating_sub(height / 3);
+        }
+    }
+
     /// Scrolls by whole lines, as a mouse wheel does.
     pub fn scroll_by(&mut self, buffer: &Buffer, lines: isize) {
         let last = buffer.text().len_lines() - 1;
