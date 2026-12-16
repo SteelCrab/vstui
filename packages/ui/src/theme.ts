@@ -41,7 +41,29 @@ export const theme = {
   errorBg: "#4b1d1d",
   warningBg: "#3d3416",
   infoBg: "#1b3147",
+  /** VS Code's `terminal.foreground`; the background is the panel's. */
+  terminalForeground: "#cccccc",
 } as const
+
+/** VS Code's `terminal.ansiBlack` to `terminal.ansiBrightWhite` (Dark Modern). */
+export const terminalAnsi: readonly string[] = [
+  "#000000",
+  "#cd3131",
+  "#0dbc79",
+  "#e5e510",
+  "#2472c8",
+  "#bc3fbc",
+  "#11a8cd",
+  "#e5e5e5",
+  "#666666",
+  "#f14c4c",
+  "#23d18b",
+  "#f5f543",
+  "#3b8eea",
+  "#d670d6",
+  "#29b8db",
+  "#e5e5e5",
+]
 
 const syntax: Record<string, string> = {
   attribute: "#dcdcaa",

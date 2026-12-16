@@ -28,6 +28,9 @@ export type LanguageCommand =
   | "back"
   | "forward"
 
+/** Commands on the active terminal. */
+export type TerminalCommand = "kill" | "next" | "previous" | "clear" | "rename"
+
 export type GlobalAction =
   | { kind: "save" }
   | { kind: "closeTab" }
@@ -49,6 +52,9 @@ export type GlobalAction =
   | { kind: "language"; command: LanguageCommand }
   | { kind: "togglePanel" }
   | { kind: "toggleProblems" }
+  | { kind: "toggleTerminal" }
+  | { kind: "newTerminal" }
+  | { kind: "terminal"; command: TerminalCommand }
   /** Workspaces: Manage Workspace Trust. */
   | { kind: "manageTrust" }
   | { kind: "extensionsInstallVsix" }
@@ -96,6 +102,10 @@ export function globalAction(k: KeyInput): GlobalAction | null {
       return language("back")
     case "j":
       return { kind: "togglePanel" }
+    case "`": // Ctrl+` and Ctrl+Shift+` need the Kitty keyboard protocol; elsewhere Ctrl+` is Ctrl+Space.
+      return { kind: k.shift ? "newTerminal" : "toggleTerminal" }
+    case "~":
+      return k.shift ? { kind: "newTerminal" } : null
     case "m": // Needs the Kitty keyboard protocol; elsewhere Ctrl+M is Enter.
       return k.shift ? { kind: "toggleProblems" } : null
     case "o": // Ctrl+Shift+O needs the Kitty keyboard protocol.
@@ -132,6 +142,14 @@ export function globalAction(k: KeyInput): GlobalAction | null {
       return k.meta || k.option ? { kind: "showView", view: "agents" } : null
   }
   return null
+}
+
+/** Global actions a focused terminal keeps (VS Code's commands to skip
+ * the shell, kept small): every other key goes to the shell. */
+const TERMINAL_KEEPS = new Set<GlobalAction["kind"]>(["toggleTerminal", "newTerminal", "commandPalette", "togglePanel", "toggleProblems", "quit"])
+
+export function terminalKeeps(action: GlobalAction | null): boolean {
+  return action !== null && TERMINAL_KEEPS.has(action.kind)
 }
 
 /** The second key of a Ctrl+K chord. */

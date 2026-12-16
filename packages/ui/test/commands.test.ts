@@ -49,3 +49,18 @@ test("the remote commands connect, reconnect, close the connection and show the 
   expect(commandByTitle("Remote: Close Remote Connection")?.action).toEqual({ kind: "remoteClose" })
   expect(commandByTitle("View: Show Remote Explorer")?.action).toEqual({ kind: "showView", view: "remote" })
 })
+
+test("the terminal commands have VS Code's titles and keys", () => {
+  expect(commandByTitle("View: Toggle Terminal")).toEqual({ title: "View: Toggle Terminal", keys: "Ctrl+`", action: { kind: "toggleTerminal" } })
+  expect(commandByTitle("Terminal: Create New Terminal")).toEqual({
+    title: "Terminal: Create New Terminal",
+    keys: "Ctrl+Shift+`",
+    action: { kind: "newTerminal" },
+  })
+  const terminal = (title: string) => commandByTitle(title)?.action
+  expect(terminal("Terminal: Kill the Active Terminal Instance")).toEqual({ kind: "terminal", command: "kill" })
+  expect(terminal("Terminal: Focus Next Terminal")).toEqual({ kind: "terminal", command: "next" })
+  expect(terminal("Terminal: Focus Previous Terminal")).toEqual({ kind: "terminal", command: "previous" })
+  expect(terminal("Terminal: Clear")).toEqual({ kind: "terminal", command: "clear" })
+  expect(terminal("Terminal: Rename")).toEqual({ kind: "terminal", command: "rename" })
+})

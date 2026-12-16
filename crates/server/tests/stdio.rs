@@ -218,3 +218,54 @@ fn a_language_server_runs_without_the_editors_terminal() {
     let alive = Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success();
     assert!(!alive, "the language server stopped");
 }
+
+/// Reads notifications until a terminal's screen shows `text`; returns
+/// what it showed.
+/// The terminal's rows once one of them is `row` (the typed command line,
+/// which holds it too, does not count).
+fn terminal_text(stdout: &mut BufReader<ChildStdout>, row: &str) -> String {
+    let mut rows: Vec<String> = Vec::new();
+    loop {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["method"] != "terminal/screen" {
+            continue;
+        }
+        rows.resize(v["params"]["rows"].as_u64().unwrap() as usize, String::new());
+        for line in v["params"]["lines"].as_array().unwrap() {
+            let runs = line["runs"].as_array().unwrap();
+            rows[line["row"].as_u64().unwrap() as usize] = runs.iter().map(|r| r["text"].as_str().unwrap()).collect();
+        }
+        if rows.iter().any(|r| r.trim_end() == row) {
+            return rows.join("\n");
+        }
+    }
+}
+
+#[test]
+fn a_terminal_has_its_own_controlling_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let settings = json!({"terminal.integrated.shell": "/bin/sh", "terminal.integrated.env": {"PS1": "$ ", "ENV": null}});
+    std::fs::write(config.join("settings.json"), settings.to_string()).unwrap();
+    let (mut child, mut stdin, mut stdout) = server(dir.path(), &config);
+    call(&mut stdin, &mut stdout, 1, "initialize", json!({}));
+    let created = call(&mut stdin, &mut stdout, 2, "terminal/create", json!({"cols": 60, "rows": 10}));
+    assert_eq!(created["name"], "sh");
+    let id = created["id"].clone();
+    // The shell's controlling terminal is its pty (the tty `ps` names is
+    // the one on stdin), not the server's: so /dev/tty is this terminal and
+    // the shell is in a session of its own. The launcher execs the shell,
+    // so its parent is the server.
+    let script = concat!(
+        "t=$(tty); c=/dev/$(ps -o tty= -p $$ | tr -d ' '); s=$(ps -o tty= -p $PPID | tr -d ' '); ",
+        "[ \"$t\" = \"$c\" ] && [ \"$c\" != \"/dev/$s\" ] && echo ctty-ok > /dev/tty\r"
+    );
+    call(&mut stdin, &mut stdout, 3, "terminal/input", json!({"id": id, "data": script}));
+    let shown = terminal_text(&mut stdout, "ctty-ok");
+    assert!(shown.contains("$ t=$(tty)"), "{shown}");
+    call(&mut stdin, &mut stdout, 4, "shutdown", json!({}));
+    assert!(child.wait().unwrap().success());
+}

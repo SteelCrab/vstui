@@ -36,11 +36,13 @@ import {
   editorAction,
   explorerAction,
   globalAction,
+  terminalKeeps,
   type EditorAction,
   type ExplorerAction,
   type GlobalAction,
   type KeyInput,
   type LanguageCommand,
+  type TerminalCommand,
 } from "./keymap"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
@@ -75,6 +77,7 @@ import {
 } from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
+import { TerminalUi } from "./terminal-ui"
 import { WorkspaceTrust } from "./trust"
 
 export type Clipboard = { write: (text: string) => void }
@@ -107,11 +110,27 @@ type Asking =
   | { kind: "leave"; done: (go: boolean) => void }
   | { kind: "disconnected" }
   | { kind: "remoteMenu" }
+  /** Terminal: Rename; an empty name gives the terminal its own back. */
+  | { kind: "renameTerminal" }
 
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
 
 type Focus = "editor" | "sidebar" | "find" | "panel"
+
+/** A command for `Workbench.runInTerminal`, as tasks run them. */
+export type TaskTerminalSpec = {
+  command: string[]
+  name: string
+  cwd?: string
+  /** Over `terminal.integrated.env`; null removes a variable. */
+  env?: Record<string, string | null>
+  reveal?: "always" | "silent" | "never"
+  focus?: boolean
+  reuse?: boolean
+  /** Gets every piece of the command's output, in order, before `exited`. */
+  onOutput?: (data: string) => void
+}
 /** A place to go back to: a line and char of a file. */
 type Location = { path: string; line: number; col: number }
 type Confirm =
@@ -222,6 +241,7 @@ export class Workbench {
   private readonly trust: WorkspaceTrust
   private readonly panel: PanelView
   private panelOpen = false
+  private readonly term: TerminalUi
   /** Ctrl+K was pressed; the next key completes the chord. */
   private chord = false
   /** Where Go Back and Go Forward go. */
@@ -427,13 +447,29 @@ export class Workbench {
       pick,
       flash: (text, error) => this.flash(text, error),
       trustChanged: (trusted) => this.extensions?.trustChanged(trusted),
-      busy: () => this.picker.open,
+      // A focused terminal has the keys: the question would take them.
+      busy: () => this.picker.open || this.terminalFocused(),
+    })
+    this.term = new TerminalUi(rpc, {
+      run: (task) => this.run(task),
+      flash: (text, error) => this.flash(text, error),
+      empty: () => this.leaveEmptyTerminal(),
     })
     this.panel = new PanelView(renderer, {
       click: (row) =>
         click(async () => {
           this.focus = "panel"
+          if (this.panel.active()?.id === "terminal") return
           if (this.lang.problemsContent.click(row) === "open") await this.openProblem()
+        }),
+      scroll: (direction, row, col) =>
+        this.input(async () => {
+          if (this.panel.active()?.id === "terminal") await this.term.wheel(direction, row, col)
+        }),
+      action: (id) =>
+        click(async () => {
+          this.term.select(Number(id))
+          this.focus = "panel"
         }),
       select: (id) =>
         click(async () => {
@@ -446,7 +482,7 @@ export class Workbench {
           if (this.focus === "panel") this.focus = "editor"
         }),
     })
-    this.panel.tabs = [this.lang.problemsContent]
+    this.panel.tabs = [this.lang.problemsContent, this.term.content]
     this.extensionsView = new ExtensionsView(renderer, this.extensionsModel, {
       focus: (field) =>
         click(async () => {
@@ -525,6 +561,7 @@ export class Workbench {
    * The app calls it before it builds the window of another folder. */
   destroy(): void {
     this.destroyed = true
+    this.term.dispose()
     this.closePicker()
     this.lang.closeAll()
     // The queue runs nothing more: what waits on it ends now.
@@ -820,6 +857,9 @@ export class Workbench {
       if (intent) await this.onPicker(intent)
       return
     }
+    this.leaveEmptyTerminal()
+    // A focused terminal takes every key but the few it keeps.
+    if (this.terminalFocused()) return global && terminalKeeps(global) ? this.onGlobal(global, confirm) : this.term.key(k)
     if (global) return this.onGlobal(global, confirm)
     // An open completion list or hover takes its keys before extensions do.
     if (this.focus === "editor" && (await this.lang.key(k))) return
@@ -849,6 +889,59 @@ export class Workbench {
     if (!current) return
     const { line, column } = current.problem
     await this.openAt(current.path, line, column, column)
+  }
+
+  /** The TERMINAL tab without terminals has nothing to type into: the
+   * focus goes back to the editor, as VS Code does when the last terminal
+   * closes. The tab stays, with how to open one. */
+  private leaveEmptyTerminal(): void {
+    if (this.focus === "panel" && this.panel.active()?.id === "terminal" && !this.term.model.current()) this.focus = "editor"
+  }
+
+  /** The terminal shows in the panel and has the keys. */
+  private terminalFocused(): boolean {
+    return this.focus === "panel" && this.panelOpen && this.panel.active()?.id === "terminal"
+  }
+
+  /** View: Toggle Terminal (VS Code): shows the terminal, with a new one
+   * when there is none, and focuses it; when it is focused, hides the panel. */
+  private async toggleTerminal(): Promise<void> {
+    if (this.terminalFocused()) {
+      this.panelOpen = false
+      this.focus = "editor"
+      return
+    }
+    this.showPanel("terminal")
+    if (!this.term.model.current()) await this.newTerminal()
+  }
+
+  /** Terminal: Create New Terminal. */
+  private async newTerminal(): Promise<void> {
+    this.showPanel("terminal")
+    this.term.guessWidth(this.editor.width)
+    await this.term.create()
+  }
+
+  private async onTerminal(command: TerminalCommand): Promise<void> {
+    switch (command) {
+      case "kill":
+        return this.term.kill()
+      case "next":
+      case "previous":
+        this.showPanel("terminal")
+        this.term.model.next(command === "next" ? 1 : -1)
+        return
+      case "clear":
+        return this.term.clear()
+      case "rename": {
+        const entry = this.term.model.current()
+        if (!entry) return
+        const typed = (text: string) =>
+          choice(text, text.trim() || entry.ownName, text.trim() ? "Rename the terminal" : "Give the terminal its own name back")
+        this.ask({ kind: "renameTerminal" }, { placeholder: "Enter terminal name", items: [], typed, typedFirst: true }, entry.name)
+        return
+      }
+    }
   }
 
   /** Shows the panel with a tab and focuses it. */
@@ -1191,6 +1284,56 @@ export class Workbench {
     )
   }
 
+  /** Runs a command in a new terminal, as tasks do (VS Code's task
+   * terminal); the terminal stays after the command ends until a key closes
+   * it. `reveal` "always" (the default) shows it in the panel, and moves
+   * the focus there only with `focus`; "silent" and "never" do not show it
+   * (see `revealTerminal`). With `reuse`, an ended terminal of the same
+   * name is replaced in its place; a running one is an error. `exited`
+   * resolves with the exit code; with none when the terminal is killed,
+   * the command ends by a signal, or the server or the window goes away.
+   * Call it from an event handler or a task of the window's queue. */
+  async runInTerminal(spec: TaskTerminalSpec): Promise<{ id: number; exited: Promise<number | null> }> {
+    const old = spec.reuse ? this.term.model.list.find((t) => t.command && t.name === spec.name) : undefined
+    if (old && !old.exited) throw new Error(`Task ${spec.name} is already running`)
+    const reveal = spec.reveal ?? "always"
+    this.term.guessWidth(this.editor.width)
+    const entry = await this.term.create({
+      command: spec.command,
+      name: spec.name,
+      cwd: spec.cwd,
+      env: spec.env,
+      onOutput: spec.onOutput,
+      activate: reveal === "always" || old?.id === this.term.model.current()?.id,
+      replace: old?.id,
+    })
+    if (reveal === "always") this.revealTerminal(entry.id, spec.focus ?? false)
+    this.sync()
+    return { id: entry.id, exited: this.term.exited(entry.id) }
+  }
+
+  /** Shows a terminal in the panel; with `focus`, it gets the keys. */
+  revealTerminal(id: number, focus: boolean): void {
+    if (!this.term.model.find(id)) return
+    this.term.select(id)
+    this.panelOpen = true
+    this.panel.activeId = "terminal"
+    if (focus) this.focus = "panel"
+    this.sync()
+  }
+
+  /** Closes a terminal, active or not; its `exited` resolves with none. */
+  async killTerminal(id: number): Promise<void> {
+    await this.term.close(id)
+    this.sync()
+  }
+
+  /** How a terminal's program ended, as `runInTerminal`'s `exited`; at
+   * once when it ended already. */
+  terminalExited(id: number): Promise<number | null> {
+    return this.term.exited(id)
+  }
+
   /** Asks about unsaved changes right before the app closes this window:
    * edits may have come in while the next folder was opening. Resolves
    * true to close (after Save All or Don't Save), false to stay. */
@@ -1254,6 +1397,8 @@ export class Workbench {
           }
         }
         return asking.done(true)
+      case "renameTerminal":
+        return this.term.rename(item.id)
       case "disconnected":
       case "remoteMenu":
         if (item.id === "reconnect") return this.remoteReconnect()
@@ -1616,6 +1761,8 @@ export class Workbench {
       if (input && this.searchModel.field !== "replace") this.scheduleSearch()
       return
     }
+    this.leaveEmptyTerminal()
+    if (this.terminalFocused()) return this.term.paste(text)
     if (this.focus === "panel") {
       this.lang.problems.filter.insert(text)
       this.lang.problems.move(0)
@@ -1658,6 +1805,12 @@ export class Workbench {
         return this.togglePanel(null)
       case "toggleProblems":
         return this.togglePanel("problems")
+      case "toggleTerminal":
+        return this.toggleTerminal()
+      case "newTerminal":
+        return this.newTerminal()
+      case "terminal":
+        return this.onTerminal(action.command)
       case "manageTrust":
         return this.trust.manage()
       case "chord":

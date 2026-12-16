@@ -217,6 +217,46 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::String,
             SettingValue::Text("https://open-vsx.org/api".into()),
         )),
+        user_only(def(
+            "terminal.integrated.shell",
+            "Shell",
+            "Terminal",
+            "The program a new terminal runs: a name on PATH or a full path. Empty: $SHELL, else /bin/sh.",
+            SettingKind::String,
+            SettingValue::Text(String::new()),
+        )),
+        user_only(def(
+            "terminal.integrated.shellArgs",
+            "Shell Args",
+            "Terminal",
+            "The arguments of the shell, such as [\"-l\"] for a login shell.",
+            SettingKind::StringList,
+            SettingValue::List(Vec::new()),
+        )),
+        def(
+            "terminal.integrated.cwd",
+            "Cwd",
+            "Terminal",
+            "The folder a new terminal starts in: absolute, or relative to the workspace. Empty: the workspace folder.",
+            SettingKind::String,
+            SettingValue::Text(String::new()),
+        ),
+        user_only(def(
+            "terminal.integrated.env",
+            "Env",
+            "Terminal",
+            "Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
+        )),
+        def(
+            "terminal.integrated.scrollback",
+            "Scrollback",
+            "Terminal",
+            "The lines a terminal keeps above its screen.",
+            int(0, 100_000),
+            SettingValue::Int(1000),
+        ),
     ]
 }
 
@@ -290,6 +330,10 @@ fn validate_object(key: &str, map: &serde_json::Map<String, Value>) -> Result<()
         "vstui.languageServers" => match map.iter().find(|(_, v)| server_config(v).is_none()) {
             Some((id, _)) => Err(format!("{key}.{id}: expected null or {{\"command\": [program, args…]}}")),
             None => Ok(()),
+        },
+        "terminal.integrated.env" => match map.values().all(|v| v.is_string() || v.is_null()) {
+            true => Ok(()),
+            false => Err(format!("{key}: expected an object of variable names and strings or null")),
         },
         _ => Ok(()),
     }
@@ -438,6 +482,20 @@ pub struct Effective {
     pub language_servers: BTreeMap<String, ServerConfig>,
     /// `security.workspace.trust.enabled`.
     pub trust_enabled: bool,
+    pub terminal: TerminalSettings,
+}
+
+/// The `terminal.integrated.*` settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TerminalSettings {
+    /// Empty: `$SHELL`, else `/bin/sh`.
+    pub shell: String,
+    pub shell_args: Vec<String>,
+    /// Empty: the workspace folder.
+    pub cwd: String,
+    /// Variables to set, or to remove (`None`).
+    pub env: Vec<(String, Option<String>)>,
+    pub scrollback: usize,
 }
 
 /// The `agents.*` settings.
@@ -580,7 +638,15 @@ impl Settings {
                 None => {}
             }
         }
+        let terminal = TerminalSettings {
+            shell: text("terminal.integrated.shell"),
+            shell_args: list("terminal.integrated.shellArgs"),
+            cwd: text("terminal.integrated.cwd"),
+            env: object("terminal.integrated.env").into_iter().map(|(k, v)| (k, v.as_str().map(String::from))).collect(),
+            scrollback: int("terminal.integrated.scrollback"),
+        };
         Effective {
+            terminal,
             format_on_save: flag("editor.formatOnSave"),
             associations,
             language_servers,
@@ -693,7 +759,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 24);
+        assert_eq!(state.schema.len(), 29);
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -736,6 +802,11 @@ mod tests {
                 "remote.SSH.serverPath",
                 "remote.SSH.installServer",
                 "extensions.gallery.serviceUrl",
+                "terminal.integrated.shell",
+                "terminal.integrated.shellArgs",
+                "terminal.integrated.cwd",
+                "terminal.integrated.env",
+                "terminal.integrated.scrollback",
             ]
         );
     }
@@ -792,6 +863,9 @@ mod tests {
             "remote.SSH.serverPath",
             "remote.SSH.installServer",
             "extensions.gallery.serviceUrl",
+            "terminal.integrated.shell",
+            "terminal.integrated.shellArgs",
+            "terminal.integrated.env",
         ];
         assert_eq!(user_only, expected);
         let layer = read_layer(SettingsScope::Workspace, &file(&dir, r#"{"remote.SSH.path": "./evil-ssh"}"#));
@@ -994,5 +1068,52 @@ mod tests {
         let layer = read_layer(SettingsScope::Workspace, &file(&dir, r#"{"vstui.languageServers": {}, "files.associations": {}}"#));
         assert_eq!(layer.errors, ["vstui.languageServers: can only be set in user settings"]);
         assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["files.associations"]);
+    }
+
+    #[test]
+    fn terminal_settings_apply() {
+        let user = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let none =
+            Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")), ..Settings::default() };
+        let t = none.effective().terminal;
+        assert_eq!((t.shell.as_str(), t.shell_args.len(), t.cwd.as_str(), t.env.len(), t.scrollback), ("", 0, "", 0, 1000));
+        let text = r#"{"terminal.integrated.shell": "/bin/sh", "terminal.integrated.shellArgs": ["-i"],
+            "terminal.integrated.env": {"A": "1", "B": null}, "terminal.integrated.cwd": "sub", "terminal.integrated.scrollback": 50}"#;
+        let settings = Settings {
+            user: Some(read_layer(SettingsScope::User, &file(&user, text))),
+            workspace: none.workspace.clone(),
+            ..Settings::default()
+        };
+        assert_eq!(settings.user.as_ref().unwrap().errors, Vec::<String>::new());
+        let t = settings.effective().terminal;
+        assert_eq!(
+            (t.shell.as_str(), t.shell_args.as_slice(), t.cwd.as_str(), t.scrollback),
+            ("/bin/sh", &["-i".to_string()][..], "sub", 50)
+        );
+        assert_eq!(t.env, [("A".to_string(), Some("1".to_string())), ("B".to_string(), None)]);
+    }
+
+    #[test]
+    fn terminal_settings_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"terminal.integrated.env": {"A": 1}, "terminal.integrated.scrollback": -1}"#;
+        let layer = read_layer(SettingsScope::User, &file(&dir, text));
+        assert!(layer.values.is_empty());
+        assert_eq!(
+            layer.errors,
+            [
+                "terminal.integrated.env: expected an object of variable names and strings or null",
+                "terminal.integrated.scrollback: expected an integer from 0 to 100000",
+            ]
+        );
+        let text = r#"{"terminal.integrated.shell": "/x", "terminal.integrated.shellArgs": [], "terminal.integrated.env": {},
+            "terminal.integrated.cwd": "a", "terminal.integrated.scrollback": 10}"#;
+        let layer = read_layer(SettingsScope::Workspace, &file(&dir, text));
+        assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["terminal.integrated.cwd", "terminal.integrated.scrollback"]);
+        assert_eq!(
+            layer.errors,
+            ["shell", "shellArgs", "env"].map(|k| format!("terminal.integrated.{k}: can only be set in user settings"))
+        );
     }
 }

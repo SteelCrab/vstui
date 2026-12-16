@@ -855,7 +855,7 @@ function peekManifest(bytes: Uint8Array): string | null {
   }
 }
 
-/** `context.environmentVariableCollection`: kept, not applied (vstui has no terminal yet). */
+/** `context.environmentVariableCollection`: kept, not applied: the integrated terminal does not take extensions' variables yet. */
 function environmentVariables(): Record<string, unknown> {
   const vars = new Map<string, unknown>()
   return {

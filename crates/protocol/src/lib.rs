@@ -8,9 +8,11 @@ use ts_rs::TS;
 
 pub mod bindings;
 mod language;
+mod terminal;
 mod trust;
 
 pub use language::*;
+pub use terminal::*;
 pub use trust::*;
 
 /// Declares every method with its params and result types. This generates
@@ -69,6 +71,12 @@ methods! {
     "language/format" => LanguageFormat(BufferRef) -> BufferState;
     "language/symbols" => LanguageSymbols(BufferRef) -> SymbolsResult;
     "language/restart" => LanguageRestart(LanguageRestartParams) -> Empty;
+    "terminal/create" => TerminalCreate(TerminalCreateParams) -> TerminalCreateResult;
+    "terminal/input" => TerminalInput(TerminalInputParams) -> Empty;
+    "terminal/resize" => TerminalResize(TerminalResizeParams) -> Empty;
+    "terminal/scroll" => TerminalScroll(TerminalScrollParams) -> Empty;
+    "terminal/clear" => TerminalClear(TerminalRef) -> Empty;
+    "terminal/kill" => TerminalKill(TerminalRef) -> Empty;
     "language/position" => LanguagePosition(LanguagePositionParams) -> LanguagePositionResult;
     "language/describeLocations" => LanguageDescribeLocations(DescribeLocationsParams) -> LocationsResult;
     "language/setDiagnostics" => LanguageSetDiagnostics(SetDiagnosticsParams) -> Empty;
@@ -119,6 +127,9 @@ notifications! {
     "language/status" => LanguageStatus(LanguageStatusParams);
     "language/message" => LanguageMessage(LanguageMessageParams);
     "language/edited" => LanguageEdited(LanguageEditedParams);
+    "terminal/screen" => TerminalScreen(TerminalScreenParams);
+    "terminal/exit" => TerminalExit(TerminalExitParams);
+    "terminal/output" => TerminalOutput(TerminalOutputParams);
     "workspace/trustRequired" => WorkspaceTrustRequired(TrustState);
     "workspace/trustChanged" => WorkspaceTrustChanged(TrustState);
 }

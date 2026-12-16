@@ -73,6 +73,15 @@ import type { SettingsResult } from "./SettingsResult";
 import type { SettingsState } from "./SettingsState";
 import type { SettingsUpdateParams } from "./SettingsUpdateParams";
 import type { SymbolsResult } from "./SymbolsResult";
+import type { TerminalCreateParams } from "./TerminalCreateParams";
+import type { TerminalCreateResult } from "./TerminalCreateResult";
+import type { TerminalExitParams } from "./TerminalExitParams";
+import type { TerminalInputParams } from "./TerminalInputParams";
+import type { TerminalOutputParams } from "./TerminalOutputParams";
+import type { TerminalRef } from "./TerminalRef";
+import type { TerminalResizeParams } from "./TerminalResizeParams";
+import type { TerminalScreenParams } from "./TerminalScreenParams";
+import type { TerminalScrollParams } from "./TerminalScrollParams";
 import type { TrustState } from "./TrustState";
 import type { WorkspaceReplaceParams } from "./WorkspaceReplaceParams";
 import type { WorkspaceReplaceResult } from "./WorkspaceReplaceResult";
@@ -119,6 +128,12 @@ export interface Methods {
   "language/format": { params: BufferRef; result: BufferState };
   "language/symbols": { params: BufferRef; result: SymbolsResult };
   "language/restart": { params: LanguageRestartParams; result: Empty };
+  "terminal/create": { params: TerminalCreateParams; result: TerminalCreateResult };
+  "terminal/input": { params: TerminalInputParams; result: Empty };
+  "terminal/resize": { params: TerminalResizeParams; result: Empty };
+  "terminal/scroll": { params: TerminalScrollParams; result: Empty };
+  "terminal/clear": { params: TerminalRef; result: Empty };
+  "terminal/kill": { params: TerminalRef; result: Empty };
   "language/position": { params: LanguagePositionParams; result: LanguagePositionResult };
   "language/describeLocations": { params: DescribeLocationsParams; result: LocationsResult };
   "language/setDiagnostics": { params: SetDiagnosticsParams; result: Empty };
@@ -152,6 +167,9 @@ export interface Notifications {
   "language/status": LanguageStatusParams;
   "language/message": LanguageMessageParams;
   "language/edited": LanguageEditedParams;
+  "terminal/screen": TerminalScreenParams;
+  "terminal/exit": TerminalExitParams;
+  "terminal/output": TerminalOutputParams;
   "workspace/trustRequired": TrustState;
   "workspace/trustChanged": TrustState;
 }

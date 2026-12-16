@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { chordAction, editorAction, explorerAction, globalAction, type GlobalAction, type KeyInput, type LanguageCommand } from "../src/keymap"
+import {
+  chordAction,
+  editorAction,
+  explorerAction,
+  globalAction,
+  terminalKeeps,
+  type GlobalAction,
+  type KeyInput,
+  type LanguageCommand,
+} from "../src/keymap"
 
 function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
   return { name, sequence: name.length === 1 ? name : "", ctrl: false, shift: false, meta: false, option: false, ...mods }
@@ -71,6 +80,9 @@ describe("global keys", () => {
     ["command palette", key("p", { ctrl: true, shift: true }), { kind: "commandPalette" }],
     ["command palette with F1", key("f1"), { kind: "commandPalette" }],
     ["plain letter is not global", key("s"), null],
+    ["toggle terminal", key("`", { ctrl: true }), { kind: "toggleTerminal" }],
+    ["new terminal", key("`", { ctrl: true, shift: true }), { kind: "newTerminal" }],
+    ["new terminal as ctrl+~", key("~", { ctrl: true, shift: true }), { kind: "newTerminal" }],
   ]
   for (const [name, input, want] of cases) {
     test(name, () => expect(globalAction(input)).toEqual(want as never))
@@ -120,4 +132,23 @@ describe("language keys", () => {
     expect(chordAction(key("tab"))).toEqual(lang("hover"))
     expect(chordAction(key("x"))).toBeNull()
   })
+})
+
+describe("keys a focused terminal keeps", () => {
+  const cases: [string, KeyInput, boolean][] = [
+    ["toggle terminal", key("`", { ctrl: true }), true],
+    ["new terminal", key("`", { ctrl: true, shift: true }), true],
+    ["palette with F1", key("f1"), true],
+    ["palette with ctrl+shift+p", key("p", { ctrl: true, shift: true }), true],
+    ["toggle panel", key("j", { ctrl: true }), true],
+    ["quit", key("q", { ctrl: true }), true],
+    ["ctrl+p goes to the shell", key("p", { ctrl: true }), false],
+    ["ctrl+c goes to the shell", key("c", { ctrl: true }), false],
+    ["ctrl+w goes to the shell", key("w", { ctrl: true }), false],
+    ["f12 goes to the program", key("f12"), false],
+    ["ctrl+k goes to the shell", key("k", { ctrl: true }), false],
+  ]
+  for (const [name, input, kept] of cases) {
+    test(name, () => expect(terminalKeeps(globalAction(input))).toBe(kept))
+  }
 })
