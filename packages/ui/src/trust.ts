@@ -6,7 +6,7 @@ import type { TrustState } from "@vstui/protocol"
 import type { PickerItem } from "./picker"
 import type { RpcClient } from "./rpc"
 
-export const TRUST_QUESTION = "Do you trust the authors of the files in this folder? Language servers can run code from it."
+export const TRUST_QUESTION = "Do you trust the authors of the files in this folder? Language servers and debuggers can run code from it."
 
 /** What the trust prompt needs from the workbench. */
 export interface TrustHost {
@@ -66,12 +66,15 @@ export class WorkspaceTrust {
     return this.state?.trusted === true
   }
 
-  /** Asks whether to trust the folder. */
-  ask(): void {
+  /** Asks whether to trust the folder; `after` runs once it is trusted,
+   * such as the debug session that asked. */
+  ask(after?: () => Promise<void>): void {
     this.asked = true
     const items = [item("Yes, I trust the authors", 0), item("No, stay in Restricted Mode", 1)]
     this.host.pick(TRUST_QUESTION, items, async (index) => {
-      if (index === 0) await this.set(true)
+      if (index !== 0) return
+      await this.set(true)
+      if (this.trusted) await after?.()
     })
   }
 
@@ -93,7 +96,7 @@ export class WorkspaceTrust {
       return
     }
     const items = [item("Keep trusting this folder", 0), item("Stop trusting this folder (Restricted Mode)", 1)]
-    this.host.pick("This folder is trusted. Language servers can run code from it.", items, async (index) => {
+    this.host.pick("This folder is trusted. Language servers and debuggers can run code from it.", items, async (index) => {
       if (index === 1) await this.set(false)
     })
   }

@@ -1,6 +1,7 @@
 // Key bindings (VS Code style). Pure functions from a key to an action.
 
 import type { EditorCommand, MotionKind, SettingsScope } from "@vstui/protocol"
+import type { DebugIntent } from "./debug-commands"
 import type { SidebarView } from "./panels"
 
 /** The fields of OpenTUI's KeyEvent that the bindings read. */
@@ -67,6 +68,8 @@ export type GlobalAction =
   | { kind: "remoteClose" }
   /** Ctrl+K: the next key completes a chord; see `chordAction`. */
   | { kind: "chord" }
+  /** Run and Debug; the keys are in `debug-commands`. */
+  | { kind: "debug"; intent: DebugIntent }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }

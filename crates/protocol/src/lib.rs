@@ -7,13 +7,17 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 pub mod bindings;
+mod debug;
 mod language;
 mod terminal;
 mod trust;
+mod variables;
 
+pub use debug::*;
 pub use language::*;
 pub use terminal::*;
 pub use trust::*;
+pub use variables::*;
 
 /// Declares every method with its params and result types. This generates
 /// the [`Request`] enum and the TypeScript method map.
@@ -97,6 +101,25 @@ methods! {
     "fs/delete" => FsDelete(FsDeleteParams) -> Empty;
     "fs/rename" => FsRename(FsRenameParams) -> Empty;
     "files/find" => FilesFind(FilesFindParams) -> FilesFindResult;
+    "debug/configurations" => DebugConfigurations(Empty) -> DebugConfigurationsResult;
+    "debug/openLaunchJson" => DebugOpenLaunchJson(Empty) -> DebugLaunchFileResult;
+    "debug/getState" => DebugGetState(Empty) -> DebugState;
+    "debug/start" => DebugStart(DebugStartParams) -> DebugStartResult;
+    "debug/stop" => DebugStop(Empty) -> Empty;
+    "debug/restart" => DebugRestart(Empty) -> Empty;
+    "debug/control" => DebugControl(DebugControlParams) -> Empty;
+    "debug/selectFrame" => DebugSelectFrame(DebugFrameParams) -> Empty;
+    "debug/variables" => DebugVariables(DebugVariablesParams) -> DebugVariablesResult;
+    "debug/evaluate" => DebugEvaluate(DebugEvaluateParams) -> DebugEvaluateResult;
+    "debug/hover" => DebugHover(DebugHoverParams) -> DebugHoverResult;
+    "debug/setVariable" => DebugSetVariable(DebugSetVariableParams) -> DebugVariable;
+    "debug/toggleBreakpoint" => DebugToggleBreakpoint(DebugLineParams) -> Empty;
+    "debug/setBreakpoint" => DebugSetBreakpoint(DebugSetBreakpointParams) -> Empty;
+    "debug/enableBreakpoint" => DebugEnableBreakpoint(DebugEnableParams) -> Empty;
+    "debug/removeBreakpoint" => DebugRemoveBreakpoint(DebugBreakpointRef) -> Empty;
+    "debug/removeAllBreakpoints" => DebugRemoveAllBreakpoints(Empty) -> Empty;
+    "debug/setWatches" => DebugSetWatches(DebugWatchesParams) -> Empty;
+    "debug/runInTerminalDone" => DebugRunInTerminalDone(DebugRunInTerminalDoneParams) -> Empty;
     "shutdown" => Shutdown(Empty) -> Empty;
 }
 
@@ -131,6 +154,9 @@ notifications! {
     "terminal/exit" => TerminalExit(TerminalExitParams);
     "workspace/trustRequired" => WorkspaceTrustRequired(TrustState);
     "workspace/trustChanged" => WorkspaceTrustChanged(TrustState);
+    "debug/state" => DebugStateChanged(DebugState);
+    "debug/output" => DebugOutput(DebugOutputParams);
+    "debug/runInTerminal" => DebugRunInTerminal(DebugRunInTerminalParams);
 }
 
 /// A folder on a remote host, opened over SSH.

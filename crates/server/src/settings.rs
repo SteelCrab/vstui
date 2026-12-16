@@ -169,6 +169,15 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Object(serde_json::Map::new()),
         )),
         user_only(def(
+            "vstui.debugAdapters",
+            "Debug Adapters",
+            "Debug",
+            "Debug adapters by launch.json type: {\"lldb\": {\"command\": [\"lldb-dap\"]}} for stdio, {\"port\": 4711} to connect, or both \
+             (${port} in the command is a free port when port is 0). Entries add to or replace the defaults (lldb, debugpy, go); null turns one off.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
+        )),
+        user_only(def(
             "security.workspace.trust.enabled",
             "Workspace Trust",
             "Security",
@@ -331,6 +340,10 @@ fn validate_object(key: &str, map: &serde_json::Map<String, Value>) -> Result<()
             Some((id, _)) => Err(format!("{key}.{id}: expected null or {{\"command\": [program, args…]}}")),
             None => Ok(()),
         },
+        "vstui.debugAdapters" => match map.iter().find(|(_, v)| crate::debug::adapters::parse(v).is_none()) {
+            Some((id, _)) => Err(format!("{key}.{id}: expected null or {{\"command\": [program, args…]}}, {{\"port\": n}} or both")),
+            None => Ok(()),
+        },
         "terminal.integrated.env" => match map.values().all(|v| v.is_string() || v.is_null()) {
             true => Ok(()),
             false => Err(format!("{key}: expected an object of variable names and strings or null")),
@@ -483,6 +496,8 @@ pub struct Effective {
     /// `security.workspace.trust.enabled`.
     pub trust_enabled: bool,
     pub terminal: TerminalSettings,
+    /// `vstui.debugAdapters` as the user wrote it; see `debug::adapters`.
+    pub debug_adapters: serde_json::Map<String, Value>,
 }
 
 /// The `terminal.integrated.*` settings.
@@ -647,6 +662,7 @@ impl Settings {
         };
         Effective {
             terminal,
+            debug_adapters: object("vstui.debugAdapters"),
             format_on_save: flag("editor.formatOnSave"),
             associations,
             language_servers,
@@ -671,6 +687,20 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn debug_adapters_are_user_only_and_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"vstui.debugAdapters": {"fake": {"command": ["/bin/fake"]}, "go": null}}"#;
+        let layer = read_layer(SettingsScope::Workspace, &file(&dir, text));
+        assert_eq!(layer.errors, ["vstui.debugAdapters: can only be set in user settings"]);
+        let user = read_layer(SettingsScope::User, &file(&dir, text));
+        assert_eq!(user.errors, Vec::<String>::new());
+        let settings = Settings { user: Some(user), ..Settings::default() };
+        assert_eq!(settings.effective().debug_adapters.get("fake"), Some(&serde_json::json!({"command": ["/bin/fake"]})));
+        let bad = read_layer(SettingsScope::User, &file(&dir, r#"{"vstui.debugAdapters": {"x": {"command": "a"}}}"#));
+        assert_eq!(bad.errors, ["vstui.debugAdapters.x: expected null or {\"command\": [program, args…]}, {\"port\": n} or both"]);
     }
 
     #[test]
@@ -759,7 +789,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 29);
+        assert_eq!(state.schema.len(), 30);
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -796,6 +826,7 @@ mod tests {
                 "agents.customCommand",
                 "agents.includeActiveFile",
                 "vstui.languageServers",
+                "vstui.debugAdapters",
                 "security.workspace.trust.enabled",
                 "remote.SSH.path",
                 "remote.SSH.configFile",
@@ -857,6 +888,7 @@ mod tests {
             "agents.codex.sandbox",
             "agents.customCommand",
             "vstui.languageServers",
+            "vstui.debugAdapters",
             "security.workspace.trust.enabled",
             "remote.SSH.path",
             "remote.SSH.configFile",

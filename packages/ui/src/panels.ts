@@ -13,16 +13,17 @@ export const ACTIVITY_WIDTH = 6
 export const SIDEBAR_WIDTH = 28
 
 /** Settings is a view too: the gear at the bottom of the activity bar shows it. */
-export type SidebarView = "explorer" | "search" | "scm" | "agents" | "remote" | "extensions" | "settings"
+export type SidebarView = "explorer" | "search" | "scm" | "debug" | "agents" | "remote" | "extensions" | "settings"
 export type ActivityItem = SidebarView
 
 /** The views in activity bar order, from the top; the gear is not one. */
-export const SIDEBAR_VIEWS: SidebarView[] = ["explorer", "search", "scm", "agents", "remote", "extensions"]
+export const SIDEBAR_VIEWS: SidebarView[] = ["explorer", "search", "scm", "debug", "agents", "remote", "extensions"]
 
 export const VIEW_TITLES: Record<SidebarView, string> = {
   explorer: "EXPLORER",
   search: "SEARCH",
   scm: "SOURCE CONTROL",
+  debug: "RUN AND DEBUG",
   agents: "AGENTS",
   remote: "REMOTE",
   extensions: "EXTENSIONS",
@@ -38,12 +39,13 @@ const GLYPHS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
     explorer: "\ueaf0",
     search: "\uea6d",
     scm: "\uea68",
+    debug: "\ueb91",
     agents: "\ueb08",
     remote: "\ueb39",
     extensions: "\ueae6",
     settings: "\ueb51",
   },
-  unicode: { explorer: "▤", search: "⌕", scm: "⑂", agents: "✦", remote: "⇄", extensions: "⊞", settings: "⚙" },
+  unicode: { explorer: "▤", search: "⌕", scm: "⑂", debug: "▷", agents: "✦", remote: "⇄", extensions: "⊞", settings: "⚙" },
 }
 
 export interface Icons {
@@ -346,6 +348,9 @@ export class StatusBar extends Renderable {
   hint = ""
   /** The folder is not trusted: "Restricted Mode" shows; a click asks. */
   restricted = false
+  /** The name of the session being debugged: the bar takes the debugging
+   * color and shows it; empty when not debugging. */
+  debugging = ""
   rightItems: string[] = []
   /** Extension items after the branch, and before the right items. */
   extensionLeft: StatusItem[] = []
@@ -370,13 +375,14 @@ export class StatusBar extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.panel)
+    const bg = color(this.debugging ? theme.debugging : theme.panel)
     fill(buf, this.x, this.y, this.width, 1, bg)
     this.hits = []
     const remote = this.remote ? ` ${this.remote} ` : ""
     const restricted = this.restricted ? RESTRICTED : ""
     const workspace = ` ${this.workspace} `
-    const extLeft = this.extensionLeft.map((i) => ` ${i.text} `).join("")
+    const debug = this.debugging ? ` ▷ ${this.debugging} ` : ""
+    const extLeft = debug + this.extensionLeft.map((i) => ` ${i.text} `).join("")
     const extRight = this.extensionRight.map((i) => ` ${i.text} `).join("")
     const hint = this.hint ? ` ${this.hint} ` : ""
     const allRight = hint + extRight + this.rightItems.map((s) => ` ${s} `).join("")
@@ -405,6 +411,7 @@ export class StatusBar extends Renderable {
         this.hits.push({ start: start - this.x, end: start - this.x + used, id: PROBLEMS })
         x = start + used
       }
+      if (debug) x += text(buf, x, this.y, debug, room(), color(theme.bright), bg)
       for (const item of this.extensionLeft) {
         const start = x - this.x
         x += text(buf, x, this.y, ` ${item.text} `, room(), color(theme.fg), bg)

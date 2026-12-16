@@ -1,5 +1,6 @@
 // Commands for the command palette. Each runs the same action as its key.
 
+import { DEBUG_COMMANDS, keysLabel } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
 import type { EditorAction, GlobalAction, LanguageCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
@@ -79,6 +80,7 @@ export const COMMANDS: Command[] = [
   { title: "Terminal: Clear", action: terminal("clear") },
   { title: "Terminal: Rename", action: terminal("rename") },
   { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },
+  ...DEBUG_COMMANDS.map((c): Command => ({ id: c.id, title: c.title, keys: keysLabel(c), action: { kind: "debug", intent: c.action } })),
 ]
 
 /** Commands that match the query, best first; `extra` are the extensions'. */

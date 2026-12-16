@@ -12,6 +12,7 @@ recolors them at run time.
 | `explorer.png` | `files` |
 | `search.png` | `search` |
 | `scm.png` | `source-control` |
+| `debug.png` | `debug-alt` |
 | `agents.png` | `hubot` |
 | `remote.png` | `remote-explorer` |
 | `extensions.png` | `extensions` |
@@ -20,7 +21,7 @@ recolors them at run time.
 To make them again, with the package unpacked in `package/`:
 
 ```sh
-for pair in explorer:files search:search scm:source-control agents:hubot \
+for pair in explorer:files search:search scm:source-control debug:debug-alt agents:hubot \
     remote:remote-explorer extensions:extensions settings:settings-gear; do
   sed 's/fill="currentColor"/fill="#ffffff"/' "package/src/icons/${pair#*:}.svg" |
     rsvg-convert -w 96 -h 96 -o "${pair%%:*}.png"

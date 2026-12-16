@@ -8,12 +8,13 @@ describe("activityItemAt", () => {
     [3, 24, "search"],
     [5, 24, "search"],
     [6, 24, "scm"],
-    [9, 24, "agents"],
-    [12, 24, "remote"],
-    [15, 24, "extensions"],
-    [17, 24, "extensions"],
-    [18, 24, null],
-    [20, 24, null],
+    [9, 24, "debug"],
+    [12, 24, "agents"],
+    [15, 24, "remote"],
+    [17, 24, "remote"],
+    [18, 24, "extensions"],
+    [20, 24, "extensions"],
+    [18, 21, "settings"],
     [21, 24, "settings"],
     [23, 24, "settings"],
     [0, 9, "explorer"],
@@ -30,7 +31,7 @@ describe("activityItemAt", () => {
 })
 
 describe("iconSet", () => {
-  const codicons = ["\ueaf0", "\uea6d", "\uea68", "\ueb08", "\ueb39", "\ueae6", "\ueb51"]
+  const codicons = ["\ueaf0", "\uea6d", "\uea68", "\ueb91", "\ueb08", "\ueb39", "\ueae6", "\ueb51"]
 
   test("icon images by default, with codicons where a terminal draws no images", () => {
     expect(iconSet(undefined).images).toBe(true)
@@ -44,7 +45,7 @@ describe("iconSet", () => {
 
   test("plain symbols for terminals without a Nerd Font", () => {
     expect(iconSet("unicode").images).toBe(false)
-    expect(Object.values(iconSet("unicode").glyph)).toEqual(["▤", "⌕", "⑂", "✦", "⇄", "⊞", "⚙"])
+    expect(Object.values(iconSet("unicode").glyph)).toEqual(["▤", "⌕", "⑂", "▷", "✦", "⇄", "⊞", "⚙"])
   })
 })
 

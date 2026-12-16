@@ -43,6 +43,26 @@ export const theme = {
   infoBg: "#1b3147",
   /** VS Code's `terminal.foreground`; the background is the panel's. */
   terminalForeground: "#cccccc",
+  /** `statusBar.debuggingBackground`: the status bar while debugging. */
+  debugging: "#cc6633",
+  /** `debugIcon.breakpointForeground` and `…UnverifiedForeground`. */
+  breakpoint: "#e51400",
+  breakpointUnverified: "#848484",
+  /** The arrow at the line the program stopped at, and that line's background
+   * (`editor.stackFrameHighlightBackground` over the editor). */
+  stackFrame: "#ffcc00",
+  stackFrameBg: "#4b4b18",
+  /** A frame of the stack that is not the top one (`editor.focusedStackFrameHighlightBackground`). */
+  focusedFrameBg: "#2b3d22",
+  /** The debug toolbar's icons (`debugIcon.*Foreground`). */
+  debugIcon: "#75beff",
+  debugRestart: "#89d185",
+  debugStop: "#f48771",
+  /** Names and values in the debug views (`debugTokenExpression.*`). */
+  variableName: "#c586c0",
+  debugString: "#ce9178",
+  debugNumber: "#b5cea8",
+  debugBoolean: "#4e94ce",
 } as const
 
 /** VS Code's `terminal.ansiBlack` to `terminal.ansiBrightWhite` (Dark Modern). */
