@@ -5,4 +5,8 @@ import type { StyleSpan } from "./StyleSpan";
 /**
  * Columns are cells from the left edge of the text area.
  */
-export type RenderLine = { number: number, text: string, spans: Array<StyleSpan>, selections: Array<CellRange>, };
+export type RenderLine = { number: number, text: string, spans: Array<StyleSpan>, selections: Array<CellRange>, 
+/**
+ * Find matches.
+ */
+matches: Array<CellRange>, };

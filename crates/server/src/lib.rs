@@ -3,18 +3,40 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 
 use serde_json::Value;
-use vstui_core::document::Document;
+use vstui_core::buffer::Buffer;
+use vstui_core::document::{DiskChange, Document};
 use vstui_protocol::*;
 
 mod commands;
+mod files;
 mod fs;
+mod watch;
+
+use files::FileIndex;
+
+/// What the main loop handles, one at a time.
+#[derive(Debug)]
+pub enum Event {
+    /// One line of input: a JSON-RPC request.
+    Request(String),
+    /// Paths under the workspace changed on disk.
+    FsChanged(Vec<PathBuf>),
+    /// The input ended.
+    Closed,
+}
 
 pub struct Server {
     root: PathBuf,
     docs: HashMap<u32, Document>,
     next_id: u32,
+    files: FileIndex,
+    /// Where watcher events go; `None` means the folder is not watched.
+    events: Option<Sender<Event>>,
+    watcher: Option<watch::Watcher>,
 }
 
 /// What the main loop does after a request.
@@ -26,7 +48,37 @@ pub enum Flow {
 
 impl Server {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, docs: HashMap::new(), next_id: 1 }
+        Self { files: FileIndex::new(root.clone()), root, docs: HashMap::new(), next_id: 1, events: None, watcher: None }
+    }
+
+    /// A server that watches its root, from `initialize` on, and sends the
+    /// changes to `events`.
+    pub fn with_watch(root: PathBuf, events: Sender<Event>) -> Self {
+        Self { events: Some(events), ..Self::new(root) }
+    }
+
+    /// Handles changed paths: forgets the file list, reloads open buffers
+    /// without unsaved changes, and reports buffers with unsaved changes.
+    /// A buffer is checked when its file or a folder above it changed.
+    pub fn fs_changed(&mut self, paths: &[PathBuf]) -> FsChangedParams {
+        self.files.invalidate();
+        let paths: Vec<PathBuf> = paths.iter().map(|p| real_path(p)).collect();
+        let mut ids: Vec<u32> = self.docs.keys().copied().collect();
+        ids.sort_unstable();
+        let mut buffers = Vec::new();
+        let mut conflicts = Vec::new();
+        for id in ids {
+            let Some(doc) = self.docs.get_mut(&id) else { continue };
+            if !paths.iter().any(|p| doc.path().starts_with(p)) {
+                continue;
+            }
+            match doc.check_disk() {
+                DiskChange::None => {}
+                DiskChange::Reloaded => buffers.push(state(id, doc)),
+                DiskChange::Conflict => conflicts.push(id),
+            }
+        }
+        FsChangedParams { paths: paths.iter().map(|p| p.display().to_string()).collect(), buffers, conflicts }
     }
 
     pub fn handle(&mut self, request: Request) -> (Result<Value, RpcError>, Flow) {
@@ -37,10 +89,22 @@ impl Server {
                 let path = self.resolve(&p.path);
                 fs::list(&path).map_err(|e| io_error(&path, e)).and_then(|entries| json(FsListResult { entries }))
             }
+            Request::FilesSearch(p) => json(self.files.search(&p.query, p.limit as usize)),
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 commands::apply(doc, p.command);
                 json(state(id, doc))
+            }),
+            Request::BufferFind(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
+                commands::find(doc, p.action);
+                json(state(id, doc))
+            }),
+            Request::BufferCopy(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
+                let (text, linewise) = doc.buffer().copy_text();
+                if p.cut {
+                    doc.edit(Buffer::cut);
+                }
+                json(CopyResult { text, linewise, state: state(id, doc) })
             }),
             Request::BufferSave(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 doc.save().map_err(|e| io_error(doc.path(), e))?;
@@ -58,11 +122,20 @@ impl Server {
     fn initialize(&mut self, params: InitializeParams) -> Result<InitializeResult, RpcError> {
         let root = params.root.map(PathBuf::from).unwrap_or_else(|| self.root.clone());
         self.root = root.canonicalize().map_err(|e| io_error(&root, e))?;
+        self.files.set_root(self.root.clone());
+        if let Some(events) = &self.events {
+            self.watcher = None;
+            match watch::start(&self.root, events.clone()) {
+                Ok(watcher) => self.watcher = Some(watcher),
+                Err(e) => eprintln!("cannot watch {}: {e}", self.root.display()),
+            }
+        }
         Ok(InitializeResult { root: self.root.display().to_string(), server_version: env!("CARGO_PKG_VERSION").into() })
     }
 
     fn open(&mut self, params: OpenParams) -> Result<BufferState, RpcError> {
-        let path = self.resolve(&params.path);
+        // Watcher events name real paths, so a buffer keeps its file's real path.
+        let path = real_path(&self.resolve(&params.path));
         if let Some((&id, doc)) = self.docs.iter().find(|(_, d)| d.path() == path) {
             return Ok(state(id, doc));
         }
@@ -85,6 +158,18 @@ impl Server {
     }
 }
 
+/// `path` with symlinks resolved. A file that does not exist yet gets its
+/// folder resolved; a missing folder leaves the path as it is.
+fn real_path(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => parent.canonicalize().map_or_else(|_| path.to_path_buf(), |p| p.join(name)),
+        _ => path.to_path_buf(),
+    }
+}
+
 fn state(id: u32, doc: &Document) -> BufferState {
     let buffer = doc.buffer();
     let head = buffer.primary().head;
@@ -97,6 +182,11 @@ fn state(id: u32, doc: &Document) -> BufferState {
         cursor_line: buffer.text().char_to_line(head) as u32 + 1,
         cursor_col: buffer.col_at(head) as u32 + 1,
         cursor_count: buffer.selections().len() as u32,
+        find: doc.find_status().map(|f| FindStatus {
+            match_count: f.count as u32,
+            current: f.current.map(|c| c as u32),
+            error: f.error,
+        }),
         frame: Frame {
             top: frame.top as u32,
             left: frame.left as u32,
@@ -112,7 +202,8 @@ fn state(id: u32, doc: &Document) -> BufferState {
                         .into_iter()
                         .map(|s| StyleSpan { start: s.start as u32, end: s.end as u32, style: s.style.to_string() })
                         .collect(),
-                    selections: l.selections.into_iter().map(|(a, b)| CellRange { start: a as u32, end: b as u32 }).collect(),
+                    selections: cell_ranges(l.selections),
+                    matches: cell_ranges(l.matches),
                 })
                 .collect(),
             cursors: frame
@@ -122,6 +213,10 @@ fn state(id: u32, doc: &Document) -> BufferState {
                 .collect(),
         },
     }
+}
+
+fn cell_ranges(ranges: Vec<(usize, usize)>) -> Vec<CellRange> {
+    ranges.into_iter().map(|(a, b)| CellRange { start: a as u32, end: b as u32 }).collect()
 }
 
 fn json(value: impl serde::Serialize) -> Result<Value, RpcError> {
@@ -137,21 +232,49 @@ fn unknown_buffer(id: u32) -> RpcError {
 }
 
 /// Reads one JSON request per line and writes one response per line until
-/// `shutdown` or end of input.
-pub fn run(server: &mut Server, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+/// `shutdown` or end of input. Nothing is watched.
+pub fn run(server: &mut Server, input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|s| {
+        s.spawn(move || read_requests(input, tx));
+        serve(server, rx, output)
+    })
+}
+
+/// Sends each input line as `Event::Request`, then `Event::Closed`.
+pub fn read_requests(input: impl BufRead, tx: Sender<Event>) {
     for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+        let Ok(line) = line else { break };
+        if tx.send(Event::Request(line)).is_err() {
+            return;
         }
-        let (reply, flow) = reply_to(server, &line);
-        writeln!(output, "{reply}")?;
+    }
+    let _ = tx.send(Event::Closed);
+}
+
+/// Handles events in order: answers requests and sends a notification for
+/// each file change. Stops after `shutdown` or when the input closes.
+pub fn serve(server: &mut Server, events: Receiver<Event>, mut output: impl Write) -> io::Result<()> {
+    for event in events {
+        let (line, flow) = match event {
+            Event::Request(line) if line.trim().is_empty() => continue,
+            Event::Request(line) => reply_to(server, &line),
+            Event::FsChanged(paths) => (notification(Notification::FsChanged(server.fs_changed(&paths))), Flow::Continue),
+            Event::Closed => break,
+        };
+        writeln!(output, "{line}")?;
         output.flush()?;
         if flow == Flow::Exit {
             break;
         }
     }
     Ok(())
+}
+
+fn notification(notification: Notification) -> String {
+    let mut value = serde_json::to_value(notification).expect("notifications serialize");
+    value["jsonrpc"] = Value::from("2.0");
+    value.to_string()
 }
 
 fn reply_to(server: &mut Server, line: &str) -> (String, Flow) {
@@ -232,6 +355,210 @@ mod tests {
     }
 
     #[test]
+    fn files_search_uses_the_initialized_root() {
+        let (_dir, mut server) = setup();
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join("src")).unwrap();
+        std::fs::write(other.path().join("src/lib.rs"), "").unwrap();
+        ok(&mut server, Request::Initialize(InitializeParams { root: Some(other.path().display().to_string()) }));
+        let v = ok(&mut server, Request::FilesSearch(FilesSearchParams { query: "lib".into(), limit: 10 }));
+        let result: FilesSearchResult = serde_json::from_value(v).unwrap();
+        assert_eq!(result.items, [FileMatch { path: "src/lib.rs".into(), indices: vec![4, 5, 6] }]);
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn fs_changed_reloads_clean_buffer() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        write(&path, "one");
+        let id = open(&mut server, &path).buffer_id;
+        write(&path, "two");
+        let changed = server.fs_changed(std::slice::from_ref(&path));
+        assert_eq!(changed.paths, [path.canonicalize().unwrap().display().to_string()]);
+        assert_eq!(changed.buffers.len(), 1);
+        assert_eq!((changed.buffers[0].buffer_id, changed.buffers[0].frame.lines[0].text.as_str()), (id, "two"));
+        assert!(!changed.buffers[0].dirty);
+        assert!(changed.conflicts.is_empty());
+    }
+
+    #[test]
+    fn fs_changed_on_a_parent_folder_checks_the_buffer() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        write(&path, "one");
+        open(&mut server, &path);
+        write(&path, "two");
+        assert_eq!(server.fs_changed(&[dir.path().to_path_buf()]).buffers.len(), 1);
+    }
+
+    #[test]
+    fn fs_changed_reports_dirty_buffer_as_conflict() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        write(&path, "one");
+        let id = open(&mut server, &path).buffer_id;
+        command(&mut server, id, EditorCommand::Insert { text: "x".into() });
+        write(&path, "two");
+        let changed = server.fs_changed(std::slice::from_ref(&path));
+        assert_eq!(changed.conflicts, [id]);
+        assert!(changed.buffers.is_empty());
+        let state = command(&mut server, id, EditorCommand::Move { motion: MotionKind::Left, extend: false });
+        assert_eq!(state.frame.lines[0].text, "xone");
+    }
+
+    #[test]
+    fn own_save_is_not_a_change() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        write(&path, "one");
+        let id = open(&mut server, &path).buffer_id;
+        command(&mut server, id, EditorCommand::Insert { text: "x".into() });
+        ok(&mut server, Request::BufferSave(BufferRef { buffer_id: id }));
+        let changed = server.fs_changed(std::slice::from_ref(&path));
+        assert!(changed.buffers.is_empty() && changed.conflicts.is_empty());
+    }
+
+    #[test]
+    fn typing_right_after_own_save_is_not_a_conflict() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        write(&path, "one");
+        let id = open(&mut server, &path).buffer_id;
+        command(&mut server, id, EditorCommand::Insert { text: "x".into() });
+        ok(&mut server, Request::BufferSave(BufferRef { buffer_id: id }));
+        command(&mut server, id, EditorCommand::Insert { text: "y".into() });
+        let changed = server.fs_changed(std::slice::from_ref(&path));
+        assert!(changed.conflicts.is_empty(), "the save's own event is not an outside change");
+    }
+
+    #[test]
+    fn a_conflict_is_reported_once_per_outside_change() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        write(&path, "one");
+        let id = open(&mut server, &path).buffer_id;
+        command(&mut server, id, EditorCommand::Insert { text: "x".into() });
+        write(&path, "two");
+        assert_eq!(server.fs_changed(std::slice::from_ref(&path)).conflicts, [id]);
+        assert!(server.fs_changed(&[dir.path().to_path_buf()]).conflicts.is_empty());
+        write(&path, "three");
+        assert_eq!(server.fs_changed(std::slice::from_ref(&path)).conflicts, [id]);
+    }
+
+    #[test]
+    fn mixed_line_endings_on_disk_are_not_a_change() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        write(&path, "a\r\nb\nc\n");
+        let id = open(&mut server, &path).buffer_id;
+        let changed = server.fs_changed(std::slice::from_ref(&path));
+        assert!(changed.buffers.is_empty() && changed.conflicts.is_empty());
+        command(&mut server, id, EditorCommand::Insert { text: "x".into() });
+        assert!(server.fs_changed(std::slice::from_ref(&path)).conflicts.is_empty());
+    }
+
+    #[test]
+    fn file_opened_through_a_symlink_follows_outside_changes() {
+        let (dir, mut server) = setup();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        write(&real.join("a.txt"), "one");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        open(&mut server, &link.join("a.txt"));
+        write(&real.join("a.txt"), "two");
+        let changed = server.fs_changed(&[real.canonicalize().unwrap().join("a.txt")]);
+        assert_eq!(changed.buffers.len(), 1);
+    }
+
+    #[test]
+    fn one_file_under_two_paths_is_one_buffer() {
+        let (dir, mut server) = setup();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        write(&real.join("a.txt"), "one");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let a = open(&mut server, &link.join("a.txt")).buffer_id;
+        let b = open(&mut server, &real.join("a.txt")).buffer_id;
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn deleted_file_is_left_alone() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        write(&path, "one");
+        open(&mut server, &path);
+        std::fs::remove_file(&path).unwrap();
+        let changed = server.fs_changed(std::slice::from_ref(&path));
+        assert!(changed.buffers.is_empty() && changed.conflicts.is_empty());
+    }
+
+    #[test]
+    fn fs_changed_invalidates_file_index() {
+        let (dir, mut server) = setup();
+        let search = |server: &mut Server| -> u32 {
+            let v = ok(server, Request::FilesSearch(FilesSearchParams { query: String::new(), limit: 10 }));
+            serde_json::from_value::<FilesSearchResult>(v).unwrap().total
+        };
+        assert_eq!(search(&mut server), 0);
+        let path = dir.path().join("new.txt");
+        write(&path, "");
+        server.fs_changed(&[path]);
+        assert_eq!(search(&mut server), 1);
+    }
+
+    #[test]
+    fn serve_writes_notifications_between_replies() {
+        let (dir, mut server) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Event::FsChanged(vec![dir.path().join("x")])).unwrap();
+        tx.send(Event::Request(r#"{"jsonrpc":"2.0","id":1,"method":"shutdown","params":{}}"#.into())).unwrap();
+        let mut out = Vec::new();
+        serve(&mut server, rx, &mut out).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["jsonrpc"], "2.0");
+        assert_eq!(lines[0]["method"], "fs/changed");
+        assert!(lines[0].get("id").is_none());
+        assert_eq!(lines[0]["params"]["paths"][0], dir.path().canonicalize().unwrap().join("x").display().to_string());
+        assert_eq!(lines[1]["id"], 1);
+    }
+
+    #[test]
+    fn serve_stops_when_input_closes() {
+        let (_dir, mut server) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watcher_side = tx.clone();
+        tx.send(Event::Closed).unwrap();
+        serve(&mut server, rx, Vec::new()).unwrap();
+    }
+
+    #[test]
+    fn initialize_starts_watching_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut server = Server::with_watch(dir.path().to_path_buf(), tx);
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        write(&dir.path().join("new.txt"), "x");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(Event::FsChanged(paths)) if paths.iter().any(|p| p.ends_with("new.txt")) => break,
+                Ok(_) => continue,
+                Err(e) => panic!("no change event for new.txt: {e}"),
+            }
+        }
+    }
+
+    #[test]
     fn open_returns_first_screen() {
         let (dir, mut server) = setup();
         let path = dir.path().join("main.rs");
@@ -284,6 +611,114 @@ mod tests {
         let state = command(&mut server, id, EditorCommand::Insert { text: "a\r\nb".into() });
         assert_eq!(state.frame.lines.len(), 2);
         assert_eq!(state.frame.lines[1].text, "b");
+    }
+
+    #[test]
+    fn copy_returns_text_and_cut_removes_it() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("c.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        let id = open(&mut server, &path).buffer_id;
+        let v = ok(&mut server, Request::BufferCopy(CopyParams { buffer_id: id, cut: false }));
+        let copied: CopyResult = serde_json::from_value(v).unwrap();
+        assert_eq!((copied.text.as_str(), copied.linewise), ("one\n", true));
+        assert_eq!(copied.state.frame.lines[0].text, "one");
+        assert!(!copied.state.dirty);
+
+        let v = ok(&mut server, Request::BufferCopy(CopyParams { buffer_id: id, cut: true }));
+        let cut: CopyResult = serde_json::from_value(v).unwrap();
+        assert_eq!(cut.text, "one\n");
+        assert_eq!(cut.state.frame.lines[0].text, "two");
+        assert!(cut.state.dirty);
+    }
+
+    #[test]
+    fn paste_command_spreads_over_cursors() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("p.txt");
+        std::fs::write(&path, "a\nb\n").unwrap();
+        let id = open(&mut server, &path).buffer_id;
+        command(&mut server, id, EditorCommand::AddCursorBelow);
+        let state = command(&mut server, id, EditorCommand::Paste { text: "1\r\n2".into(), linewise: false });
+        let texts: Vec<&str> = state.frame.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts[..2], ["1a", "2b"]);
+    }
+
+    fn find(server: &mut Server, id: u32, action: FindAction) -> BufferState {
+        let v = ok(server, Request::BufferFind(FindParams { buffer_id: id, action }));
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn query(text: &str) -> FindQuery {
+        FindQuery { text: text.into(), regex: false, case_sensitive: false, whole_word: false }
+    }
+
+    fn open_text(server: &mut Server, dir: &TempDir, text: &str) -> u32 {
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, text).unwrap();
+        open(server, &path).buffer_id
+    }
+
+    #[test]
+    fn find_search_reports_count_and_selects() {
+        let (dir, mut server) = setup();
+        let id = open_text(&mut server, &dir, "ab ab");
+        let state = find(&mut server, id, FindAction::Search { query: query("ab") });
+        assert_eq!(state.find, Some(FindStatus { match_count: 2, current: Some(1), error: None }));
+        assert_eq!(state.frame.lines[0].matches, [CellRange { start: 0, end: 2 }, CellRange { start: 3, end: 5 }]);
+        let state = find(&mut server, id, FindAction::Next);
+        assert_eq!(state.find.unwrap().current, Some(2));
+        let state = find(&mut server, id, FindAction::Previous);
+        assert_eq!(state.find.unwrap().current, Some(1));
+    }
+
+    #[test]
+    fn find_replace_edits_buffer() {
+        let (dir, mut server) = setup();
+        let id = open_text(&mut server, &dir, "ab ab ab");
+        find(&mut server, id, FindAction::Search { query: query("ab") });
+        let state = find(&mut server, id, FindAction::Replace { replacement: "X".into() });
+        assert_eq!(state.frame.lines[0].text, "X ab ab");
+        let state = find(&mut server, id, FindAction::ReplaceAll { replacement: "Y".into() });
+        assert_eq!(state.frame.lines[0].text, "X Y Y");
+        assert!(state.dirty);
+        assert_eq!(state.find.unwrap().match_count, 0);
+    }
+
+    #[test]
+    fn find_select_all_adds_cursors() {
+        let (dir, mut server) = setup();
+        let id = open_text(&mut server, &dir, "ab ab ab");
+        find(&mut server, id, FindAction::Search { query: query("ab") });
+        assert_eq!(find(&mut server, id, FindAction::SelectAll).cursor_count, 3);
+    }
+
+    #[test]
+    fn find_bad_regex_reports_error() {
+        let (dir, mut server) = setup();
+        let id = open_text(&mut server, &dir, "(ab");
+        let state = find(&mut server, id, FindAction::Search { query: FindQuery { regex: true, ..query("(") } });
+        let status = state.find.unwrap();
+        assert_eq!(status.match_count, 0);
+        assert!(status.error.is_some());
+    }
+
+    #[test]
+    fn find_close_clears_status() {
+        let (dir, mut server) = setup();
+        let id = open_text(&mut server, &dir, "ab");
+        find(&mut server, id, FindAction::Search { query: query("ab") });
+        let state = find(&mut server, id, FindAction::Close);
+        assert_eq!(state.find, None);
+        assert!(state.frame.lines[0].matches.is_empty());
+    }
+
+    #[test]
+    fn find_status_is_left_out_of_json_without_a_query() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("f.txt");
+        let v = ok(&mut server, Request::BufferOpen(OpenParams { path: path.display().to_string(), width: 40, height: 10 }));
+        assert!(v.get("find").is_none(), "{v}");
     }
 
     #[test]

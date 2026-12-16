@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+regex.workspace = true
 ropey.workspace = true
 tree-sitter.workspace = true
 tree-sitter-javascript.workspace = true

@@ -1,7 +1,7 @@
 // Draws one buffer: line numbers, highlighted text, selections and cursors.
 
 import { Renderable, type MouseEvent, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
-import type { BufferState, RenderLine } from "@vstui/protocol"
+import type { BufferState, CellRange, RenderLine } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
 import { color, styleColor, theme } from "./theme"
 
@@ -15,9 +15,12 @@ export type EditorEvents = {
 const WELCOME = [
   "vstui",
   "",
+  "Ctrl+P   Go to file",
+  "F1       Commands",
   "Ctrl+E   Explorer / editor",
   "Ctrl+B   Show or hide sidebar",
   "Ctrl+S   Save",
+  "Ctrl+F   Find",
   "Ctrl+W   Close tab",
   "Ctrl+Q   Quit",
 ]
@@ -101,14 +104,15 @@ export class EditorView extends Renderable {
   /** Draws text in runs of equal colors. */
   private drawLine(buf: OptimizedBuffer, x: number, y: number, line: RenderLine, rowBg: RGBA, maxCells: number): void {
     const selected = color(theme.selection)
-    for (const s of line.selections) {
-      fill(buf, x + s.start, y, Math.min(s.end, maxCells) - s.start, 1, selected)
-    }
+    const match = color(theme.findMatch)
+    for (const m of line.matches) fill(buf, x + m.start, y, Math.min(m.end, maxCells) - m.start, 1, match)
+    for (const s of line.selections) fill(buf, x + s.start, y, Math.min(s.end, maxCells) - s.start, 1, selected)
     const fgAt = (col: number) => {
       const span = line.spans.find((s) => s.start <= col && col < s.end)
       return span ? styleColor(span.style) : color(theme.fg)
     }
-    const bgAt = (col: number) => (line.selections.some((s) => s.start <= col && col < s.end) ? selected : rowBg)
+    const covers = (ranges: CellRange[], col: number) => ranges.some((r) => r.start <= col && col < r.end)
+    const bgAt = (col: number) => (covers(line.selections, col) ? selected : covers(line.matches, col) ? match : rowBg)
 
     let run = ""
     let runCol = 0

@@ -28,11 +28,48 @@ macro_rules! methods {
 methods! {
     "initialize" => Initialize(InitializeParams) -> InitializeResult;
     "fs/list" => FsList(FsListParams) -> FsListResult;
+    "files/search" => FilesSearch(FilesSearchParams) -> FilesSearchResult;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
+    "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
+    "buffer/find" => BufferFind(FindParams) -> BufferState;
     "buffer/save" => BufferSave(BufferRef) -> BufferState;
     "buffer/close" => BufferClose(BufferRef) -> Empty;
     "shutdown" => Shutdown(Empty) -> Empty;
+}
+
+/// Declares every notification the server sends without a request. This
+/// generates the [`Notification`] enum and the TypeScript notification map.
+macro_rules! notifications {
+    ($($name:literal => $variant:ident($params:ty);)*) => {
+        /// Serializes as `{"method":...,"params":...}`; the server adds `"jsonrpc"`.
+        #[derive(Debug, Serialize)]
+        #[serde(tag = "method", content = "params")]
+        pub enum Notification {
+            $(#[serde(rename = $name)] $variant($params),)*
+        }
+
+        /// `(method, params type)` for every notification.
+        pub fn notification_table(cfg: &ts_rs::Config) -> Vec<(&'static str, String)> {
+            vec![$(($name, <$params as TS>::name(cfg)),)*]
+        }
+    };
+}
+
+notifications! {
+    "fs/changed" => FsChanged(FsChangedParams);
+}
+
+/// Files or folders under the workspace changed on disk.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsChangedParams {
+    /// Changed paths, absolute. A folder may stand for anything inside it.
+    pub paths: Vec<String>,
+    /// Open buffers that had no unsaved changes and were reloaded.
+    pub buffers: Vec<BufferState>,
+    /// Open buffers with unsaved changes whose file changed.
+    pub conflicts: Vec<u32>,
 }
 
 /// A request as it arrives: `{"jsonrpc":"2.0","id":1,"method":...,"params":...}`.
@@ -112,6 +149,34 @@ pub struct DirEntry {
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FilesSearchParams {
+    /// Fuzzy query. Empty lists files by path.
+    pub query: String,
+    pub limit: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesSearchResult {
+    /// Best matches first, at most `limit`.
+    pub items: Vec<FileMatch>,
+    /// How many files matched in all.
+    pub total: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMatch {
+    /// Relative to the workspace folder, with `/` between parts, as stored
+    /// on disk. Use it to open the file.
+    pub path: String,
+    /// Chars of `path` in composed form (Unicode NFC) that the query
+    /// matched. Show the NFC form to put them on the right chars.
+    pub indices: Vec<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenParams {
     pub path: String,
     /// Size of the editor area in cells.
@@ -168,6 +233,71 @@ pub enum EditorCommand {
     Click { row: u32, col: u32, extend: bool },
     Scroll { lines: i32 },
     Resize { width: u32, height: u32 },
+    /// Clipboard text. `linewise` text goes above the line of each empty
+    /// selection; see `CopyResult`.
+    Paste { text: String, linewise: bool },
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyParams {
+    pub buffer_id: u32,
+    /// Also remove the copied text.
+    pub cut: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyResult {
+    pub text: String,
+    /// The text is whole lines, copied from a cursor with no selection.
+    pub linewise: bool,
+    pub state: BufferState,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FindParams {
+    pub buffer_id: u32,
+    pub action: FindAction,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum FindAction {
+    /// Sets the query and selects the first match at or after the cursor.
+    Search { query: FindQuery },
+    Next,
+    Previous,
+    /// Replaces the selected match, then selects the next one.
+    Replace { replacement: String },
+    ReplaceAll { replacement: String },
+    /// Puts a cursor on every match.
+    SelectAll,
+    Close,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FindQuery {
+    pub text: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FindStatus {
+    pub match_count: u32,
+    /// 1-based index of the selected match.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<u32>,
+    /// Why the query is not a valid regex.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Everything the UI needs to draw one buffer.
@@ -183,6 +313,10 @@ pub struct BufferState {
     pub cursor_line: u32,
     pub cursor_col: u32,
     pub cursor_count: u32,
+    /// Present while a find query is active.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub find: Option<FindStatus>,
     pub frame: Frame,
 }
 
@@ -204,6 +338,8 @@ pub struct RenderLine {
     pub text: String,
     pub spans: Vec<StyleSpan>,
     pub selections: Vec<CellRange>,
+    /// Find matches.
+    pub matches: Vec<CellRange>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -258,6 +394,13 @@ mod tests {
     fn unknown_method_is_an_error() {
         let line = r#"{"jsonrpc":"2.0","id":1,"method":"nope","params":{}}"#;
         assert!(serde_json::from_str::<Incoming>(line).is_err());
+    }
+
+    #[test]
+    fn notification_has_method_and_params() {
+        let n = Notification::FsChanged(FsChangedParams { paths: vec!["/a".into()], buffers: vec![], conflicts: vec![] });
+        let json = serde_json::to_value(&n).unwrap();
+        assert_eq!(json, serde_json::json!({"method":"fs/changed","params":{"paths":["/a"],"buffers":[],"conflicts":[]}}));
     }
 
     #[test]

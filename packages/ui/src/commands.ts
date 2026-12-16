@@ -1,0 +1,49 @@
+// Commands for the command palette. Each runs the same action as its key.
+
+import { fuzzyMatch } from "./fuzzy"
+import type { EditorAction, GlobalAction } from "./keymap"
+import type { PickerItem } from "./picker"
+
+export type Command = { title: string; keys?: string; action: GlobalAction | EditorAction }
+
+const editor = (type: "undo" | "redo" | "selectAll" | "addCursorAbove" | "addCursorBelow"): EditorAction => ({
+  kind: "command",
+  command: { type },
+})
+
+export const COMMANDS: Command[] = [
+  { title: "Go to File", keys: "Ctrl+P", action: { kind: "quickOpen" } },
+  { title: "File: Save", keys: "Ctrl+S", action: { kind: "save" } },
+  { title: "View: Close Editor", keys: "Ctrl+W", action: { kind: "closeTab" } },
+  { title: "View: Next Editor", keys: "Ctrl+PageDown", action: { kind: "nextTab" } },
+  { title: "View: Previous Editor", keys: "Ctrl+PageUp", action: { kind: "prevTab" } },
+  { title: "View: Toggle Sidebar", keys: "Ctrl+B", action: { kind: "toggleSidebar" } },
+  { title: "View: Toggle Explorer Focus", keys: "Ctrl+E", action: { kind: "toggleFocus" } },
+  { title: "Find", keys: "Ctrl+F", action: { kind: "find" } },
+  { title: "Replace", keys: "Ctrl+H", action: { kind: "replace" } },
+  { title: "Find Next", keys: "F3", action: { kind: "findNext" } },
+  { title: "Find Previous", keys: "Shift+F3", action: { kind: "findPrevious" } },
+  { title: "Edit: Undo", keys: "Ctrl+Z", action: editor("undo") },
+  { title: "Edit: Redo", keys: "Ctrl+Y", action: editor("redo") },
+  { title: "Edit: Select All", keys: "Ctrl+A", action: editor("selectAll") },
+  { title: "Edit: Copy", keys: "Ctrl+C", action: { kind: "copy", cut: false } },
+  { title: "Edit: Cut", keys: "Ctrl+X", action: { kind: "copy", cut: true } },
+  { title: "Edit: Paste", keys: "Ctrl+V", action: { kind: "paste" } },
+  { title: "Edit: Add Cursor Above", keys: "Ctrl+Alt+Up", action: editor("addCursorAbove") },
+  { title: "Edit: Add Cursor Below", keys: "Ctrl+Alt+Down", action: editor("addCursorBelow") },
+  { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },
+]
+
+/** Commands that match the query, best first. The item id is the title. */
+export function commandItems(query: string): PickerItem[] {
+  return COMMANDS.flatMap((command, order) => {
+    const match = fuzzyMatch(query, command.title)
+    return match ? [{ command, order, match }] : []
+  })
+    .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
+    .map(({ command, match }) => ({ id: command.title, label: command.title, labelMatches: match.indices, keys: command.keys }))
+}
+
+export function commandByTitle(title: string): Command | undefined {
+  return COMMANDS.find((c) => c.title === title)
+}

@@ -1,6 +1,7 @@
 // Explorer tree state: which folders are open and which row is selected.
 
 import type { DirEntry } from "@vstui/protocol"
+import { dirname } from "node:path"
 
 export type TreeRow = { entry: DirEntry; depth: number; expanded: boolean }
 
@@ -54,6 +55,28 @@ export class FileTree {
     if (!this.children.has(path)) this.children.set(path, await this.list(path))
     this.expanded.add(path)
     return null
+  }
+
+  /**
+   * Lists again each loaded folder that is a changed path, holds one, or is
+   * inside a changed folder. A folder that can no longer be listed is
+   * forgotten. The selected entry stays selected if it still exists.
+   */
+  async refresh(paths: string[]): Promise<void> {
+    const selectedPath = this.rows()[this.selected]?.entry.path
+    const affected = [...this.children.keys()].filter((folder) =>
+      paths.some((p) => folder === p || folder === dirname(p) || folder.startsWith(`${p}/`)),
+    )
+    for (const folder of affected) {
+      try {
+        this.children.set(folder, await this.list(folder))
+      } catch {
+        this.children.delete(folder)
+        this.expanded.delete(folder)
+      }
+    }
+    const index = this.rows().findIndex((r) => r.entry.path === selectedPath)
+    this.select(index >= 0 ? index : this.selected)
   }
 
   /** Closes the selected folder, or selects the parent of the selected row. */

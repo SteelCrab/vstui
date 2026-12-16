@@ -1,6 +1,6 @@
 // JSON-RPC client for the vstui server: one JSON message per line.
 
-import type { Methods } from "@vstui/protocol"
+import type { Methods, Notifications } from "@vstui/protocol"
 
 export class RpcFailure extends Error {
   constructor(
@@ -16,6 +16,7 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 export class RpcClient {
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
+  private readonly handlers = new Map<string, (params: unknown) => void>()
   private partial = ""
 
   constructor(private readonly send: (line: string) => void) {}
@@ -27,6 +28,11 @@ export class RpcClient {
     })
     this.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n")
     return result
+  }
+
+  /** Sets the handler of a notification the server sends without a request. */
+  on<N extends keyof Notifications>(method: N, handler: (params: Notifications[N]) => void): void {
+    this.handlers.set(method, handler as (params: unknown) => void)
   }
 
   /** Feeds raw output of the server. Lines may arrive split across chunks. */
@@ -46,13 +52,16 @@ export class RpcClient {
   }
 
   private dispatch(line: string): void {
-    let msg: { id?: number; result?: unknown; error?: { code: number; message: string } }
+    let msg: { id?: number; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string } }
     try {
       msg = JSON.parse(line)
     } catch {
       return
     }
-    if (typeof msg.id !== "number") return
+    if (typeof msg.id !== "number") {
+      if (msg.method) this.handlers.get(msg.method)?.(msg.params)
+      return
+    }
     const p = this.pending.get(msg.id)
     if (!p) return
     this.pending.delete(msg.id)
