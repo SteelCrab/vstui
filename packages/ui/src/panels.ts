@@ -1,14 +1,15 @@
 // The smaller parts of the screen: activity bar, explorer, tab bar, status bar.
 
-import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
+import { ImageRenderable, Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { ChangeKind } from "@vstui/protocol"
+import { loadIconImages, type IconImages } from "./activity-icons"
 import type { FileTree } from "./file-tree"
 import { fill, fit, text, width } from "./draw"
 import { changeColor, changeLetter } from "./scm-view"
 import { color, theme } from "./theme"
 
-/** Wide enough for an icon drawn two cells wide, with a margin on each side. */
-export const ACTIVITY_WIDTH = 5
+/** The accent bar, an icon image four cells wide, and a margin. */
+export const ACTIVITY_WIDTH = 6
 export const SIDEBAR_WIDTH = 28
 
 export type SidebarView = "explorer" | "search" | "scm" | "agents" | "remote" | "extensions"
@@ -27,8 +28,10 @@ export const VIEW_TITLES: Record<SidebarView, string> = {
 }
 
 /** VS Code's own icons (codicons) as a Nerd Font has them, and plain
- * symbols for terminals without a Nerd Font. */
-const ICONS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
+ * symbols for terminals without a Nerd Font. A terminal draws such a glyph
+ * in one cell, so it is small: where it can, the activity bar shows the
+ * codicons as images instead. */
+const GLYPHS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
   nerd: {
     explorer: "\ueaf0",
     search: "\uea6d",
@@ -41,15 +44,30 @@ const ICONS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
   unicode: { explorer: "▤", search: "⌕", scm: "⑂", agents: "✦", remote: "⇄", extensions: "⊞", settings: "⚙" },
 }
 
-/** The icons for `VSTUI_ICONS`: `unicode` for plain symbols, else codicons. */
-export function iconSet(env: string | undefined): Record<ActivityItem, string> {
-  return env === "unicode" ? ICONS.unicode : ICONS.nerd
+export interface Icons {
+  /** One-cell icons: the status bar's branch, and the activity bar where
+   * the terminal draws no images. */
+  glyph: Record<ActivityItem, string>
+  /** Whether the activity bar shows icon images where the terminal can. */
+  images: boolean
 }
 
-/** Rows per icon tile. */
+/** The icons for `VSTUI_ICONS`: `nerd` for one-cell codicons only,
+ * `unicode` for plain symbols; else codicon images, and one-cell codicons
+ * in the status bar and in terminals without images. */
+export function iconSet(env: string | undefined): Icons {
+  if (env === "unicode") return { glyph: GLYPHS.unicode, images: false }
+  if (env === "nerd") return { glyph: GLYPHS.nerd, images: false }
+  return { glyph: GLYPHS.nerd, images: true }
+}
+
+/** Rows per icon tile: a blank row, then the icon image's two. */
 const TILE = 3
-/** Column of the icon in its tile. A space follows it, so terminals that
- * draw a Nerd Font icon two cells wide (Rio, Ghostty) have room for it. */
+/** An icon image's size in cells. */
+const IMAGE_WIDTH = 4
+const IMAGE_HEIGHT = 2
+/** Column of a one-cell icon in its tile. A space follows it, so terminals
+ * that draw a Nerd Font icon two cells wide (Rio, Ghostty) have room for it. */
 const ICON_COLUMN = 2
 
 /** View tiles that fit above the settings tile. */
@@ -71,15 +89,32 @@ export function badgeText(n: number): string {
   return n <= 0 ? "" : n > 99 ? "99+" : String(n)
 }
 
+/** Where an item's tile starts in a bar `height` rows tall, or null when it
+ * does not fit (see `activityItemAt`). */
+function tileTop(item: ActivityItem, height: number): number | null {
+  if (item === "settings") return height >= TILE * 2 ? height - TILE : null
+  const i = SIDEBAR_VIEWS.indexOf(item)
+  return i < viewTiles(height) ? i * TILE : null
+}
+
+/** An icon image in the bar, and its two colors. */
+interface IconImage {
+  view: ImageRenderable
+  colors: IconImages
+}
+
 export class ActivityBar extends Renderable {
   /** The view the sidebar shows; null while the sidebar is hidden. */
   active: SidebarView | null = "explorer"
   /** Counts shown on view icons, such as source control's changes. */
   badges: Partial<Record<SidebarView, number>> = {}
+  /** The icon images, or null when the icons are glyphs only or the image
+   * files cannot be read. */
+  private readonly images: Record<ActivityItem, IconImage> | null = null
 
   constructor(
     ctx: RenderContext,
-    private readonly icons: Record<ActivityItem, string>,
+    private readonly icons: Icons,
     onClick: (item: ActivityItem) => void,
   ) {
     super(ctx, { width: ACTIVITY_WIDTH, height: "100%" })
@@ -87,24 +122,59 @@ export class ActivityBar extends Renderable {
       const item = e.button === 0 ? activityItemAt(e.y - this.y, this.height) : null
       if (item) onClick(item)
     }
+    const items = Object.keys(icons.glyph) as ActivityItem[]
+    const colors = icons.images ? loadIconImages(items, theme.dim, theme.bright) : null
+    if (!colors) return
+    // Each image keeps its place on the lower two rows of its tile, the
+    // settings one at the bottom; one without a source draws nothing. Showing
+    // and hiding by source, never by `visible`, keeps them laid out: a node
+    // made visible would draw one frame before its layout.
+    const images = {} as Record<ActivityItem, IconImage>
+    for (const item of items) {
+      const place = item === "settings" ? { bottom: 0 } : { top: SIDEBAR_VIEWS.indexOf(item) * TILE + TILE - IMAGE_HEIGHT }
+      const view = new ImageRenderable(ctx, { position: "absolute", left: 1, width: IMAGE_WIDTH, height: IMAGE_HEIGHT, fit: "fit", ...place })
+      this.add(view)
+      images[item] = { view, colors: colors[item]! }
+    }
+    this.images = images
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     fill(buf, this.x, this.y, this.width, this.height, color(theme.panel))
-    SIDEBAR_VIEWS.slice(0, viewTiles(this.height)).forEach((view, i) => {
-      const top = this.y + i * TILE
-      this.tile(buf, this.icons[view], top, view === this.active)
-      const badge = badgeText(this.badges[view] ?? 0)
-      if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), top + TILE - 1, color(theme.bright), color(theme.badge))
-    })
-    if (this.height >= TILE * 2) this.tile(buf, this.icons.settings, this.y + this.height - TILE, false)
+    // A terminal without Kitty graphics or Sixel would get the images in
+    // coarse blocks: it gets the glyphs.
+    const asImages = this.images !== null && this.images.explorer.view.effectiveProtocol !== "blocks"
+    for (const item of Object.keys(this.icons.glyph) as ActivityItem[]) {
+      const top = tileTop(item, this.height)
+      const active = item === this.active
+      if (this.images) {
+        const { view, colors } = this.images[item]
+        const source = asImages && top !== null ? (active ? colors.bright : colors.dim) : undefined
+        if (view.source !== source) view.source = source
+      }
+      if (top === null) continue
+      this.tile(buf, item, this.y + top, active, !asImages)
+      const badge = item === "settings" ? "" : badgeText(this.badges[item] ?? 0)
+      if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), this.y + top + TILE - 1, color(theme.bright), color(theme.badge))
+    }
   }
 
-  /** One icon in a tile: bright with the accent bar when active, else dim. */
-  private tile(buf: OptimizedBuffer, icon: string, top: number, active: boolean): void {
+  /** One tile: the accent bar when active, and the icon glyph unless an
+   * image shows it, bright when active, else dim. */
+  private tile(buf: OptimizedBuffer, item: ActivityItem, top: number, active: boolean, glyph: boolean): void {
     const bg = color(theme.panel)
     if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.accent), bg)
-    buf.drawText(`${icon} `, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), color(active ? theme.bright : theme.dim), bg)
+    if (!glyph) return
+    const fg = color(active ? theme.bright : theme.dim)
+    buf.drawText(`${this.icons.glyph[item]} `, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), fg, bg)
+  }
+
+  protected override destroySelf(): void {
+    for (const image of Object.values(this.images ?? {})) {
+      image.colors.dim.dispose()
+      image.colors.bright.dispose()
+    }
+    super.destroySelf()
   }
 }
 

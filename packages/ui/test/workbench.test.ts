@@ -4,8 +4,10 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import { ImageRenderable, type Renderable } from "@opentui/core"
+import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { spawnServer, type ServerProcess } from "../src/rpc"
+import { ACTIVITY_WIDTH } from "../src/panels"
 import { Workbench } from "../src/workbench"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
@@ -357,6 +359,58 @@ describe("workbench", () => {
     expect(tabRow.split("notes.txt").length - 1).toBe(1)
   })
 
+  test("a terminal without images gets one-cell codicons in the middle row of each tile", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    const frame = await shows(t, "EXPLORER")
+    const rows = frame.split("\n")
+    expect(rows[1]![2]).toBe("\ueaf0")
+    expect(rows[4]![2]).toBe("\uea6d")
+    expect(rows[7]![2]).toBe("\uea68")
+    // Settings takes the bottom tile, above the status bar.
+    expect(rows[21]![2]).toBe("\ueb51")
+    expect(rows[1]![0]).toBe("▌")
+    // No image drawn in blocks instead.
+    expect(frame).not.toContain("█")
+  })
+
+  test("with Kitty graphics the icons are images, not glyphs", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    await shows(t, "\ueaf0")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    const frame = await until(t, (f) => !f.includes("\ueaf0") && !f.includes("\ueb51"), "the glyphs replaced")
+    expect(frame.split("\n")[1]![0]).toBe("▌")
+    expect(frame).not.toContain("█")
+    // The images sit on the lower two rows of each tile, four cells wide;
+    // 23 rows fit six views and settings.
+    const images: ImageRenderable[] = []
+    const walk = (node: Renderable) => {
+      if (node instanceof ImageRenderable && node.source !== undefined) images.push(node)
+      for (const child of node.getChildren()) walk(child as Renderable)
+    }
+    walk(t.renderer.root)
+    expect(images.map((i) => [i.x, i.y, i.width, i.height])).toEqual(
+      [1, 4, 7, 10, 13, 16, 21].map((y) => [1, y, 4, 2]),
+    )
+    // Without Kitty graphics again, the glyphs come back.
+    setRendererCapabilities(t.renderer, { kitty_graphics: false })
+    await shows(t, "\ueaf0")
+  })
+
+  test("an icon image with no room in a short window has no source", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 12 } })
+    await shows(t, "\ueaf0")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    await until(t, (f) => !f.includes("\ueaf0"), "the glyphs replaced")
+    const shown: number[] = []
+    const walk = (node: Renderable) => {
+      if (node instanceof ImageRenderable && node.source !== undefined) shown.push(node.y)
+      for (const child of node.getChildren()) walk(child as Renderable)
+    }
+    walk(t.renderer.root)
+    // 11 rows hold three tiles: explorer and search, then settings at the bottom.
+    expect(shown).toEqual([1, 4, 9])
+  })
+
   test("clicking the explorer icon hides and shows the sidebar", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
     await shows(t, "EXPLORER")
@@ -449,8 +503,8 @@ describe("workbench", () => {
     t.mockInput.pressTab()
     await t.mockInput.typeText("bye")
     await t.mockMouse.click(60, 5)
-    // The ⇊ button sits after the 16-cell replace field: 5 (activity bar) + 1 + 16 + 1.
-    await t.mockMouse.click(23, 2)
+    // The ⇊ button sits after the 16-cell replace field: the activity bar + 1 + 16 + 1.
+    await t.mockMouse.click(ACTIVITY_WIDTH + 18, 2)
     await shows(t, "Press Enter again")
     t.mockInput.pressEnter()
     await shows(t, "Replaced 1 match in 1 file")
@@ -574,7 +628,7 @@ describe("source control", () => {
     const frame = await shows(t, "notes.txt")
     // The file row: discard and stage sit before the letter at the right edge.
     const row = locate(frame, "notes.txt").y
-    await t.mockMouse.click(5 + 21, row)
+    await t.mockMouse.click(ACTIVITY_WIDTH + 21, row)
     await shows(t, "Press Delete again to discard changes in notes.txt.")
     t.mockInput.pressBackspace()
     await shows(t, "No changes")
@@ -593,8 +647,8 @@ describe("source control", () => {
     writeFileSync(join(root, "notes.txt"), "bye\n")
     writeFileSync(join(root, "new.txt"), "n\n")
     const frame = await until(t, (f) => /notes\.txt +M/.test(f) && /new\.txt +U/.test(f), "explorer letters")
-    // The source control tile is rows 6 to 8; its badge sits in the bottom row.
-    expect(frame.split("\n")[8]!.slice(0, 5)).toContain("2")
+    // The source control tile is rows 6 to 8; its badge sits at the right of the icon's bottom row.
+    expect(frame.split("\n")[8]![ACTIVITY_WIDTH - 1]).toBe("2")
   })
 
   test("a folder without a repository offers to initialize one", async () => {

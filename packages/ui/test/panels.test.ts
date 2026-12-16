@@ -30,19 +30,21 @@ describe("activityItemAt", () => {
 })
 
 describe("iconSet", () => {
-  test("codicons by default", () => {
-    const icons = iconSet(undefined)
-    expect(icons.explorer).toBe("")
-    expect(icons.search).toBe("")
-    expect(icons.scm).toBe("")
-    expect(icons.agents).toBe("")
-    expect(icons.remote).toBe("")
-    expect(icons.extensions).toBe("")
-    expect(icons.settings).toBe("")
+  const codicons = ["\ueaf0", "\uea6d", "\uea68", "\ueb08", "\ueb39", "\ueae6", "\ueb51"]
+
+  test("icon images by default, with codicons where a terminal draws no images", () => {
+    expect(iconSet(undefined).images).toBe(true)
+    expect(Object.values(iconSet(undefined).glyph)).toEqual(codicons)
+  })
+
+  test("one-cell codicons only with nerd", () => {
+    expect(iconSet("nerd").images).toBe(false)
+    expect(Object.values(iconSet("nerd").glyph)).toEqual(codicons)
   })
 
   test("plain symbols for terminals without a Nerd Font", () => {
-    expect(Object.values(iconSet("unicode"))).toEqual(["▤", "⌕", "⑂", "✦", "⇄", "⊞", "⚙"])
+    expect(iconSet("unicode").images).toBe(false)
+    expect(Object.values(iconSet("unicode").glyph)).toEqual(["▤", "⌕", "⑂", "✦", "⇄", "⊞", "⚙"])
   })
 })
 
