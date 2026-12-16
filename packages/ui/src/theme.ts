@@ -35,6 +35,12 @@ export const theme = {
   gutterAdded: "#2ea043",
   gutterModified: "#0078d4",
   gutterRemoved: "#f85149",
+  warning: "#cca700",
+  info: "#3794ff",
+  /** Backgrounds of text with a problem, under its underline. */
+  errorBg: "#4b1d1d",
+  warningBg: "#3d3416",
+  infoBg: "#1b3147",
 } as const
 
 const syntax: Record<string, string> = {

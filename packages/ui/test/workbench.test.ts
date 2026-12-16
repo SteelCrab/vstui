@@ -116,13 +116,13 @@ function locate(frame: string, text: string): { x: number; y: number } {
 }
 
 describe("workbench", () => {
-  test("shows the explorer, the open file and the cursor position", async () => {
+  test("shows the explorer, the open file, the cursor position and the language", async () => {
     const { t } = await setup("a.rs")
     const frame = await shows(t, "fn main() {}")
     expect(frame).toContain("EXPLORER")
     expect(frame).toContain("notes.txt")
     expect(frame).toContain("Ln 1, Col 1")
-    expect(frame).toContain("rust")
+    expect(frame).toContain("Rust")
   })
 
   test("typing edits the buffer and Ctrl+S saves it", async () => {
@@ -865,5 +865,115 @@ describe("agents", () => {
     await t.mockInput.typeText("hi")
     t.mockInput.pressEnter()
     await shows(t, "/no/such/claude was not")
+  })
+})
+
+describe("language features", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  const settings = JSON.stringify({ "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } } })
+  const code = "fn target() {}\nfn main() {  target();  }\n"
+
+  /** Opens `b.rs` with the fake language server, once it runs. */
+  async function start(text = code, kitty = false): Promise<Env> {
+    const e = await setup("b.rs", { files: { "b.rs": text }, userSettings: settings, kitty, size: { width: 100, height: 20 } })
+    await until(e.t, (f) => f.includes("⊗ "), "the problem counts")
+    return e
+  }
+
+  /** The editor's text rows, without the gutter. */
+  const editorText = (e: Env, frame: string) => frame.split("\n").map((r) => r.slice(ACTIVITY_WIDTH + 28)).join("\n")
+
+  test("problems show in the editor, the status bar and the PROBLEMS panel; Enter goes to one", async () => {
+    const { t } = await start("fn main() {\n    let x = bad;\n}\n")
+    await shows(t, "⊗ 1 ⚠ 0")
+    t.mockInput.pressKey("j", { ctrl: true })
+    const frame = await shows(t, "bad word")
+    expect(frame).toContain("PROBLEMS 1")
+    expect(frame).toContain("b.rs")
+    expect(frame).toContain("fake [Ln 2, Col 13]")
+    t.mockInput.pressEnter()
+    // With nothing flashed, the problem at the cursor shows in the status bar.
+    const statusRow = (f: string) => f.split("\n").at(-2) ?? ""
+    await until(t, (f) => statusRow(f).includes("Ln 2, Col 13") && statusRow(f).includes("bad word"), "the problem at the cursor")
+    // Fixing it clears the problem.
+    await t.mockInput.typeText("x")
+    await until(t, (f) => f.includes("⊗ 0 ⚠ 0") && f.includes("No problems have been detected"), "no problems")
+  })
+
+  test("F12 goes to the definition and Ctrl+- comes back", async () => {
+    const e = await start()
+    const { t } = e
+    t.mockInput.pressArrow("down")
+    for (let i = 0; i < 14; i++) t.mockInput.pressArrow("right")
+    await shows(t, "Ln 2, Col 15")
+    t.mockInput.pressKey("F12")
+    await shows(t, "Ln 1, Col 10")
+    t.mockInput.pressKey("_", { ctrl: true })
+    await shows(t, "Ln 2, Col 15")
+  })
+
+  test("Ctrl+Space lists completions and Enter inserts one with its import", async () => {
+    const e = await start()
+    const { t } = e
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressKey("END")
+    await shows(t, "Ln 2, Col 26")
+    t.mockInput.pressKey(" ", { ctrl: true })
+    await shows(t, "target_fn")
+    expect(t.captureCharFrame()).toContain("fn()")
+    // Typing filters the list; the server's item replaces the typed word.
+    await t.mockInput.typeText("ta")
+    await until(t, (f) => !f.includes("other"), "the list filtered")
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "use lib;")
+    expect(editorText(e, frame)).toContain("fn main() {  target();  }target_fn()")
+  })
+
+  test("F2 renames the symbol everywhere in the file", async () => {
+    const { t } = await start()
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("right")
+    t.mockInput.pressKey("F2")
+    await shows(t, "Enter to rename")
+    for (let i = 0; i < 6; i++) t.mockInput.pressBackspace()
+    await t.mockInput.typeText("goal")
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "fn goal() {}")
+    expect(frame).toContain("goal();")
+    expect(frame).toContain("Renamed to goal in 1 file.")
+  })
+
+  test("Shift+Alt+F formats the document", async () => {
+    const { t } = await start(code, true)
+    t.mockInput.pressKey("f", { shift: true, meta: true })
+    await shows(t, "fn main() { target(); }")
+  })
+
+  test("Shift+F12 lists the references; Enter goes to one", async () => {
+    const { t } = await start()
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("right")
+    t.mockInput.pressKey("F12", { shift: true })
+    const frame = await shows(t, "References (2)")
+    expect(frame).toContain("b.rs:2")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, (f) => (f.split("\n").at(-2) ?? "").includes("Ln 2, Col 20"), "the second reference, selected")
+  })
+
+  test("a click on the problem counts shows the PROBLEMS panel", async () => {
+    const { t } = await start()
+    const frame = await shows(t, "⊗ 0 ⚠ 0")
+    const at = locate(frame, "⊗ 0 ⚠ 0")
+    await t.mockMouse.click(at.x + 1, at.y)
+    await shows(t, "No problems have been detected")
+  })
+
+  test("Ctrl+K Ctrl+I shows the hover, Escape closes it", async () => {
+    const { t } = await start()
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("right")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("i", { ctrl: true })
+    await shows(t, "The target word.")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("The target word."), "the hover closed")
   })
 })

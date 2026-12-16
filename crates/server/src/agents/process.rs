@@ -159,7 +159,7 @@ pub fn exec_in_new_session(args: &[std::ffi::OsString]) -> ! {
 /// on PATH. `None` when there is no such file. Looked up here because the
 /// launcher would only find out after it started.
 #[cfg(unix)]
-fn find_program(program: &str) -> Option<PathBuf> {
+pub(crate) fn find_program(program: &str) -> Option<PathBuf> {
     if program.contains('/') {
         let path = PathBuf::from(program);
         return path.is_file().then_some(path);
@@ -169,7 +169,7 @@ fn find_program(program: &str) -> Option<PathBuf> {
 
 /// Left to the start: Windows also tries the PATHEXT extensions.
 #[cfg(not(unix))]
-fn find_program(program: &str) -> Option<PathBuf> {
+pub(crate) fn find_program(program: &str) -> Option<PathBuf> {
     Some(PathBuf::from(program))
 }
 

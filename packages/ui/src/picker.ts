@@ -1,14 +1,17 @@
-// The picker for quick open and the command palette: a query line over a list.
+// The picker for quick open, the command palette, the symbols of the
+// editor (`@`) and lists such as references: a query line over a list.
 
 import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
-import type { FileMatch } from "@vstui/protocol"
+import type { FileMatch, SymbolItem } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
+import { fuzzyMatch } from "./fuzzy"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
 import { color, theme } from "./theme"
 
 export type PickerItem = {
-  /** What accepting the item means: a relative path or a command title. */
+  /** What accepting the item means: a relative path, a command title, or
+   * an index into a list. */
   id: string
   label: string
   /** Char indices of `label` that the query matched. */
@@ -25,11 +28,31 @@ export class PickerModel {
   readonly input = new LineInput()
   items: PickerItem[] = []
   selected = 0
+  /** A list given to pick from, which the picker filters itself. */
+  private list: { placeholder: string; items: PickerItem[] } | null = null
 
   show(text: string): void {
     this.open = true
+    this.list = null
     this.input.set(text)
     this.setItems([])
+  }
+
+  /** Shows `items` to pick from, such as the references of a symbol. */
+  showList(placeholder: string, items: PickerItem[]): void {
+    this.show("")
+    this.list = { placeholder, items }
+    this.setItems(items)
+  }
+
+  /** The given list, filtered by the query. */
+  filterList(): PickerItem[] {
+    return filterItems(this.query(), this.list?.items ?? [])
+  }
+
+  placeholder(): string {
+    if (this.list) return this.list.placeholder
+    return this.mode === "symbols" ? "Go to symbol in editor." : "Go to file. Type > for commands, @ for symbols."
   }
 
   setItems(items: PickerItem[]): void {
@@ -37,14 +60,17 @@ export class PickerModel {
     this.selected = 0
   }
 
-  /** A query that starts with `>` lists commands; any other lists files. */
-  get mode(): "files" | "commands" {
-    return this.input.text.startsWith(">") ? "commands" : "files"
+  /** A query that starts with `>` lists commands, `@` the symbols of the
+   * editor; any other lists files. */
+  get mode(): "files" | "commands" | "symbols" | "list" {
+    if (this.list) return "list"
+    const text = this.input.text
+    return text.startsWith(">") ? "commands" : text.startsWith("@") ? "symbols" : "files"
   }
 
   query(): string {
     const text = this.input.text
-    return (this.mode === "commands" ? text.slice(1) : text).trim()
+    return (this.mode === "commands" || this.mode === "symbols" ? text.slice(1) : text).trim()
   }
 
   current(): PickerItem | undefined {
@@ -94,6 +120,36 @@ export function fileItem(m: FileMatch): PickerItem {
     labelMatches: m.indices.filter((i) => i >= nameStart).map((i) => i - nameStart),
     detail: slash >= 0 ? chars.slice(0, slash).join("") : "",
     detailMatches: m.indices.filter((i) => i < slash),
+  }
+}
+
+/** Items that match the query, best first; all, in order, without one. */
+export function filterItems(query: string, items: PickerItem[]): PickerItem[] {
+  if (!query) return items
+  return items
+    .flatMap((item, order) => {
+      const match = fuzzyMatch(query, item.label)
+      return match ? [{ item, order, match }] : []
+    })
+    .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
+    .map(({ item, match }) => ({ ...item, labelMatches: match.indices }))
+}
+
+const SYMBOL_KINDS = [
+  "", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum",
+  "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key",
+  "null", "enum member", "struct", "event", "operator", "type parameter",
+]
+
+/** A symbol of the editor as a picker item; `index` names it. */
+export function symbolItem(symbol: SymbolItem, index: number): PickerItem {
+  const detail = [SYMBOL_KINDS[symbol.kind] ?? "", symbol.detail?.replace(/\s+/g, " ") ?? "", String(symbol.line + 1)]
+  return {
+    id: String(index),
+    label: `${"  ".repeat(symbol.depth)}${symbol.name}`,
+    labelMatches: [],
+    detail: detail.filter((d) => d).join(" · "),
+    detailMatches: [],
   }
 }
 
@@ -149,7 +205,7 @@ export class PickerView extends Renderable {
     fill(buf, this.x + 1, this.y, w, 1, fieldBg)
     const view = this.model.input.view(w - 2)
     if (view.text) buf.drawText(view.text, this.x + 2, this.y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 2, this.y, "Go to file. Type > for commands.", w - 2, color(theme.faint), fieldBg)
+    else text(buf, this.x + 2, this.y, this.model.placeholder(), w - 2, color(theme.faint), fieldBg)
     this._ctx.setCursorPosition(this.x + 2 + view.cursor + 1, this.y + 1, true)
   }
 

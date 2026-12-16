@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 pub mod bindings;
+mod language;
+
+pub use language::*;
 
 /// Declares every method with its params and result types. This generates
 /// the [`Request`] enum and the TypeScript method map.
@@ -49,6 +52,16 @@ methods! {
     "buffer/find" => BufferFind(FindParams) -> BufferState;
     "buffer/save" => BufferSave(BufferRef) -> BufferState;
     "buffer/close" => BufferClose(BufferRef) -> Empty;
+    "language/hover" => LanguageHover(HoverParams) -> HoverResult;
+    "language/locations" => LanguageLocations(LocationsParams) -> LocationsResult;
+    "language/completion" => LanguageCompletion(CompletionParams) -> CompletionResult;
+    "language/completionResolve" => LanguageCompletionResolve(CompletionResolveParams) -> CompletionResolveResult;
+    "language/completionApply" => LanguageCompletionApply(CompletionApplyParams) -> BufferState;
+    "language/prepareRename" => LanguagePrepareRename(BufferRef) -> PrepareRenameResult;
+    "language/rename" => LanguageRename(RenameParams) -> EditResult;
+    "language/format" => LanguageFormat(BufferRef) -> BufferState;
+    "language/symbols" => LanguageSymbols(BufferRef) -> SymbolsResult;
+    "language/restart" => LanguageRestart(LanguageRestartParams) -> Empty;
     "shutdown" => Shutdown(Empty) -> Empty;
 }
 
@@ -75,6 +88,10 @@ notifications! {
     "scm/changed" => ScmChanged(ScmChangedParams);
     "settings/changed" => SettingsChanged(SettingsChangedParams);
     "agents/event" => AgentsEvent(AgentsEventParams);
+    "language/diagnostics" => LanguageDiagnostics(DiagnosticsParams);
+    "language/status" => LanguageStatus(LanguageStatusParams);
+    "language/message" => LanguageMessage(LanguageMessageParams);
+    "language/edited" => LanguageEdited(LanguageEditedParams);
 }
 
 /// A prompt for the agent. It starts a turn: the agent's process runs
@@ -311,6 +328,8 @@ pub enum SettingValue {
     Int(i64),
     Text(String),
     List(Vec<String>),
+    /// A JSON object, such as `files.associations`.
+    Object(#[ts(type = "{ [key: string]: unknown }")] serde_json::Map<String, serde_json::Value>),
 }
 
 /// What values a setting takes.
@@ -331,6 +350,8 @@ pub enum SettingKind {
     String,
     /// A list of texts, such as a program and its arguments.
     StringList,
+    /// A JSON object, edited in `settings.json`.
+    Object,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -681,6 +702,10 @@ pub struct BufferState {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub find: Option<FindStatus>,
+    /// The message of the most severe problem at the primary cursor.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     pub frame: Frame,
 }
 
@@ -706,6 +731,10 @@ pub struct RenderLine {
     pub matches: Vec<CellRange>,
     /// How the line differs from the staged file.
     pub change: Option<LineChange>,
+    /// Cells of problems on the line; left out when there are none.
+    #[ts(as = "Option<Vec<ProblemMark>>", optional)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ProblemMark>,
 }
 
 /// A gutter mark.
@@ -791,6 +820,41 @@ mod tests {
         let line = r#"{"jsonrpc":"2.0","id":3,"method":"agents/send","params":{"prompt":"hi","bufferId":null}}"#;
         let msg: Incoming = serde_json::from_str(line).unwrap();
         assert!(matches!(msg.request, Request::AgentsSend(AgentsSendParams { ref prompt, buffer_id: None }) if prompt == "hi"));
+    }
+
+    #[test]
+    fn language_requests_and_notifications_on_the_wire() {
+        let line = r#"{"jsonrpc":"2.0","id":4,"method":"language/locations","params":{"bufferId":2,"kind":"typeDefinition"}}"#;
+        let msg: Incoming = serde_json::from_str(line).unwrap();
+        assert!(matches!(msg.request, Request::LanguageLocations(LocationsParams { buffer_id: 2, kind: LocationKind::TypeDefinition })));
+        let line = r#"{"jsonrpc":"2.0","id":5,"method":"language/hover","params":{"bufferId":2}}"#;
+        let msg: Incoming = serde_json::from_str(line).unwrap();
+        assert!(matches!(msg.request, Request::LanguageHover(HoverParams { buffer_id: 2, at: None })));
+        let problem = Problem {
+            line: 1,
+            column: 2,
+            end_line: 1,
+            end_column: 5,
+            severity: ProblemSeverity::Warning,
+            message: "unused".into(),
+            source: Some("rustc".into()),
+            code: None,
+        };
+        let n = Notification::LanguageDiagnostics(DiagnosticsParams { path: "/a.rs".into(), problems: vec![problem], buffers: vec![] });
+        assert_eq!(
+            serde_json::to_value(&n).unwrap(),
+            serde_json::json!({"method":"language/diagnostics","params":{"path":"/a.rs","buffers":[],"problems":[
+                {"line":1,"column":2,"endLine":1,"endColumn":5,"severity":"warning","message":"unused","source":"rustc"}]}})
+        );
+    }
+
+    #[test]
+    fn object_setting_values() {
+        let value: SettingValue = serde_json::from_str(r#"{"*.h": "cpp"}"#).unwrap();
+        assert!(matches!(&value, SettingValue::Object(map) if map["*.h"] == "cpp"));
+        assert_eq!(serde_json::to_string(&value).unwrap(), r#"{"*.h":"cpp"}"#);
+        let list: SettingValue = serde_json::from_str(r#"["a"]"#).unwrap();
+        assert_eq!(list, SettingValue::List(vec!["a".into()]));
     }
 
     #[test]

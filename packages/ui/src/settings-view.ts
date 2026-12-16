@@ -39,6 +39,8 @@ export function formatValue(schema: SettingSchema, value: SettingValue): string 
       return plural(Array.isArray(value) ? value.length : 0, "item")
     case "string":
       return value === "" ? '""' : String(value)
+    case "object":
+      return "Edit in settings.json"
     default:
       return String(value)
   }
@@ -144,6 +146,8 @@ export class SettingsModel {
         return this.set(row.schema, !row.value)
       case "enum":
         return this.cycle(1)
+      case "object":
+        return { kind: "openFile", scope: this.scope }
       default:
         // Editing splits the list at commas, which would split such an item.
         if (Array.isArray(row.value) && row.value.some((item) => item.includes(","))) {

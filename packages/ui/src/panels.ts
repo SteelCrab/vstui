@@ -327,28 +327,51 @@ export class StatusBar extends Renderable {
   workspace = ""
   /** The git branch with its icon; empty outside a repository. */
   branch = ""
+  /** Problem counts, such as `⊗ 2 ⚠ 1`; a click shows the problems. */
+  problems = ""
   message: StatusMessage | null = null
+  /** A dim note before the right items, such as a missing language server. */
+  hint = ""
   rightItems: string[] = []
+  private problemsAt: { start: number; end: number } | null = null
 
-  constructor(ctx: RenderContext) {
+  constructor(ctx: RenderContext, events: { problems: () => void } = { problems: () => {} }) {
     super(ctx, { height: 1, width: "100%" })
+    this.onMouseDown = (e) => {
+      const x = e.x - this.x
+      if (this.problemsAt && this.problemsAt.start <= x && x < this.problemsAt.end) events.problems()
+    }
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     const bg = color(theme.panel)
     fill(buf, this.x, this.y, this.width, 1, bg)
     const workspace = ` ${this.workspace} `
-    const allRight = this.rightItems.map((s) => ` ${s} `).join("")
-    const show = statusParts(this.width, width(workspace), width(this.branch), this.message ? width(this.message.text) : 0, width(allRight))
+    const left = [this.branch, this.problems].filter((s) => s).join("  ")
+    const hint = this.hint ? ` ${this.hint} ` : ""
+    const allRight = hint + this.rightItems.map((s) => ` ${s} `).join("")
+    const show = statusParts(this.width, width(workspace), width(left), this.message ? width(this.message.text) : 0, width(allRight))
     const rightText = show.right ? allRight : ""
     const rightWidth = width(rightText)
     let x = this.x
     x += text(buf, x, this.y, workspace, this.width - rightWidth, color(theme.bright), color(theme.treeSelectedFocused))
-    if (show.branch) x += 1 + text(buf, x + 1, this.y, this.branch, this.width - rightWidth - (x - this.x) - 2, color(theme.fg), bg)
+    this.problemsAt = null
+    if (show.branch) {
+      if (this.branch) x += 1 + text(buf, x + 1, this.y, this.branch, this.width - rightWidth - (x - this.x) - 2, color(theme.fg), bg)
+      if (this.problems) {
+        const start = x + (this.branch ? 2 : 1)
+        const used = text(buf, start, this.y, this.problems, this.width - rightWidth - (start - this.x) - 1, color(theme.fg), bg)
+        this.problemsAt = { start: start - this.x, end: start - this.x + used }
+        x = start + used
+      }
+    }
     if (this.message) {
       const fg = color(this.message.error ? theme.error : theme.fg)
       text(buf, x + 1, this.y, this.message.text, this.width - rightWidth - (x - this.x) - 2, fg, bg)
     }
-    if (rightWidth < this.width) buf.drawText(rightText, this.x + this.width - rightWidth, this.y, color(theme.fg), bg)
+    if (rightWidth >= this.width) return
+    const rightX = this.x + this.width - rightWidth
+    if (hint) buf.drawText(hint, rightX, this.y, color(theme.dim), bg)
+    buf.drawText(rightText.slice(hint.length), rightX + width(hint), this.y, color(theme.fg), bg)
   }
 }

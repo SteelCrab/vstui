@@ -20,7 +20,19 @@ import { commandByTitle, commandItems } from "./commands"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
 import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
-import { editorAction, explorerAction, globalAction, type EditorAction, type ExplorerAction, type GlobalAction } from "./keymap"
+import {
+  chordAction,
+  editorAction,
+  explorerAction,
+  globalAction,
+  type EditorAction,
+  type ExplorerAction,
+  type GlobalAction,
+  type LanguageCommand,
+} from "./keymap"
+import { LanguageUi } from "./language"
+import { languageName } from "./languages"
+import { PanelView } from "./panel"
 import {
   ActivityBar,
   ExplorerView,
@@ -35,7 +47,8 @@ import {
   type SidebarView,
   type StatusMessage,
 } from "./panels"
-import { fileItem, PICKER_WIDTH, PickerModel, PickerView, type PickerIntent } from "./picker"
+import { fileItem, filterItems, PICKER_WIDTH, PickerModel, PickerView, symbolItem, type PickerIntent } from "./picker"
+import type { SymbolItem } from "@vstui/protocol"
 import type { RpcClient } from "./rpc"
 import {
   badgeCount,
@@ -60,7 +73,9 @@ export type WorkbenchOptions = {
   icons?: Icons
 }
 
-type Focus = "editor" | "sidebar" | "find"
+type Focus = "editor" | "sidebar" | "find" | "panel"
+/** A place to go back to: a line and char of a file. */
+type Location = { path: string; line: number; col: number }
 type Confirm =
   | { kind: "close"; bufferId: number }
   | { kind: "quit" }
@@ -122,6 +137,18 @@ export class Workbench {
   private readonly findWidget: FindWidget
   private readonly picker = new PickerModel()
   private readonly pickerView: PickerView
+  /** What accepting an item of a list in the picker does. */
+  private pickList: ((index: number) => Promise<void>) | null = null
+  /** The symbols the picker's `@` mode lists, and the buffer state they are of. */
+  private symbols: { seq: number; bufferId: number; items: SymbolItem[] } | null = null
+  private readonly lang: LanguageUi
+  private readonly panel: PanelView
+  private panelOpen = false
+  /** Ctrl+K was pressed; the next key completes the chord. */
+  private chord = false
+  /** Where Go Back and Go Forward go. */
+  private back: Location[] = []
+  private forward: Location[] = []
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -249,12 +276,44 @@ export class Workbench {
           await this.command({ type: "click", row, col, extend })
         }),
       scroll: (lines) => this.input(() => this.command({ type: "scroll", lines })),
+      hover: (cell) => this.lang.mouseAt(cell),
+      definition: () => this.input(() => this.lang.command("definition")),
       resize: (width, height) => {
         this.textSize = { width, height }
         this.run(() => this.command({ type: "resize", width, height }))
       },
     })
-    this.status = new StatusBar(renderer)
+    this.status = new StatusBar(renderer, { problems: () => click(async () => this.showPanel("problems")) })
+    this.lang = new LanguageUi(renderer, rpc, root, {
+      tab: () => this.tabs[this.active] ?? null,
+      update: (state) => this.update(state),
+      openAt: (path, line, start, end) => this.openAt(path, line, start, end),
+      flash: (text, error) => this.flash(text, error),
+      run: (task) => this.run(task),
+      pick: (placeholder, items, accept) => {
+        this.lang.closeAll()
+        this.picker.showList(placeholder, items)
+        this.pickList = accept
+      },
+    })
+    this.panel = new PanelView(renderer, {
+      click: (row) =>
+        click(async () => {
+          this.focus = "panel"
+          if (this.lang.problemsContent.click(row) === "open") await this.openProblem()
+        }),
+      select: (id) =>
+        click(async () => {
+          this.panel.activeId = id
+          this.focus = "panel"
+        }),
+      close: () =>
+        click(async () => {
+          this.panelOpen = false
+          if (this.focus === "panel") this.focus = "editor"
+        }),
+    })
+    this.panel.tabs = [this.lang.problemsContent]
     this.explorer.tree = this.tree
     this.findWidget = new FindWidget(renderer, this.findModel, {
       toggle: (option) =>
@@ -281,6 +340,7 @@ export class Workbench {
     editorColumn.add(this.tabBar)
     editorColumn.add(this.editor)
     editorColumn.add(this.findWidget)
+    editorColumn.add(this.panel)
     const main = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
     main.add(this.activity)
     main.add(this.explorer)
@@ -294,6 +354,9 @@ export class Workbench {
     window.add(main)
     window.add(this.status)
     window.add(this.pickerView)
+    window.add(this.lang.hoverWidget)
+    window.add(this.lang.completionWidget)
+    window.add(this.lang.renameWidget)
     renderer.root.add(window)
   }
 
@@ -350,6 +413,18 @@ export class Workbench {
   }
 
   private async onKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
+    if (this.chord) {
+      this.chord = false
+      this.message = null
+      const action = chordAction(k)
+      if (action) return this.onGlobal(action, confirm)
+      return this.flash("The key combination (Ctrl+K, …) is not a command.", false)
+    }
+    // The rename box takes every key until Enter or Escape.
+    if (this.lang.rename.open && this.focus === "editor" && !this.picker.open) {
+      await this.lang.key(k)
+      return
+    }
     const global = globalAction(k)
     if (this.picker.open) {
       // The picker takes every key but the ones that open it again or quit.
@@ -362,13 +437,85 @@ export class Workbench {
     }
     if (global) return this.onGlobal(global, confirm)
     if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
+    if (this.focus === "panel") return this.onPanelKey(k)
     if (this.focus === "find") {
       const intent = this.findModel.key(k)
       if (intent) await this.onFind(intent)
       return
     }
+    if (await this.lang.key(k)) return
     const action = editorAction(k)
     if (action) await this.onEditor(action)
+  }
+
+  /** A key for the panel's PROBLEMS tab. */
+  private async onPanelKey(k: KeyEvent): Promise<void> {
+    const intent = this.lang.problems.key(k)
+    if (intent === "close") this.focus = "editor"
+    if (intent === "open") await this.openProblem()
+  }
+
+  /** Opens the selected problem's file at its start. */
+  private async openProblem(): Promise<void> {
+    const current = this.lang.problems.current()
+    if (!current) return
+    const { line, column } = current.problem
+    await this.openAt(current.path, line, column, column)
+  }
+
+  /** Shows the panel with a tab and focuses it. */
+  private showPanel(id: string): void {
+    this.panelOpen = true
+    this.panel.activeId = id
+    this.focus = "panel"
+  }
+
+  /** View: Toggle Panel, and View: Toggle Problems: shows the tab and
+   * focuses it; when it is focused already, hides the panel. */
+  private togglePanel(id: string | null): void {
+    const tabId = id ?? this.panel.active()?.id ?? "problems"
+    if (this.panelOpen && this.focus === "panel" && this.panel.active()?.id === tabId) {
+      this.panelOpen = false
+      this.focus = "editor"
+      return
+    }
+    this.showPanel(tabId)
+  }
+
+  /** Opens a file with a range of a line selected; Go Back returns to
+   * where the cursor was. */
+  private async openAt(path: string, line: number, start: number, end: number): Promise<void> {
+    const here = this.here()
+    if (here) {
+      this.back.push(here)
+      if (this.back.length > 50) this.back.shift()
+      this.forward = []
+    }
+    await this.openFile(path)
+    await this.command({ type: "select", line, start, end })
+  }
+
+  /** Where the cursor is. */
+  private here(): Location | null {
+    const tab = this.tabs[this.active]
+    return tab ? { path: tab.path, line: tab.cursorLine - 1, col: tab.cursorCol - 1 } : null
+  }
+
+  /** Go Back (`back`) or Go Forward. */
+  private async navigate(back: boolean): Promise<void> {
+    const to = (back ? this.back : this.forward).pop()
+    if (!to) return
+    const here = this.here()
+    if (here) (back ? this.forward : this.back).push(here)
+    await this.openFile(to.path)
+    await this.command({ type: "select", line: to.line, start: to.col, end: to.col })
+  }
+
+  private async onLanguage(command: LanguageCommand): Promise<void> {
+    if (command === "symbols") return this.openPicker("@")
+    if (command === "back" || command === "forward") return this.navigate(command === "back")
+    if (this.focus !== "editor" && command !== "restart") this.focus = "editor"
+    return this.lang.command(command)
   }
 
   /** A key for the focused sidebar view. */
@@ -741,6 +888,15 @@ export class Workbench {
       if (input && this.searchModel.field !== "replace") this.scheduleSearch()
       return
     }
+    if (this.focus === "panel") {
+      this.lang.problems.filter.insert(text)
+      this.lang.problems.move(0)
+      return
+    }
+    if (this.lang.rename.open) {
+      this.lang.rename.input.insert(text)
+      return
+    }
     if (this.focus !== "editor") return
     await this.command({ type: "insert", text })
   }
@@ -768,6 +924,15 @@ export class Workbench {
       case "agentsStop":
         await this.rpc.call("agents/stop", {})
         return
+      case "language":
+        return this.onLanguage(action.command)
+      case "togglePanel":
+        return this.togglePanel(null)
+      case "toggleProblems":
+        return this.togglePanel("problems")
+      case "chord":
+        this.chord = true
+        return this.flash("(Ctrl+K) was pressed. Waiting for second key of chord...", false)
       case "nextTab":
         return this.activate(this.active + 1)
       case "prevTab":
@@ -788,8 +953,21 @@ export class Workbench {
   }
 
   private async openPicker(text: string): Promise<void> {
+    this.lang.closeAll()
+    this.pickList = null
     this.picker.show(text)
     await this.onPicker("change")
+  }
+
+  /** The symbols of the active editor, asked for once per state. */
+  private async editorSymbols(): Promise<SymbolItem[]> {
+    const tab = this.tabs[this.active]
+    if (!tab) return []
+    if (this.symbols?.bufferId !== tab.bufferId || this.symbols.seq !== tab.seq) {
+      const { symbols } = await this.rpc.call("language/symbols", { bufferId: tab.bufferId })
+      this.symbols = { seq: tab.seq, bufferId: tab.bufferId, items: symbols }
+    }
+    return this.symbols.items
   }
 
   private async onPicker(intent: PickerIntent): Promise<void> {
@@ -800,6 +978,8 @@ export class Workbench {
         return
       case "change":
         if (picker.mode === "commands") return picker.setItems(commandItems(picker.query()))
+        if (picker.mode === "list") return picker.setItems(picker.filterList())
+        if (picker.mode === "symbols") return picker.setItems(filterItems(picker.query(), (await this.editorSymbols()).map(symbolItem)))
         return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
       case "accept": {
         const item = picker.current()
@@ -807,6 +987,13 @@ export class Workbench {
         picker.open = false
         if (!item) return
         if (mode === "files") return this.openFile(join(this.root, item.id))
+        if (mode === "list") return this.pickList?.(Number(item.id))
+        if (mode === "symbols") {
+          const symbol = this.symbols?.items[Number(item.id)]
+          const tab = this.tabs[this.active]
+          if (symbol && tab) await this.openAt(tab.path, symbol.line, symbol.start, symbol.end)
+          return
+        }
         const command = commandByTitle(item.id)
         if (!command) return
         const action = command.action
@@ -902,7 +1089,9 @@ export class Workbench {
   /** Sends a command to the active tab. */
   private async command(command: EditorCommand): Promise<void> {
     const tab = this.tabs[this.active]
-    if (tab) this.update(await this.rpc.call("buffer/command", { bufferId: tab.bufferId, command }))
+    if (!tab) return
+    this.update(await this.rpc.call("buffer/command", { bufferId: tab.bufferId, command }))
+    this.lang.afterCommand(command)
   }
 
   /** Opens a file in a tab, or shows its tab if it is open already. */
@@ -935,6 +1124,7 @@ export class Workbench {
   /** Makes another tab active. The index wraps around. */
   private async activate(index: number): Promise<void> {
     if (this.tabs.length === 0) return
+    this.lang.closeAll()
     this.active = (index + this.tabs.length) % this.tabs.length
     this.focus = "editor"
     // The tab may have been drawn at another size.
@@ -1025,15 +1215,29 @@ export class Workbench {
     this.tabBar.tabs = this.tabs.map((t) => ({ title: basename(t.path), dirty: t.dirty }))
     this.tabBar.activeIndex = this.active
     this.status.workspace = basename(this.root)
-    this.status.message = this.message
+    // With nothing flashed, the problem at the cursor shows (VS Code's
+    // status bar does this with `problems.showCurrentInStatus`).
+    this.status.message = this.message ?? (tab?.problem ? { text: tab.problem, error: false } : null)
+    this.status.problems = this.lang.statusProblems()
+    this.status.hint = this.lang.statusHint(tab)
     this.status.rightItems = tab
       ? [
           `Ln ${tab.cursorLine}, Col ${tab.cursorCol}`,
           ...(tab.cursorCount > 1 ? [`${tab.cursorCount} cursors`] : []),
-          tab.language ?? "plain text",
+          languageName(tab.language),
           "UTF-8",
         ]
       : []
+    this.panel.visible = this.panelOpen
+    this.panel.hasFocus = this.focus === "panel" && !this.picker.open
+    if (this.focus === "panel" && !this.panelOpen) this.focus = "editor"
+    const editorFocused = this.focus === "editor" && !this.picker.open
+    const gutter = this.editor.gutter()
+    const area = { x: this.editor.x + gutter, y: this.editor.y, width: this.editor.textArea().width, height: this.editor.height }
+    const primary = tab?.frame.cursors.find((c) => c.primary)
+    const cursor = primary ? { x: area.x + primary.col, y: area.y + primary.row } : null
+    this.lang.place(tab, cursor, area, editorFocused)
+    this.editor.hasFocus = editorFocused && !this.lang.rename.open
     this.renderer.requestRender()
   }
 }

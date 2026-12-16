@@ -450,3 +450,24 @@ describe("SettingsView", () => {
     expect(calls).toEqual(["scope workspace", "scope user", "focus query", "row 2", "value 1"])
   })
 })
+
+describe("object settings", () => {
+  const servers: SettingSchema = {
+    key: "vstui.languageServers",
+    title: "Language Servers",
+    group: "Languages",
+    description: "Programs that give language features.",
+    kind: { type: "object" },
+    default: {},
+    userOnly: true,
+  }
+
+  test("show a link to settings.json, which Enter opens", () => {
+    expect(formatValue(servers, { rust: { command: ["ra"] } })).toBe("Edit in settings.json")
+    const m = new SettingsModel()
+    m.setState({ schema: [servers], user: layer("/u/settings.json"), workspace: layer("/w/.vstui/settings.json"), effective: { [servers.key]: {} } })
+    m.field = "list"
+    m.selected = 1
+    expect(m.activate()).toEqual({ kind: "openFile", scope: "user" })
+  })
+})

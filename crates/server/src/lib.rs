@@ -19,12 +19,14 @@ mod fs;
 mod git;
 mod globs;
 mod jsonc;
+mod language;
 mod settings;
 mod watch;
 mod workspace;
 
 use files::FileIndex;
 use globs::PathFilter;
+use language::{Ask, Languages, Out, Processes};
 #[cfg(unix)]
 pub use agents::{NEW_SESSION_FLAG, exec_in_new_session};
 use settings::{Effective, Settings};
@@ -41,6 +43,8 @@ pub enum Event {
     GitChanged,
     /// Output of the agent's process.
     Agent(agents::Output),
+    /// A language server sent something, or its connection ended.
+    Language(language::Incoming),
     /// The input ended.
     Closed,
 }
@@ -66,7 +70,15 @@ pub struct Server {
     /// What `files.exclude` hides.
     exclude: Arc<PathFilter>,
     agents: agents::Agents,
+    language: Languages,
+    /// The id of the request being handled; a language request answers it
+    /// later.
+    request_id: u64,
 }
+
+/// The error `handle` returns for a request answered later: it is not
+/// written as a reply.
+const LATER: i32 = i32::MIN;
 
 /// The folder of the user's settings: `$VSTUI_CONFIG_DIR`, else
 /// `$XDG_CONFIG_HOME/vstui`, else `$HOME/.config/vstui`. Empty values do
@@ -103,6 +115,8 @@ impl Server {
             applied: None,
             exclude: Arc::new(PathFilter::default()),
             agents: agents::Agents::default(),
+            language: Languages::new(Box::new(Processes::default())),
+            request_id: 0,
         };
         server.reload_settings();
         server
@@ -118,15 +132,29 @@ impl Server {
 
     /// Starts agents through `launcher`, the server binary, in a session of
     /// their own (see `agents::exec_in_new_session`).
+    /// Language servers start the same way.
     pub fn with_agent_launcher(mut self, launcher: PathBuf) -> Self {
+        self.language.set_spawner(Box::new(Processes { launcher: Some(launcher.clone()) }));
         self.agents.launcher = Some(launcher);
+        self
+    }
+
+    /// Starts language servers through `spawner`; what they send comes as
+    /// events on `events`.
+    #[cfg(test)]
+    fn with_language(mut self, spawner: Box<dyn language::Spawner>, events: Sender<Event>) -> Self {
+        self.language.set_spawner(spawner);
+        self.language.set_events(events);
         self
     }
 
     /// A server that watches its root, from `initialize` on, and sends the
     /// changes to `events`.
     pub fn with_watch(root: PathBuf, events: Sender<Event>) -> Self {
-        Self { events: Some(events), ..Self::new(root) }
+        let mut server = Self::new(root);
+        server.language.set_events(events.clone());
+        server.events = Some(events);
+        server
     }
 
     /// Handles changed paths: forgets the file list, reloads open buffers
@@ -207,30 +235,64 @@ impl Server {
                 }
                 json(CopyResult { text, linewise, state: state(id, doc) })
             }),
-            Request::BufferSave(p) => {
-                let (trim, final_newline) =
-                    self.applied.as_ref().map_or((false, false), |e| (e.trim_trailing_whitespace, e.insert_final_newline));
-                self.doc(p.buffer_id).and_then(|(id, doc)| {
-                    doc.clean_up_for_save(trim, final_newline);
-                    doc.save().map_err(|e| io_error(doc.path(), e))?;
-                    json(state(id, doc))
-                })
-            }
+            Request::BufferSave(p) => self.save(p.buffer_id),
             Request::BufferClose(p) => match self.docs.remove(&p.buffer_id) {
-                Some(_) => json(Empty {}),
+                Some(_) => {
+                    self.language.detach(p.buffer_id);
+                    json(Empty {})
+                }
                 None => Err(unknown_buffer(p.buffer_id)),
             },
             Request::Shutdown(_) => {
                 self.agents.stop();
+                self.language.shutdown();
                 json(Empty {})
             }
+            Request::LanguageHover(p) => self.ask(Ask::Hover(p)),
+            Request::LanguageLocations(p) => self.ask(Ask::Locations(p)),
+            Request::LanguageCompletion(p) => self.ask(Ask::Completion(p)),
+            Request::LanguageCompletionResolve(p) => self.ask(Ask::Resolve(p)),
+            Request::LanguageCompletionApply(p) => self.ask(Ask::Apply(p)),
+            Request::LanguagePrepareRename(p) => self.ask(Ask::PrepareRename(p)),
+            Request::LanguageRename(p) => self.ask(Ask::Rename(p)),
+            Request::LanguageFormat(p) => {
+                let (tab_size, insert_spaces) = self.applied.as_ref().map_or((4, true), |e| (e.tab_size, e.insert_spaces));
+                self.ask(Ask::Format { buffer: p.buffer_id, tab_size, insert_spaces })
+            }
+            Request::LanguageSymbols(p) => self.ask(Ask::Symbols(p)),
+            Request::LanguageRestart(p) => self.ask(Ask::Restart(p)),
         };
         (result, flow)
+    }
+
+    /// A language request: its answer now, or `LATER`.
+    fn ask(&mut self, ask: Ask) -> Result<Value, RpcError> {
+        let later = RpcError { code: LATER, message: "answered later".into() };
+        self.language.ask(self.request_id, ask, &mut self.docs).unwrap_or(Err(later))
+    }
+
+    /// Saves a buffer; with `editor.formatOnSave`, after a language server
+    /// formats it, and the reply comes then.
+    fn save(&mut self, id: u32) -> Result<Value, RpcError> {
+        let applied = self.applied.clone();
+        if !self.docs.contains_key(&id) {
+            return Err(unknown_buffer(id));
+        }
+        if let Some(e) = applied.as_ref().filter(|e| e.format_on_save) {
+            return self.ask(Ask::Save { buffer: id, settings: Box::new(e.clone()) });
+        }
+        let (trim, final_newline) = applied.as_ref().map_or((false, false), |e| (e.trim_trailing_whitespace, e.insert_final_newline));
+        let (id, doc) = self.doc(id)?;
+        save_document(doc, trim, final_newline)?;
+        let result = json(state(id, doc));
+        self.language.saved(id, &self.docs);
+        result
     }
 
     fn initialize(&mut self, params: InitializeParams) -> Result<InitializeResult, RpcError> {
         let root = params.root.map(PathBuf::from).unwrap_or_else(|| self.root.clone());
         self.root = root.canonicalize().map_err(|e| io_error(&root, e))?;
+        self.language.set_root(self.root.clone());
         self.files.set_root(self.root.clone());
         self.find_repo();
         self.reload_settings();
@@ -419,6 +481,8 @@ impl Server {
         doc.set_diff_base(staged_text(self.repo.as_ref(), &path).as_deref());
         let id = self.next_id;
         self.next_id += 1;
+        doc.set_language_id(self.language.language_id(&path));
+        self.language.attach(id, &mut doc);
         let result = state(id, &doc);
         self.docs.insert(id, doc);
         Ok(result)
@@ -454,6 +518,12 @@ impl Server {
             let Some(doc) = self.docs.get_mut(&id) else { continue };
             if doc.set_indent(effective.tab_size, effective.insert_spaces) {
                 states.push(state(id, doc));
+            }
+        }
+        if self.language.configure(&effective, self.settings_path(SettingsScope::User)) {
+            for id in self.language.relabel(&mut self.docs) {
+                states.retain(|s| s.buffer_id != id);
+                states.push(state(id, &self.docs[&id]));
             }
         }
         self.applied = Some(effective);
@@ -514,6 +584,7 @@ impl Server {
         if !paths.iter().map(|p| nfc(&real_path(p))).any(|p| files.iter().any(|f| f.starts_with(&p))) {
             return None;
         }
+        self.language.settings_changed();
         let before = self.settings.state();
         let buffers = self.reload_settings();
         let state = self.settings.state();
@@ -548,6 +619,12 @@ impl Server {
         let path = Path::new(path);
         if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) }
     }
+}
+
+/// Cleans a document up as the settings say, then writes it.
+fn save_document(doc: &mut Document, trim: bool, final_newline: bool) -> Result<(), RpcError> {
+    doc.clean_up_for_save(trim, final_newline);
+    doc.save().map_err(|e| io_error(doc.path(), e))
 }
 
 /// Writes `text` to `path`, creating its folder.
@@ -593,16 +670,13 @@ fn state(id: u32, doc: &Document) -> BufferState {
         buffer_id: id,
         seq: STATE_SEQ.fetch_add(1, Ordering::Relaxed),
         path: doc.path().display().to_string(),
-        language: doc.lang().map(|l| l.name().to_string()),
+        language: doc.language_id().map(String::from),
         dirty: buffer.is_dirty(),
         cursor_line: buffer.text().char_to_line(head) as u32 + 1,
         cursor_col: buffer.col_at(head) as u32 + 1,
         cursor_count: buffer.selections().len() as u32,
-        find: doc.find_status().map(|f| FindStatus {
-            match_count: f.count as u32,
-            current: f.current.map(|c| c as u32),
-            error: f.error,
-        }),
+        find: doc.find_status().map(|f| FindStatus { match_count: f.count as u32, current: f.current.map(|c| c as u32), error: f.error }),
+        problem: doc.problem_at_cursor().map(String::from),
         frame: Frame {
             top: frame.top as u32,
             left: frame.left as u32,
@@ -621,6 +695,11 @@ fn state(id: u32, doc: &Document) -> BufferState {
                     selections: cell_ranges(l.selections),
                     matches: cell_ranges(l.matches),
                     change: l.change.map(line_change),
+                    marks: l
+                        .marks
+                        .into_iter()
+                        .map(|(start, end, severity)| ProblemMark { start: start as u32, end: end as u32, severity: severity_of(severity) })
+                        .collect(),
                 })
                 .collect(),
             cursors: frame
@@ -639,6 +718,16 @@ fn line_change(change: vstui_core::diff::LineChange) -> LineChange {
         Core::Modified => LineChange::Modified,
         Core::RemovedBelow => LineChange::RemovedBelow,
         Core::RemovedAbove => LineChange::RemovedAbove,
+    }
+}
+
+fn severity_of(severity: vstui_core::diagnostic::Severity) -> ProblemSeverity {
+    use vstui_core::diagnostic::Severity as Core;
+    match severity {
+        Core::Error => ProblemSeverity::Error,
+        Core::Warning => ProblemSeverity::Warning,
+        Core::Info => ProblemSeverity::Info,
+        Core::Hint => ProblemSeverity::Hint,
     }
 }
 
@@ -697,7 +786,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
         Event::Request(line) if line.trim().is_empty() => return Ok(Flow::Continue),
         Event::Request(line) => {
             let (reply, flow) = reply_to(server, &line);
-            (vec![reply], flow)
+            (reply.into_iter().collect(), flow)
         }
         Event::FsChanged(paths) => {
             let mut lines = Vec::new();
@@ -705,6 +794,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             // Every path is checked against the open buffers (the user
             // settings file may be open in a tab), but the client hears only
             // of paths in the workspace.
+            server.language.files_changed(&paths);
             let mut changed = server.fs_changed(&paths);
             let root = real_path(&server.root);
             changed.paths.retain(|p| Path::new(p).starts_with(&root));
@@ -721,8 +811,24 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             let event = server.agents.output(output);
             (event.map(|e| notification(Notification::AgentsEvent(e))).into_iter().collect(), Flow::Continue)
         }
+        Event::Language(incoming) => {
+            server.language.event(incoming, &mut server.docs);
+            (Vec::new(), Flow::Continue)
+        }
         Event::Closed => return Ok(Flow::Exit),
     };
+    // Servers hear of every change before anything else is asked of them.
+    server.language.sync(&server.docs);
+    let mut lines = lines;
+    for out in server.language.take_outbox() {
+        lines.push(match out {
+            Out::Reply(id, Ok(result)) => serde_json::to_string(&Response { jsonrpc: "2.0", id, result }).expect("JSON values serialize"),
+            Out::Reply(id, Err(error)) => {
+                serde_json::to_string(&ErrorResponse { jsonrpc: "2.0", id: Some(id), error }).expect("errors serialize")
+            }
+            Out::Note(note) => notification(note),
+        });
+    }
     for line in lines {
         writeln!(output, "{line}")?;
     }
@@ -736,22 +842,25 @@ fn notification(notification: Notification) -> String {
     value.to_string()
 }
 
-fn reply_to(server: &mut Server, line: &str) -> (String, Flow) {
+/// The reply to a request line; `None` when it is answered later.
+fn reply_to(server: &mut Server, line: &str) -> (Option<String>, Flow) {
     let value: Value = match serde_json::from_str(line) {
         Ok(v) => v,
-        Err(e) => return (error_reply(None, RpcError::PARSE, e.to_string()), Flow::Continue),
+        Err(e) => return (Some(error_reply(None, RpcError::PARSE, e.to_string())), Flow::Continue),
     };
     let id = value.get("id").and_then(Value::as_u64);
     let incoming: Incoming = match serde_json::from_value(value) {
         Ok(m) => m,
-        Err(e) => return (error_reply(id, RpcError::INVALID_REQUEST, e.to_string()), Flow::Continue),
+        Err(e) => return (Some(error_reply(id, RpcError::INVALID_REQUEST, e.to_string())), Flow::Continue),
     };
+    server.request_id = incoming.id;
     let (result, flow) = server.handle(incoming.request);
     let reply = match result {
+        Err(RpcError { code: LATER, .. }) => return (None, flow),
         Ok(result) => serde_json::to_string(&Response { jsonrpc: "2.0", id: incoming.id, result }),
         Err(error) => serde_json::to_string(&ErrorResponse { jsonrpc: "2.0", id: Some(incoming.id), error }),
     };
-    (reply.expect("JSON values serialize"), flow)
+    (Some(reply.expect("JSON values serialize")), flow)
 }
 
 fn error_reply(id: Option<u64>, code: i32, message: String) -> String {

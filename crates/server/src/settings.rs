@@ -49,6 +49,14 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Text("on".into()),
         ),
         def(
+            "editor.formatOnSave",
+            "Format On Save",
+            "Editor",
+            "Format a file with its language server before saving it.",
+            SettingKind::Boolean,
+            SettingValue::Bool(false),
+        ),
+        def(
             "files.trimTrailingWhitespace",
             "Trim Trailing Whitespace",
             "Files",
@@ -71,6 +79,14 @@ pub fn schema() -> Vec<SettingSchema> {
             "Glob patterns of files and folders to hide from the explorer, Go to File and search. A pattern without / matches a name at any depth.",
             SettingKind::Globs,
             SettingValue::List(["**/.git", "**/.svn", "**/.hg", "**/CVS", "**/.DS_Store", "**/Thumbs.db"].map(String::from).to_vec()),
+        ),
+        def(
+            "files.associations",
+            "Associations",
+            "Files",
+            "Language ids of files by glob pattern, such as {\"*.inc\": \"cpp\"}. A pattern without / matches the file name.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
         ),
         def(
             "scm.diffDecorations",
@@ -144,7 +160,91 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::Boolean,
             SettingValue::Bool(true),
         ),
+        user_only(def(
+            "vstui.languageServers",
+            "Language Servers",
+            "Languages",
+            "Language servers by language id: {\"rust\": {\"command\": [\"rust-analyzer\"], \"initializationOptions\": {}, \"rootMarkers\": []}}. Entries add to or replace the defaults; null turns one off.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
+        )),
     ]
+}
+
+/// A language server's settings: `vstui.languageServers` entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// The program and its arguments.
+    pub command: Vec<String>,
+    pub initialization_options: Option<Value>,
+    /// File names that mark a project's top folder, looked for from the
+    /// file's folder up; the workspace folder when empty or none is found.
+    pub root_markers: Vec<String>,
+}
+
+/// The language servers vstui knows without settings; none when
+/// `VSTUI_NO_DEFAULT_LANGUAGE_SERVERS` is set, as tests of the real binary
+/// do, so they never start a real server.
+fn default_servers() -> BTreeMap<String, ServerConfig> {
+    if std::env::var_os("VSTUI_NO_DEFAULT_LANGUAGE_SERVERS").is_some() {
+        return BTreeMap::new();
+    }
+    let server = |command: &[&str]| ServerConfig {
+        command: command.iter().map(|c| c.to_string()).collect(),
+        initialization_options: None,
+        root_markers: Vec::new(),
+    };
+    let ts = server(&["typescript-language-server", "--stdio"]);
+    let json = server(&["vscode-json-language-server", "--stdio"]);
+    [
+        ("rust", server(&["rust-analyzer"])),
+        ("typescript", ts.clone()),
+        ("typescriptreact", ts.clone()),
+        ("javascript", ts.clone()),
+        ("javascriptreact", ts),
+        ("python", server(&["pyright-langserver", "--stdio"])),
+        ("go", server(&["gopls"])),
+        ("c", server(&["clangd"])),
+        ("cpp", server(&["clangd"])),
+        ("json", json.clone()),
+        ("jsonc", json),
+    ]
+    .into_iter()
+    .map(|(id, config)| (id.to_string(), config))
+    .collect()
+}
+
+/// One `vstui.languageServers` entry; `None` for `null`.
+fn server_config(value: &Value) -> Option<Option<ServerConfig>> {
+    if value.is_null() {
+        return Some(None);
+    }
+    let object = value.as_object()?;
+    let strings = |v: Option<&Value>| -> Option<Vec<String>> {
+        match v {
+            None => Some(Vec::new()),
+            Some(v) => v.as_array()?.iter().map(|i| i.as_str().map(String::from)).collect(),
+        }
+    };
+    let command = strings(object.get("command")).filter(|c| !c.is_empty())?;
+    let root_markers = strings(object.get("rootMarkers"))?;
+    let initialization_options = object.get("initializationOptions").cloned();
+    Some(Some(ServerConfig { command, initialization_options, root_markers }))
+}
+
+/// Checks the members of an object setting.
+fn validate_object(key: &str, map: &serde_json::Map<String, Value>) -> Result<(), String> {
+    match key {
+        "files.associations" => match map.values().all(Value::is_string) {
+            true => Ok(()),
+            false => Err(format!("{key}: expected an object of glob patterns and language ids")),
+        },
+        "vstui.languageServers" => match map.iter().find(|(_, v)| server_config(v).is_none()) {
+            Some((id, _)) => Err(format!("{key}.{id}: expected null or {{\"command\": [program, args…]}}")),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
 }
 
 fn options(names: &[&str]) -> SettingKind {
@@ -189,6 +289,11 @@ pub fn validate(setting: &SettingSchema, value: &Value) -> Result<SettingValue, 
             .and_then(|items| items.iter().map(|i| i.as_str().map(String::from)).collect::<Option<Vec<_>>>())
             .map(SettingValue::List)
             .ok_or_else(|| format!("{key}: expected a list of strings")),
+        SettingKind::Object => {
+            let map = value.as_object().ok_or_else(|| format!("{key}: expected an object"))?;
+            validate_object(key, map)?;
+            Ok(SettingValue::Object(map.clone()))
+        }
     }
 }
 
@@ -258,6 +363,11 @@ pub struct Effective {
     pub insert_final_newline: bool,
     pub exclude: Vec<String>,
     pub agents: AgentSettings,
+    pub format_on_save: bool,
+    /// `files.associations`: glob pattern and language id.
+    pub associations: Vec<(String, String)>,
+    /// The defaults with the user's entries over them.
+    pub language_servers: BTreeMap<String, ServerConfig>,
 }
 
 /// The `agents.*` settings.
@@ -323,7 +433,28 @@ impl Settings {
             custom_command: list("agents.customCommand"),
             include_active_file: flag("agents.includeActiveFile"),
         };
+        let object = |k: &str| match values.get(k) {
+            Some(SettingValue::Object(map)) => map.clone(),
+            _ => unreachable!("{k} is an object setting"),
+        };
+        let associations =
+            object("files.associations").into_iter().filter_map(|(glob, id)| Some((glob, id.as_str()?.to_string()))).collect();
+        let mut language_servers = default_servers();
+        for (id, value) in object("vstui.languageServers") {
+            match server_config(&value) {
+                Some(Some(config)) => {
+                    language_servers.insert(id, config);
+                }
+                Some(None) => {
+                    language_servers.remove(&id);
+                }
+                None => {}
+            }
+        }
         Effective {
+            format_on_save: flag("editor.formatOnSave"),
+            associations,
+            language_servers,
             tab_size: int("editor.tabSize"),
             insert_spaces: flag("editor.insertSpaces"),
             trim_trailing_whitespace: flag("files.trimTrailingWhitespace"),
@@ -425,7 +556,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 15);
+        assert_eq!(state.schema.len(), 18);
         let no_user = Settings { user: None, workspace: settings.workspace.clone() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -447,9 +578,11 @@ mod tests {
                 "editor.tabSize",
                 "editor.insertSpaces",
                 "editor.lineNumbers",
+                "editor.formatOnSave",
                 "files.trimTrailingWhitespace",
                 "files.insertFinalNewline",
                 "files.exclude",
+                "files.associations",
                 "scm.diffDecorations",
                 "workbench.sideBar.width",
                 "agents.provider",
@@ -459,6 +592,7 @@ mod tests {
                 "agents.codex.sandbox",
                 "agents.customCommand",
                 "agents.includeActiveFile",
+                "vstui.languageServers",
             ]
         );
     }
@@ -483,6 +617,7 @@ mod tests {
             "agents.codex.path",
             "agents.codex.sandbox",
             "agents.customCommand",
+            "vstui.languageServers",
         ];
         assert_eq!(user_only, expected);
     }
@@ -551,5 +686,52 @@ mod tests {
                 "agents.claude.permissionMode: expected \"default\", \"acceptEdits\", \"plan\" or \"bypassPermissions\"",
             ]
         );
+    }
+
+    #[test]
+    fn language_settings_apply() {
+        let user = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let none = Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")) };
+        let e = none.effective();
+        assert!(!e.format_on_save);
+        assert!(e.associations.is_empty());
+        let rust = &e.language_servers["rust"];
+        assert_eq!(rust.command, ["rust-analyzer"]);
+        assert_eq!(e.language_servers["typescriptreact"].command, ["typescript-language-server", "--stdio"]);
+        assert_eq!(e.language_servers["cpp"].command, ["clangd"]);
+        let text = r#"{"editor.formatOnSave": true, "files.associations": {"*.inc": "cpp"},
+            "vstui.languageServers": {"rust": {"command": ["ra", "--x"], "initializationOptions": {"a": 1}, "rootMarkers": ["Cargo.toml"]},
+                "python": null, "lua": {"command": ["lua-ls"]}}}"#;
+        let settings = Settings { user: Some(read_layer(SettingsScope::User, &file(&user, text))), workspace: none.workspace.clone() };
+        assert_eq!(settings.user.as_ref().unwrap().errors, Vec::<String>::new());
+        let e = settings.effective();
+        assert!(e.format_on_save);
+        assert_eq!(e.associations, [("*.inc".to_string(), "cpp".to_string())]);
+        let rust = &e.language_servers["rust"];
+        assert_eq!(rust.command, ["ra", "--x"]);
+        assert_eq!(rust.initialization_options, Some(serde_json::json!({"a": 1})));
+        assert_eq!(rust.root_markers, ["Cargo.toml"]);
+        assert!(!e.language_servers.contains_key("python"), "null turns a default off");
+        assert_eq!(e.language_servers["lua"].command, ["lua-ls"]);
+        assert_eq!(e.language_servers["go"].command, ["gopls"]);
+    }
+
+    #[test]
+    fn language_settings_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"files.associations": {"*.x": 1}, "vstui.languageServers": {"rust": {"command": []}}}"#;
+        let layer = read_layer(SettingsScope::User, &file(&dir, text));
+        assert!(layer.values.is_empty());
+        assert_eq!(
+            layer.errors,
+            [
+                "files.associations: expected an object of glob patterns and language ids",
+                "vstui.languageServers.rust: expected null or {\"command\": [program, args…]}",
+            ]
+        );
+        let layer = read_layer(SettingsScope::Workspace, &file(&dir, r#"{"vstui.languageServers": {}, "files.associations": {}}"#));
+        assert_eq!(layer.errors, ["vstui.languageServers: can only be set in user settings"]);
+        assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["files.associations"]);
     }
 }

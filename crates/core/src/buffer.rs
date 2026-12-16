@@ -66,6 +66,10 @@ pub struct AppliedEdit {
     pub start_point: (usize, usize),
     pub old_end_point: (usize, usize),
     pub new_end_point: (usize, usize),
+    /// The same edit in chars.
+    pub start_char: usize,
+    pub old_end_char: usize,
+    pub new_end_char: usize,
 }
 
 pub struct Buffer {
@@ -105,6 +109,22 @@ struct Change {
     start: usize,
     end: usize,
     text: String,
+}
+
+/// Where `pos` lands after ascending `changes`: a position inside a
+/// replaced range moves to its start.
+fn map_through(changes: &[Change], pos: usize) -> usize {
+    let mut shift: isize = 0;
+    for c in changes {
+        if pos <= c.start {
+            break;
+        }
+        if pos < c.end {
+            return c.start.checked_add_signed(shift).expect("position inside text");
+        }
+        shift += c.text.chars().count() as isize - (c.end - c.start) as isize;
+    }
+    pos.checked_add_signed(shift).expect("position inside text")
 }
 
 impl Buffer {
@@ -401,6 +421,22 @@ impl Buffer {
         self.edit(changes, EditKind::Other);
     }
 
+    /// Applies ascending, non-overlapping replacements, such as a language
+    /// server's edits, as one undo step. With `cursor`, one cursor lands
+    /// after the text of that replacement; else every selection keeps its
+    /// place in the text around the changes.
+    pub fn apply_edits(&mut self, replacements: Vec<(Range<usize>, String)>, cursor: Option<usize>) {
+        let changes: Vec<Change> = replacements.into_iter().map(|(r, text)| Change { start: r.start, end: r.end, text }).collect();
+        let map = |pos: usize| map_through(&changes, pos);
+        let kept: Vec<Selection> = self.selections.iter().map(|s| Selection { anchor: map(s.anchor), head: map(s.head) }).collect();
+        self.history.close_group();
+        self.edit_placing(changes, EditKind::Other, |_, ends| match cursor.and_then(|i| ends.get(i)) {
+            Some(&end) => vec![Selection::cursor(end)],
+            None => kept,
+        });
+        self.history.close_group();
+    }
+
     /// Replaces the text with `content` read from disk: only the part that
     /// differs changes, as one undo step. Cursors keep their place in the
     /// unchanged text. The result counts as saved.
@@ -458,19 +494,7 @@ impl Buffer {
         if changes.is_empty() {
             return false;
         }
-        let map = |pos: usize| {
-            let mut shift: isize = 0;
-            for c in &changes {
-                if pos <= c.start {
-                    break;
-                }
-                if pos < c.end {
-                    return c.start.checked_add_signed(shift).expect("position inside text");
-                }
-                shift += c.text.chars().count() as isize - (c.end - c.start) as isize;
-            }
-            pos.checked_add_signed(shift).expect("position inside text")
-        };
+        let map = |pos: usize| map_through(&changes, pos);
         let selections: Vec<Selection> = self.selections.iter().map(|s| Selection { anchor: map(s.anchor), head: map(s.head) }).collect();
         self.history.close_group();
         self.edit_placing(changes, EditKind::Other, |_, _| selections);
@@ -760,6 +784,9 @@ impl Buffer {
             start_point,
             old_end_point,
             new_end_point: self.point_of_byte(new_end_byte),
+            start_char: start,
+            old_end_char: end,
+            new_end_char: start + text.chars().count(),
         }
     }
 
@@ -979,9 +1006,30 @@ pub(crate) mod tests {
                 start_point: (1, 0),
                 old_end_point: (1, 0),
                 new_end_point: (1, 3),
+                start_char: 2,
+                old_end_char: 2,
+                new_end_char: 3,
             }]
         );
         assert!(b.take_edits().is_empty());
+    }
+
+    #[test]
+    fn apply_edits_keeps_selections_in_their_text() {
+        let mut b = buf("ab|c d");
+        b.apply_edits(vec![(0..1, "XX".into()), (4..5, "e".into())], None);
+        assert_eq!(show(&b), "XXb|c e");
+        b.undo();
+        assert_eq!(show(&b), "ab|c d");
+    }
+
+    #[test]
+    fn apply_edits_can_put_the_cursor_after_one_change() {
+        let mut b = buf("use a;\nfo| x");
+        b.apply_edits(vec![(0..0, "use b;\n".into()), (7..9, "foo".into())], Some(1));
+        assert_eq!(show(&b), "use b;\nuse a;\nfoo| x");
+        b.undo();
+        assert_eq!(show(&b), "use a;\nfo| x");
     }
 
     #[test]
