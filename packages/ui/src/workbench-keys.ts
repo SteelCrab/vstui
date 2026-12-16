@@ -11,13 +11,23 @@ import type { SidebarView } from "./panels"
 import type { PickerItem } from "./picker"
 
 export type ContextSource = {
-  focus: "editor" | "sidebar" | "find"
+  focus: "editor" | "sidebar" | "find" | "panel"
   pickerOpen: boolean
   sidebarOpen: boolean
   sidebarView: SidebarView
   /** The focused sidebar view's focus is in a text field, such as a query. */
   sidebarTextInput: boolean
   findOpen: boolean
+  panelOpen: boolean
+  /** The panel's shown tab: "problems" or "terminal". */
+  panelView: string | null
+  terminalCount: number
+  /** The completion list, the rename box and the hover. */
+  suggestOpen: boolean
+  renameOpen: boolean
+  hoverOpen: boolean
+  /** Workspace Trust: whether the folder is trusted. */
+  trusted: boolean
   tab: BufferState | null
   /** The effective settings, for `config.*` keys. */
   settings: Record<string, unknown>
@@ -36,6 +46,9 @@ const VIEWLETS: Record<SidebarView, { viewlet: string; view?: string }> = {
   settings: { viewlet: "workbench.view.settings" },
 }
 
+/** VS Code's ids of the panel's tabs, for `activePanel`. */
+const PANELS: Record<string, string> = { problems: "workbench.panel.markers", terminal: "terminal" }
+
 /** The context keys of the workbench as VS Code names them. A key that
  * vstui knows wins over one that an extension set. */
 export function contextKeys(s: ContextSource): (key: string) => unknown {
@@ -43,6 +56,7 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
   const editorFocus = !s.pickerOpen && s.tab !== null && (s.focus === "editor" || s.focus === "find")
   const editorTextFocus = editorFocus && s.focus === "editor"
   const sideBarFocus = !s.pickerOpen && s.sidebarOpen && s.focus === "sidebar"
+  const panelFocus = !s.pickerOpen && s.panelOpen && s.focus === "panel"
   // Text fields outside the editor: the find widget's and the sidebar's.
   const fieldFocus = !s.pickerOpen && ((s.focus === "find" && s.findOpen) || (sideBarFocus && s.sidebarTextInput))
   const viewlet = s.sidebarOpen ? VIEWLETS[s.sidebarView] : undefined
@@ -68,10 +82,16 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     searchViewletVisible: s.sidebarOpen && s.sidebarView === "search",
     activeViewlet: viewlet?.viewlet,
     view: sideBarFocus ? viewlet?.view : undefined,
-    panelVisible: false,
-    panelFocus: false,
-    terminalFocus: false,
-    suggestWidgetVisible: false,
+    panelVisible: s.panelOpen,
+    panelFocus,
+    activePanel: s.panelOpen && s.panelView ? (PANELS[s.panelView] ?? s.panelView) : undefined,
+    problemFocus: panelFocus && s.panelView === "problems",
+    terminalFocus: panelFocus && s.panelView === "terminal" && s.terminalCount > 0,
+    terminalIsOpen: s.terminalCount > 0,
+    suggestWidgetVisible: s.suggestOpen,
+    renameInputVisible: s.renameOpen,
+    editorHoverVisible: s.hoverOpen,
+    isWorkspaceTrusted: s.trusted,
     findWidgetVisible: s.findOpen,
     inQuickOpen: s.pickerOpen,
     isLinux: s.platform === "linux",
@@ -88,10 +108,24 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
 /** Commands that run while the picker is open: the rest of the keys go to it. */
 const PICKER_COMMANDS = new Set(["workbench.action.quickOpen", "workbench.action.showCommands", "workbench.action.quit"])
 
-/** Which bindings apply now, by the context keys `get`. */
-export function bindingFilter(get: (key: string) => unknown, pickerOpen: boolean): (b: Binding) => boolean {
+/** Commands whose keys a focused terminal keeps (VS Code's commands to skip
+ * the shell, kept small): every other key goes to the shell. */
+const TERMINAL_COMMANDS = new Set([
+  "workbench.action.terminal.toggleTerminal",
+  "workbench.action.terminal.new",
+  "workbench.action.showCommands",
+  "workbench.action.togglePanel",
+  "workbench.actions.view.problems",
+  "workbench.action.quit",
+])
+
+/** Which bindings apply now, by the context keys `get`. In a focused
+ * terminal only the keys of `TERMINAL_COMMANDS` and the user's keys with a
+ * `when` clause (that holds there) apply. */
+export function bindingFilter(get: (key: string) => unknown, pickerOpen: boolean, terminal = false): (b: Binding) => boolean {
   return (b) => {
     if (pickerOpen && !PICKER_COMMANDS.has(b.command)) return false
+    if (terminal && !TERMINAL_COMMANDS.has(b.command) && !(b.source === "user" && b.when)) return false
     // Extensions' keys work in the editor only: the find widget and the
     // sidebar views have text fields and keys of their own.
     if (b.source === "extension" && get("editorTextFocus") !== true) return false

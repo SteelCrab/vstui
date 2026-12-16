@@ -21,16 +21,22 @@ mod git;
 mod globs;
 mod jsonc;
 mod keybindings;
+mod language;
 mod remote;
 mod settings;
+mod terminal;
+mod trust;
 mod watch;
 mod workspace;
 mod workspace_fs;
 
 use files::FileIndex;
 use globs::PathFilter;
+use language::{Ask, Languages, Out, Processes};
 #[cfg(unix)]
 pub use agents::{NEW_SESSION_FLAG, exec_in_new_session};
+#[cfg(unix)]
+pub use terminal::{TERMINAL_FLAG, exec_in_terminal};
 use settings::{Effective, Settings};
 use vstui_core::search::Matcher;
 
@@ -45,6 +51,10 @@ pub enum Event {
     GitChanged,
     /// Output of the agent's process.
     Agent(agents::Output),
+    /// A language server sent something, or its connection ended.
+    Language(language::Incoming),
+    /// A terminal's screen changed, or its program ended.
+    Terminal(terminal::Output),
     /// The input ended.
     Closed,
 }
@@ -72,9 +82,20 @@ pub struct Server {
     /// What `files.exclude` hides.
     exclude: Arc<PathFilter>,
     agents: agents::Agents,
+    language: Languages,
+    terminals: terminal::Terminals,
+    /// The id of the request being handled; a language request answers it
+    /// later.
+    request_id: u64,
+    /// The trusted folders (Workspace Trust).
+    trust: trust::Trust,
     /// The home folder, for `~` in `remote.SSH.configFile`.
     home: Option<PathBuf>,
 }
+
+/// The error `handle` returns for a request answered later: it is not
+/// written as a reply.
+const LATER: i32 = i32::MIN;
 
 /// The folder of the user's settings: `$VSTUI_CONFIG_DIR`, else
 /// `$XDG_CONFIG_HOME/vstui`, else `$HOME/.config/vstui`. Empty values do
@@ -112,6 +133,10 @@ impl Server {
             applied: None,
             exclude: Arc::new(PathFilter::default()),
             agents: agents::Agents::default(),
+            language: Languages::new(Box::new(Processes::default())),
+            terminals: terminal::Terminals::default(),
+            request_id: 0,
+            trust: trust::Trust::default(),
             home: None,
         };
         server.reload_settings();
@@ -122,6 +147,7 @@ impl Server {
     /// watched.
     pub fn with_config_dir(mut self, dir: PathBuf) -> Self {
         self.config_dir = Some(real_path(&dir));
+        self.trust = trust::Trust::load(self.config_dir.as_deref());
         self.reload_settings();
         self
     }
@@ -134,15 +160,40 @@ impl Server {
 
     /// Starts agents through `launcher`, the server binary, in a session of
     /// their own (see `agents::exec_in_new_session`).
+    /// Language servers start the same way, and terminals on their
+    /// pseudo-terminal.
     pub fn with_agent_launcher(mut self, launcher: PathBuf) -> Self {
+        self.language.set_spawner(Box::new(Processes { launcher: Some(launcher.clone()) }));
+        self.terminals.launcher = Some(launcher.clone());
         self.agents.launcher = Some(launcher);
+        self
+    }
+
+    /// Uses vstui's default language servers (rust-analyzer, clangd, …)
+    /// for languages the user settings leave out.
+    pub fn with_default_language_servers(mut self, on: bool) -> Self {
+        self.settings.default_language_servers = on;
+        self.reload_settings();
+        self
+    }
+
+    /// Starts language servers through `spawner`; what they send comes as
+    /// events on `events`.
+    #[cfg(test)]
+    fn with_language(mut self, spawner: Box<dyn language::Spawner>, events: Sender<Event>) -> Self {
+        self.language.set_spawner(spawner);
+        self.language.set_events(events);
         self
     }
 
     /// A server that watches its root, from `initialize` on, and sends the
     /// changes to `events`.
     pub fn with_watch(root: PathBuf, events: Sender<Event>) -> Self {
-        Self { events: Some(events), ..Self::new(root) }
+        let mut server = Self::new(root);
+        server.language.set_events(events.clone());
+        server.terminals.set_events(events.clone());
+        server.events = Some(events);
+        server
     }
 
     /// Handles changed paths: forgets the file list, reloads open buffers
@@ -242,21 +293,12 @@ impl Server {
                 }
                 json(CopyResult { text, linewise, state: state(id, doc) })
             }),
-            Request::BufferSave(p) => {
-                let (trim, final_newline) =
-                    self.applied.as_ref().map_or((false, false), |e| (e.trim_trailing_whitespace, e.insert_final_newline));
-                self.doc(p.buffer_id).and_then(|(id, doc)| {
-                    if doc.is_virtual() {
-                        let message = format!("{} has no file. Copy its text into a file to keep it.", doc.path().display());
-                        return Err(RpcError { code: RpcError::SERVER, message });
-                    }
-                    doc.clean_up_for_save(trim, final_newline);
-                    doc.save().map_err(|e| io_error(doc.path(), e))?;
-                    json(state(id, doc))
-                })
-            }
+            Request::BufferSave(p) => self.save(p.buffer_id),
             Request::BufferClose(p) => match self.docs.remove(&p.buffer_id) {
-                Some(_) => json(Empty {}),
+                Some(_) => {
+                    self.language.detach(p.buffer_id);
+                    json(Empty {})
+                }
                 None => Err(unknown_buffer(p.buffer_id)),
             },
             Request::BufferText(p) => self.buffer_text(p).and_then(json),
@@ -275,15 +317,81 @@ impl Server {
             Request::FilesFind(p) => self.files_find(p).and_then(json),
             Request::Shutdown(_) => {
                 self.agents.stop();
+                self.language.shutdown();
+                self.terminals.shutdown();
                 json(Empty {})
             }
+            Request::LanguageHover(p) => self.ask(Ask::Hover(p)),
+            Request::LanguageLocations(p) => self.ask(Ask::Locations(p)),
+            Request::LanguageCompletion(p) => self.ask(Ask::Completion(p)),
+            Request::LanguageCompletionResolve(p) => self.ask(Ask::Resolve(p)),
+            Request::LanguageCompletionApply(p) => self.ask(Ask::Apply(p)),
+            Request::LanguagePrepareRename(p) => self.ask(Ask::PrepareRename(p)),
+            Request::LanguageRename(p) => self.ask(Ask::Rename(p)),
+            Request::LanguageFormat(p) => {
+                let (tab_size, insert_spaces) = self.applied.as_ref().map_or((4, true), |e| (e.tab_size, e.insert_spaces));
+                self.ask(Ask::Format { buffer: p.buffer_id, tab_size, insert_spaces })
+            }
+            Request::LanguageSymbols(p) => self.ask(Ask::Symbols(p)),
+            Request::LanguageRestart(p) => self.ask(Ask::Restart(p)),
+            Request::TerminalCreate(p) => {
+                let settings = self.settings.effective().terminal;
+                self.terminals.create(p, &self.root, &settings).map_err(server_error).and_then(json)
+            }
+            Request::TerminalInput(p) => self.terminals.input(p).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::TerminalResize(p) => self.terminals.resize(p).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::TerminalScroll(p) => self.terminals.scroll(p).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::TerminalClear(p) => self.terminals.clear(p.id).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::TerminalKill(p) => self.terminals.kill(p.id).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::LanguagePosition(p) => self.doc(p.buffer_id).and_then(|(_, doc)| json(language::position_for_extensions(doc, p.at))),
+            Request::LanguageDescribeLocations(p) => json(language::describe_locations(&p.locations, &self.docs)),
+            Request::LanguageInsertCompletion(p) => self
+                .doc(p.buffer_id)
+                .map(|(id, doc)| {
+                    language::insert_completion(doc, &p);
+                    state(id, doc)
+                })
+                .and_then(json),
+            Request::LanguageSetDiagnostics(p) => {
+                self.language.set_external_diagnostics(p, &mut self.docs);
+                json(Empty {})
+            }
+            Request::WorkspaceTrust(_) => json(self.current_trust()),
+            Request::WorkspaceSetTrust(p) => self.set_trust(p.trusted, p.folder).and_then(json),
         };
         (result, flow)
+    }
+
+    /// A language request: its answer now, or `LATER`.
+    fn ask(&mut self, ask: Ask) -> Result<Value, RpcError> {
+        let later = RpcError { code: LATER, message: "answered later".into() };
+        self.language.ask(self.request_id, ask, &mut self.docs).unwrap_or(Err(later))
+    }
+
+    /// Saves a buffer; with `editor.formatOnSave`, after a language server
+    /// formats it, and the reply comes then.
+    fn save(&mut self, id: u32) -> Result<Value, RpcError> {
+        let applied = self.applied.clone();
+        let Some(doc) = self.docs.get(&id) else { return Err(unknown_buffer(id)) };
+        if doc.is_virtual() {
+            let message = format!("{} has no file. Copy its text into a file to keep it.", doc.path().display());
+            return Err(RpcError { code: RpcError::SERVER, message });
+        }
+        if let Some(e) = applied.as_ref().filter(|e| e.format_on_save) {
+            return self.ask(Ask::Save { buffer: id, settings: Box::new(e.clone()) });
+        }
+        let (trim, final_newline) = applied.as_ref().map_or((false, false), |e| (e.trim_trailing_whitespace, e.insert_final_newline));
+        let (id, doc) = self.doc(id)?;
+        save_document(doc, trim, final_newline)?;
+        let result = json(state(id, doc));
+        self.language.saved(id, &self.docs);
+        result
     }
 
     fn initialize(&mut self, params: InitializeParams) -> Result<InitializeResult, RpcError> {
         let root = params.root.map(PathBuf::from).unwrap_or_else(|| self.root.clone());
         self.root = root.canonicalize().map_err(|e| io_error(&root, e))?;
+        self.language.set_root(self.root.clone());
         self.files.set_root(self.root.clone());
         self.find_repo();
         self.reload_settings();
@@ -472,6 +580,8 @@ impl Server {
         doc.set_diff_base(staged_text(self.repo.as_ref(), &path).as_deref());
         let id = self.next_id;
         self.next_id += 1;
+        doc.set_language_id(self.language.language_id(&path));
+        self.language.attach(id, &mut doc);
         let result = state(id, &doc);
         self.docs.insert(id, doc);
         Ok(result)
@@ -574,8 +684,55 @@ impl Server {
                 states.push(state(id, doc));
             }
         }
+        if self.language.configure(&effective, self.settings_path(SettingsScope::User)) {
+            for id in self.language.relabel(&mut self.docs) {
+                states.retain(|s| s.buffer_id != id);
+                states.push(state(id, &self.docs[&id]));
+            }
+        }
         self.applied = Some(effective);
+        self.apply_trust();
         states
+    }
+
+    /// The workspace's trust, from `security.workspace.trust.enabled` and
+    /// the trusted folders.
+    fn trust_state(&self) -> TrustState {
+        let enabled = self.applied.as_ref().is_none_or(|a| a.trust_enabled);
+        let trusted_by = self.trust.trusted_by(&self.root).filter(|_| enabled).map(|f| f.display().to_string());
+        TrustState { enabled, trusted: !enabled || trusted_by.is_some(), folder: self.root.display().to_string(), trusted_by }
+    }
+
+    /// Lets language servers run, or stops them, as the trust says.
+    fn apply_trust(&mut self) {
+        let state = self.trust_state();
+        self.language.set_trust(state, self.trust.folders().to_vec(), &mut self.docs);
+    }
+
+    /// The trust as the list says now: another window may have changed it.
+    fn current_trust(&mut self) -> TrustState {
+        self.trust.reload();
+        self.apply_trust();
+        self.trust_state()
+    }
+
+    /// Trusts the workspace folder, or stops trusting it (or, named in
+    /// `folder`, a listed folder above it), for good.
+    fn set_trust(&mut self, trusted: bool, folder: Option<String>) -> Result<TrustState, RpcError> {
+        let file = self.config_dir.as_ref().map_or_else(|| self.root.clone(), |d| d.join(trust::FILE_NAME));
+        let target = match folder {
+            Some(folder) if !trusted && Path::new(&folder).is_absolute() && self.root.starts_with(&folder) => PathBuf::from(folder),
+            Some(folder) => {
+                return Err(RpcError {
+                    code: RpcError::SERVER,
+                    message: format!("{folder} is not the workspace folder or a folder above it."),
+                });
+            }
+            None => self.root.clone(),
+        };
+        self.trust.set(&target, trusted).map_err(|e| io_error(&file, e))?;
+        self.apply_trust();
+        Ok(self.trust_state())
     }
 
     /// Takes the settings extensions contribute and reads the files again,
@@ -638,6 +795,7 @@ impl Server {
         if !paths.iter().map(|p| nfc(&real_path(p))).any(|p| files.iter().any(|f| f.starts_with(&p))) {
             return None;
         }
+        self.language.settings_changed();
         let before = self.settings.state();
         let buffers = self.reload_settings();
         let state = self.settings.state();
@@ -693,6 +851,12 @@ impl Server {
     }
 }
 
+/// Cleans a document up as the settings say, then writes it.
+fn save_document(doc: &mut Document, trim: bool, final_newline: bool) -> Result<(), RpcError> {
+    doc.clean_up_for_save(trim, final_newline);
+    doc.save().map_err(|e| io_error(doc.path(), e))
+}
+
 /// Writes `text` to `path`, creating its folder.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
     let folder = path.parent().unwrap_or(Path::new("."));
@@ -736,7 +900,7 @@ fn state(id: u32, doc: &Document) -> BufferState {
         buffer_id: id,
         seq: STATE_SEQ.fetch_add(1, Ordering::Relaxed),
         path: doc.path().display().to_string(),
-        language: doc.lang().map(|l| l.name().to_string()),
+        language: doc.language_id().map(String::from),
         dirty: buffer.is_dirty(),
         version: doc.version(),
         is_virtual: doc.is_virtual(),
@@ -744,11 +908,8 @@ fn state(id: u32, doc: &Document) -> BufferState {
         cursor_line: buffer.text().char_to_line(head) as u32 + 1,
         cursor_col: buffer.col_at(head) as u32 + 1,
         cursor_count: buffer.selections().len() as u32,
-        find: doc.find_status().map(|f| FindStatus {
-            match_count: f.count as u32,
-            current: f.current.map(|c| c as u32),
-            error: f.error,
-        }),
+        find: doc.find_status().map(|f| FindStatus { match_count: f.count as u32, current: f.current.map(|c| c as u32), error: f.error }),
+        problem: doc.problem_at_cursor().map(String::from),
         frame: Frame {
             top: frame.top as u32,
             left: frame.left as u32,
@@ -767,6 +928,11 @@ fn state(id: u32, doc: &Document) -> BufferState {
                     selections: cell_ranges(l.selections),
                     matches: cell_ranges(l.matches),
                     change: l.change.map(line_change),
+                    marks: l
+                        .marks
+                        .into_iter()
+                        .map(|(start, end, severity)| ProblemMark { start: start as u32, end: end as u32, severity: severity_of(severity) })
+                        .collect(),
                 })
                 .collect(),
             cursors: frame
@@ -788,6 +954,16 @@ fn line_change(change: vstui_core::diff::LineChange) -> LineChange {
     }
 }
 
+fn severity_of(severity: vstui_core::diagnostic::Severity) -> ProblemSeverity {
+    use vstui_core::diagnostic::Severity as Core;
+    match severity {
+        Core::Error => ProblemSeverity::Error,
+        Core::Warning => ProblemSeverity::Warning,
+        Core::Info => ProblemSeverity::Info,
+        Core::Hint => ProblemSeverity::Hint,
+    }
+}
+
 fn cell_ranges(ranges: Vec<(usize, usize)>) -> Vec<CellRange> {
     ranges.into_iter().map(|(a, b)| CellRange { start: a as u32, end: b as u32 }).collect()
 }
@@ -798,6 +974,10 @@ fn json(value: impl serde::Serialize) -> Result<Value, RpcError> {
 
 fn io_error(path: &Path, e: io::Error) -> RpcError {
     RpcError { code: RpcError::SERVER, message: format!("{}: {e}", path.display()) }
+}
+
+fn server_error(message: String) -> RpcError {
+    RpcError { code: RpcError::SERVER, message }
 }
 
 fn unknown_buffer(id: u32) -> RpcError {
@@ -843,7 +1023,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
         Event::Request(line) if line.trim().is_empty() => return Ok(Flow::Continue),
         Event::Request(line) => {
             let (reply, flow) = reply_to(server, &line);
-            (vec![reply], flow)
+            (reply.into_iter().collect(), flow)
         }
         Event::FsChanged(paths) => {
             let mut lines = Vec::new();
@@ -852,6 +1032,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             // Every path is checked against the open buffers (the user
             // settings file may be open in a tab), but the client hears only
             // of paths in the workspace.
+            server.language.files_changed(&paths);
             let mut changed = server.fs_changed(&paths);
             let root = real_path(&server.root);
             changed.paths.retain(|p| Path::new(p).starts_with(&root));
@@ -871,8 +1052,29 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             let event = server.agents.output(output);
             (event.map(|e| notification(Notification::AgentsEvent(e))).into_iter().collect(), Flow::Continue)
         }
+        Event::Language(incoming) => {
+            server.language.event(incoming, &mut server.docs);
+            (Vec::new(), Flow::Continue)
+        }
+        Event::Terminal(output) => {
+            server.terminals.event(output);
+            (Vec::new(), Flow::Continue)
+        }
         Event::Closed => return Ok(Flow::Exit),
     };
+    // Servers hear of every change before anything else is asked of them.
+    server.language.sync(&server.docs);
+    let mut lines = lines;
+    for out in server.language.take_outbox() {
+        lines.push(match out {
+            Out::Reply(id, Ok(result)) => serde_json::to_string(&Response { jsonrpc: "2.0", id, result }).expect("JSON values serialize"),
+            Out::Reply(id, Err(error)) => {
+                serde_json::to_string(&ErrorResponse { jsonrpc: "2.0", id: Some(id), error }).expect("errors serialize")
+            }
+            Out::Note(note) => notification(note),
+        });
+    }
+    lines.extend(server.terminals.take_notes().into_iter().map(notification));
     for line in lines {
         writeln!(output, "{line}")?;
     }
@@ -886,22 +1088,25 @@ fn notification(notification: Notification) -> String {
     value.to_string()
 }
 
-fn reply_to(server: &mut Server, line: &str) -> (String, Flow) {
+/// The reply to a request line; `None` when it is answered later.
+fn reply_to(server: &mut Server, line: &str) -> (Option<String>, Flow) {
     let value: Value = match serde_json::from_str(line) {
         Ok(v) => v,
-        Err(e) => return (error_reply(None, RpcError::PARSE, e.to_string()), Flow::Continue),
+        Err(e) => return (Some(error_reply(None, RpcError::PARSE, e.to_string())), Flow::Continue),
     };
     let id = value.get("id").and_then(Value::as_u64);
     let incoming: Incoming = match serde_json::from_value(value) {
         Ok(m) => m,
-        Err(e) => return (error_reply(id, RpcError::INVALID_REQUEST, e.to_string()), Flow::Continue),
+        Err(e) => return (Some(error_reply(id, RpcError::INVALID_REQUEST, e.to_string())), Flow::Continue),
     };
+    server.request_id = incoming.id;
     let (result, flow) = server.handle(incoming.request);
     let reply = match result {
+        Err(RpcError { code: LATER, .. }) => return (None, flow),
         Ok(result) => serde_json::to_string(&Response { jsonrpc: "2.0", id: incoming.id, result }),
         Err(error) => serde_json::to_string(&ErrorResponse { jsonrpc: "2.0", id: Some(incoming.id), error }),
     };
-    (reply.expect("JSON values serialize"), flow)
+    (Some(reply.expect("JSON values serialize")), flow)
 }
 
 fn error_reply(id: Option<u64>, code: i32, message: String) -> String {
@@ -1166,6 +1371,37 @@ mod tests {
                 Err(e) => panic!("no change event for new.txt: {e}"),
             }
         }
+    }
+
+    #[test]
+    fn terminal_requests_reach_the_shell_and_screens_follow_the_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut server = Server::with_watch(dir.path().to_path_buf(), tx);
+        let request = |id: u64, method: &str, params: Value| {
+            Event::Request(serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string())
+        };
+        let mut out = Vec::new();
+        let command = ["/bin/sh", "-c", "read line; echo got $line"];
+        step(&mut server, request(1, "terminal/create", serde_json::json!({"cols": 40, "rows": 5, "command": command})), &mut out).unwrap();
+        let lines: Vec<Value> =
+            String::from_utf8(std::mem::take(&mut out)).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["id"], 1, "the reply comes before the first screen");
+        let id = lines[0]["result"]["id"].clone();
+        assert_eq!(lines[1]["method"], "terminal/screen");
+        step(&mut server, request(2, "terminal/input", serde_json::json!({"id": id, "data": "hi\r"})), &mut out).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut exit = None;
+        while exit.is_none() {
+            let event = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("the command ends");
+            step(&mut server, event, &mut out).unwrap();
+            let text = String::from_utf8(out.clone()).unwrap();
+            exit = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|v| v["method"] == "terminal/exit");
+        }
+        assert_eq!(exit.unwrap()["params"], serde_json::json!({"id": id, "code": 0}));
+        assert!(String::from_utf8(out).unwrap().contains("got hi"));
+        let (result, _) = server.handle(Request::Shutdown(Empty {}));
+        assert!(result.is_ok());
     }
 
     #[test]

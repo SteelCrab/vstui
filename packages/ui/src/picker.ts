@@ -1,7 +1,8 @@
-// The picker for quick open and the command palette: a query line over a list.
+// The picker for quick open, the command palette, the symbols of the
+// editor (`@`) and lists such as references: a query line over a list.
 
 import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
-import type { FileMatch } from "@vstui/protocol"
+import type { FileMatch, SymbolItem } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
 import type { QuickPickItemData } from "./extensions/protocol"
 import { fuzzyMatch } from "./fuzzy"
@@ -10,7 +11,8 @@ import { LineInput } from "./line-input"
 import { color, theme } from "./theme"
 
 export type PickerItem = {
-  /** What accepting the item means: a relative path or a command title. */
+  /** What accepting the item means: a relative path, a command title, or
+   * an index into a list. */
   id: string
   label: string
   /** Char indices of `label` that the query matched. */
@@ -43,13 +45,15 @@ export type Prompt = {
   searchDetail?: boolean
 }
 
-const FILES_PLACEHOLDER = "Go to file. Type > for commands."
+const FILES_PLACEHOLDER = "Go to file. Type > for commands, @ for symbols."
 
 export class PickerModel {
   open = false
   readonly input = new LineInput()
   items: PickerItem[] = []
   selected = 0
+  /** A list given to pick from, which the picker filters itself. */
+  private list: { placeholder: string; items: PickerItem[] } | null = null
   /** Set while an extension's picker shows. */
   custom: CustomPick | null = null
   /** The question the picker asks; null for quick open and the palette. */
@@ -57,10 +61,23 @@ export class PickerModel {
 
   show(text: string): void {
     this.open = true
+    this.list = null
     this.custom = null
     this.prompt = null
     this.input.set(text)
     this.setItems([])
+  }
+
+  /** Shows `items` to pick from, such as the references of a symbol. */
+  showList(placeholder: string, items: PickerItem[]): void {
+    this.show("")
+    this.list = { placeholder, items }
+    this.setItems(items)
+  }
+
+  /** The given list, filtered by the query. */
+  filterList(): PickerItem[] {
+    return filterItems(this.query(), this.list?.items ?? [])
   }
 
   /** Shows an extension's list (`window.showQuickPick`, message buttons). */
@@ -120,6 +137,7 @@ export class PickerModel {
   /** Opens the picker on a question; `text` starts the input. */
   ask(prompt: Prompt, text = ""): void {
     this.open = true
+    this.list = null
     this.custom = null
     this.prompt = prompt
     this.input.set(text)
@@ -129,7 +147,9 @@ export class PickerModel {
   }
 
   placeholder(): string {
-    return this.prompt?.placeholder ?? FILES_PLACEHOLDER
+    if (this.prompt) return this.prompt.placeholder
+    if (this.list) return this.list.placeholder
+    return this.mode === "symbols" ? "Go to symbol in editor." : FILES_PLACEHOLDER
   }
 
   /** The prompt's items that match the input, best first, and the typed
@@ -156,17 +176,20 @@ export class PickerModel {
     this.selected = 0
   }
 
-  /** A query that starts with `>` lists commands; any other lists files. */
-  get mode(): "files" | "commands" | "prompt" | "custom" {
+  /** A query that starts with `>` lists commands, `@` the symbols of the
+   * editor; any other lists files. */
+  get mode(): "files" | "commands" | "symbols" | "list" | "prompt" | "custom" {
     if (this.custom) return "custom"
     if (this.prompt) return "prompt"
-    return this.input.text.startsWith(">") ? "commands" : "files"
+    if (this.list) return "list"
+    const text = this.input.text
+    return text.startsWith(">") ? "commands" : text.startsWith("@") ? "symbols" : "files"
   }
 
   query(): string {
     const text = this.input.text
     if (this.custom) return text.trim()
-    return (this.mode === "commands" ? text.slice(1) : text).trim()
+    return (this.mode === "commands" || this.mode === "symbols" ? text.slice(1) : text).trim()
   }
 
   current(): PickerItem | undefined {
@@ -226,6 +249,36 @@ export function fileItem(m: FileMatch): PickerItem {
     labelMatches: m.indices.filter((i) => i >= nameStart).map((i) => i - nameStart),
     detail: slash >= 0 ? chars.slice(0, slash).join("") : "",
     detailMatches: m.indices.filter((i) => i < slash),
+  }
+}
+
+/** Items that match the query, best first; all, in order, without one. */
+export function filterItems(query: string, items: PickerItem[]): PickerItem[] {
+  if (!query) return items
+  return items
+    .flatMap((item, order) => {
+      const match = fuzzyMatch(query, item.label)
+      return match ? [{ item, order, match }] : []
+    })
+    .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
+    .map(({ item, match }) => ({ ...item, labelMatches: match.indices }))
+}
+
+const SYMBOL_KINDS = [
+  "", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum",
+  "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key",
+  "null", "enum member", "struct", "event", "operator", "type parameter",
+]
+
+/** A symbol of the editor as a picker item; `index` names it. */
+export function symbolItem(symbol: SymbolItem, index: number): PickerItem {
+  const detail = [SYMBOL_KINDS[symbol.kind] ?? "", symbol.detail?.replace(/\s+/g, " ") ?? "", String(symbol.line + 1)]
+  return {
+    id: String(index),
+    label: `${"  ".repeat(symbol.depth)}${symbol.name}`,
+    labelMatches: [],
+    detail: detail.filter((d) => d).join(" · "),
+    detailMatches: [],
   }
 }
 

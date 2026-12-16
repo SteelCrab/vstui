@@ -71,6 +71,53 @@ describe("theme files", () => {
   })
 })
 
+describe("the panel, problems, widgets and the terminal", () => {
+  const builtin = (label: string) => loadTheme(builtinThemes().find((t) => t.label === label)!).colors
+  const light = (hex: string) => parseInt(hex.slice(1, 3), 16) + parseInt(hex.slice(3, 5), 16) + parseInt(hex.slice(5, 7), 16) > 3 * 0xc0
+
+  test("Light Modern makes the panel and the terminal light", () => {
+    const c = builtin("Light Modern")
+    expect([c.panelBg, c.terminalBg, c.terminalFg, c.panelTitleActive, c.panelBorder, c.terminalCursor]).toEqual(["#f8f8f8", "#f8f8f8", "#3b3b3b", "#3b3b3b", "#e5e5e5", "#005fb8"])
+    expect([c.ansiBlue, c.ansiGreen, c.ansiWhite, c.ansiBrightWhite]).toEqual(["#0451a5", "#107c10", "#555555", "#a5a5a5"])
+    expect([c.editorError, c.editorWarning, c.editorInfo]).toEqual(["#e51400", "#bf8803", "#1a85ff"])
+    for (const field of ["hoverBg", "suggestBg", "errorBg", "warningBg", "infoBg"] as const) expect(light(c[field]), field).toBe(true)
+  })
+
+  test("Dark Modern keeps VS Code's dark colors", () => {
+    const c = builtin("Dark Modern")
+    expect([c.panelBg, c.terminalBg, c.terminalFg, c.panelTitleActive, c.panelBorder]).toEqual(["#181818", "#181818", "#cccccc", "#cccccc", "#2b2b2b"])
+    expect([c.ansiBlack, c.ansiRed, c.ansiBrightRed, c.ansiBrightWhite]).toEqual(["#000000", "#cd3131", "#f14c4c", "#e5e5e5"])
+    expect([c.editorError, c.editorWarning, c.editorInfo, c.terminalCursor]).toEqual(["#f14c4c", "#cca700", "#3794ff", "#cccccc"])
+    expect(light(c.errorBg)).toBe(false)
+  })
+
+  test("a theme's own colors: panel, hover, suggest, terminal and its 16 colors", () => {
+    const d = dir({
+      "t.json": {
+        colors: {
+          "panel.background": "#101010",
+          "editorHoverWidget.background": "#202020",
+          "editorHoverWidget.border": "#303030",
+          "editorSuggestWidget.background": "#404040",
+          "editorSuggestWidget.selectedBackground": "#505050",
+          "terminal.background": "#000080",
+          "terminal.ansiRed": "#ff0000",
+          "terminal.ansiBrightCyan": "#00ffff",
+          "editorWarning.foreground": "#ffaa00",
+        },
+      },
+    })
+    const c = loadTheme({ id: "t", label: "T", uiTheme: "vs-dark", path: join(d, "t.json") }).colors
+    expect([c.panelBg, c.hoverBg, c.hoverBorder, c.suggestBg, c.suggestSelectedBg, c.terminalBg]).toEqual(["#101010", "#202020", "#303030", "#404040", "#505050", "#000080"])
+    expect([c.ansiRed, c.ansiBrightCyan, c.ansiGreen, c.editorWarning]).toEqual(["#ff0000", "#00ffff", "#0dbc79", "#ffaa00"])
+  })
+
+  test("High Contrast uses VS Code's high contrast terminal colors", () => {
+    const c = builtin("Dark High Contrast")
+    expect([c.ansiBlue, c.ansiBrightBlue, c.terminalFg]).toEqual(["#0000ee", "#5c5cff", "#ffffff"])
+  })
+})
+
 describe("token colors", () => {
   const rules = [
     rule("entity.name", "#111111"),

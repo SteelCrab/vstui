@@ -237,3 +237,33 @@ test("a removal matches a when clause written with other spaces", () => {
   const quoted = resolver([{ key: "ctrl+x", command: "a", when: "resourceFilename == 'a b'" }, { key: "ctrl+x", command: "-a", when: "resourceFilename == 'ab'" }])
   expect(quoted.bindings.some((b) => b.command === "a")).toBe(true)
 })
+
+describe("language, panel and terminal keys", () => {
+  const { command } = resolver()
+  const cases: [string, KeyInput, string | null][] = [
+    ["F12 goes to the definition", key("f12"), "editor.action.revealDefinition"],
+    ["Shift+F12 finds references", key("f12", { shift: true }), "editor.action.goToReferences"],
+    ["F2 renames", key("f2"), "editor.action.rename"],
+    ["Ctrl+Space suggests", key("space", { ctrl: true }), "editor.action.triggerSuggest"],
+    ["Shift+Alt+F formats (Kitty)", key("f", { shift: true, meta: true, option: true }), "editor.action.formatDocument"],
+    ["Ctrl+Shift+O lists symbols (Kitty)", key("o", { ctrl: true, shift: true }), "workbench.action.gotoSymbol"],
+    ["Ctrl+- goes back (Kitty)", key("-", { ctrl: true }), "workbench.action.navigateBack"],
+    ["Ctrl+- goes back (legacy Ctrl+_)", key("_", { ctrl: true }), "workbench.action.navigateBack"],
+    ["Ctrl+Shift+- goes forward (Kitty)", key("-", { ctrl: true, shift: true }), "workbench.action.navigateForward"],
+    ["Ctrl+J toggles the panel", key("j", { ctrl: true }), "workbench.action.togglePanel"],
+    ["a line feed does nothing (Shift+Enter in some terminals)", key("linefeed"), null],
+    ["Ctrl+Shift+M shows problems (Kitty)", key("m", { ctrl: true, shift: true }), "workbench.actions.view.problems"],
+    ["Ctrl+` toggles the terminal", key("`", { ctrl: true }), "workbench.action.terminal.toggleTerminal"],
+    ["Ctrl+Shift+` makes a terminal", key("`", { ctrl: true, shift: true }), "workbench.action.terminal.new"],
+    ["Ctrl+~ makes a terminal", key("~", { ctrl: true, shift: true }), "workbench.action.terminal.new"],
+  ]
+  for (const [name, input, want] of cases) test(name, () => expect(command(input, EDITOR)).toBe(want))
+
+  test("Ctrl+K Ctrl+I shows the hover; Ctrl+I may come as Tab", () => {
+    for (const second of [key("i", { ctrl: true }), key("tab")]) {
+      const r = resolver()
+      expect(r.press(key("k", { ctrl: true }), EDITOR).kind).toBe("chord")
+      expect(r.command(second, EDITOR)).toBe("editor.action.showHover")
+    }
+  })
+})

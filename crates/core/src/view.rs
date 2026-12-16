@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use crate::buffer::Buffer;
 use crate::columns::{char_width, line_len};
+use crate::diagnostic::{Diagnostic, Severity};
 use crate::diff::LineChange;
 
 /// A styled char range inside one line. `start` and `end` are char indices
@@ -36,6 +37,8 @@ pub struct RenderLine {
     pub matches: Vec<(usize, usize)>,
     /// How the line differs from the diff base, for the gutter.
     pub change: Option<LineChange>,
+    /// Cell ranges of diagnostics. An empty diagnostic covers one cell.
+    pub marks: Vec<(usize, usize, Severity)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,12 +111,19 @@ impl View {
     /// `styles[i]` holds the style ranges of visible line `i`. `matches` are
     /// ascending char ranges of find matches in the whole text. `changes[i]`
     /// is the gutter mark of buffer line `i`; missing entries have none.
-    pub fn render(
+    pub fn render(&self, buffer: &Buffer, styles: &[Vec<StyleRange>], matches: &[Range<usize>], changes: &[Option<LineChange>]) -> Frame {
+        self.render_marked(buffer, styles, matches, changes, &[])
+    }
+
+    /// [`View::render`] with diagnostics, whose ranges are chars of the
+    /// whole text.
+    pub fn render_marked(
         &self,
         buffer: &Buffer,
         styles: &[Vec<StyleRange>],
         matches: &[Range<usize>],
         changes: &[Option<LineChange>],
+        marks: &[Diagnostic],
     ) -> Frame {
         let range = self.visible_lines(buffer);
         let lines = range
@@ -121,7 +131,7 @@ impl View {
             .enumerate()
             .map(|(row, line)| {
                 let styles = styles.get(row).map(Vec::as_slice).unwrap_or(&[]);
-                self.render_line(buffer, line, styles, matches, changes.get(line).copied().flatten())
+                self.render_line(buffer, line, styles, matches, changes.get(line).copied().flatten(), marks)
             })
             .collect();
         let right = self.left + self.width;
@@ -146,6 +156,7 @@ impl View {
         styles: &[StyleRange],
         matches: &[Range<usize>],
         change: Option<LineChange>,
+        marks: &[Diagnostic],
     ) -> RenderLine {
         let slice = buffer.text().line(line);
         let len = line_len(slice);
@@ -207,7 +218,16 @@ impl View {
             .filter_map(|m| cells(m.start, m.end))
             .collect();
 
-        RenderLine { number: line + 1, text, spans, selections, matches, change }
+        let marks = marks
+            .iter()
+            .filter(|d| d.range.start <= line_end && (d.range.end > line_start || d.range.start >= line_start))
+            .filter_map(|d| {
+                let end = if d.range.is_empty() { d.range.start + 1 } else { d.range.end };
+                cells(d.range.start, end).map(|(a, b)| (a, b, d.severity))
+            })
+            .collect();
+
+        RenderLine { number: line + 1, text, spans, selections, matches, change, marks }
     }
 }
 
@@ -338,5 +358,16 @@ mod tests {
         let f = View::new(10, 2).render(&b, &[], &[1..4], &[]);
         assert_eq!(f.lines[0].matches, vec![(1, 3)]);
         assert_eq!(f.lines[1].matches, vec![(0, 1)]);
+    }
+
+    #[test]
+    fn diagnostic_marks_become_cells_with_their_severity() {
+        use crate::diagnostic::{Diagnostic, Severity};
+        let b = buf("|\tlet bad\nx");
+        let d = |range, severity| Diagnostic { range, severity, message: String::new() };
+        let marks = [d(5..8, Severity::Error), d(9..9, Severity::Warning), d(7..10, Severity::Hint)];
+        let f = View::new(20, 2).render_marked(&b, &[], &[], &[], &marks);
+        assert_eq!(f.lines[0].marks, vec![(8, 11, Severity::Error), (10, 12, Severity::Hint)]);
+        assert_eq!(f.lines[1].marks, vec![(0, 1, Severity::Warning), (0, 1, Severity::Hint)]);
     }
 }

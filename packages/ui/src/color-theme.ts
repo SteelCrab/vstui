@@ -74,9 +74,69 @@ const FIELDS = [
   ["statusBarFg", ["statusBar.foreground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "statusBar"],
   ["remoteBg", ["statusBarItem.remoteBackground"], ["#16825D", "#16825D", "#000000"], "statusBar"],
   ["remoteFg", ["statusBarItem.remoteForeground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "remoteBg"],
+  // Problems: the squiggles and the PROBLEMS list.
+  ["editorError", ["editorError.foreground"], ["#F14C4C", "#E51400", "#F48771"]],
+  ["editorWarning", ["editorWarning.foreground"], ["#CCA700", "#BF8803", "#FFD370"]],
+  ["editorInfo", ["editorInfo.foreground"], ["#3794FF", "#1A85FF", "#59A4F9"]],
+  // The hover and the completion list.
+  ["hoverBg", ["editorHoverWidget.background", "editorWidget.background"], ["#252526", "#F3F3F3", "#0C141F"]],
+  ["hoverFg", ["editorHoverWidget.foreground", "editorWidget.foreground"], ["@fg", "@fg", "@fg"], "hoverBg"],
+  ["hoverBorder", ["editorHoverWidget.border", "editorWidget.border"], ["#454545", "#C8C8C8", "#6FC3DF"], "hoverBg"],
+  ["suggestBg", ["editorSuggestWidget.background", "editorWidget.background"], ["#252526", "#F3F3F3", "#0C141F"]],
+  ["suggestFg", ["editorSuggestWidget.foreground", "editorWidget.foreground"], ["@fg", "@fg", "@fg"], "suggestBg"],
+  ["suggestBorder", ["editorSuggestWidget.border", "editorWidget.border"], ["#454545", "#C8C8C8", "#6FC3DF"], "suggestBg"],
+  ["suggestSelectedBg", ["editorSuggestWidget.selectedBackground", "quickInputList.focusBackground", "list.activeSelectionBackground"], ["#04395E", "#0060C0", "#0F4A85"], "suggestBg"],
+  ["suggestSelectedFg", ["editorSuggestWidget.selectedForeground", "quickInputList.focusForeground", "list.activeSelectionForeground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "suggestSelectedBg"],
+  ["suggestHighlight", ["editorSuggestWidget.highlightForeground", "list.highlightForeground"], ["#2AAAFF", "#0066BF", "#F38518"], "suggestBg"],
+  // The panel: PROBLEMS and TERMINAL.
+  ["panelBg", ["panel.background"], ["@bg", "@bg", "@bg"]],
+  ["panelBorder", ["panel.border", "contrastBorder"], ["#80808059", "#80808059", "#6FC3DF"], "panelBg"],
+  ["panelTitleActive", ["panelTitle.activeForeground"], ["#E7E7E7", "#424242", "#FFFFFF"], "panelBg"],
+  ["panelTitleInactive", ["panelTitle.inactiveForeground"], ["#E7E7E799", "#42424275", "#FFFFFF"], "panelBg"],
+  ["panelTitleBorder", ["panelTitle.activeBorder"], ["@panelTitleActive", "@panelTitleActive", "#F38518"], "panelBg"],
+  ["terminalBg", ["terminal.background"], ["@panelBg", "@panelBg", "@panelBg"]],
+  ["terminalFg", ["terminal.foreground"], ["#CCCCCC", "#333333", "#FFFFFF"], "terminalBg"],
+  ["terminalCursor", ["terminalCursor.foreground"], ["@terminalFg", "@terminalFg", "@terminalFg"], "terminalBg"],
+  // VS Code's terminal.ansiBlack to terminal.ansiBrightWhite.
+  ["ansiBlack", ["terminal.ansiBlack"], ["#000000", "#000000", "#000000"], "terminalBg"],
+  ["ansiRed", ["terminal.ansiRed"], ["#CD3131", "#CD3131", "#CD0000"], "terminalBg"],
+  ["ansiGreen", ["terminal.ansiGreen"], ["#0DBC79", "#107C10", "#00CD00"], "terminalBg"],
+  ["ansiYellow", ["terminal.ansiYellow"], ["#E5E510", "#949800", "#CDCD00"], "terminalBg"],
+  ["ansiBlue", ["terminal.ansiBlue"], ["#2472C8", "#0451A5", "#0000EE"], "terminalBg"],
+  ["ansiMagenta", ["terminal.ansiMagenta"], ["#BC3FBC", "#BC05BC", "#CD00CD"], "terminalBg"],
+  ["ansiCyan", ["terminal.ansiCyan"], ["#11A8CD", "#0598BC", "#00CDCD"], "terminalBg"],
+  ["ansiWhite", ["terminal.ansiWhite"], ["#E5E5E5", "#555555", "#E5E5E5"], "terminalBg"],
+  ["ansiBrightBlack", ["terminal.ansiBrightBlack"], ["#666666", "#666666", "#7F7F7F"], "terminalBg"],
+  ["ansiBrightRed", ["terminal.ansiBrightRed"], ["#F14C4C", "#CD3131", "#FF0000"], "terminalBg"],
+  ["ansiBrightGreen", ["terminal.ansiBrightGreen"], ["#23D18B", "#14CE14", "#00FF00"], "terminalBg"],
+  ["ansiBrightYellow", ["terminal.ansiBrightYellow"], ["#F5F543", "#B5BA00", "#FFFF00"], "terminalBg"],
+  ["ansiBrightBlue", ["terminal.ansiBrightBlue"], ["#3B8EEA", "#0451A5", "#5C5CFF"], "terminalBg"],
+  ["ansiBrightMagenta", ["terminal.ansiBrightMagenta"], ["#D670D6", "#BC05BC", "#FF00FF"], "terminalBg"],
+  ["ansiBrightCyan", ["terminal.ansiBrightCyan"], ["#29B8DB", "#0598BC", "#00FFFF"], "terminalBg"],
+  ["ansiBrightWhite", ["terminal.ansiBrightWhite"], ["#E5E5E5", "#A5A5A5", "#FFFFFF"], "terminalBg"],
 ] as const satisfies readonly (readonly [string, readonly string[], readonly [string, string, string], string?])[]
 
-export type ThemeField = (typeof FIELDS)[number][0] | "inputFocused"
+/** The terminal's 16 colors, in ANSI order. */
+export const ANSI_FIELDS = [
+  "ansiBlack",
+  "ansiRed",
+  "ansiGreen",
+  "ansiYellow",
+  "ansiBlue",
+  "ansiMagenta",
+  "ansiCyan",
+  "ansiWhite",
+  "ansiBrightBlack",
+  "ansiBrightRed",
+  "ansiBrightGreen",
+  "ansiBrightYellow",
+  "ansiBrightBlue",
+  "ansiBrightMagenta",
+  "ansiBrightCyan",
+  "ansiBrightWhite",
+] as const
+
+export type ThemeField = (typeof FIELDS)[number][0] | "inputFocused" | "errorBg" | "warningBg" | "infoBg"
 export type ThemeColors = Record<ThemeField, string>
 
 /** Which TextMate scopes each highlight name of the server takes, most
@@ -304,6 +364,11 @@ function resolveColors(colors: Record<string, string>, type: ThemeType): ThemeCo
   }
   // VS Code has no color for a focused input: a little toward the text.
   out.inputFocused = mix(out.input, out.fg, 0.08)
+  // Text with a problem gets a fill under its underline, since a terminal
+  // may not draw a colored underline: a little of the problem's color.
+  out.errorBg = mix(out.bg, out.editorError, 0.2)
+  out.warningBg = mix(out.bg, out.editorWarning, 0.2)
+  out.infoBg = mix(out.bg, out.editorInfo, 0.2)
   return out
 }
 

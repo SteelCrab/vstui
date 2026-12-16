@@ -10,6 +10,11 @@ export type BufferTextResult = {
  */
 text: string | null, version: number, dirty: boolean, path: string, language: string | null, 
 /**
+ * VS Code's language id, from `files.associations` and the file
+ * name; `None` when unknown.
+ */
+languageId: string | null, 
+/**
  * `\r\n` when the file uses CRLF line breaks, else `\n`.
  */
 eol: string, 

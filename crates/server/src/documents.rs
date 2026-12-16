@@ -66,6 +66,7 @@ pub fn text_of(doc: &Document, include_text: bool) -> BufferTextResult {
         dirty: buffer.is_dirty(),
         path: doc.path().display().to_string(),
         language: doc.lang().map(|l| l.name().to_string()),
+        language_id: doc.language_id().map(String::from),
         eol: match buffer.line_ending() {
             LineEnding::Crlf => "\r\n".into(),
             LineEnding::Lf => "\n".into(),
@@ -185,6 +186,8 @@ impl Server {
         let lang = params.language.as_deref().and_then(Lang::from_name);
         let mut doc = Document::from_text(&params.name, &params.text.replace("\r\n", "\n"), lang);
         doc.read_only = params.read_only;
+        // No language server serves it: it has no file.
+        doc.set_language_id(params.language.clone());
         if let Some(e) = &self.applied {
             doc.set_indent(e.tab_size, e.insert_spaces);
         }
@@ -321,6 +324,18 @@ mod tests {
                 .unwrap();
         assert_eq!((state.cursor_line, state.cursor_count), (2, 2));
         assert_eq!(text(&mut server, id).selections, sels);
+    }
+
+    #[test]
+    fn text_gives_the_language_id_of_files_associations() {
+        let (dir, mut server, id) = setup("plain\n");
+        assert_eq!(text(&mut server, id).language_id, None);
+        std::fs::write(dir.path().join("b.mine"), "x\n").unwrap();
+        let value: SettingValue = serde_json::from_value(serde_json::json!({"*.mine": "rust"})).unwrap();
+        let update = SettingsUpdateParams { scope: SettingsScope::Workspace, key: "files.associations".into(), value: Some(value) };
+        assert_eq!(ok(&mut server, Request::SettingsUpdate(update))["error"], Value::Null);
+        let mine = open(&mut server, &dir.path().join("b.mine")).buffer_id;
+        assert_eq!(text(&mut server, mine).language_id.as_deref(), Some("rust"));
     }
 
     #[test]

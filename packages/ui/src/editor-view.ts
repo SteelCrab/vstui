@@ -1,7 +1,7 @@
 // Draws one buffer: line numbers, highlighted text, selections and cursors.
 
 import { Renderable, type MouseEvent, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
-import type { BufferState, CellRange, LineChange, RenderLine } from "@vstui/protocol"
+import type { BufferState, CellRange, LineChange, ProblemMark, ProblemSeverity, RenderLine } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
 import { color, styleAttributes, styleColor, theme } from "./theme"
 
@@ -10,6 +10,28 @@ export type EditorEvents = {
   scroll: (lines: number) => void
   /** The text area changed size, in cells. */
   resize: (width: number, height: number) => void
+  /** The mouse moved to a cell of the text area, or (`null`) off it. */
+  hover?: (cell: { row: number; col: number } | null) => void
+  /** Ctrl+click on a cell: go to the definition there. */
+  definition?: (row: number, col: number) => void
+}
+
+/** OpenTUI's text attribute for an underline. */
+const UNDERLINE = 8
+const SEVERITY_ORDER: ProblemSeverity[] = ["error", "warning", "info", "hint"]
+/** Colors of a problem: its gutter dot and the tint under its text, from
+ * the color theme that applies now. */
+function markColors(severity: ProblemSeverity): { dot: string; bg: string | null } {
+  switch (severity) {
+    case "error":
+      return { dot: theme.editorError, bg: theme.errorBg }
+    case "warning":
+      return { dot: theme.editorWarning, bg: theme.warningBg }
+    case "info":
+      return { dot: theme.editorInfo, bg: theme.infoBg }
+    case "hint":
+      return { dot: theme.dim, bg: null }
+  }
 }
 
 const WELCOME = [
@@ -37,14 +59,29 @@ export class EditorView extends Renderable {
   state: BufferState | null = null
   hasFocus = true
   private reported = { width: -1, height: -1 }
+  /** The cell the mouse is on, for `hover`. */
+  private hovered: { row: number; col: number } | null = null
 
   constructor(
     ctx: RenderContext,
     private readonly events: EditorEvents,
   ) {
     super(ctx, { flexGrow: 1, width: "100%" })
-    this.onMouseDown = (e) => this.mouse(e, e.modifiers.shift)
+    this.onMouseDown = (e) => {
+      this.mouse(e, e.modifiers.shift)
+      if (e.button === 0 && e.modifiers.ctrl && this.state) {
+        const col = e.x - this.x - this.gutter()
+        if (col >= 0) this.events.definition?.(e.y - this.y, col)
+      }
+    }
     this.onMouseDrag = (e) => this.mouse(e, true)
+    this.onMouseMove = (e) => {
+      const col = e.x - this.x - this.gutter()
+      const cell = this.state && col >= 0 ? { row: e.y - this.y, col } : null
+      if (cell?.row === this.hovered?.row && cell?.col === this.hovered?.col) return
+      this.hovered = cell
+      this.events.hover?.(cell)
+    }
     this.onMouseScroll = (e) => {
       const dir = e.scroll?.direction
       if (dir === "up" || dir === "down") this.events.scroll(dir === "up" ? -3 : 3)
@@ -103,6 +140,8 @@ export class EditorView extends Renderable {
       }
       const mark = line.change && this.changeMarks ? CHANGE_MARKS[line.change] : null
       if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(theme[mark.color]), rowBg)
+      const worst = SEVERITY_ORDER.find((sev) => line.marks?.some((m) => m.severity === sev))
+      if (worst && worst !== "hint") buf.drawText("●", this.x, y, color(markColors(worst).dot), rowBg)
       this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
     })
 
@@ -136,9 +175,17 @@ export class EditorView extends Renderable {
     }
     const attrAt = (col: number) => {
       const span = spanAt(col)
-      return span ? styleAttributes(span.style) : 0
+      return (span ? styleAttributes(span.style) : 0) | (markAt(col) ? UNDERLINE : 0)
     }
-    const bgAt = (col: number) => (covers(line.selections, col) ? selected : covers(line.matches, col) ? match : rowBg)
+    const marks = line.marks ?? []
+    const markAt = (col: number) => worstMark(marks, col)
+    const bgAt = (col: number) => {
+      if (covers(line.selections, col)) return selected
+      if (covers(line.matches, col)) return match
+      const mark = markAt(col)
+      const tint = mark && markColors(mark.severity).bg
+      return tint ? color(tint) : rowBg
+    }
 
     let run = ""
     let runCol = 0
@@ -150,9 +197,7 @@ export class EditorView extends Renderable {
       run = ""
     }
     let col = 0
-    for (const ch of line.text) {
-      if (col >= maxCells) break
-      const fg = fgAt(col)
+    const draw = (ch: string, fg: RGBA) => {
       const bg = bgAt(col)
       const attr = attrAt(col)
       if (fg !== runFg || bg !== runBg || attr !== runAttr) {
@@ -165,6 +210,14 @@ export class EditorView extends Renderable {
       run += ch
       col += width(ch)
     }
+    for (const ch of line.text) {
+      if (col >= maxCells) break
+      draw(ch, fgAt(col))
+    }
+    // A problem past the end of the text, such as a missing semicolon,
+    // marks the cells after it.
+    const end = Math.min(maxCells, Math.max(0, ...marks.map((m) => m.end)))
+    while (col < end) draw(" ", color(theme.fg))
     flush()
   }
 
@@ -176,6 +229,15 @@ export class EditorView extends Renderable {
       text(buf, x, top + i, line, this.width, fg, color(theme.bg), i === 0)
     })
   }
+}
+
+/** The most severe problem at a cell. */
+function worstMark(marks: ProblemMark[], col: number): ProblemMark | undefined {
+  let worst: ProblemMark | undefined
+  for (const m of marks) {
+    if (m.start <= col && col < m.end && (!worst || SEVERITY_ORDER.indexOf(m.severity) < SEVERITY_ORDER.indexOf(worst.severity))) worst = m
+  }
+  return worst
 }
 
 /** The char drawn at a cell, or a space past the end of the line. */

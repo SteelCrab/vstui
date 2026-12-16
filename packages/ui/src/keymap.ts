@@ -14,6 +14,24 @@ export type KeyInput = {
   option: boolean
 }
 
+/** Language features, from a language server or another source. */
+export type LanguageCommand =
+  | "definition"
+  | "typeDefinition"
+  | "implementation"
+  | "references"
+  | "rename"
+  | "format"
+  | "suggest"
+  | "hover"
+  | "symbols"
+  | "restart"
+  | "back"
+  | "forward"
+
+/** Commands on the active terminal. */
+export type TerminalCommand = "kill" | "next" | "previous" | "clear" | "rename"
+
 export type GlobalAction =
   | { kind: "save" }
   | { kind: "closeTab" }
@@ -40,6 +58,14 @@ export type GlobalAction =
   | { kind: "openSettingsFile"; scope: SettingsScope }
   | { kind: "agentsNew" }
   | { kind: "agentsStop" }
+  | { kind: "language"; command: LanguageCommand }
+  | { kind: "togglePanel" }
+  | { kind: "toggleProblems" }
+  | { kind: "toggleTerminal" }
+  | { kind: "newTerminal" }
+  | { kind: "terminal"; command: TerminalCommand }
+  /** Workspaces: Manage Workspace Trust. */
+  | { kind: "manageTrust" }
   | { kind: "extensionsInstallVsix" }
   | { kind: "extensionsShowInstalled" }
   | { kind: "extensionsPick"; action: "enable" | "disable" | "uninstall" }

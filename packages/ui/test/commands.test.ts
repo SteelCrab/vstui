@@ -94,3 +94,38 @@ test("the palette lists commands with the keys it is given; extension commands b
   expect(commandItems("type", [], () => undefined).some((i) => i.id === "type")).toBe(false)
   expect(commandItems("cursor left", [], () => undefined).some((i) => i.id === "cursorLeft")).toBe(false)
 })
+
+test("the language, panel, terminal and trust commands have VS Code's ids, titles and keys", () => {
+  const lang = (command: string) => ({ kind: "language", command })
+  const terminal = (command: string) => ({ kind: "terminal", command })
+  const cases: [string, string, string[] | undefined, unknown][] = [
+    ["editor.action.revealDefinition", "Go to Definition", ["f12"], lang("definition")],
+    ["editor.action.goToTypeDefinition", "Go to Type Definition", undefined, lang("typeDefinition")],
+    ["editor.action.goToImplementation", "Go to Implementations", undefined, lang("implementation")],
+    ["editor.action.goToReferences", "Go to References", ["shift+f12"], lang("references")],
+    ["workbench.action.gotoSymbol", "Go to Symbol in Editor...", ["ctrl+shift+o"], lang("symbols")],
+    ["workbench.action.navigateBack", "Go Back", ["ctrl+-", "ctrl+_"], lang("back")],
+    ["workbench.action.navigateForward", "Go Forward", ["ctrl+shift+-"], lang("forward")],
+    ["editor.action.rename", "Rename Symbol", ["f2"], lang("rename")],
+    ["editor.action.formatDocument", "Format Document", ["shift+alt+f"], lang("format")],
+    ["editor.action.triggerSuggest", "Trigger Suggest", ["ctrl+space"], lang("suggest")],
+    ["editor.action.showHover", "Show or Focus Hover", ["ctrl+k ctrl+i", "ctrl+k tab"], lang("hover")],
+    ["vstui.languageServer.restart", "Developer: Restart Language Server", undefined, lang("restart")],
+    ["workbench.trust.manage", "Workspaces: Manage Workspace Trust", undefined, { kind: "manageTrust" }],
+    ["workbench.action.togglePanel", "View: Toggle Panel", ["ctrl+j"], { kind: "togglePanel" }],
+    ["workbench.actions.view.problems", "View: Toggle Problems", ["ctrl+shift+m"], { kind: "toggleProblems" }],
+    ["workbench.action.terminal.toggleTerminal", "View: Toggle Terminal", ["ctrl+`"], { kind: "toggleTerminal" }],
+    ["workbench.action.terminal.new", "Terminal: Create New Terminal", ["ctrl+shift+`", "ctrl+shift+~"], { kind: "newTerminal" }],
+    ["workbench.action.terminal.kill", "Terminal: Kill the Active Terminal Instance", undefined, terminal("kill")],
+    ["workbench.action.terminal.focusNext", "Terminal: Focus Next Terminal", undefined, terminal("next")],
+    ["workbench.action.terminal.focusPrevious", "Terminal: Focus Previous Terminal", undefined, terminal("previous")],
+    ["workbench.action.terminal.clear", "Terminal: Clear", undefined, terminal("clear")],
+    ["workbench.action.terminal.rename", "Terminal: Rename", undefined, terminal("rename")],
+  ]
+  for (const [id, name, keys, action] of cases) {
+    const spec = commandSpec(id)
+    expect(spec?.title, id).toBe(name)
+    expect(spec?.keys?.map((k) => (typeof k === "string" ? k : k.key)), id).toEqual(keys)
+    expect(spec?.action, id).toEqual(action as never)
+  }
+})

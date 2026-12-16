@@ -38,6 +38,7 @@ export class FakePort implements WorkbenchPort {
   shown: number[] = []
   clip = ""
   opened: string[] = []
+  trust = true
 
   queue<T>(task: () => Promise<T>): Promise<T> {
     return task()
@@ -85,6 +86,9 @@ export class FakePort implements WorkbenchPort {
     this.opened.push(uri)
     return true
   }
+  trusted(): boolean {
+    return this.trust
+  }
 }
 
 export type Rig = {
@@ -117,7 +121,7 @@ export async function rig(
     before?: (extensionsDir: string) => void
     launcher?: (logDir: string) => HostLauncher
     /** Shorter limits for tests of a host that stops answering. */
-    limits?: { activationMs?: number; commandMs?: number }
+    limits?: { activationMs?: number; commandMs?: number; providerMs?: number }
   } = {},
 ): Promise<Rig> {
   const root = mkdtempSync(join(tmpdir(), "vstui-ext-ws-"))

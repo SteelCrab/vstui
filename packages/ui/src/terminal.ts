@@ -1,0 +1,206 @@
+// The TERMINAL tab of the panel: the terminals' screens as the server
+// sends them, their colors, and the list of terminals.
+
+import type { OptimizedBuffer } from "@opentui/core"
+import type { TerminalCursor, TerminalModes, TerminalRun, TerminalScreenParams } from "@vstui/protocol"
+import { fill, text, width } from "./draw"
+import type { PanelAction, PanelContent } from "./panel"
+import { ANSI_FIELDS } from "./color-theme"
+import { color, theme } from "./theme"
+
+/** Bits of `TerminalRun.style`; the first four are OpenTUI's attributes too. */
+const BOLD = 1
+const ATTRIBUTES = 0b1111
+const INVERSE = 16
+/** Marks a 24-bit color in a run. */
+const RGB = 0x1000000
+
+const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`
+
+/** The color of a palette index: the theme's 16, then xterm's 6x6x6 cube
+ * and 24 grays. */
+export function paletteColor(index: number): string {
+  if (index < 16) return theme[ANSI_FIELDS[index]!]
+  if (index < 232) {
+    const level = (n: number) => (n === 0 ? 0 : 55 + n * 40)
+    const i = index - 16
+    return hex((level(Math.floor(i / 36)) << 16) | (level(Math.floor(i / 6) % 6) << 8) | level(i % 6))
+  }
+  const gray = 8 + (index - 232) * 10
+  return hex((gray << 16) | (gray << 8) | gray)
+}
+
+function runColor(value: number | undefined, fallback: string, bold: boolean): string {
+  if (value === undefined) return fallback
+  if (value >= RGB) return hex(value & 0xffffff)
+  // VS Code draws bold text of the first 8 colors in their bright colors.
+  return paletteColor(bold && value < 8 ? value + 8 : value)
+}
+
+/** The colors and OpenTUI attributes a run is drawn with. */
+export function runColors(run: TerminalRun): { fg: string; bg: string; attributes: number } {
+  const style = run.style ?? 0
+  const fg = runColor(run.fg, theme.terminalFg, (style & BOLD) !== 0)
+  const bg = runColor(run.bg, theme.terminalBg, false)
+  const inverse = (style & INVERSE) !== 0
+  return { fg: inverse ? bg : fg, bg: inverse ? fg : bg, attributes: style & ATTRIBUTES }
+}
+
+const NO_MODES: TerminalModes = { applicationCursor: false, bracketedPaste: false, mouse: false, mouseSgr: false, alternateScreen: false }
+
+/** A terminal's screen, as the updates built it. */
+export class TerminalScreen {
+  cols = 0
+  lines: TerminalRun[][] = []
+  cursor: TerminalCursor = { row: 0, col: 0, visible: false }
+  modes: TerminalModes = NO_MODES
+
+  apply(params: TerminalScreenParams): void {
+    this.cols = params.cols
+    this.lines.length = Math.min(this.lines.length, params.rows)
+    while (this.lines.length < params.rows) this.lines.push([])
+    for (const line of params.lines) if (line.row < params.rows) this.lines[line.row] = line.runs
+    this.cursor = params.cursor
+    this.modes = params.modes
+  }
+
+  rowText(row: number): string {
+    return (this.lines[row] ?? []).map((r) => r.text).join("")
+  }
+}
+
+export type TerminalEntry = {
+  id: number
+  name: string
+  /** The name it started with; renaming to nothing gives it back. */
+  readonly ownName: string
+  screen: TerminalScreen
+  /** Runs a command (a task), not a shell: it stays after the command ends. */
+  command: boolean
+  /** The command ended; any key closes the terminal. */
+  exited: boolean
+}
+
+/** The open terminals and the one the panel shows. */
+export class TerminalModel {
+  list: TerminalEntry[] = []
+  active = 0
+
+  /** Adds a terminal and makes it active. */
+  add(id: number, name: string, command: boolean): TerminalEntry {
+    const entry: TerminalEntry = { id, name, ownName: name, screen: new TerminalScreen(), command, exited: false }
+    this.list.push(entry)
+    this.active = this.list.length - 1
+    return entry
+  }
+
+  remove(id: number): void {
+    const index = this.list.findIndex((t) => t.id === id)
+    if (index < 0) return
+    this.list.splice(index, 1)
+    if (index < this.active || this.active >= this.list.length) this.active = Math.max(0, this.active - 1)
+  }
+
+  find(id: number): TerminalEntry | undefined {
+    return this.list.find((t) => t.id === id)
+  }
+
+  current(): TerminalEntry | undefined {
+    return this.list[this.active]
+  }
+
+  /** Activates the next (1) or previous (-1) terminal, wrapping around. */
+  next(delta: number): void {
+    const n = this.list.length
+    if (n > 0) this.active = (this.active + delta + n) % n
+  }
+
+  labels(): string[] {
+    return this.list.map((t, i) => `${i + 1}: ${t.name}`)
+  }
+}
+
+export type TerminalContentEvents = {
+  /** The content area has a new size in cells. */
+  resize: (cols: number, rows: number) => void
+}
+
+export class TerminalContent implements PanelContent {
+  readonly id = "terminal"
+  readonly title = "TERMINAL"
+  private reported = { cols: 0, rows: 0 }
+
+  constructor(
+    private readonly model: TerminalModel,
+    private readonly events: TerminalContentEvents,
+  ) {}
+
+  badge(): number {
+    return 0
+  }
+
+  /** The terminals, when there are several (VS Code's terminal list). */
+  actions(): PanelAction[] {
+    const { list, active } = this.model
+    if (list.length < 2) return []
+    return this.model.labels().map((label, i) => ({ id: String(list[i]!.id), label, active: i === active }))
+  }
+
+  /** The cells the content had when last drawn. */
+  size(): { cols: number; rows: number } {
+    return this.reported
+  }
+
+  draw(buf: OptimizedBuffer, x: number, y: number, w: number, h: number, focused: boolean): { x: number; y: number } | null {
+    if (w !== this.reported.cols || h !== this.reported.rows) {
+      this.reported = { cols: w, rows: h }
+      queueMicrotask(() => this.events.resize(w, h))
+    }
+    const bg = color(theme.terminalBg)
+    fill(buf, x, y, w, h, bg)
+    const entry = this.model.current()
+    if (!entry) {
+      text(buf, x + 2, y, "Ctrl+Shift+` opens a terminal.", w - 3, color(theme.dim), bg)
+      return null
+    }
+    const { lines, cursor } = entry.screen
+    for (let row = 0; row < Math.min(h, lines.length); row++) drawRow(buf, x, y + row, w, lines[row]!)
+    if (!cursor.visible || cursor.row >= h || cursor.col >= w) return null
+    if (focused) return { x: x + cursor.col, y: y + cursor.row }
+    const under = charAt(lines[cursor.row] ?? [], cursor.col)
+    buf.drawText(under, x + cursor.col, y + cursor.row, bg, color(theme.terminalCursor))
+    return null
+  }
+}
+
+/** Draws a row's runs, cut at `w` cells. */
+function drawRow(buf: OptimizedBuffer, x: number, y: number, w: number, runs: TerminalRun[]): void {
+  let col = 0
+  for (const run of runs) {
+    if (col >= w) return
+    const c = runColors(run)
+    let shown = run.text
+    if (col + width(shown) > w) {
+      shown = ""
+      for (const ch of run.text) {
+        if (col + width(shown + ch) > w) break
+        shown += ch
+      }
+    }
+    buf.drawText(shown, x + col, y, color(c.fg), color(c.bg), c.attributes)
+    col += width(shown)
+  }
+}
+
+/** The char in a cell of a row; a space when there is none. */
+function charAt(runs: TerminalRun[], col: number): string {
+  let at = 0
+  for (const run of runs) {
+    for (const ch of run.text) {
+      const w = width(ch)
+      if (col < at + w) return ch
+      at += w
+    }
+  }
+  return " "
+}

@@ -43,8 +43,11 @@ import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
 import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
 import { compileBindings, defaultBindings, KeyResolver, keyLabelOf, type Binding } from "./keybindings"
-import { editorAction, explorerAction, type EditorAction, type ExplorerAction, type GlobalAction } from "./keymap"
+import { editorAction, explorerAction, type EditorAction, type ExplorerAction, type GlobalAction, type LanguageCommand, type TerminalCommand } from "./keymap"
 import { chordLabel, chordOf, sameChord } from "./keys"
+import { LanguageUi } from "./language"
+import { languageName } from "./languages"
+import { PanelView } from "./panel"
 import {
   ActivityBar,
   ExplorerView,
@@ -59,7 +62,8 @@ import {
   type SidebarView,
   type StatusMessage,
 } from "./panels"
-import { fileItem, PICKER_WIDTH, PickerModel, PickerView, type PickerIntent, type PickerItem, type Prompt } from "./picker"
+import { fileItem, filterItems, PICKER_WIDTH, PickerModel, PickerView, symbolItem, type PickerIntent, type PickerItem, type Prompt } from "./picker"
+import type { SymbolItem } from "@vstui/protocol"
 import { RemoteModel, RemoteView, type RemoteIntent } from "./remote-view"
 import type { RpcClient } from "./rpc"
 import {
@@ -76,6 +80,8 @@ import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } f
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
 import { applyTheme, currentTheme } from "./theme"
 import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntries, shortcutItems } from "./workbench-keys"
+import { TerminalUi, type CommandSpec } from "./terminal-ui"
+import { WorkspaceTrust } from "./trust"
 
 export type Clipboard = { write: (text: string) => void }
 
@@ -113,11 +119,15 @@ type Asking =
   | { kind: "shortcuts" }
   /** The keys for the shortcuts row `row`, as they are pressed. */
   | { kind: "record"; row: string; recorder: KeyRecorder }
+  /** Terminal: Rename; an empty name gives the terminal its own back. */
+  | { kind: "renameTerminal" }
 
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
 
-type Focus = "editor" | "sidebar" | "find"
+type Focus = "editor" | "sidebar" | "find" | "panel"
+/** A place to go back to: a line and char of a file. */
+type Location = { path: string; line: number; col: number }
 type Confirm =
   | { kind: "close"; bufferId: number }
   | { kind: "quit" }
@@ -192,6 +202,18 @@ export class Workbench {
   private readonly findWidget: FindWidget
   private readonly picker = new PickerModel()
   private readonly pickerView: PickerView
+  /** What accepting an item of a list in the picker does. */
+  private pickList: ((index: number) => Promise<void>) | null = null
+  /** The symbols the picker's `@` mode lists, and the buffer state they are of. */
+  private symbols: { seq: number; bufferId: number; items: SymbolItem[] } | null = null
+  private readonly lang: LanguageUi
+  private readonly trust: WorkspaceTrust
+  private readonly panel: PanelView
+  private panelOpen = false
+  private readonly term: TerminalUi
+  /** Where Go Back and Go Forward go. */
+  private back: Location[] = []
+  private forward: Location[] = []
   /** Answers an extension's picker when it closes. */
   private pickDone: ((answer: number[] | string | null) => void) | null = null
   /** Extension pickers wait for the one before them. */
@@ -374,6 +396,8 @@ export class Workbench {
           await this.command({ type: "click", row, col, extend })
         }),
       scroll: (lines) => this.input(() => this.command({ type: "scroll", lines })),
+      hover: (cell) => this.lang.mouseAt(cell),
+      definition: () => this.input(() => this.lang.command("definition")),
       resize: (width, height) => {
         this.textSize = { width, height }
         this.run(() => this.command({ type: "resize", width, height }))
@@ -386,7 +410,63 @@ export class Workbench {
           if (item?.command) this.runExtensionCommand(item.command.command, item.command.args)
         }),
       remote: () => click(() => this.remoteMenu()),
+      problems: () => click(async () => this.showPanel("problems")),
+      trust: () => click(async () => this.trust.manage()),
     })
+    const pick = (placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>) => {
+      this.closePicker()
+      this.lang.closeAll()
+      this.picker.showList(placeholder, items)
+      this.pickList = accept
+    }
+    this.lang = new LanguageUi(renderer, rpc, root, {
+      tab: () => this.tabs[this.active] ?? null,
+      update: (state) => this.update(state),
+      openAt: (path, line, start, end) => this.openAt(path, line, start, end),
+      flash: (text, error) => this.flash(text, error),
+      run: (task) => this.run(task),
+      pick,
+    })
+    this.trust = new WorkspaceTrust(rpc, {
+      run: (task) => this.run(task),
+      pick,
+      flash: (text, error) => this.flash(text, error),
+      trustChanged: (trusted) => this.extensions?.trustChanged(trusted),
+      busy: () => this.picker.open,
+    })
+    this.term = new TerminalUi(rpc, {
+      run: (task) => this.run(task),
+      flash: (text, error) => this.flash(text, error),
+      empty: () => this.leaveEmptyTerminal(),
+    })
+    this.panel = new PanelView(renderer, {
+      click: (row) =>
+        click(async () => {
+          this.focus = "panel"
+          if (this.panel.active()?.id === "terminal") return
+          if (this.lang.problemsContent.click(row) === "open") await this.openProblem()
+        }),
+      scroll: (direction, row, col) =>
+        this.input(async () => {
+          if (this.panel.active()?.id === "terminal") await this.term.wheel(direction, row, col)
+        }),
+      action: (id) =>
+        click(async () => {
+          this.term.select(Number(id))
+          this.focus = "panel"
+        }),
+      select: (id) =>
+        click(async () => {
+          this.panel.activeId = id
+          this.focus = "panel"
+        }),
+      close: () =>
+        click(async () => {
+          this.panelOpen = false
+          if (this.focus === "panel") this.focus = "editor"
+        }),
+    })
+    this.panel.tabs = [this.lang.problemsContent, this.term.content]
     this.extensionsView = new ExtensionsView(renderer, this.extensionsModel, {
       focus: (field) =>
         click(async () => {
@@ -439,6 +519,7 @@ export class Workbench {
     editorColumn.add(this.tabBar)
     editorColumn.add(this.editor)
     editorColumn.add(this.findWidget)
+    editorColumn.add(this.panel)
     const main = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
     main.add(this.activity)
     main.add(this.explorer)
@@ -454,6 +535,9 @@ export class Workbench {
     this.window.add(main)
     this.window.add(this.status)
     this.window.add(this.pickerView)
+    this.window.add(this.lang.hoverWidget)
+    this.window.add(this.lang.completionWidget)
+    this.window.add(this.lang.renameWidget)
     renderer.root.add(this.window)
   }
 
@@ -462,6 +546,7 @@ export class Workbench {
   destroy(): void {
     this.destroyed = true
     this.closePicker()
+    this.lang.closeAll()
     // The queue runs nothing more: what waits on it ends now.
     for (const cancel of this.waiting) cancel()
     this.waiting.clear()
@@ -517,6 +602,8 @@ export class Workbench {
     this.run(async () => {
       await this.applySettings(await this.rpc.call("settings/get", {}))
       this.applyKeybindings(await this.rpc.call("keybindings/get", {}))
+      // Without an answer the trust stays unknown: extensions see an untrusted folder.
+      await this.trust.load().catch((e: unknown) => this.flash(`Workspace Trust: ${errorText(e)}`, true))
       await this.tree.load()
       await this.refreshScm()
       if (openPath) await this.openFile(openPath)
@@ -534,6 +621,7 @@ export class Workbench {
     if (!options || this.disposed || this.destroyed) return
     const service = new ExtensionsService(this.rpc, this.root, this.port(), { launcher: options.launcher, extensionsDir: options.dir })
     this.extensions = service
+    this.lang.providers.add(service.languageProvider())
     this.run(async () => {
       const settings = this.settingsModel.state ?? (await this.rpc.call("settings/get", {}))
       void service.start(settings).catch((e: unknown) => this.run(async () => this.flash(`Extensions did not start: ${errorText(e)}`, true)))
@@ -595,6 +683,7 @@ export class Workbench {
             this.applyColorTheme(true)
           }
         }),
+      trusted: () => this.trust.trusted,
     }
   }
 
@@ -743,11 +832,19 @@ export class Workbench {
 
   private async onKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
     if (this.asking?.kind === "record") return this.onRecordKey(k, this.asking)
-    const chord = chordOf(k)
-    const waiting = this.resolver.pending !== null
-    // The picker takes every key but the ones that open it again or quit.
     const picker = this.picker.open
-    const resolved = chord ? this.resolver.press(chord, bindingFilter(this.contextKeys(), picker)) : ({ kind: "none" } as const)
+    const waiting = this.resolver.pending !== null
+    if (!picker && !waiting && this.focus === "editor") {
+      // The rename box takes every key until Enter or Escape; an open
+      // completion list or hover takes its own keys: they come before the
+      // key bindings, so no binding takes them by accident.
+      const renaming = this.lang.rename.open
+      if ((await this.lang.key(k)) || renaming) return
+    }
+    if (!picker) this.leaveEmptyTerminal()
+    const chord = chordOf(k)
+    const terminal = !picker && this.terminalFocused()
+    const resolved = chord ? this.resolver.press(chord, bindingFilter(this.contextKeys(), picker, terminal)) : ({ kind: "none" } as const)
     if (waiting && this.message?.text.endsWith("Waiting for second key of chord...")) this.message = null
     switch (resolved.kind) {
       case "chord":
@@ -763,7 +860,10 @@ export class Workbench {
       if (this.asking?.kind === "theme") this.previewTheme()
       return
     }
+    // A focused terminal gets every key no binding took.
+    if (terminal) return this.term.key(k)
     if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
+    if (this.focus === "panel") return this.onPanelKey(k)
     if (this.focus === "find") {
       const intent = this.findModel.key(k)
       if (intent) await this.onFind(intent)
@@ -788,6 +888,13 @@ export class Workbench {
       sidebarView: this.sidebarView,
       sidebarTextInput: this.sidebarTextInput(),
       findOpen: this.findModel.open && this.tabs[this.active] !== undefined,
+      panelOpen: this.panelOpen,
+      panelView: this.panel.active()?.id ?? null,
+      terminalCount: this.term.model.list.length,
+      suggestOpen: this.lang.completion.open,
+      renameOpen: this.lang.rename.open,
+      hoverOpen: this.lang.hover.open,
+      trusted: this.trust.trusted,
       tab: this.tabs[this.active] ?? null,
       settings: this.settingsModel.state?.effective ?? {},
       extra: this.contexts,
@@ -959,6 +1066,129 @@ export class Workbench {
     const value = themeSettingValue(info, vscodeFile)
     this.themeName = value
     await this.setSetting(inWorkspace ? "workspace" : "user", "workbench.colorTheme", value)
+  }
+
+  /** A key for the panel's PROBLEMS tab. */
+  private async onPanelKey(k: KeyEvent): Promise<void> {
+    const intent = this.lang.problems.key(k)
+    if (intent === "close") this.focus = "editor"
+    if (intent === "open") await this.openProblem()
+  }
+
+  /** Opens the selected problem's file at its start. */
+  private async openProblem(): Promise<void> {
+    const current = this.lang.problems.current()
+    if (!current) return
+    const { line, column } = current.problem
+    await this.openAt(current.path, line, column, column)
+  }
+
+  /** The TERMINAL tab without terminals has nothing to type into: the
+   * focus goes back to the editor, as VS Code does when the last terminal
+   * closes. The tab stays, with how to open one. */
+  private leaveEmptyTerminal(): void {
+    if (this.focus === "panel" && this.panel.active()?.id === "terminal" && !this.term.model.current()) this.focus = "editor"
+  }
+
+  /** The terminal shows in the panel and has the keys. */
+  private terminalFocused(): boolean {
+    return this.focus === "panel" && this.panelOpen && this.panel.active()?.id === "terminal"
+  }
+
+  /** View: Toggle Terminal (VS Code): shows the terminal, with a new one
+   * when there is none, and focuses it; when it is focused, hides the panel. */
+  private async toggleTerminal(): Promise<void> {
+    if (this.terminalFocused()) {
+      this.panelOpen = false
+      this.focus = "editor"
+      return
+    }
+    this.showPanel("terminal")
+    if (!this.term.model.current()) await this.newTerminal()
+  }
+
+  /** Terminal: Create New Terminal. */
+  private async newTerminal(): Promise<void> {
+    this.showPanel("terminal")
+    this.term.guessWidth(this.editor.width)
+    await this.term.create()
+  }
+
+  private async onTerminal(command: TerminalCommand): Promise<void> {
+    switch (command) {
+      case "kill":
+        return this.term.kill()
+      case "next":
+      case "previous":
+        this.showPanel("terminal")
+        this.term.model.next(command === "next" ? 1 : -1)
+        return
+      case "clear":
+        return this.term.clear()
+      case "rename": {
+        const entry = this.term.model.current()
+        if (!entry) return
+        const typed = (text: string) =>
+          choice(text, text.trim() || entry.ownName, text.trim() ? "Rename the terminal" : "Give the terminal its own name back")
+        this.ask({ kind: "renameTerminal" }, { placeholder: "Enter terminal name", items: [], typed, typedFirst: true }, entry.name)
+        return
+      }
+    }
+  }
+
+  /** Shows the panel with a tab and focuses it. */
+  private showPanel(id: string): void {
+    this.panelOpen = true
+    this.panel.activeId = id
+    this.focus = "panel"
+  }
+
+  /** View: Toggle Panel, and View: Toggle Problems: shows the tab and
+   * focuses it; when it is focused already, hides the panel. */
+  private togglePanel(id: string | null): void {
+    const tabId = id ?? this.panel.active()?.id ?? "problems"
+    if (this.panelOpen && this.focus === "panel" && this.panel.active()?.id === tabId) {
+      this.panelOpen = false
+      this.focus = "editor"
+      return
+    }
+    this.showPanel(tabId)
+  }
+
+  /** Opens a file with a range of a line selected; Go Back returns to
+   * where the cursor was. */
+  private async openAt(path: string, line: number, start: number, end: number): Promise<void> {
+    const here = this.here()
+    if (here) {
+      this.back.push(here)
+      if (this.back.length > 50) this.back.shift()
+      this.forward = []
+    }
+    await this.openFile(path)
+    await this.command({ type: "select", line, start, end })
+  }
+
+  /** Where the cursor is. */
+  private here(): Location | null {
+    const tab = this.tabs[this.active]
+    return tab ? { path: tab.path, line: tab.cursorLine - 1, col: tab.cursorCol - 1 } : null
+  }
+
+  /** Go Back (`back`) or Go Forward. */
+  private async navigate(back: boolean): Promise<void> {
+    const to = (back ? this.back : this.forward).pop()
+    if (!to) return
+    const here = this.here()
+    if (here) (back ? this.forward : this.back).push(here)
+    await this.openFile(to.path)
+    await this.command({ type: "select", line: to.line, start: to.col, end: to.col })
+  }
+
+  private async onLanguage(command: LanguageCommand): Promise<void> {
+    if (command === "symbols") return this.openPicker("@")
+    if (command === "back" || command === "forward") return this.navigate(command === "back")
+    if (this.focus !== "editor" && command !== "restart") this.focus = "editor"
+    return this.lang.command(command)
   }
 
   /** A key for the focused sidebar view. */
@@ -1238,6 +1468,24 @@ export class Workbench {
   /** Asks about unsaved changes right before the app closes this window:
    * edits may have come in while the next folder was opening. Resolves
    * true to close (after Save All or Don't Save), false to stay. */
+  /** Runs a command in a new terminal of the panel, as tasks do (VS Code's
+   * task terminal): it shows the panel, and the terminal stays after the
+   * command ends until a key closes it. `exited` resolves with the exit
+   * code; with none when the command is killed or ends by a signal. */
+  async runInTerminal(spec: CommandSpec): Promise<{ id: number; exited: Promise<number | null> }> {
+    this.showPanel("terminal")
+    this.term.guessWidth(this.editor.width)
+    const entry = await this.term.create(spec)
+    this.sync()
+    return { id: entry.id, exited: this.term.exited(entry.id) }
+  }
+
+  /** How a terminal's program ended, as `runInTerminal`'s `exited`; it
+   * resolves at once when the program ended already. */
+  terminalExited(id: number): Promise<number | null> {
+    return this.term.exited(id)
+  }
+
   confirmLeave(): Promise<boolean> {
     if (this.destroyed) return Promise.resolve(false)
     return new Promise((resolve) =>
@@ -1304,6 +1552,8 @@ export class Workbench {
         return this.recordKeys(item)
       case "record":
         return
+      case "renameTerminal":
+        return this.term.rename(item.id)
       case "disconnected":
       case "remoteMenu":
         if (item.id === "reconnect") return this.remoteReconnect()
@@ -1667,6 +1917,17 @@ export class Workbench {
       if (input && this.searchModel.field !== "replace") this.scheduleSearch()
       return
     }
+    this.leaveEmptyTerminal()
+    if (this.terminalFocused()) return this.term.paste(text)
+    if (this.focus === "panel") {
+      this.lang.problems.filter.insert(text)
+      this.lang.problems.move(0)
+      return
+    }
+    if (this.lang.rename.open) {
+      this.lang.rename.input.insert(text)
+      return
+    }
     if (this.focus !== "editor") return
     await this.command({ type: "insert", text })
   }
@@ -1711,6 +1972,20 @@ export class Workbench {
       case "agentsStop":
         await this.rpc.call("agents/stop", {})
         return
+      case "language":
+        return this.onLanguage(action.command)
+      case "togglePanel":
+        return this.togglePanel(null)
+      case "toggleProblems":
+        return this.togglePanel("problems")
+      case "toggleTerminal":
+        return this.toggleTerminal()
+      case "newTerminal":
+        return this.newTerminal()
+      case "terminal":
+        return this.onTerminal(action.command)
+      case "manageTrust":
+        return this.trust.manage()
       case "remoteConnect":
         return this.remoteConnect()
       case "remoteReconnect":
@@ -1751,8 +2026,21 @@ export class Workbench {
 
   private async openPicker(text: string): Promise<void> {
     this.closePicker()
+    this.lang.closeAll()
+    this.pickList = null
     this.picker.show(text)
     await this.onPicker("change")
+  }
+
+  /** The symbols of the active editor, asked for once per state. */
+  private async editorSymbols(): Promise<SymbolItem[]> {
+    const tab = this.tabs[this.active]
+    if (!tab) return []
+    if (this.symbols?.bufferId !== tab.bufferId || this.symbols.seq !== tab.seq) {
+      const { symbols } = await this.rpc.call("language/symbols", { bufferId: tab.bufferId })
+      this.symbols = { seq: tab.seq, bufferId: tab.bufferId, items: symbols }
+    }
+    return this.symbols.items
   }
 
   private async onPicker(intent: PickerIntent): Promise<void> {
@@ -1777,6 +2065,8 @@ export class Workbench {
       case "change":
         if (picker.mode === "prompt") return picker.setItems(picker.promptItems())
         if (picker.mode === "commands") return picker.setItems(commandItems(picker.query(), this.extensionCommands(), (id) => keyLabelOf(this.bindings, id)))
+        if (picker.mode === "list") return picker.setItems(picker.filterList())
+        if (picker.mode === "symbols") return picker.setItems(filterItems(picker.query(), (await this.editorSymbols()).map(symbolItem)))
         return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
       case "accept": {
         const item = picker.current()
@@ -1788,6 +2078,13 @@ export class Workbench {
         this.asking = null
         if (mode === "prompt") return asking ? this.onAnswer(asking, item) : undefined
         if (mode === "files") return this.openFile(join(this.root, item.id))
+        if (mode === "list") return this.pickList?.(Number(item.id))
+        if (mode === "symbols") {
+          const symbol = this.symbols?.items[Number(item.id)]
+          const tab = this.tabs[this.active]
+          if (symbol && tab) await this.openAt(tab.path, symbol.line, symbol.start, symbol.end)
+          return
+        }
         const command = commandById(item.id, this.extensionCommands())
         if (command) await this.runAction(command.action, undefined, null)
         return
@@ -1882,7 +2179,9 @@ export class Workbench {
   /** Sends a command to the active tab. */
   private async command(command: EditorCommand): Promise<void> {
     const tab = this.tabs[this.active]
-    if (tab) this.update(await this.rpc.call("buffer/command", { bufferId: tab.bufferId, command }))
+    if (!tab) return
+    this.update(await this.rpc.call("buffer/command", { bufferId: tab.bufferId, command }))
+    this.lang.afterCommand(command)
   }
 
   /** Opens a file in a tab, or shows its tab if it is open already. */
@@ -1918,6 +2217,7 @@ export class Workbench {
   /** Makes another tab active. The index wraps around. */
   private async activate(index: number): Promise<void> {
     if (this.tabs.length === 0) return
+    this.lang.closeAll()
     this.active = (index + this.tabs.length) % this.tabs.length
     this.focus = "editor"
     // The tab may have been drawn at another size.
@@ -2040,16 +2340,31 @@ export class Workbench {
     this.status.workspace = basename(this.root)
     this.status.remote = this.remote ? `SSH: ${this.remote.host}` : this.icons.glyph.remote
     this.status.remoteActive = this.remote !== null
-    this.status.message = this.message
+    // With nothing flashed, the problem at the cursor shows (VS Code's
+    // status bar does this with `problems.showCurrentInStatus`).
+    this.status.message = this.message ?? (tab?.problem ? { text: tab.problem, error: false } : null)
+    this.status.problems = this.lang.statusProblems()
+    this.status.hint = this.lang.statusHint(tab)
+    this.status.restricted = this.trust.restricted
     this.syncExtensions(tab)
     this.status.rightItems = tab
       ? [
           `Ln ${tab.cursorLine}, Col ${tab.cursorCol}`,
           ...(tab.cursorCount > 1 ? [`${tab.cursorCount} cursors`] : []),
-          tab.language ?? "plain text",
+          languageName(tab.language),
           "UTF-8",
         ]
       : []
+    this.panel.visible = this.panelOpen
+    this.panel.hasFocus = this.focus === "panel" && !this.picker.open
+    if (this.focus === "panel" && !this.panelOpen) this.focus = "editor"
+    const editorFocused = this.focus === "editor" && !this.picker.open
+    const gutter = this.editor.gutter()
+    const area = { x: this.editor.x + gutter, y: this.editor.y, width: this.editor.textArea().width, height: this.editor.height }
+    const primary = tab?.frame.cursors.find((c) => c.primary)
+    const cursor = primary ? { x: area.x + primary.col, y: area.y + primary.row } : null
+    this.lang.place(tab, cursor, area, editorFocused)
+    this.editor.hasFocus = editorFocused && !this.lang.rename.open
     this.renderer.requestRender()
   }
 }

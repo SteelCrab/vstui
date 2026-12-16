@@ -5,7 +5,7 @@
 
 import type { MotionKind } from "@vstui/protocol"
 import { fuzzyMatch } from "./fuzzy"
-import type { EditorAction, GlobalAction } from "./keymap"
+import type { EditorAction, GlobalAction, LanguageCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 
 export type Action = GlobalAction | EditorAction
@@ -32,6 +32,8 @@ const editor = (type: EditorCommandType): EditorAction => ({ kind: "command", co
 const move = (motion: MotionKind, extend: boolean): EditorAction => ({ kind: "command", command: { type: "move", motion, extend } })
 
 const TEXT = "editorTextFocus"
+const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
+const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
 
 /** VS Code's cursor commands: `cursorLeft`, and `cursorLeftSelect` with Shift. */
 function cursor(id: string, motion: MotionKind, keys: string[]): CommandSpec[] {
@@ -145,6 +147,34 @@ export const COMMANDS: CommandSpec[] = [
   // After removeSecondaryCursors: Escape closes the find widget first.
   { id: "closeFindWidget", keys: ["escape"], when: "editorFocus && findWidgetVisible", action: { kind: "closeFind" } },
   { id: "type", action: { kind: "type" } },
+  // Language features (stage 4). Their keys act on the editor's text.
+  { id: "editor.action.revealDefinition", title: "Go to Definition", keys: ["f12"], when: TEXT, action: language("definition") },
+  { id: "editor.action.goToTypeDefinition", title: "Go to Type Definition", action: language("typeDefinition") },
+  { id: "editor.action.goToImplementation", title: "Go to Implementations", action: language("implementation") },
+  { id: "editor.action.goToReferences", title: "Go to References", keys: ["shift+f12"], when: TEXT, action: language("references") },
+  // Ctrl+Shift+O, Ctrl+Shift+- and Shift+Alt+F need the Kitty keyboard
+  // protocol; without it Ctrl+- arrives as Ctrl+_.
+  { id: "workbench.action.gotoSymbol", title: "Go to Symbol in Editor...", keys: ["ctrl+shift+o"], action: language("symbols") },
+  { id: "workbench.action.navigateBack", title: "Go Back", keys: ["ctrl+-", "ctrl+_"], action: language("back") },
+  { id: "workbench.action.navigateForward", title: "Go Forward", keys: ["ctrl+shift+-"], action: language("forward") },
+  { id: "editor.action.rename", title: "Rename Symbol", keys: ["f2"], when: TEXT, action: language("rename") },
+  { id: "editor.action.formatDocument", title: "Format Document", keys: ["shift+alt+f"], when: TEXT, action: language("format") },
+  { id: "editor.action.triggerSuggest", title: "Trigger Suggest", keys: ["ctrl+space"], when: TEXT, action: language("suggest") },
+  // Without the Kitty keyboard protocol Ctrl+I arrives as Tab.
+  { id: "editor.action.showHover", title: "Show or Focus Hover", keys: ["ctrl+k ctrl+i", "ctrl+k tab"], when: TEXT, action: language("hover") },
+  { id: "vstui.languageServer.restart", title: "Developer: Restart Language Server", action: language("restart") },
+  { id: "workbench.trust.manage", title: "Workspaces: Manage Workspace Trust", action: { kind: "manageTrust" } },
+  // The panel and the terminal (stage 5). Ctrl+` needs the Kitty keyboard
+  // protocol: elsewhere it arrives as Ctrl+Space.
+  { id: "workbench.action.togglePanel", title: "View: Toggle Panel", keys: ["ctrl+j"], action: { kind: "togglePanel" } },
+  { id: "workbench.actions.view.problems", title: "View: Toggle Problems", keys: ["ctrl+shift+m"], action: { kind: "toggleProblems" } },
+  { id: "workbench.action.terminal.toggleTerminal", title: "View: Toggle Terminal", keys: ["ctrl+`"], action: { kind: "toggleTerminal" } },
+  { id: "workbench.action.terminal.new", title: "Terminal: Create New Terminal", keys: ["ctrl+shift+`", "ctrl+shift+~"], action: { kind: "newTerminal" } },
+  { id: "workbench.action.terminal.kill", title: "Terminal: Kill the Active Terminal Instance", action: terminal("kill") },
+  { id: "workbench.action.terminal.focusNext", title: "Terminal: Focus Next Terminal", action: terminal("next") },
+  { id: "workbench.action.terminal.focusPrevious", title: "Terminal: Focus Previous Terminal", action: terminal("previous") },
+  { id: "workbench.action.terminal.clear", title: "Terminal: Clear", action: terminal("clear") },
+  { id: "workbench.action.terminal.rename", title: "Terminal: Rename", action: terminal("rename") },
   { id: "workbench.action.quit", title: "Quit", keys: ["ctrl+q"], action: { kind: "quit" } },
 ]
 

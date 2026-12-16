@@ -505,5 +505,183 @@ exports.activate = () => vscode.commands.registerCommand("spin.go", () => { whil
     await r.service.stop()
     await until(() => !alive(), "the child stopped", 5000)
   })
-})
 
+  /** Opens `a.rs` in a tab the host knows. */
+  async function openRust(rig: Rig) {
+    const state = await rig.server.client.call("buffer/open", { path: join(rig.root, "a.rs"), width: 80, height: 20 })
+    rig.port.tabList.push(state)
+    rig.service.opened(state)
+    rig.service.activeChanged(state)
+    return state
+  }
+
+  test("a provider that never answers is left out after the limit; the others' answers come", async () => {
+    r = await rig({
+      files: { "a.rs": "fn main() {}\n" },
+      limits: { providerMs: 300 },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { activationEvents: ["onLanguage:rust"] },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  vscode.window.showInformationMessage("ready")
+  context.subscriptions.push(
+    vscode.languages.registerHoverProvider("rust", { provideHover: () => new Promise(() => {}) }),
+    vscode.languages.registerHoverProvider({ language: "rust" }, { provideHover: () => new vscode.Hover("Quick answer") }),
+    vscode.languages.registerHoverProvider({ language: "python" }, { provideHover: () => new vscode.Hover("Wrong language") }),
+  )
+}`,
+        }),
+    })
+    await start(r)
+    const state = await openRust(r)
+    await until(() => r!.port.flashes.includes("ready"), "activation")
+    const asked = Date.now()
+    const hover = await r.service.languageProvider().hover!(state, null)
+    expect(hover).toEqual({ text: "Quick answer", markdown: true })
+    expect(Date.now() - asked).toBeLessThan(2000)
+    // The host still answers.
+    expect(await r.service.languageProvider().hover!(state, null)).toEqual({ text: "Quick answer", markdown: true })
+    expect(r.port.flashes.some((f) => f.includes("not responding"))).toBe(false)
+  })
+
+  test("a provider that never gives the host back kills it and names its extension", async () => {
+    r = await rig({
+      files: { "a.rs": "fn main() {}\n" },
+      launcher: (dir) => processLauncher(join(dir, "host.log")),
+      limits: { providerMs: 500 },
+      before: (dir) =>
+        writeExtension(dir, {
+          name: "spin",
+          manifest: { activationEvents: ["onLanguage:rust"] },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  vscode.window.showInformationMessage("ready")
+  context.subscriptions.push(vscode.languages.registerHoverProvider("rust", { provideHover: () => { while (true) {} } }))
+}`,
+        }),
+    })
+    await start(r)
+    const state = await openRust(r)
+    await until(() => r!.port.flashes.includes("ready"), "activation", 10_000)
+    const asked = Date.now()
+    await expect(r.service.languageProvider().hover!(state, null)).rejects.toThrow()
+    expect(Date.now() - asked).toBeLessThan(5000)
+    await until(() => r!.port.flashes.some((f) => f.includes("not responding")), "the hang found", 10_000)
+    expect(r.port.flashes).toContain("Extension test.spin is not responding; the extension host was restarted.")
+  })
+
+  test("in Restricted Mode an extension that does not support it waits for trust", async () => {
+    r = await rig({
+      files: { "x.marker": "" },
+      before: (dir) => {
+        writeExtension(dir, {
+          name: "strict",
+          manifest: {
+            activationEvents: ["workspaceContains:x.marker"],
+            capabilities: { untrustedWorkspaces: { supported: false } },
+            contributes: { commands: [{ command: "strict.go", title: "Go" }] },
+          },
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  vscode.window.showInformationMessage("strict on " + vscode.workspace.isTrusted)
+  vscode.commands.registerCommand("strict.go", () => vscode.window.showInformationMessage("strict went"))
+}`,
+        })
+        writeExtension(dir, {
+          name: "limited",
+          manifest: { activationEvents: ["*"], capabilities: { untrustedWorkspaces: { supported: "limited" } } },
+          main: `exports.activate = () => require("vscode").window.showInformationMessage("limited on")`,
+        })
+      },
+    })
+    r.port.trust = false
+    await start(r)
+    await until(() => r!.port.flashes.includes("limited on"), "the limited extension")
+    await Bun.sleep(50)
+    expect(r.port.flashes).toEqual(["limited on"])
+    const strict = () => r!.service.extensions().find((e) => e.id === "test.strict")!
+    expect([strict().active, strict().restricted]).toEqual([false, true])
+    await expect(r.service.execute("strict.go")).rejects.toThrow("This extension is disabled in Restricted Mode")
+    r.service.trustChanged(true)
+    await until(() => r!.port.flashes.includes("strict on true"), "the activation after the grant")
+    await until(() => strict().active && !strict().restricted, "the new state")
+    await r.service.execute("strict.go")
+    await until(() => r!.port.flashes.includes("strict went"), "the command")
+  })
+
+  test("a snippet completion goes in as text, with the cursor at its final tab stop", async () => {
+    r = await rig({
+      files: { "a.rs": "fn main() { lo }\n" },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { activationEvents: ["onLanguage:rust"] },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  vscode.window.showInformationMessage("ready")
+  const item = new vscode.CompletionItem("log")
+  item.insertText = new vscode.SnippetString("log(\${1:msg})$0")
+  context.subscriptions.push(vscode.languages.registerCompletionItemProvider("rust", { provideCompletionItems: () => [item] }))
+}`,
+        }),
+    })
+    await start(r)
+    let state = await openRust(r)
+    await until(() => r!.port.flashes.includes("ready"), "activation")
+    state = await r.server.client.call("buffer/command", { bufferId: state.bufferId, command: { type: "select", line: 0, start: 14, end: 14 } })
+    const provider = r.service.languageProvider()
+    const list = await provider.completion!(state, null)
+    expect(list!.items.map((i) => i.label)).toEqual(["log"])
+    const after = await provider.applyCompletion!(state.bufferId, list!.resultId, 0)
+    const text = await r.server.client.call("buffer/text", { bufferId: state.bufferId, includeText: true })
+    expect(text.text).toBe("fn main() { log(msg) }\n")
+    expect(after.cursorCol).toBe(21)
+  })
+
+  test("disabling an extension takes its diagnostics away", async () => {
+    r = await rig({
+      files: { "a.rs": "fn main() {}\n" },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { activationEvents: ["onLanguage:rust"] },
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  const c = vscode.languages.createDiagnosticCollection("checks")
+  c.set(vscode.window.activeTextEditor.document.uri, [new vscode.Diagnostic(new vscode.Range(0, 3, 0, 7), "Checked", vscode.DiagnosticSeverity.Information)])
+}`,
+        }),
+    })
+    const problems: string[][] = []
+    r.server.client.on("language/diagnostics", (p) => void problems.push(p.problems.map((x) => `${x.severity} ${x.message} ${x.line}:${x.column}`)))
+    await start(r)
+    await openRust(r)
+    await until(() => problems.at(-1)?.length === 1, "the diagnostic")
+    expect(problems.at(-1)).toEqual(["info Checked 0:3"])
+    await r.service.setEnabled("test.hello", false)
+    await until(() => problems.at(-1)?.length === 0, "the diagnostic gone")
+  })
+
+  test("isTrusted follows the workbench's trust; granting it fires onDidGrantWorkspaceTrust once", async () => {
+    r = await rig({
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { activationEvents: ["*"] },
+          main: `const vscode = require("vscode")
+exports.activate = () => {
+  vscode.workspace.onDidGrantWorkspaceTrust(() => vscode.window.showInformationMessage("granted " + vscode.workspace.isTrusted))
+  vscode.window.showInformationMessage("trusted " + vscode.workspace.isTrusted)
+}`,
+        }),
+    })
+    r.port.trust = false
+    await start(r)
+    await until(() => r!.port.flashes.includes("trusted false"), "activation")
+    r.service.trustChanged(true)
+    r.service.trustChanged(true)
+    await until(() => r!.port.flashes.includes("granted true"), "the grant")
+    r.service.trustChanged(false)
+    await Bun.sleep(20)
+    expect(r.host().api.workspace.isTrusted).toBe(false)
+    expect(r.port.flashes).toEqual(["trusted false", "granted true"])
+  })
+})

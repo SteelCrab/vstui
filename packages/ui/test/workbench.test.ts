@@ -48,6 +48,8 @@ type Options = {
   userSettings?: string
   /** The text of the user keybindings.json. */
   keybindings?: string
+  /** The workspace folder is trusted (Workspace Trust); the default. */
+  trusted?: boolean
   /** Runs an extension host (in this process) on an empty extensions folder. */
   extensions?: boolean
   /** Fills the extensions folder before the window starts. */
@@ -84,6 +86,8 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
   if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
   if (options.keybindings !== undefined) writeFileSync(join(config, "keybindings.json"), options.keybindings)
+  // Tests run language servers without the trust prompt unless they test it.
+  if (options.trusted ?? true) writeFileSync(join(config, "trusted-folders.json"), JSON.stringify({ folders: [realpathSync(dir)] }))
   if (options.recentRemotes) writeFileSync(join(config, "recent-remotes.json"), JSON.stringify(options.recentRemotes))
   // Nor the real home folder, where ~/.ssh/config is.
   const home = mkdtempSync(join(tmpdir(), "vstui-home-"))
@@ -165,13 +169,13 @@ function bgOf(t: TestRendererSetup, text: string): string {
 }
 
 describe("workbench", () => {
-  test("shows the explorer, the open file and the cursor position", async () => {
+  test("shows the explorer, the open file, the cursor position and the language", async () => {
     const { t } = await setup("a.rs")
     const frame = await shows(t, "fn main() {}")
     expect(frame).toContain("EXPLORER")
     expect(frame).toContain("notes.txt")
     expect(frame).toContain("Ln 1, Col 1")
-    expect(frame).toContain("rust")
+    expect(frame).toContain("Rust")
   })
 
   test("typing edits the buffer and Ctrl+S saves it", async () => {
@@ -949,6 +953,177 @@ describe("agents", () => {
   })
 })
 
+describe("language features", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  const settings = JSON.stringify({ "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } } })
+  const code = "fn target() {}\nfn main() {  target();  }\n"
+
+  /** Opens `b.rs` with the fake language server, once it runs. */
+  async function start(text = code, kitty = false): Promise<Env> {
+    const e = await setup("b.rs", { files: { "b.rs": text }, userSettings: settings, kitty, size: { width: 100, height: 20 } })
+    await until(e.t, (f) => f.includes("⊗ "), "the problem counts")
+    return e
+  }
+
+  /** The editor's text rows, without the gutter. */
+  const editorText = (e: Env, frame: string) => frame.split("\n").map((r) => r.slice(ACTIVITY_WIDTH + 28)).join("\n")
+
+  test("problems show in the editor, the status bar and the PROBLEMS panel; Enter goes to one", async () => {
+    // Ctrl+J needs the Kitty protocol: elsewhere it is a line feed, as Shift+Enter may be.
+    const { t } = await start("fn main() {\n    let x = bad;\n}\n", true)
+    await shows(t, "⊗ 1 ⚠ 0")
+    t.mockInput.pressKey("j", { ctrl: true })
+    const frame = await shows(t, "bad word")
+    expect(frame).toContain("PROBLEMS 1")
+    expect(frame).toContain("b.rs")
+    expect(frame).toContain("fake [Ln 2, Col 13]")
+    t.mockInput.pressEnter()
+    // With nothing flashed, the problem at the cursor shows in the status bar.
+    const statusRow = (f: string) => f.split("\n").at(-2) ?? ""
+    await until(t, (f) => statusRow(f).includes("Ln 2, Col 13") && statusRow(f).includes("bad word"), "the problem at the cursor")
+    // Fixing it clears the problem.
+    await t.mockInput.typeText("x")
+    await until(t, (f) => f.includes("⊗ 0 ⚠ 0") && f.includes("No problems have been detected"), "no problems")
+  })
+
+  test("F12 goes to the definition and Ctrl+- comes back", async () => {
+    const e = await start()
+    const { t } = e
+    t.mockInput.pressArrow("down")
+    for (let i = 0; i < 14; i++) t.mockInput.pressArrow("right")
+    await shows(t, "Ln 2, Col 15")
+    t.mockInput.pressKey("F12")
+    await shows(t, "Ln 1, Col 10")
+    t.mockInput.pressKey("_", { ctrl: true })
+    await shows(t, "Ln 2, Col 15")
+  })
+
+  test("Ctrl+Space lists completions and Enter inserts one with its import", async () => {
+    const e = await start()
+    const { t } = e
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressKey("END")
+    await shows(t, "Ln 2, Col 26")
+    t.mockInput.pressKey(" ", { ctrl: true })
+    await shows(t, "target_fn")
+    expect(t.captureCharFrame()).toContain("fn()")
+    // Typing filters the list; the server's item replaces the typed word.
+    await t.mockInput.typeText("ta")
+    await until(t, (f) => !f.includes("other"), "the list filtered")
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "use lib;")
+    expect(editorText(e, frame)).toContain("fn main() {  target();  }target_fn()")
+  })
+
+  test("F2 renames the symbol everywhere in the file", async () => {
+    const { t } = await start()
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("right")
+    t.mockInput.pressKey("F2")
+    await shows(t, "Enter to rename")
+    for (let i = 0; i < 6; i++) t.mockInput.pressBackspace()
+    await t.mockInput.typeText("goal")
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "fn goal() {}")
+    expect(frame).toContain("goal();")
+    expect(frame).toContain("Renamed to goal in 1 file.")
+  })
+
+  test("Shift+Alt+F formats the document", async () => {
+    const { t } = await start(code, true)
+    t.mockInput.pressKey("f", { shift: true, meta: true })
+    await shows(t, "fn main() { target(); }")
+  })
+
+  test("Shift+F12 lists the references; Enter goes to one", async () => {
+    const { t } = await start()
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("right")
+    t.mockInput.pressKey("F12", { shift: true })
+    const frame = await shows(t, "References (2)")
+    expect(frame).toContain("b.rs:2")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, (f) => (f.split("\n").at(-2) ?? "").includes("Ln 2, Col 20"), "the second reference, selected")
+  })
+
+  test("a click on the problem counts shows the PROBLEMS panel", async () => {
+    const { t } = await start()
+    const frame = await shows(t, "⊗ 0 ⚠ 0")
+    const at = locate(frame, "⊗ 0 ⚠ 0")
+    await t.mockMouse.click(at.x + 1, at.y)
+    await shows(t, "No problems have been detected")
+  })
+
+  test("Ctrl+K Ctrl+I shows the hover, Escape closes it", async () => {
+    const { t } = await start()
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("right")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("i", { ctrl: true })
+    await shows(t, "The target word.")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("The target word."), "the hover closed")
+  })
+})
+
+describe("workspace trust", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  const userSettings = JSON.stringify({ "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } } })
+  const files = { "b.rs": "fn main() {\n    let x = bad;\n}\n" }
+  const size = { width: 100, height: 20 }
+  const QUESTION = "Do you trust the authors of the files in this folder?"
+  const statusRow = (f: string) => f.split("\n").at(-2) ?? ""
+  const trusted = (config: string) =>
+    existsSync(join(config, "trusted-folders.json")) ? JSON.parse(readFileSync(join(config, "trusted-folders.json"), "utf8")).folders : []
+
+  test("the first language server asks; yes starts it and is kept", async () => {
+    const { t, config, root } = await setup("b.rs", { files, userSettings, trusted: false, size })
+    const frame = await shows(t, QUESTION)
+    expect(frame).toContain("Yes, I trust the authors")
+    expect(frame).toContain("No, stay in Restricted Mode")
+    expect(statusRow(frame)).toContain("Restricted Mode")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running")
+    expect(trusted(config)).toEqual([root])
+  })
+
+  test("no keeps Restricted Mode; its status bar item asks again", async () => {
+    const { t, config } = await setup("b.rs", { files, userSettings, trusted: false, size })
+    await shows(t, QUESTION)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    let frame = await until(t, (f) => !f.includes(QUESTION), "the question closed")
+    expect(statusRow(frame)).toContain("Restricted Mode")
+    expect(frame).not.toContain("⊗ 1")
+    expect(trusted(config)).toEqual([])
+    const at = locate(frame, "Restricted Mode")
+    await t.mockMouse.click(at.x + 2, at.y)
+    await shows(t, QUESTION)
+    t.mockInput.pressEnter()
+    frame = await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running")
+  })
+
+  test("Workspaces: Manage Workspace Trust takes trust away and gives it back", async () => {
+    const { t, config, root } = await setup("b.rs", { files, userSettings, size })
+    await shows(t, "⊗ 1")
+    const palette = async () => {
+      t.mockInput.pressKey("F1")
+      await t.mockInput.typeText("manage workspace trust")
+      await shows(t, "Workspaces: Manage Workspace Trust")
+      t.mockInput.pressEnter()
+    }
+    await palette()
+    await shows(t, "Stop trusting this folder")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, (f) => statusRow(f).includes("Restricted Mode") && !f.includes("⊗ 1"), "Restricted Mode")
+    expect(trusted(config)).toEqual([])
+    await palette()
+    await shows(t, QUESTION)
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running again")
+    expect(trusted(config)).toEqual([root])
+  })
+})
+
 /** An extension that shows a message for each saved document, opens an
  * untitled document at start, and has a command that runs Save All. */
 function saveWatcher(dir: string): void {
@@ -1595,5 +1770,329 @@ describe("keybindings and color themes", () => {
   test("a .vscode/settings.json tab size applies", async () => {
     const { t } = await setup("tabs.txt", { files: { "tabs.txt": "\tx\n", ".vscode/settings.json": '{\n  // VS Code\n  "editor.tabSize": 2,\n}\n' } })
     await until(t, (f) => /1 {3}x/.test(f), "x after a tab of 2")
+  })
+})
+
+describe("extension language features", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  const settings = JSON.stringify({
+    "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } },
+    "files.associations": { "*.myrs": "rust" },
+  })
+  const code = "fn target() {}\nfn main() {  target();  }\n"
+  const files = { "b.rs": code, "lib.rs": "// lib\nfn helper() {}\n", "c.myrs": "fn other() {}\n", "d.txt": "plain text\n" }
+  const size = { width: 100, height: 20 }
+  const statusRow = (f: string) => f.split("\n").at(-2) ?? ""
+
+  /** A Rust helper: hover, completion and definition providers, and a
+   * diagnostic collection that warns of each `main`; a command clears it. */
+  function helper(dir: string): void {
+    writeExtension(dir, {
+      name: "helper",
+      manifest: {
+        activationEvents: ["onLanguage:rust"],
+        contributes: { commands: [{ command: "helper.clear", title: "Helper: Clear Warnings" }] },
+      },
+      main: `const vscode = require("vscode")
+const path = require("path")
+exports.activate = (context) => {
+  const rust = { language: "rust" }
+  const words = vscode.languages.createDiagnosticCollection("words")
+  const check = (doc) => {
+    if (doc.languageId !== "rust") return
+    const found = []
+    doc.getText().split("\\n").forEach((text, line) => {
+      const at = text.indexOf("main")
+      if (at >= 0) found.push(new vscode.Diagnostic(new vscode.Range(line, at, line, at + 4), "Helper dislikes main", vscode.DiagnosticSeverity.Warning))
+    })
+    words.set(doc.uri, found)
+  }
+  context.subscriptions.push(
+    words,
+    vscode.languages.registerHoverProvider(rust, { provideHover: (doc) => new vscode.Hover("Helper hover for " + doc.languageId) }),
+    vscode.languages.registerCompletionItemProvider(rust, {
+      provideCompletionItems: () => [new vscode.CompletionItem("helper_item", vscode.CompletionItemKind.Function)],
+    }),
+    vscode.languages.registerDefinitionProvider(rust, {
+      provideDefinition: () => new vscode.Location(vscode.Uri.file(path.join(vscode.workspace.rootPath, "lib.rs")), new vscode.Position(1, 3)),
+    }),
+    vscode.workspace.onDidOpenTextDocument(check),
+    vscode.workspace.onDidChangeTextDocument((e) => check(e.document)),
+    vscode.commands.registerCommand("helper.clear", () => words.clear()),
+  )
+  vscode.workspace.textDocuments.forEach(check)
+}`,
+    })
+  }
+
+  async function start(open = "b.rs", kitty = false): Promise<Env> {
+    const e = await setup(open, { files, userSettings: settings, size, kitty, extensions: true, installed: helper })
+    await until(e.t, (f) => f.includes("⊗ "), "the problem counts")
+    return e
+  }
+
+  const hover = (t: TestRendererSetup) => {
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("i", { ctrl: true })
+  }
+
+  test("the hover shows the language server's and the extension's content", async () => {
+    const { t } = await start()
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("right")
+    await until(t, (f) => f.includes("⚠ 1"), "the extension's warning")
+    hover(t)
+    const frame = await until(t, (f) => f.includes("The target word.") && f.includes("Helper hover for rust"), "both hovers")
+    expect(frame.indexOf("The target word.")).toBeLessThan(frame.indexOf("Helper hover for rust"))
+  })
+
+  test("completion lists the items of both; Enter inserts the extension's item", async () => {
+    const e = await start()
+    const { t } = e
+    await until(t, (f) => f.includes("⚠ 1"), "the extension running")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressKey("END")
+    await shows(t, "Ln 2, Col 26")
+    t.mockInput.pressKey(" ", { ctrl: true })
+    await until(t, (f) => f.includes("target_fn") && f.includes("helper_item"), "both lists")
+    await t.mockInput.typeText("hel")
+    await until(t, (f) => !f.includes("target_fn"), "the list filtered")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("}helper_item") && statusRow(f).includes("Ln 2, Col 37"), "the item inserted")
+  })
+
+  test("F12 goes to the extension's definition", async () => {
+    const { t } = await start()
+    await until(t, (f) => f.includes("⚠ 1"), "the extension running")
+    // The language server knows no definition of `fn`.
+    t.mockInput.pressKey("F12")
+    const frame = await until(t, (f) => f.includes("fn helper() {}") && statusRow(f).includes("Ln 2, Col 4"), "lib.rs")
+    expect(frame).toContain("lib.rs")
+  })
+
+  test("the extension's diagnostics are problems until it clears them", async () => {
+    const { t } = await start("b.rs", true)
+    await shows(t, "⊗ 0 ⚠ 1")
+    t.mockInput.pressKey("j", { ctrl: true })
+    const frame = await shows(t, "Helper dislikes main")
+    expect(frame).toContain("PROBLEMS 1")
+    expect(frame).toContain("[Ln 2, Col 4]")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("helper clear")
+    await shows(t, "Helper: Clear Warnings")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("⊗ 0 ⚠ 0") && f.includes("No problems have been detected"), "no problems")
+  })
+
+  test("providers are asked by the language files.associations gives, and only for their language", async () => {
+    const { t } = await start("c.myrs")
+    hover(t)
+    await shows(t, "Helper hover for rust")
+    t.mockInput.pressEscape()
+    // Escape and Ctrl+P sent together read as Ctrl+Alt+P.
+    await until(t, (f) => !f.includes("Helper hover"), "the hover closed")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("d.txt")
+    await shows(t, "d.txt")
+    t.mockInput.pressEnter()
+    await shows(t, "plain text")
+    hover(t)
+    await Bun.sleep(300)
+    for (let i = 0; i < 5; i++) await t.renderOnce()
+    expect(t.captureCharFrame()).not.toContain("Helper hover")
+  })
+})
+
+describe("workspace trust for extensions", () => {
+  const QUESTION = "Do you trust the authors of the files in this folder?"
+
+  function watcher(dir: string): void {
+    writeExtension(dir, {
+      name: "watcher",
+      manifest: { activationEvents: ["*"] },
+      main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => vscode.window.showInformationMessage("Granted " + vscode.workspace.isTrusted)))
+  vscode.window.showInformationMessage("Trusted " + vscode.workspace.isTrusted)
+}`,
+    })
+  }
+
+  test("isTrusted is false in Restricted Mode and turns true when trust is granted", async () => {
+    const { t } = await setup(undefined, { trusted: false, size: { width: 100, height: 20 }, extensions: true, installed: watcher })
+    const frame = await shows(t, "Trusted false")
+    const at = locate(frame, "Restricted Mode")
+    await t.mockMouse.click(at.x + 2, at.y)
+    await shows(t, QUESTION)
+    t.mockInput.pressEnter()
+    await shows(t, "Granted true")
+  })
+
+  test("isTrusted is true in a trusted folder", async () => {
+    const { t } = await setup(undefined, { size: { width: 100, height: 20 }, extensions: true, installed: watcher })
+    await shows(t, "Trusted true")
+  })
+})
+
+describe("terminal", () => {
+  // /bin/sh with a fixed prompt, HOME in a temp folder and no startup file.
+  const home = mkdtempSync(join(tmpdir(), "vstui-term-home-"))
+  const userSettings = JSON.stringify({
+    "terminal.integrated.shell": "/bin/sh",
+    "terminal.integrated.env": { PS1: "$ ", HOME: home, ENV: null },
+  })
+  const size = { width: 100, height: 30 }
+  /** The terminal's rows: the panel's rows under its title. */
+  const rows = (frame: string) => {
+    const all = frame.split("\n")
+    const title = all.findIndex((r) => r.includes("PROBLEMS"))
+    if (title < 0) return []
+    const x = all[title]!.indexOf("PROBLEMS") - 1
+    return all.slice(title + 1, -2).map((r) => r.slice(x).trimEnd())
+  }
+  /** A terminal row that is exactly `text`, after the trailing blanks. */
+  const row = (t: TestRendererSetup, text: string) => until(t, (f) => rows(f).includes(text), JSON.stringify(text))
+
+  async function palette(t: TestRendererSetup, title: string): Promise<void> {
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText(title)
+    await shows(t, title)
+    t.mockInput.pressEnter()
+  }
+
+  test("Ctrl+` opens a terminal in the panel and typing runs a command", async () => {
+    const { t } = await setup(undefined, { userSettings, size, kitty: true })
+    t.mockInput.pressKey("`", { ctrl: true })
+    await shows(t, "TERMINAL")
+    await row(t, "$")
+    await t.mockInput.typeText("echo hello")
+    t.mockInput.pressEnter()
+    await row(t, "hello")
+    // Ctrl+` again hides the panel; once more shows the same terminal.
+    t.mockInput.pressKey("`", { ctrl: true })
+    await until(t, (f) => !f.includes("TERMINAL"), "the panel hidden")
+    t.mockInput.pressKey("`", { ctrl: true })
+    await row(t, "hello")
+  })
+
+  test("a second terminal from the palette; killing one keeps the other", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "View: Toggle Terminal")
+    await row(t, "$")
+    await t.mockInput.typeText("echo first")
+    t.mockInput.pressEnter()
+    await row(t, "first")
+    await palette(t, "Terminal: Create New Terminal")
+    await until(t, (f) => f.includes("1: sh") && f.includes("2: sh"), "two terminals listed")
+    expect(t.captureCharFrame()).not.toContain("echo first")
+    await palette(t, "Terminal: Kill the Active Terminal Instance")
+    await until(t, (f) => !f.includes("2: sh"), "the second terminal gone")
+    await row(t, "first")
+    await t.mockInput.typeText("echo again")
+    t.mockInput.pressEnter()
+    await row(t, "again")
+  })
+
+  test("exit closes the terminal; the panel says how to open another", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await t.mockInput.typeText("exit")
+    t.mockInput.pressEnter()
+    await shows(t, "Ctrl+Shift+` opens a terminal.")
+  })
+
+  test("a task's command runs in a terminal that reports its exit and stays until a key", async () => {
+    const { t, wb } = await setup(undefined, { userSettings, size })
+    const task = await wb.runInTerminal({ command: ["sh", "-c", "echo task-out; exit 2"], name: "build" })
+    expect(await task.exited).toBe(2)
+    await row(t, "task-out")
+    await shows(t, "press any key to close it.")
+    // Asked again after the exit, the code is still known.
+    expect(await wb.terminalExited(task.id)).toBe(2)
+    t.mockInput.pressKey("x")
+    await shows(t, "Ctrl+Shift+` opens a terminal.")
+  })
+
+  test("a user key with when: terminalFocus runs its command in the terminal", async () => {
+    // Quick Open is not a command the terminal keeps: only the user's
+    // when clause brings its key to it.
+    const keybindings = JSON.stringify([{ key: "ctrl+e", command: "workbench.action.quickOpen", when: "terminalFocus" }])
+    const { t } = await setup(undefined, { userSettings, keybindings, size })
+    await palette(t, "View: Toggle Terminal")
+    await row(t, "$")
+    t.mockInput.pressKey("e", { ctrl: true })
+    await shows(t, "Go to file. Type > for commands")
+  })
+
+  test("after the last terminal exits, keys work as before", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await t.mockInput.typeText("exit")
+    t.mockInput.pressEnter()
+    await shows(t, "Ctrl+Shift+` opens a terminal.")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await shows(t, "Go to file. Type > for commands")
+  })
+
+  test("after killing the last terminal, keys work as before", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await palette(t, "Terminal: Kill the Active Terminal Instance")
+    await shows(t, "Ctrl+Shift+` opens a terminal.")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await shows(t, "Go to file. Type > for commands")
+  })
+
+  test("a paste runs in the terminal", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await t.mockInput.pasteBracketedText("echo pasted\n")
+    await row(t, "pasted")
+  })
+
+  test("the panel switches between PROBLEMS and TERMINAL", async () => {
+    const { t } = await setup(undefined, { userSettings, size, kitty: true })
+    t.mockInput.pressKey("`", { ctrl: true })
+    await row(t, "$")
+    t.mockInput.pressKey("m", { ctrl: true, shift: true })
+    await shows(t, "No problems have been detected")
+    t.mockInput.pressKey("`", { ctrl: true })
+    await row(t, "$")
+    expect(t.captureCharFrame()).not.toContain("No problems have been detected")
+  })
+
+  test("the mouse wheel scrolls back through the output", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await t.mockInput.typeText("i=1; while [ $i -le 30 ]; do echo line$i; i=$((i+1)); done")
+    t.mockInput.pressEnter()
+    await row(t, "line30")
+    expect(rows(t.captureCharFrame())).not.toContain("line20")
+    const at = locate(t.captureCharFrame(), "line30")
+    await t.mockMouse.scroll(at.x, at.y, "up")
+    await t.mockMouse.scroll(at.x, at.y, "up")
+    await row(t, "line20")
+    // Typing shows the live screen again.
+    await t.mockInput.typeText("x")
+    await until(t, (f) => !rows(f).includes("line20") && rows(f).includes("line30"), "the live screen")
+  })
+
+  test("Terminal: Rename names the terminal in the list", async () => {
+    const { t } = await setup(undefined, { userSettings, size })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    await palette(t, "Terminal: Create New Terminal")
+    await shows(t, "2: sh")
+    await palette(t, "Terminal: Rename")
+    await shows(t, "Rename the terminal")
+    for (let i = 0; i < 2; i++) t.mockInput.pressBackspace()
+    await t.mockInput.typeText("build")
+    t.mockInput.pressEnter()
+    await shows(t, "2: build")
   })
 })

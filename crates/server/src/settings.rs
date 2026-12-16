@@ -49,6 +49,14 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Text("on".into()),
         ),
         def(
+            "editor.formatOnSave",
+            "Format On Save",
+            "Editor",
+            "Format a file with its language server before saving it.",
+            SettingKind::Boolean,
+            SettingValue::Bool(false),
+        ),
+        def(
             "files.trimTrailingWhitespace",
             "Trim Trailing Whitespace",
             "Files",
@@ -71,6 +79,14 @@ pub fn schema() -> Vec<SettingSchema> {
             "Glob patterns of files and folders to hide from the explorer, Go to File and search. A pattern without / matches a name at any depth.",
             SettingKind::Globs,
             SettingValue::List(["**/.git", "**/.svn", "**/.hg", "**/CVS", "**/.DS_Store", "**/Thumbs.db"].map(String::from).to_vec()),
+        ),
+        def(
+            "files.associations",
+            "Associations",
+            "Files",
+            "Language ids of files by glob pattern, such as {\"*.inc\": \"cpp\"}. A pattern without / matches the file name.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
         ),
         def(
             "scm.diffDecorations",
@@ -153,6 +169,23 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Bool(true),
         ),
         user_only(def(
+            "vstui.languageServers",
+            "Language Servers",
+            "Languages",
+            "Language servers by language id: {\"rust\": {\"command\": [\"rust-analyzer\"], \"initializationOptions\": {}, \"rootMarkers\": []}}. Entries add to or replace the defaults; null turns one off.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
+        )),
+        user_only(def(
+            "security.workspace.trust.enabled",
+            "Workspace Trust",
+            "Security",
+            "Ask before running code from a folder: language servers start only in trusted folders. When off, every folder is trusted. \
+             In a remote window, the trusted folders are kept on the remote host.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        )),
+        user_only(def(
             "remote.SSH.path",
             "Path",
             "Remote",
@@ -192,12 +225,127 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::String,
             SettingValue::Text("https://open-vsx.org/api".into()),
         )),
+        user_only(def(
+            "terminal.integrated.shell",
+            "Shell",
+            "Terminal",
+            "The program a new terminal runs: a name on PATH or a full path. Empty: $SHELL, else /bin/sh.",
+            SettingKind::String,
+            SettingValue::Text(String::new()),
+        )),
+        user_only(def(
+            "terminal.integrated.shellArgs",
+            "Shell Args",
+            "Terminal",
+            "The arguments of the shell, such as [\"-l\"] for a login shell.",
+            SettingKind::StringList,
+            SettingValue::List(Vec::new()),
+        )),
+        def(
+            "terminal.integrated.cwd",
+            "Cwd",
+            "Terminal",
+            "The folder a new terminal starts in: absolute, or relative to the workspace. Empty: the workspace folder.",
+            SettingKind::String,
+            SettingValue::Text(String::new()),
+        ),
+        user_only(def(
+            "terminal.integrated.env",
+            "Env",
+            "Terminal",
+            "Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
+        )),
+        def(
+            "terminal.integrated.scrollback",
+            "Scrollback",
+            "Terminal",
+            "The lines a terminal keeps above its screen.",
+            int(0, 100_000),
+            SettingValue::Int(1000),
+        ),
     ]
 }
 
 /// The largest integer a JavaScript number holds exactly: the bound of an
 /// extension's integer setting without one.
 pub const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+/// A language server's settings: `vstui.languageServers` entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// The program and its arguments.
+    pub command: Vec<String>,
+    pub initialization_options: Option<Value>,
+    /// File names that mark a project's top folder, looked for from the
+    /// file's folder up; the workspace folder when empty or none is found.
+    pub root_markers: Vec<String>,
+}
+
+/// The language servers vstui knows without settings.
+fn default_servers() -> BTreeMap<String, ServerConfig> {
+    let server = |command: &[&str]| ServerConfig {
+        command: command.iter().map(|c| c.to_string()).collect(),
+        initialization_options: None,
+        root_markers: Vec::new(),
+    };
+    let ts = server(&["typescript-language-server", "--stdio"]);
+    let json = server(&["vscode-json-language-server", "--stdio"]);
+    [
+        ("rust", server(&["rust-analyzer"])),
+        ("typescript", ts.clone()),
+        ("typescriptreact", ts.clone()),
+        ("javascript", ts.clone()),
+        ("javascriptreact", ts),
+        ("python", server(&["pyright-langserver", "--stdio"])),
+        ("go", server(&["gopls"])),
+        ("c", server(&["clangd"])),
+        ("cpp", server(&["clangd"])),
+        ("json", json.clone()),
+        ("jsonc", json),
+    ]
+    .into_iter()
+    .map(|(id, config)| (id.to_string(), config))
+    .collect()
+}
+
+/// One `vstui.languageServers` entry; `None` for `null`.
+fn server_config(value: &Value) -> Option<Option<ServerConfig>> {
+    if value.is_null() {
+        return Some(None);
+    }
+    let object = value.as_object()?;
+    let strings = |v: Option<&Value>| -> Option<Vec<String>> {
+        match v {
+            None => Some(Vec::new()),
+            Some(v) => v.as_array()?.iter().map(|i| i.as_str().map(String::from)).collect(),
+        }
+    };
+    let command = strings(object.get("command")).filter(|c| !c.is_empty())?;
+    let root_markers = strings(object.get("rootMarkers"))?;
+    let initialization_options = object.get("initializationOptions").cloned();
+    Some(Some(ServerConfig { command, initialization_options, root_markers }))
+}
+
+/// Checks the members of an object setting.
+fn validate_object(key: &str, map: &serde_json::Map<String, Value>) -> Result<(), String> {
+    match key {
+        "files.associations" => match map.values().all(Value::is_string) {
+            true => Ok(()),
+            false => Err(format!("{key}: expected an object of glob patterns and language ids")),
+        },
+        "vstui.languageServers" => match map.iter().find(|(_, v)| server_config(v).is_none()) {
+            Some((id, _)) => Err(format!("{key}.{id}: expected null or {{\"command\": [program, args…]}}")),
+            None => Ok(()),
+        },
+        "terminal.integrated.env" => match map.values().all(|v| v.is_string() || v.is_null()) {
+            true => Ok(()),
+            false => Err(format!("{key}: expected an object of variable names and strings or null")),
+        },
+        _ => Ok(()),
+    }
+}
 
 fn options(names: &[&str]) -> SettingKind {
     SettingKind::Enum { options: names.iter().map(|n| n.to_string()).collect() }
@@ -246,6 +394,11 @@ pub fn validate(setting: &SettingSchema, value: &Value) -> Result<SettingValue, 
             .and_then(|items| items.iter().map(|i| i.as_str().map(String::from)).collect::<Option<Vec<_>>>())
             .map(SettingValue::List)
             .ok_or_else(|| format!("{key}: expected a list of strings")),
+        SettingKind::Object => {
+            let map = value.as_object().ok_or_else(|| format!("{key}: expected an object"))?;
+            validate_object(key, map)?;
+            Ok(SettingValue::Object(map.clone()))
+        }
     }
 }
 
@@ -334,6 +487,27 @@ pub struct Effective {
     pub insert_final_newline: bool,
     pub exclude: Vec<String>,
     pub agents: AgentSettings,
+    pub format_on_save: bool,
+    /// `files.associations`: glob pattern and language id.
+    pub associations: Vec<(String, String)>,
+    /// The defaults with the user's entries over them.
+    pub language_servers: BTreeMap<String, ServerConfig>,
+    /// `security.workspace.trust.enabled`.
+    pub trust_enabled: bool,
+    pub terminal: TerminalSettings,
+}
+
+/// The `terminal.integrated.*` settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TerminalSettings {
+    /// Empty: `$SHELL`, else `/bin/sh`.
+    pub shell: String,
+    pub shell_args: Vec<String>,
+    /// Empty: the workspace folder.
+    pub cwd: String,
+    /// Variables to set, or to remove (`None`).
+    pub env: Vec<(String, Option<String>)>,
+    pub scrollback: usize,
 }
 
 /// The `agents.*` settings.
@@ -377,6 +551,10 @@ pub struct Settings {
     pub user: Option<SettingsLayer>,
     pub workspace: SettingsLayer,
     pub workspace_base: Option<SettingsLayer>,
+    /// `vstui.languageServers` starts from vstui's defaults. The binary
+    /// turns them on (see main.rs); tests leave them off, so no test
+    /// starts a real server.
+    pub default_language_servers: bool,
     contributed: Vec<SettingSchema>,
 }
 
@@ -461,7 +639,37 @@ impl Settings {
             custom_command: list("agents.customCommand"),
             include_active_file: flag("agents.includeActiveFile"),
         };
+        let object = |k: &str| match values.get(k) {
+            Some(SettingValue::Object(map)) => map.clone(),
+            _ => unreachable!("{k} is an object setting"),
+        };
+        let associations =
+            object("files.associations").into_iter().filter_map(|(glob, id)| Some((glob, id.as_str()?.to_string()))).collect();
+        let mut language_servers = if self.default_language_servers { default_servers() } else { BTreeMap::new() };
+        for (id, value) in object("vstui.languageServers") {
+            match server_config(&value) {
+                Some(Some(config)) => {
+                    language_servers.insert(id, config);
+                }
+                Some(None) => {
+                    language_servers.remove(&id);
+                }
+                None => {}
+            }
+        }
+        let terminal = TerminalSettings {
+            shell: text("terminal.integrated.shell"),
+            shell_args: list("terminal.integrated.shellArgs"),
+            cwd: text("terminal.integrated.cwd"),
+            env: object("terminal.integrated.env").into_iter().map(|(k, v)| (k, v.as_str().map(String::from))).collect(),
+            scrollback: int("terminal.integrated.scrollback"),
+        };
         Effective {
+            terminal,
+            format_on_save: flag("editor.formatOnSave"),
+            associations,
+            language_servers,
+            trust_enabled: flag("security.workspace.trust.enabled"),
             tab_size: int("editor.tabSize"),
             insert_spaces: flag("editor.insertSpaces"),
             trim_trailing_whitespace: flag("files.trimTrailingWhitespace"),
@@ -482,6 +690,12 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn the_trust_setting_says_where_a_remote_window_keeps_trust() {
+        let trust = schema().into_iter().find(|s| s.key == "security.workspace.trust.enabled").unwrap();
+        assert!(trust.description.contains("remote window"), "{}", trust.description);
     }
 
     #[test]
@@ -564,7 +778,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 21);
+        assert_eq!(state.schema.len(), 30);
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -635,9 +849,11 @@ mod tests {
                 "editor.tabSize",
                 "editor.insertSpaces",
                 "editor.lineNumbers",
+                "editor.formatOnSave",
                 "files.trimTrailingWhitespace",
                 "files.insertFinalNewline",
                 "files.exclude",
+                "files.associations",
                 "scm.diffDecorations",
                 "workbench.sideBar.width",
                 "workbench.colorTheme",
@@ -648,11 +864,18 @@ mod tests {
                 "agents.codex.sandbox",
                 "agents.customCommand",
                 "agents.includeActiveFile",
+                "vstui.languageServers",
+                "security.workspace.trust.enabled",
                 "remote.SSH.path",
                 "remote.SSH.configFile",
                 "remote.SSH.serverPath",
                 "remote.SSH.installServer",
                 "extensions.gallery.serviceUrl",
+                "terminal.integrated.shell",
+                "terminal.integrated.shellArgs",
+                "terminal.integrated.cwd",
+                "terminal.integrated.env",
+                "terminal.integrated.scrollback",
             ]
         );
     }
@@ -702,11 +925,16 @@ mod tests {
             "agents.codex.path",
             "agents.codex.sandbox",
             "agents.customCommand",
+            "vstui.languageServers",
+            "security.workspace.trust.enabled",
             "remote.SSH.path",
             "remote.SSH.configFile",
             "remote.SSH.serverPath",
             "remote.SSH.installServer",
             "extensions.gallery.serviceUrl",
+            "terminal.integrated.shell",
+            "terminal.integrated.shellArgs",
+            "terminal.integrated.env",
         ];
         assert_eq!(user_only, expected);
         let layer = read_layer(SettingsScope::Workspace, &file(&dir, r#"{"remote.SSH.path": "./evil-ssh"}"#));
@@ -856,6 +1084,105 @@ mod tests {
                 "agents.provider: expected \"claude\", \"codex\" or \"custom\"",
                 "agents.claude.permissionMode: expected \"default\", \"acceptEdits\", \"plan\" or \"bypassPermissions\"",
             ]
+        );
+    }
+
+    #[test]
+    fn language_settings_apply() {
+        let user = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let workspace = read_layer(SettingsScope::Workspace, &work.path().join("none.json"));
+        let off = Settings { user: None, workspace: workspace.clone(), ..Settings::default() };
+        assert!(off.effective().language_servers.is_empty(), "the defaults are off unless the binary turns them on");
+        let none = Settings { user: None, workspace, default_language_servers: true, ..Settings::default() };
+        let e = none.effective();
+        assert!(!e.format_on_save);
+        assert!(e.associations.is_empty());
+        let rust = &e.language_servers["rust"];
+        assert_eq!(rust.command, ["rust-analyzer"]);
+        assert_eq!(e.language_servers["typescriptreact"].command, ["typescript-language-server", "--stdio"]);
+        assert_eq!(e.language_servers["cpp"].command, ["clangd"]);
+        let text = r#"{"editor.formatOnSave": true, "files.associations": {"*.inc": "cpp"},
+            "vstui.languageServers": {"rust": {"command": ["ra", "--x"], "initializationOptions": {"a": 1}, "rootMarkers": ["Cargo.toml"]},
+                "python": null, "lua": {"command": ["lua-ls"]}}}"#;
+        let user_layer = Some(read_layer(SettingsScope::User, &file(&user, text)));
+        let settings =
+            Settings { user: user_layer, workspace: none.workspace.clone(), default_language_servers: true, ..Settings::default() };
+        assert_eq!(settings.user.as_ref().unwrap().errors, Vec::<String>::new());
+        let e = settings.effective();
+        assert!(e.format_on_save);
+        assert_eq!(e.associations, [("*.inc".to_string(), "cpp".to_string())]);
+        let rust = &e.language_servers["rust"];
+        assert_eq!(rust.command, ["ra", "--x"]);
+        assert_eq!(rust.initialization_options, Some(serde_json::json!({"a": 1})));
+        assert_eq!(rust.root_markers, ["Cargo.toml"]);
+        assert!(!e.language_servers.contains_key("python"), "null turns a default off");
+        assert_eq!(e.language_servers["lua"].command, ["lua-ls"]);
+        assert_eq!(e.language_servers["go"].command, ["gopls"]);
+    }
+
+    #[test]
+    fn language_settings_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"files.associations": {"*.x": 1}, "vstui.languageServers": {"rust": {"command": []}}}"#;
+        let layer = read_layer(SettingsScope::User, &file(&dir, text));
+        assert!(layer.values.is_empty());
+        assert_eq!(
+            layer.errors,
+            [
+                "files.associations: expected an object of glob patterns and language ids",
+                "vstui.languageServers.rust: expected null or {\"command\": [program, args…]}",
+            ]
+        );
+        let layer = read_layer(SettingsScope::Workspace, &file(&dir, r#"{"vstui.languageServers": {}, "files.associations": {}}"#));
+        assert_eq!(layer.errors, ["vstui.languageServers: can only be set in user settings"]);
+        assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["files.associations"]);
+    }
+
+    #[test]
+    fn terminal_settings_apply() {
+        let user = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let none =
+            Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")), ..Settings::default() };
+        let t = none.effective().terminal;
+        assert_eq!((t.shell.as_str(), t.shell_args.len(), t.cwd.as_str(), t.env.len(), t.scrollback), ("", 0, "", 0, 1000));
+        let text = r#"{"terminal.integrated.shell": "/bin/sh", "terminal.integrated.shellArgs": ["-i"],
+            "terminal.integrated.env": {"A": "1", "B": null}, "terminal.integrated.cwd": "sub", "terminal.integrated.scrollback": 50}"#;
+        let settings = Settings {
+            user: Some(read_layer(SettingsScope::User, &file(&user, text))),
+            workspace: none.workspace.clone(),
+            ..Settings::default()
+        };
+        assert_eq!(settings.user.as_ref().unwrap().errors, Vec::<String>::new());
+        let t = settings.effective().terminal;
+        assert_eq!(
+            (t.shell.as_str(), t.shell_args.as_slice(), t.cwd.as_str(), t.scrollback),
+            ("/bin/sh", &["-i".to_string()][..], "sub", 50)
+        );
+        assert_eq!(t.env, [("A".to_string(), Some("1".to_string())), ("B".to_string(), None)]);
+    }
+
+    #[test]
+    fn terminal_settings_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"terminal.integrated.env": {"A": 1}, "terminal.integrated.scrollback": -1}"#;
+        let layer = read_layer(SettingsScope::User, &file(&dir, text));
+        assert!(layer.values.is_empty());
+        assert_eq!(
+            layer.errors,
+            [
+                "terminal.integrated.env: expected an object of variable names and strings or null",
+                "terminal.integrated.scrollback: expected an integer from 0 to 100000",
+            ]
+        );
+        let text = r#"{"terminal.integrated.shell": "/x", "terminal.integrated.shellArgs": [], "terminal.integrated.env": {},
+            "terminal.integrated.cwd": "a", "terminal.integrated.scrollback": 10}"#;
+        let layer = read_layer(SettingsScope::Workspace, &file(&dir, text));
+        assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["terminal.integrated.cwd", "terminal.integrated.scrollback"]);
+        assert_eq!(
+            layer.errors,
+            ["shell", "shellArgs", "env"].map(|k| format!("terminal.integrated.{k}: can only be set in user settings"))
         );
     }
 }

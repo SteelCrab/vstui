@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs"
 import { join, sep } from "node:path"
 import { Gallery, DEFAULT_GALLERY } from "./gallery"
 import { knownLanguages, languageIdOf } from "./languages"
-import { contributedSettings, type LanguageContribution } from "./manifest"
+import { contributedSettings, runsUntrusted, type LanguageContribution } from "./manifest"
 import { Peer } from "./peer"
 import type {
   CompletionData,
@@ -22,6 +22,7 @@ import type {
   HostNotifications,
   HostState,
   LocationData,
+  RunKind,
   UiMethods,
   UiNotifications,
 } from "./protocol"
@@ -65,6 +66,8 @@ const NOT_RESPONDING = "not responding"
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+const RESTRICTED = "This extension is disabled in Restricted Mode. Trust the folder to use it."
+
 export class ExtensionHost implements DocumentOwner, ConfigSource {
   root = ""
   store: ExtensionStore | null = null
@@ -76,6 +79,10 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   readonly diagnostics = new Map<string, Map<string, unknown[]>>()
   activeUri: string | null = null
   private revision = 0
+  private trusted = true
+  /** Extensions whose activation waits for the folder's trust. */
+  private readonly waitingForTrust = new Set<LoadedExtension>()
+  private providerMs = 3000
   settingsState: SettingsState | null = null
   readonly sessionId = randomUUID()
   machineId = ""
@@ -91,6 +98,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   readonly onDidChangeConfiguration = new EventEmitter<{ affectsConfiguration(section: string): boolean }>()
   readonly onDidChangeExtensions = new EventEmitter<void>()
   readonly onDidChangeDiagnostics = new EventEmitter<{ uris: Uri[] }>()
+  readonly onDidGrantWorkspaceTrust = new EventEmitter<void>()
   readonly onFilesChanged = new EventEmitter<string[]>()
 
   readonly api: VscodeApi
@@ -114,6 +122,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     ui.handle("commands/execute", async ({ command, args }) => {
       await this.synced()
       await this.activateByEvent(`onCommand:${command}`)
+      if (!this.commands.has(command) && this.contributors(command).some((e) => this.restricted(e))) throw new Error(RESTRICTED)
       const owner = this.commands.get(command)?.owner
       const ext = owner ? this.extensions.get(owner) : undefined
       const done = ext ? await this.running(ext, "command") : () => {}
@@ -140,6 +149,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     ui.on("editor/selection", ({ uri }) => void this.selectionChanged(uri))
     ui.on("configuration/changed", ({ settings }) => this.applySettings(settings))
     ui.on("files/changed", ({ paths }) => this.onFilesChanged.fire(paths))
+    ui.on("workspace/trustChanged", ({ trusted }) => this.setTrusted(trusted))
   }
 
   // Lifecycle
@@ -151,6 +161,8 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     this.secrets = new SecretFile(join(init.extensionsDir, ".storage", "secrets.json"))
     this.machineId = createHash("sha256").update(`${init.extensionsDir}`).digest("hex")
     this.settingsState = init.settings
+    this.trusted = init.trusted
+    this.providerMs = init.providerMs
     this.reload()
     for (const id of init.unresponsive) {
       const ext = this.extensions.get(id.toLowerCase())
@@ -166,7 +178,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   /** Tells the UI that extension code starts, so it can time it; the
    * function returned tells it that the code ended. A turn of the event loop
    * sends the notice before code that may never give the loop back. */
-  private async running(ext: LoadedExtension, kind: "activate" | "command"): Promise<() => void> {
+  private async running(ext: LoadedExtension, kind: RunKind): Promise<() => void> {
     const token = ++this.runs
     const id = ext.installed.manifest.id
     this.ui.notify("extensions/running", { token, id, kind, done: false })
@@ -205,6 +217,16 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     }
   }
 
+  /** It does not run in Restricted Mode, and the folder is not trusted. */
+  private restricted(ext: LoadedExtension): boolean {
+    return !this.trusted && !runsUntrusted(ext.installed.manifest)
+  }
+
+  /** Enabled extensions that contribute `command`. */
+  private contributors(command: string): LoadedExtension[] {
+    return [...this.extensions.values()].filter((e) => e.installed.enabled && e.installed.manifest.commands.some((c) => c.command === command))
+  }
+
   private events(ext: LoadedExtension): string[] {
     return ext.installed.manifest.activationEvents
   }
@@ -237,6 +259,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
         active: e.state === "active",
         source: e.installed.source,
         activationError: e.error,
+        restricted: e.installed.enabled && e.state !== "active" && this.restricted(e),
         commands: m.commands,
         keybindings: m.keybindings,
         settings: contributedSettings(m),
@@ -302,6 +325,11 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
 
   async activate(ext: LoadedExtension): Promise<void> {
     if (ext.state === "active" || !ext.installed.enabled || !ext.installed.manifest.main) return
+    // It starts once the folder is trusted.
+    if (this.restricted(ext)) {
+      this.waitingForTrust.add(ext)
+      return
+    }
     // It hung an earlier host of this window.
     if (ext.error === NOT_RESPONDING) return
     if (ext.activating) return ext.activating
@@ -481,7 +509,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     let doc = this.documents.get(data.uri)
     if (!doc) {
       const uri = Uri.parse(data.uri)
-      const language = data.isUntitled ? (data.language ?? "plaintext") : this.languageId(data.path, data.serverLanguage)
+      const language = data.isUntitled ? (data.language ?? "plaintext") : (data.languageId ?? this.languageId(data.path, data.serverLanguage))
       doc = new HostDocument(this, uri, language, data.isUntitled)
       this.documents.set(data.uri, doc)
       this.editors.set(data.uri, new HostEditor(this, doc))
@@ -632,11 +660,22 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     return { tabSize: typeof e?.["editor.tabSize"] === "number" ? e["editor.tabSize"] : 4, insertSpaces: e?.["editor.insertSpaces"] !== false }
   }
 
-  /** Whether the workspace is trusted, for `workspace.isTrusted`. vstui has
-   * no Workspace Trust yet, so every workspace is; this is the one place to
-   * ask the trust state when it comes. */
+  /** Whether the workspace is trusted, for `workspace.isTrusted`. */
   workspaceTrusted(): boolean {
-    return true
+    return this.trusted
+  }
+
+  /** Takes the folder's trust. Granting it fires `onDidGrantWorkspaceTrust`
+   * and starts the extensions that waited for it. */
+  private setTrusted(trusted: boolean): void {
+    const granted = trusted && !this.trusted
+    this.trusted = trusted
+    this.changed()
+    if (!granted) return
+    this.onDidGrantWorkspaceTrust.fire()
+    const waiting = [...this.waitingForTrust]
+    this.waitingForTrust.clear()
+    for (const ext of waiting) void this.activate(ext).then(() => this.changed())
   }
 
   // Configuration
@@ -670,7 +709,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     })
   }
 
-  // Languages (kept for later stages: the UI asks for results)
+  // Languages: the UI asks for results
 
   addProvider(kind: string, selector: unknown, provider: unknown): Disposable {
     const entry: Provider = { kind, selector, provider, owner: this.callerExtension()?.installed.manifest.key ?? null }
@@ -683,78 +722,107 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     return [...this.providers].filter((p) => p.kind === kind && this.api.languages.match(p.selector as never, doc as never) > 0)
   }
 
-  private async completion(uri: string, position: Position): Promise<CompletionData[]> {
+  /** Asks every provider of `kind` that matches the document, at once. The
+   * UI times each one; one that takes longer than the limit, or fails, is
+   * left out of the answer. */
+  private async fromProviders<T>(kind: string, uri: string, ask: (provider: never, doc: HostDocument, token: unknown) => unknown, take: (result: unknown) => T[]): Promise<T[]> {
+    await this.synced()
     const doc = this.documents.get(uri)
     if (!doc) return []
     const token = new this.api.CancellationTokenSource().token
-    const out: CompletionData[] = []
-    for (const p of this.providersFor("completion", doc)) {
-      const provider = p.provider as { provideCompletionItems: (...a: unknown[]) => unknown }
-      const result = (await provider.provideCompletionItems(doc, position, token, { triggerKind: 0 })) as unknown
-      const items = (Array.isArray(result) ? result : ((result as { items?: unknown[] })?.items ?? [])) as Record<string, unknown>[]
-      for (const item of items) {
+    const answers = this.providersFor(kind, doc).map(async (p) => {
+      const ext = p.owner ? this.extensions.get(p.owner) : undefined
+      const done = ext ? await this.running(ext, "provider") : () => {}
+      try {
+        const result = await within(Promise.resolve().then(() => ask(p.provider as never, doc, token)), this.providerMs)
+        return result === TIMED_OUT ? [] : take(result)
+      } catch {
+        return []
+      } finally {
+        done()
+      }
+    })
+    return (await Promise.all(answers)).flat()
+  }
+
+  private completion(uri: string, position: Position): Promise<CompletionData[]> {
+    type Ask = { provideCompletionItems: (...a: unknown[]) => unknown }
+    return this.fromProviders("completion", uri, (p: Ask, doc, token) => p.provideCompletionItems(doc, position, token, { triggerKind: 0 }), (result) => {
+      const items = (Array.isArray(result) ? result : ((result as { items?: unknown[] } | null)?.items ?? [])) as Record<string, unknown>[]
+      return items.map((item) => {
         const label = typeof item.label === "string" ? item.label : String((item.label as { label: string }).label)
         const insert = item.insertText
-        out.push({
+        return {
           label,
           kind: typeof item.kind === "number" ? item.kind : null,
           detail: typeof item.detail === "string" ? item.detail : null,
           documentation: markdownText(item.documentation),
           insertText: typeof insert === "string" ? insert : insert && typeof insert === "object" ? String((insert as { value: string }).value) : label,
-        })
-      }
-    }
-    return out
+          // A `SnippetString` is the one kind of object `insertText` may be.
+          snippet: !!insert && typeof insert === "object",
+        }
+      })
+    })
   }
 
-  private async hover(uri: string, position: Position): Promise<string[]> {
-    const doc = this.documents.get(uri)
-    if (!doc) return []
-    const token = new this.api.CancellationTokenSource().token
-    const out: string[] = []
-    for (const p of this.providersFor("hover", doc)) {
-      const hover = (await (p.provider as { provideHover: (...a: unknown[]) => unknown }).provideHover(doc, position, token)) as { contents?: unknown[] } | null
-      for (const c of hover?.contents ?? []) out.push(markdownText(c) ?? "")
-    }
-    return out
+  private hover(uri: string, position: Position): Promise<string[]> {
+    type Ask = { provideHover: (...a: unknown[]) => unknown }
+    return this.fromProviders("hover", uri, (p: Ask, doc, token) => p.provideHover(doc, position, token), (result) =>
+      ((result as { contents?: unknown[] } | null)?.contents ?? []).map((c) => markdownText(c) ?? ""),
+    )
   }
 
-  private async definition(uri: string, position: Position): Promise<LocationData[]> {
-    const doc = this.documents.get(uri)
-    if (!doc) return []
-    const token = new this.api.CancellationTokenSource().token
-    const out: LocationData[] = []
-    for (const p of this.providersFor("definition", doc)) {
-      const result = await (p.provider as { provideDefinition: (...a: unknown[]) => unknown }).provideDefinition(doc, position, token)
+  private definition(uri: string, position: Position): Promise<LocationData[]> {
+    type Ask = { provideDefinition: (...a: unknown[]) => unknown }
+    return this.fromProviders("definition", uri, (p: Ask, doc, token) => p.provideDefinition(doc, position, token), (result) => {
       const list = (Array.isArray(result) ? result : result ? [result] : []) as Record<string, unknown>[]
-      for (const loc of list) {
+      return list.flatMap((loc) => {
         const target = (loc.targetUri ?? loc.uri) as Uri | undefined
         const range = (loc.targetRange ?? loc.range) as { start: Position; end: Position } | undefined
-        if (!target || !range) continue
-        out.push({ uri: target.toString(), range: { start: { line: range.start.line, character: range.start.character }, end: { line: range.end.line, character: range.end.character } } })
-      }
-    }
-    return out
+        return target && range ? [{ uri: target.toString(), range: rangeData(range) }] : []
+      })
+    })
+  }
+
+  /** Sends a collection's diagnostics for a document to the UI. */
+  publishDiagnostics(owner: string, uri: string, list: unknown[]): void {
+    this.ui.notify("languages/diagnostics", { owner, uri, diagnostics: list.map(diagnosticData) })
   }
 
   private allDiagnostics(): Record<string, DiagnosticData[]> {
     const out: Record<string, DiagnosticData[]> = {}
     for (const collection of this.diagnostics.values()) {
-      for (const [uri, list] of collection) {
-        for (const d of list as { range: { start: Position; end: Position }; message: string; severity?: number; source?: string; code?: unknown }[]) {
-          ;(out[uri] ??= []).push({
-            range: { start: { line: d.range.start.line, character: d.range.start.character }, end: { line: d.range.end.line, character: d.range.end.character } },
-            message: d.message,
-            severity: d.severity ?? 0,
-            source: d.source ?? null,
-            code: d.code === undefined ? null : typeof d.code === "object" ? String((d.code as { value: unknown }).value) : String(d.code),
-          })
-        }
-      }
+      for (const [uri, list] of collection) (out[uri] ??= []).push(...list.map(diagnosticData))
     }
     return out
   }
+}
 
+const TIMED_OUT = Symbol("timed out")
+
+/** The promise's value, or `TIMED_OUT` once `ms` pass. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const limit = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), ms)
+  })
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer))
+}
+
+function rangeData(range: { start: Position; end: Position }): DiagnosticData["range"] {
+  return { start: { line: range.start.line, character: range.start.character }, end: { line: range.end.line, character: range.end.character } }
+}
+
+/** A `vscode.Diagnostic` as the UI takes it. */
+function diagnosticData(value: unknown): DiagnosticData {
+  const d = value as { range: { start: Position; end: Position }; message: string; severity?: number; source?: string; code?: unknown }
+  return {
+    range: rangeData(d.range),
+    message: d.message,
+    severity: d.severity ?? 0,
+    source: d.source ?? null,
+    code: d.code === undefined ? null : typeof d.code === "object" ? String((d.code as { value: unknown }).value) : String(d.code),
+  }
 }
 
 /** Plain text of a hover or documentation value. */

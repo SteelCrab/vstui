@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { BufferState } from "@vstui/protocol"
 import { compileBindings, defaultBindings } from "../src/keybindings"
-import { parseKeys } from "../src/keys"
+import { keysString, parseKeys } from "../src/keys"
 import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntries, shortcutItems, type ContextSource } from "../src/workbench-keys"
 
 const tab = { path: "/w/src/main.rs", language: "rust", readOnly: false, cursorCount: 1, frame: { lines: [{ selections: [] }] } } as unknown as BufferState
@@ -14,6 +14,13 @@ function source(over: Partial<ContextSource> = {}): ContextSource {
     sidebarView: "explorer",
     sidebarTextInput: false,
     findOpen: false,
+    panelOpen: false,
+    panelView: null,
+    terminalCount: 0,
+    suggestOpen: false,
+    renameOpen: false,
+    hoverOpen: false,
+    trusted: true,
     tab,
     settings: {},
     extra: new Map(),
@@ -68,6 +75,21 @@ describe("context keys", () => {
     const mac = contextKeys(source({ platform: "darwin" }))
     expect([mac("isMac"), mac("isLinux"), mac("isWindows")]).toEqual([true, false, false])
     expect([contextKeys(source())("panelFocus"), contextKeys(source())("terminalFocus"), contextKeys(source())("suggestWidgetVisible")]).toEqual([false, false, false])
+  })
+
+  test("the panel, the terminal, the language widgets and trust", () => {
+    const closed = contextKeys(source())
+    expect([closed("panelVisible"), closed("panelFocus"), closed("terminalFocus"), closed("terminalIsOpen"), closed("activePanel")]).toEqual([false, false, false, false, undefined])
+    const term = contextKeys(source({ focus: "panel", panelOpen: true, panelView: "terminal", terminalCount: 2 }))
+    expect([term("panelVisible"), term("panelFocus"), term("terminalFocus"), term("terminalIsOpen"), term("problemFocus")]).toEqual([true, true, true, true, false])
+    expect([term("activePanel"), term("editorTextFocus"), term("editorFocus")]).toEqual(["terminal", false, false])
+    const problems = contextKeys(source({ focus: "panel", panelOpen: true, panelView: "problems" }))
+    expect([problems("problemFocus"), problems("terminalFocus"), problems("activePanel")]).toEqual([true, false, "workbench.panel.markers"])
+    const shown = contextKeys(source({ panelOpen: true, panelView: "terminal", terminalCount: 1 }))
+    expect([shown("panelVisible"), shown("panelFocus"), shown("terminalFocus"), shown("editorTextFocus")]).toEqual([true, false, false, true])
+    const widgets = contextKeys(source({ suggestOpen: true, renameOpen: true, hoverOpen: true, trusted: false }))
+    expect([widgets("suggestWidgetVisible"), widgets("renameInputVisible"), widgets("editorHoverVisible"), widgets("isWorkspaceTrusted")]).toEqual([true, true, true, false])
+    expect(contextKeys(source())("isWorkspaceTrusted")).toBe(true)
   })
 
   test("config keys, setContext keys and unknown keys", () => {
@@ -142,6 +164,33 @@ describe("which bindings apply", () => {
     expect(bindingFilter(get, true)(find("workbench.action.showCommands"))).toBe(true)
     expect(bindingFilter(get, true)(find("workbench.action.quit"))).toBe(true)
     expect(bindingFilter(get, true)(find("workbench.action.files.save"))).toBe(false)
+  })
+})
+
+describe("keys a focused terminal keeps", () => {
+  const user = [
+    { key: "ctrl+t", command: "workbench.action.terminal.focusNext", when: "terminalFocus" },
+    { key: "ctrl+g", command: "workbench.action.quickOpen" },
+    { key: "ctrl+y", command: "workbench.action.terminal.toggleTerminal" },
+  ]
+  const { bindings } = compileBindings(defaultBindings(), [{ key: "alt+h", command: "hello.say" }], user)
+  const get = contextKeys(source({ focus: "panel", panelOpen: true, panelView: "terminal", terminalCount: 1 }))
+  const keeps = bindingFilter(get, false, true)
+  const kept = (keys: string) => bindings.filter((b) => keysString(b.keys) === keys).some(keeps)
+
+  test("the terminal's own commands, the palette and quit", () => {
+    for (const keys of ["ctrl+`", "ctrl+shift+`", "f1", "ctrl+shift+p", "ctrl+j", "ctrl+shift+m", "ctrl+q"]) expect(kept(keys), keys).toBe(true)
+  })
+
+  test("other keys go to the shell", () => {
+    for (const keys of ["ctrl+p", "ctrl+c", "ctrl+w", "f12", "ctrl+k ctrl+s", "ctrl+k ctrl+i", "ctrl+z", "alt+h", "ctrl+g"]) expect(kept(keys), keys).toBe(false)
+  })
+
+  test("a user key with a when clause that holds in the terminal, and the user's keys for kept commands", () => {
+    expect(kept("ctrl+t")).toBe(true)
+    expect(kept("ctrl+y")).toBe(true)
+    // Not in the editor: the clause does not hold there.
+    expect(bindings.filter((b) => keysString(b.keys) === "ctrl+t").some(bindingFilter(contextKeys(source()), false, false))).toBe(false)
   })
 })
 
