@@ -1,0 +1,219 @@
+// The app: one terminal window that shows a local folder or a folder on a
+// remote host, and switches between them. It owns the renderer's content,
+// the servers, and the workbench of the folder shown.
+
+import type { CliRenderer } from "@opentui/core"
+import { existsSync, statSync } from "node:fs"
+import { basename, dirname, join, resolve } from "node:path"
+import type { LaunchTarget } from "./cli"
+import { processLauncher, type HostLauncher } from "./extensions/client"
+import { extensionsDir } from "./extensions/store"
+import type { Icons } from "./panels"
+import { spawnServer, type ServerProcess } from "./rpc"
+import { connectRemote, RemoteError } from "./ssh"
+import { Workbench, type Clipboard } from "./workbench"
+
+export type AppOptions = {
+  /** The local vstui-server binary; also what is installed on remote hosts. */
+  serverBinary: string
+  /** The local folder: the one shown while a remote start connects, and
+   * the one Close Remote Connection returns to when the start was remote. */
+  localFolder: string
+  /** Where server logs go. */
+  logDir: string
+  /** Adds to the environment of local servers. */
+  env?: Record<string, string>
+  /** Called once the servers stopped after Quit. */
+  onQuit: () => void
+  icons?: Icons
+  clipboard?: Clipboard
+  /** Where extensions live and how each window starts its extension host;
+   * `false` runs none. By default `VSTUI_EXTENSIONS_DIR` or
+   * ~/.vstui/extensions, and a host process per window, on this machine
+   * also for a remote folder. */
+  extensions?: { dir: string; launcher?: HostLauncher } | false
+}
+
+/** The folder shown and the server behind it. */
+export type Session = {
+  /** What was asked for. A remote path is the folder the server opened. */
+  target: LaunchTarget
+  server: ServerProcess
+  root: string
+  /** Set while the app stops the server: its exit is no dropped connection. */
+  closing: boolean
+}
+
+/** The workspace folder and the file to open, for a local path. */
+function localTarget(path: string): { root: string; file?: string } {
+  const full = resolve(path)
+  if (existsSync(full) && statSync(full).isDirectory()) return { root: full }
+  return { root: dirname(full), file: full }
+}
+
+export class App {
+  private session: Session | null = null
+  private workbench: Workbench | null = null
+  /** A local server that is never initialized: SSH hosts, recent remote
+   * folders and the remote.SSH settings, also in a remote window. */
+  private helper: ServerProcess | null = null
+  private logs = 0
+  /** The folder a switch under way opens; another switch is refused. */
+  private switching: LaunchTarget | null = null
+  /** Cancels the connection under way, at quit. */
+  private connecting: AbortController | null = null
+  private quitting = false
+  /** Where Close Remote Connection goes. */
+  private localFolder: string
+
+  constructor(
+    private readonly renderer: CliRenderer,
+    private readonly options: AppOptions,
+  ) {
+    this.localFolder = options.localFolder
+  }
+
+  /** The folder shown; null before start and after quit. */
+  get current(): Session | null {
+    return this.session
+  }
+
+  /** Shows the first window. A remote folder opens from the local folder's
+   * window, so the progress shows and Quit works while it connects; if it
+   * cannot be opened, the local window stays with the error. */
+  async start(target: LaunchTarget): Promise<void> {
+    this.helper = spawnServer(this.options.serverBinary, this.options.localFolder, this.logPath("helper"), this.options.env)
+    const { root, file } = localTarget(target.kind === "local" ? (target.path ?? this.localFolder) : this.localFolder)
+    const session = await this.openLocal(root)
+    this.localFolder = session.root
+    await this.show(session, file)
+    if (target.kind === "remote") void this.switchTo(target)
+  }
+
+  /** Shows `target` in place of the current folder. The current window stays
+   * until the new folder is open, so a failure leaves it working. */
+  async switchTo(target: LaunchTarget): Promise<void> {
+    const notify = (text: string, error: boolean) => this.workbench?.notify(text, error)
+    if (this.quitting) return
+    if (this.switching) {
+      const busy = this.switching
+      return notify(busy.kind === "remote" ? `Already connecting to ${busy.host}…` : "Already opening the local folder…", false)
+    }
+    this.switching = target
+    const connecting = new AbortController()
+    this.connecting = connecting
+    try {
+      const next =
+        target.kind === "local"
+          ? await this.openLocal(localTarget(target.path ?? this.localFolder).root)
+          : await this.openRemote(target.host, target.path, (text) => notify(text, false), connecting.signal)
+      // Edits may have come in while it connected: ask about them again.
+      if (this.quitting || !(await (this.workbench?.confirmLeave() ?? true)) || this.quitting) {
+        await next.server.stop()
+        return
+      }
+      await this.close()
+      await this.show(next)
+    } catch (e) {
+      if (!this.quitting) notify(message(e), true)
+    } finally {
+      this.switching = null
+      this.connecting = null
+    }
+  }
+
+  /** Stops every server, then calls `onQuit`. Only the first call does. */
+  async quit(): Promise<void> {
+    if (this.quitting) return
+    this.quitting = true
+    this.connecting?.abort()
+    const helper = this.helper
+    this.helper = null
+    await Promise.all([this.close(), helper?.stop()])
+    this.options.onQuit()
+  }
+
+  private logPath(kind: string): string {
+    return join(this.options.logDir, `vstui-${kind}-${process.pid}-${++this.logs}.log`)
+  }
+
+  private async openLocal(root: string): Promise<Session> {
+    const server = spawnServer(this.options.serverBinary, root, this.logPath("server"), this.options.env)
+    try {
+      const init = await server.client.call("initialize", { root })
+      return { target: { kind: "local", path: init.root }, server, root: init.root, closing: false }
+    } catch (e) {
+      await server.stop()
+      throw e
+    }
+  }
+
+  private async openRemote(host: string, path: string, onProgress: (text: string) => void, signal?: AbortSignal): Promise<Session> {
+    const helper = this.helper!.client
+    const settings = await helper.call("remote/settings", {})
+    const server = await connectRemote({
+      host,
+      path,
+      settings,
+      localServer: this.options.serverBinary,
+      logPath: this.logPath("ssh"),
+      onProgress,
+      signal,
+    })
+    const root = server.init.root
+    // A full settings folder is no reason to fail the connection.
+    await helper.call("remote/addRecent", { host, path: root }).catch(() => {})
+    return { target: { kind: "remote", host, path: root }, server, root, closing: false }
+  }
+
+  /** Takes down the window, then stops its extension host and its server. */
+  private async close(): Promise<void> {
+    const session = this.session
+    const workbench = this.workbench
+    workbench?.destroy()
+    this.workbench = null
+    this.session = null
+    if (session) session.closing = true
+    await Promise.all([workbench?.dispose(), session?.server.stop()])
+  }
+
+  /** The extensions of a new window. */
+  private extensions(): { dir: string; launcher: HostLauncher } | false {
+    const options = this.options.extensions
+    if (options === false) return false
+    return { dir: options?.dir ?? extensionsDir(), launcher: options?.launcher ?? processLauncher(this.logPath("extensions")) }
+  }
+
+  /** Builds the window of `session`. */
+  private async show(session: Session, file?: string): Promise<void> {
+    this.session = session
+    const target = session.target
+    const remote = target.kind === "remote" ? { host: target.host, path: session.root } : null
+    const workbench = new Workbench(this.renderer, session.server.client, session.root, {
+      onQuit: () => void this.quit(),
+      onSwitch: (to) => void this.switchTo(to),
+      remote,
+      local: this.helper!.client,
+      icons: this.options.icons,
+      clipboard: this.options.clipboard,
+      extensions: this.extensions(),
+    })
+    this.workbench = workbench
+    if (remote) {
+      void session.server.exited.then(() => {
+        if (!session.closing && this.session === session) workbench.disconnected()
+      })
+    }
+    try {
+      this.renderer.setTerminalTitle(`${basename(session.root)}${remote ? ` [SSH: ${remote.host}]` : ""} - vstui`)
+    } catch {
+      // A renderer without a terminal session (tests) has no title.
+    }
+    await workbench.start(file)
+  }
+}
+
+function message(e: unknown): string {
+  if (e instanceof RemoteError) return e.message
+  return e instanceof Error ? e.message : String(e)
+}

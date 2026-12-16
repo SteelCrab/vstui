@@ -33,6 +33,18 @@ impl Lang {
         }
     }
 
+    /// The language of a VS Code language id, such as `rust`.
+    pub fn from_name(id: &str) -> Option<Self> {
+        match id {
+            "rust" => Some(Lang::Rust),
+            "typescript" => Some(Lang::TypeScript),
+            "typescriptreact" | "tsx" => Some(Lang::Tsx),
+            "javascript" | "javascriptreact" => Some(Lang::JavaScript),
+            "json" | "jsonc" => Some(Lang::Json),
+            _ => None,
+        }
+    }
+
     fn grammar(self) -> (Language, String) {
         let js = tree_sitter_javascript::HIGHLIGHT_QUERY;
         match self {

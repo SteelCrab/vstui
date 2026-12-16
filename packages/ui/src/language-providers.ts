@@ -70,8 +70,10 @@ export class LanguageProviders {
     const sources: CompletionSet["sources"] = []
     let prefix: string | null = null
     let incomplete = false
-    for (const provider of this.providers) {
-      const result = await provider.completion?.(tab, trigger).catch(() => null)
+    // Every provider is asked at once; the list keeps their order.
+    const results = await Promise.all(this.providers.map((p) => p.completion?.(tab, trigger).catch(() => null) ?? null))
+    for (const [i, result] of results.entries()) {
+      const provider = this.providers[i]!
       if (!result) continue
       prefix ??= result.prefix
       incomplete ||= result.isIncomplete

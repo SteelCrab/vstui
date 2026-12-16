@@ -62,21 +62,6 @@ describe("PickerModel", () => {
     expect(p.mode).toBe("files")
   })
 
-  test("a prompt asks for text, such as a terminal's new name", () => {
-    const p = new PickerModel()
-    p.showPrompt("Enter terminal name", "zsh", "Press Enter to rename the terminal.")
-    expect(p.mode).toBe("prompt")
-    expect(p.input.text).toBe("zsh")
-    expect(p.placeholder()).toBe("Enter terminal name")
-    expect(p.hint()).toBe("Press Enter to rename the terminal.")
-    expect(p.key(key("x"))).toBe("change")
-    expect(p.input.text).toBe("zshx")
-    expect(p.key(key("return"))).toBe("accept")
-    p.show(">")
-    expect(p.mode).toBe("commands")
-    expect(p.hint()).toBe("")
-  })
-
   test("the selected item is undefined when there are none", () => {
     expect(picker("", 0).current()).toBeUndefined()
     expect(picker("", 2).current()?.id).toBe("0")
@@ -130,5 +115,91 @@ describe("fileItem", () => {
     expect(item.label).toBe("한글.txt")
     expect(item.labelMatches).toEqual([0, 1])
     expect(item.detail).toBe("문서")
+  })
+})
+
+describe("PickerModel for extensions", () => {
+  test("a list of choices filters by its whole query and gives back the original index", () => {
+    const p = new PickerModel()
+    p.showChoices({ title: "Pick one", placeholder: null, items: [{ label: "apple" }, { label: "", separator: true }, { label: "banana", description: "yellow" }], canPickMany: false })
+    expect(p.mode).toBe("custom")
+    expect(p.items.map((i) => i.label)).toEqual(["apple", "banana"])
+    p.key(key("b"))
+    p.filterChoices()
+    expect(p.items.map((i) => i.id)).toEqual(["2"])
+    expect(p.answer()).toEqual([2])
+  })
+
+  test("many: Space checks items and Enter gives the checked ones", () => {
+    const p = new PickerModel()
+    p.showChoices({ title: null, placeholder: null, items: [{ label: "a" }, { label: "b", picked: true }, { label: "c" }], canPickMany: true })
+    expect(p.items.map((i) => i.label)).toEqual(["☐ a", "☑ b", "☐ c"])
+    expect(p.key(key("space", { sequence: " " }))).toBe("change")
+    expect(p.items[0]!.label).toBe("☑ a")
+    expect(p.answer()).toEqual([0, 1])
+  })
+
+  test("an input box gives its text; a password shows dots", () => {
+    const p = new PickerModel()
+    p.showInput({ title: null, prompt: "Name", placeholder: null, value: "ab", password: true, message: "too short" })
+    expect(p.mode).toBe("custom")
+    expect(p.items.map((i) => i.label)).toEqual(["too short"])
+    p.key(key("c"))
+    expect(p.answer()).toBe("abc")
+    expect(p.shownText()).toBe("•••")
+  })
+})
+
+describe("PickerModel prompts", () => {
+  const hosts: PickerItem[] = ["alpha", "beta", "gamma"].map((h) => ({ id: h, label: h, labelMatches: [] }))
+  const typedHost = (text: string): PickerItem | null => (text ? { id: text, label: text, labelMatches: [], detail: "new host" } : null)
+
+  test("a prompt shows its placeholder and its own items, not files or commands", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "Select a host", items: hosts })
+    expect(p.open).toBe(true)
+    expect(p.mode).toBe("prompt")
+    expect(p.placeholder()).toBe("Select a host")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["alpha", "beta", "gamma"])
+    // A leading > is text here, not the command palette.
+    p.input.set(">x")
+    expect(p.mode).toBe("prompt")
+  })
+
+  test("typing filters the items and marks the matched chars", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: hosts })
+    p.input.set("bt")
+    expect(p.promptItems()).toEqual([{ id: "beta", label: "beta", labelMatches: [0, 2] }])
+  })
+
+  test("a typed item comes after matching items, first when none match, never as a repeat", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: hosts, typed: typedHost })
+    expect(p.promptItems().map((i) => i.id)).toEqual(["alpha", "beta", "gamma"])
+    p.input.set("me@box")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["me@box"])
+    p.input.set("alp")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["alpha", "alp"])
+    p.input.set("alpha")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["alpha"])
+  })
+
+  test("a prompt can put the typed item first, as an input box does", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: hosts, typed: typedHost, typedFirst: true })
+    p.input.set("a")
+    expect(p.promptItems()[0]!.id).toBe("a")
+  })
+
+  test("a prompt can start with text; showing quick open drops the prompt", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "Folder", items: [], typed: typedHost }, "/srv")
+    expect(p.query()).toBe("/srv")
+    expect(p.promptItems().map((i) => i.id)).toEqual(["/srv"])
+    p.show(">")
+    expect(p.mode).toBe("commands")
+    expect(p.prompt).toBeNull()
+    expect(p.placeholder()).toBe("Go to file. Type > for commands, @ for symbols.")
   })
 })

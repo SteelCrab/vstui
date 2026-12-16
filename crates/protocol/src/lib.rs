@@ -9,9 +9,11 @@ use ts_rs::TS;
 pub mod bindings;
 mod language;
 mod terminal;
+mod trust;
 
 pub use language::*;
 pub use terminal::*;
+pub use trust::*;
 
 /// Declares every method with its params and result types. This generates
 /// the [`Request`] enum and the TypeScript method map.
@@ -45,9 +47,14 @@ methods! {
     "settings/get" => SettingsGet(Empty) -> SettingsState;
     "settings/update" => SettingsUpdate(SettingsUpdateParams) -> SettingsResult;
     "settings/file" => SettingsFile(SettingsFileParams) -> SettingsFileResult;
+    "settings/contribute" => SettingsContribute(SettingsContributeParams) -> SettingsResult;
     "agents/send" => AgentsSend(AgentsSendParams) -> AgentsSendResult;
     "agents/stop" => AgentsStop(Empty) -> Empty;
     "agents/new" => AgentsNew(Empty) -> Empty;
+    "remote/hosts" => RemoteHosts(Empty) -> RemoteHostsResult;
+    "remote/recent" => RemoteRecent(Empty) -> RemoteRecentResult;
+    "remote/addRecent" => RemoteAddRecent(RemoteFolder) -> RemoteRecentResult;
+    "remote/settings" => RemoteSettings(Empty) -> RemoteSshSettings;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
     "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
@@ -70,6 +77,26 @@ methods! {
     "terminal/scroll" => TerminalScroll(TerminalScrollParams) -> Empty;
     "terminal/clear" => TerminalClear(TerminalRef) -> Empty;
     "terminal/kill" => TerminalKill(TerminalRef) -> Empty;
+    "language/position" => LanguagePosition(LanguagePositionParams) -> LanguagePositionResult;
+    "language/describeLocations" => LanguageDescribeLocations(DescribeLocationsParams) -> LocationsResult;
+    "language/setDiagnostics" => LanguageSetDiagnostics(SetDiagnosticsParams) -> Empty;
+    "language/insertCompletion" => LanguageInsertCompletion(InsertCompletionParams) -> BufferState;
+    "workspace/trust" => WorkspaceTrust(Empty) -> TrustState;
+    "workspace/setTrust" => WorkspaceSetTrust(SetTrustParams) -> TrustState;
+    "buffer/text" => BufferText(BufferTextParams) -> BufferTextResult;
+    "buffer/edit" => BufferEdit(BufferEditParams) -> BufferState;
+    "buffer/select" => BufferSelect(BufferSelectParams) -> BufferState;
+    "buffer/reveal" => BufferReveal(BufferRevealParams) -> BufferState;
+    "buffer/openVirtual" => BufferOpenVirtual(OpenVirtualParams) -> BufferState;
+    "buffer/setText" => BufferSetText(SetTextParams) -> BufferState;
+    "fs/stat" => FsStat(FsPath) -> FsStatResult;
+    "fs/readFile" => FsReadFile(FsPath) -> FsReadFileResult;
+    "fs/writeFile" => FsWriteFile(FsWriteFileParams) -> Empty;
+    "fs/readDirectory" => FsReadDirectory(FsPath) -> FsReadDirectoryResult;
+    "fs/createDirectory" => FsCreateDirectory(FsPath) -> Empty;
+    "fs/delete" => FsDelete(FsDeleteParams) -> Empty;
+    "fs/rename" => FsRename(FsRenameParams) -> Empty;
+    "files/find" => FilesFind(FilesFindParams) -> FilesFindResult;
     "shutdown" => Shutdown(Empty) -> Empty;
 }
 
@@ -102,6 +129,49 @@ notifications! {
     "language/edited" => LanguageEdited(LanguageEditedParams);
     "terminal/screen" => TerminalScreen(TerminalScreenParams);
     "terminal/exit" => TerminalExit(TerminalExitParams);
+    "workspace/trustRequired" => WorkspaceTrustRequired(TrustState);
+    "workspace/trustChanged" => WorkspaceTrustChanged(TrustState);
+}
+
+/// A folder on a remote host, opened over SSH.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFolder {
+    /// What ssh connects to: `user@host` or a `Host` of the SSH config.
+    pub host: String,
+    /// Absolute path on the host.
+    pub path: String,
+}
+
+/// The hosts of the SSH config file, for Remote-SSH: Connect to Host.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHostsResult {
+    /// `Host` names without wildcards, in file order, `Include`s followed.
+    pub hosts: Vec<String>,
+    /// The config file read; empty when there is no home folder.
+    pub config_file: String,
+}
+
+/// Remote folders opened before, newest first.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRecentResult {
+    pub folders: Vec<RemoteFolder>,
+}
+
+/// The `remote.SSH.*` settings of this machine's user settings.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSshSettings {
+    /// The ssh program.
+    pub path: String,
+    /// Empty means `~/.ssh/config`.
+    pub config_file: String,
+    /// Where vstui-server is on the remote host; the remote shell expands `~`.
+    pub server_path: String,
+    /// Copy vstui-server to the host when it is missing or another version.
+    pub install_server: bool,
 }
 
 /// A prompt for the agent. It starts a turn: the agent's process runs
@@ -155,7 +225,7 @@ pub struct AgentsEventParams {
 }
 
 /// A settings file changed on disk and the settings that apply changed.
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsChangedParams {
     pub state: SettingsState,
@@ -331,11 +401,13 @@ pub struct InitializeResult {
 }
 
 /// The value of a setting.
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum SettingValue {
     Bool(bool),
     Int(i64),
+    /// A number with a fraction, of a `number` setting.
+    Number(f64),
     Text(String),
     List(Vec<String>),
     /// A JSON object, such as `files.associations`.
@@ -343,13 +415,18 @@ pub enum SettingValue {
 }
 
 /// What values a setting takes.
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SettingKind {
     Boolean,
     Integer {
         min: i64,
         max: i64,
+    },
+    /// Any number, also with a fraction, between optional bounds.
+    Number {
+        min: Option<f64>,
+        max: Option<f64>,
     },
     Enum {
         options: Vec<String>,
@@ -364,7 +441,7 @@ pub enum SettingKind {
     Object,
 }
 
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingSchema {
     /// The key in `settings.json`, such as `editor.tabSize`.
@@ -388,7 +465,7 @@ pub enum SettingsScope {
 }
 
 /// One `settings.json` file.
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsLayer {
     pub path: String,
@@ -398,7 +475,7 @@ pub struct SettingsLayer {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsState {
     pub schema: Vec<SettingSchema>,
@@ -411,7 +488,7 @@ pub struct SettingsState {
 }
 
 /// Sets a setting in one `settings.json`; `value: null` removes it there.
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUpdateParams {
     pub scope: SettingsScope,
@@ -419,7 +496,7 @@ pub struct SettingsUpdateParams {
     pub value: Option<SettingValue>,
 }
 
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsResult {
     pub state: SettingsState,
@@ -433,6 +510,14 @@ pub struct SettingsResult {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsFileParams {
     pub scope: SettingsScope,
+}
+
+/// The settings that extensions contribute. They replace the ones sent
+/// before; a key the server has already is left out.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsContributeParams {
+    pub settings: Vec<SettingSchema>,
 }
 
 /// The path of a settings file, created when it was missing.
@@ -704,6 +789,12 @@ pub struct BufferState {
     #[ts(optional)]
     pub language: Option<String>,
     pub dirty: bool,
+    /// Grows with every change of the text, as VS Code's document version.
+    pub version: u32,
+    /// The buffer has no file (an untitled or an output buffer) and is not saved.
+    pub is_virtual: bool,
+    /// The buffer refuses edits, such as an extension's output.
+    pub read_only: bool,
     /// Primary cursor, 1-based, for the status bar.
     pub cursor_line: u32,
     pub cursor_col: u32,
@@ -717,6 +808,203 @@ pub struct BufferState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
     pub frame: Frame,
+}
+
+/// A place in a buffer as VS Code counts it: a 0-based line and the UTF-16
+/// code units before it in the line.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPosition {
+    pub line: u32,
+    pub character: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextRange {
+    pub start: TextPosition,
+    pub end: TextPosition,
+}
+
+/// A selection: where it started and where the cursor is.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextSelection {
+    pub anchor: TextPosition,
+    pub active: TextPosition,
+}
+
+/// Replaces a range with text.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextChange {
+    pub range: TextRange,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferTextParams {
+    pub buffer_id: u32,
+    /// Leave the text out: only the version and selections are wanted.
+    pub include_text: bool,
+}
+
+/// A buffer's text and selections, for the extension API.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferTextResult {
+    /// LF line breaks; `None` unless asked for.
+    pub text: Option<String>,
+    pub version: u32,
+    pub dirty: bool,
+    pub path: String,
+    pub language: Option<String>,
+    /// VS Code's language id, from `files.associations` and the file
+    /// name; `None` when unknown.
+    pub language_id: Option<String>,
+    /// `\r\n` when the file uses CRLF line breaks, else `\n`.
+    pub eol: String,
+    /// The primary selection first.
+    pub selections: Vec<TextSelection>,
+}
+
+/// Replaces ranges of the text as one undo step. The ranges are in the
+/// text before the edit and must not overlap.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferEditParams {
+    pub buffer_id: u32,
+    pub edits: Vec<TextChange>,
+}
+
+/// Sets the selections, the first one primary, and scrolls to its cursor.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferSelectParams {
+    pub buffer_id: u32,
+    pub selections: Vec<TextSelection>,
+}
+
+/// Scrolls a 0-based line into view, without moving the cursor.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferRevealParams {
+    pub buffer_id: u32,
+    pub line: u32,
+}
+
+/// Opens a buffer without a file: an untitled document, or the read-only
+/// text of an extension's output channel.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenVirtualParams {
+    /// The tab title, such as `Untitled-1`.
+    pub name: String,
+    pub text: String,
+    /// A language id such as `rust`; the buffer is highlighted when the
+    /// server knows it.
+    pub language: Option<String>,
+    pub read_only: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Replaces the whole text of a buffer without a file. A read-only buffer
+/// keeps showing its end when it showed it before.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SetTextParams {
+    pub buffer_id: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsPath {
+    /// Absolute path.
+    pub path: String,
+}
+
+/// What `fs/stat` found. Errors name VS Code's `FileSystemError` code
+/// first, such as `FileNotFound: /a/b`.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsStatResult {
+    pub is_file: bool,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    /// Milliseconds since 1970.
+    pub mtime: u64,
+    pub ctime: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsReadFileResult {
+    /// The bytes, in base64.
+    pub data: String,
+}
+
+/// Writes a file, creating it and its folders.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsWriteFileParams {
+    pub path: String,
+    /// The bytes, in base64.
+    pub data: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsDirectoryEntry {
+    pub name: String,
+    pub is_file: bool,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsReadDirectoryResult {
+    /// Every entry, `.git` too, sorted by name.
+    pub entries: Vec<FsDirectoryEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsDeleteParams {
+    pub path: String,
+    /// Delete a folder with what is in it.
+    pub recursive: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsRenameParams {
+    pub from: String,
+    pub to: String,
+    /// Replace a file at `to`; otherwise that is an error.
+    pub overwrite: bool,
+}
+
+/// Workspace files whose path matches a glob, as VS Code's `findFiles`.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesFindParams {
+    /// A glob relative to the workspace folder: `**` crosses folders, `{ts,js}` picks one.
+    pub include: String,
+    /// A glob of files to leave out, besides `files.exclude`.
+    pub exclude: Option<String>,
+    pub max_results: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesFindResult {
+    /// Absolute paths, sorted.
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]

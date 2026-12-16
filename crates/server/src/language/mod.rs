@@ -17,16 +17,17 @@ mod snippet;
 mod tests;
 mod transport;
 mod uri;
+mod watchers;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ropey::Rope;
 use serde_json::{Value, json};
-use vstui_core::buffer::Buffer;
+use vstui_core::buffer::{Buffer, Selection};
 use vstui_core::document::Document;
 use vstui_protocol::*;
 
@@ -34,12 +35,18 @@ use crate::settings::{Effective, ServerConfig};
 use crate::{Event, real_path, state};
 use client::{Asked, Client, Pending, Synced};
 use position::{Encoding, range_from_lsp, to_lsp};
+use transport::Transport;
 pub use transport::{Incoming, Processes, Spawner};
 
-/// Times a server is started again after it stops by itself.
-const RESTARTS: u32 = 3;
-/// How long a save waits for formatting.
-const FORMAT_ON_SAVE_WAIT: Duration = Duration::from_millis(2000);
+/// A server that stops by itself more than `CRASHES` times in
+/// `CRASH_WINDOW` is not started again (as in VS Code).
+const CRASHES: usize = 5;
+const CRASH_WINDOW: Duration = Duration::from_secs(180);
+/// How long a request the UI waits on (formatting, a save with
+/// formatting, rename, symbols) may take, waiting for a starting server
+/// included.
+const ANSWER_LIMIT: Duration = Duration::from_secs(4);
+const TIMED_OUT: &str = "The language server did not answer in time.";
 /// JSON-RPC's code for a method the receiver does not have.
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -86,6 +93,11 @@ impl Ask {
             Ask::Resolve(_) | Ask::Apply(_) | Ask::Restart(_) => None,
         }
     }
+
+    /// The UI waits on it, so it has a time limit.
+    fn limited(&self) -> bool {
+        matches!(self, Ask::PrepareRename(_) | Ask::Rename(_) | Ask::Format { .. } | Ask::Symbols(_) | Ask::Save { .. })
+    }
 }
 
 /// The last completion list, kept so an item can be applied.
@@ -118,8 +130,21 @@ pub struct Languages {
     outbox: Vec<Out>,
     sent_status: Vec<LanguageServerStatus>,
     /// UI requests that wait for a starting server, as its features and
-    /// position encoding are not known yet.
-    waiting: Vec<(u64, Ask)>,
+    /// position encoding are not known yet, with their time limits.
+    waiting: Vec<(u64, Ask, Instant)>,
+    answer_limit: Duration,
+    /// The time limit of the UI request being handled.
+    deadline: Instant,
+    /// The workspace's trust; with Workspace Trust on, a server starts only
+    /// in a folder of `trusted_folders`.
+    trust: TrustState,
+    trusted_folders: Vec<PathBuf>,
+    /// The UI was told a server waits for trust.
+    trust_asked: bool,
+    changes: watchers::Changes,
+    /// Ids for the diagnostics of other sources (extensions), by source;
+    /// they share the numbers of servers, so they never collide.
+    external: HashMap<String, u32>,
 }
 
 impl Languages {
@@ -139,6 +164,61 @@ impl Languages {
             outbox: Vec::new(),
             sent_status: Vec::new(),
             waiting: Vec::new(),
+            answer_limit: ANSWER_LIMIT,
+            deadline: Instant::now(),
+            trust: TrustState { enabled: true, trusted: false, folder: String::new(), trusted_by: None },
+            trusted_folders: Vec::new(),
+            trust_asked: false,
+            changes: watchers::Changes::new(),
+            external: HashMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_answer_limit(&mut self, limit: Duration) {
+        self.answer_limit = limit;
+    }
+
+    /// Takes the workspace's trust and the trusted folders. Servers whose
+    /// folder became trusted start; servers whose folder is no longer
+    /// trusted stop.
+    pub fn set_trust(&mut self, trust: TrustState, folders: Vec<PathBuf>, docs: &mut HashMap<u32, Document>) {
+        if trust == self.trust && folders == self.trusted_folders {
+            return;
+        }
+        let was = std::mem::replace(&mut self.trust, trust.clone());
+        self.trusted_folders = folders;
+        if (was.enabled, was.trusted) != (trust.enabled, trust.trusted) {
+            self.outbox.push(Out::Note(Notification::WorkspaceTrustChanged(trust)));
+        }
+        if self.trust.trusted && !was.trusted {
+            self.trust_asked = false;
+        }
+        for index in 0..self.clients.len() {
+            let trusted = self.trusts(&self.clients[index].root);
+            if self.clients[index].blocked && trusted {
+                self.start(index, Some(docs));
+            } else if !self.clients[index].blocked && !trusted {
+                self.stop(index, docs);
+                let message = self.restricted_message(index);
+                let client = &mut self.clients[index];
+                client.blocked = true;
+                client.message = Some(message.to_string());
+            }
+        }
+    }
+
+    /// Whether a server may run in `folder`: Workspace Trust is off, or a
+    /// trusted folder has it.
+    fn trusts(&self, folder: &Path) -> bool {
+        !self.trust.enabled || self.trusted_folders.iter().any(|f| folder.starts_with(f))
+    }
+
+    /// Why the server of `clients[index]` does not start.
+    fn restricted_message(&self, index: usize) -> &'static str {
+        match self.clients[index].root.starts_with(&self.root) {
+            true => RESTRICTED,
+            false => RESTRICTED_OUTSIDE,
         }
     }
 
@@ -175,6 +255,10 @@ impl Languages {
         let mut changed = Vec::new();
         for id in ids {
             let Some(doc) = docs.get_mut(&id) else { continue };
+            // Output and untitled buffers have no file to name their language.
+            if doc.is_virtual() {
+                continue;
+            }
             let language = self.language_id(doc.path());
             if doc.language_id() != language.as_deref() {
                 self.detach(id);
@@ -194,10 +278,9 @@ impl Languages {
         if self.events.is_none() {
             return;
         }
-        let root = root_for(doc.path(), &self.root, &config.root_markers);
-        let index = match self.clients.iter().position(|c| c.config.command == config.command && c.root == root) {
-            Some(index) => index,
-            None => {
+        let index = match self.client_at(doc.path(), &config) {
+            Ok(index) => index,
+            Err(root) => {
                 let program = &config.command[0];
                 let name = Path::new(program).file_name().map_or(program.clone(), |n| n.to_string_lossy().into_owned());
                 let id = self.next_id;
@@ -225,6 +308,31 @@ impl Languages {
         doc.set_diagnostics(shown);
     }
 
+    /// The client for a document at `path`, or `Err` with the folder a new
+    /// one starts in. In the workspace: the project found by root markers,
+    /// else the workspace. Outside it (a library's sources, system
+    /// headers): a server whose folder has the file; else, when root
+    /// markers find no project, any server of the same command, so going
+    /// to a definition does not start a server per folder.
+    fn client_at(&self, path: &Path, config: &ServerConfig) -> Result<usize, PathBuf> {
+        let same = |c: &Client| c.config.command == config.command;
+        let inside = path.starts_with(&self.root);
+        let marked = marked_root(path, &self.root, &config.root_markers);
+        let root = match (marked, inside) {
+            (Some(root), _) => root,
+            (None, true) => self.root.clone(),
+            (None, false) => {
+                let around = self.clients.iter().enumerate().filter(|(_, c)| same(c) && path.starts_with(&c.root));
+                let nearest = around.max_by_key(|(_, c)| c.root.components().count()).map(|(i, _)| i);
+                if let Some(index) = nearest.or_else(|| self.clients.iter().position(same)) {
+                    return Ok(index);
+                }
+                path.parent().unwrap_or(&self.root).to_path_buf()
+            }
+        };
+        self.clients.iter().position(|c| same(c) && c.root == root).ok_or(root)
+    }
+
     /// The document closed.
     pub fn detach(&mut self, buffer: u32) {
         for client in &mut self.clients {
@@ -243,9 +351,23 @@ impl Languages {
     /// its documents there, with their text from `docs` after a restart.
     fn start(&mut self, index: usize, docs: Option<&HashMap<u32, Document>>) {
         let Some(events) = self.events.clone() else { return };
+        if !self.trusts(&self.clients[index].root) {
+            let message = self.restricted_message(index);
+            let client = &mut self.clients[index];
+            client.state = LanguageServerState::Stopped;
+            client.blocked = true;
+            client.message = Some(message.to_string());
+            // Trusting the workspace helps only a server inside it.
+            if message == RESTRICTED && !self.trust_asked {
+                self.trust_asked = true;
+                self.outbox.push(Out::Note(Notification::WorkspaceTrustRequired(self.trust.clone())));
+            }
+            return;
+        }
         let conn = self.next_id;
         self.next_id += 1;
         let client = &mut self.clients[index];
+        client.blocked = false;
         let program = &client.config.command[0];
         let Some(path) = self.spawner.find(program) else {
             if client.state != LanguageServerState::Missing {
@@ -332,17 +454,18 @@ impl Languages {
         }
     }
 
-    /// Files changed on disk: servers that asked to watch files hear of
-    /// the ones under their folder.
+    /// Files changed on disk: each server hears of the changes its
+    /// registered watchers want, and nothing without them.
     pub fn files_changed(&mut self, paths: &[PathBuf]) {
-        for client in self.clients.iter_mut().filter(|c| c.watches_files && c.is_up()) {
-            let changes: Vec<Value> = paths
+        let changes: Vec<(&PathBuf, u8)> = paths.iter().map(|p| (p, self.changes.of(p))).collect();
+        for client in self.clients.iter_mut().filter(|c| c.is_up()) {
+            let wanted: Vec<Value> = changes
                 .iter()
-                .filter(|p| p.starts_with(&client.root) && !p.components().any(|c| c.as_os_str() == ".git"))
-                .map(|p| json!({"uri": uri::from_path(p), "type": if p.exists() { 2 } else { 3 }}))
+                .filter(|(p, change)| client.watchers.wants(p, &client.root, *change))
+                .map(|(p, change)| json!({"uri": uri::from_path(p), "type": change}))
                 .collect();
-            if !changes.is_empty() {
-                client.notify("workspace/didChangeWatchedFiles", json!({"changes": changes}));
+            if !wanted.is_empty() {
+                client.notify("workspace/didChangeWatchedFiles", json!({"changes": wanted}));
             }
         }
     }
@@ -386,14 +509,27 @@ impl Languages {
     /// Handles a UI request. `Some` is the answer now; else it comes later
     /// through the outbox.
     pub fn ask(&mut self, ui: u64, ask: Ask, docs: &mut HashMap<u32, Document>) -> Option<Result<Value, RpcError>> {
+        let deadline = Instant::now() + self.answer_limit;
+        self.ask_until(ui, ask, deadline, docs)
+    }
+
+    /// Handles a UI request that must be answered by `deadline`, when the
+    /// UI waits on it.
+    fn ask_until(&mut self, ui: u64, ask: Ask, deadline: Instant, docs: &mut HashMap<u32, Document>) -> Option<Result<Value, RpcError>> {
         self.sync(docs);
+        self.deadline = deadline;
         if let Some(buffer) = ask.buffer()
             && self
                 .clients
                 .iter()
                 .any(|c| c.docs.contains_key(&buffer) && c.state == LanguageServerState::Starting && c.transport.is_some())
         {
-            self.waiting.push((ui, ask));
+            if ask.limited()
+                && let Some(events) = &self.events
+            {
+                transport::after(events, deadline.saturating_duration_since(Instant::now()), Incoming::Waited { ui });
+            }
+            self.waiting.push((ui, ask, deadline));
             return None;
         }
         let missing = |id: u32| Some(Err(crate::unknown_buffer(id)));
@@ -467,28 +603,27 @@ impl Languages {
                 let Some(doc) = docs.get(&p.buffer_id) else { return missing(p.buffer_id) };
                 let pos = doc.buffer().primary().head;
                 let extra = json!({"newName": p.new_name});
-                self.send_ui(ui, p.buffer_id, ("textDocument/rename", "renameProvider"), pos, extra, Asked::Rename)
+                let asked = Asked::Rename { revision: doc.revision() };
+                self.send_ui(ui, p.buffer_id, ("textDocument/rename", "renameProvider"), pos, extra, asked)
             }
             Ask::Format { buffer, tab_size, insert_spaces } => {
                 let Some(doc) = docs.get(&buffer) else { return missing(buffer) };
                 let extra = json!({"options": {"tabSize": tab_size, "insertSpaces": insert_spaces}});
                 let method = ("textDocument/formatting", "documentFormattingProvider");
                 let unchanged = json_ok(state(buffer, doc));
-                self.send_ui(ui, buffer, method, 0, extra, Asked::Format).map(|_| unchanged)
+                let asked = Asked::Format { revision: doc.revision() };
+                self.send_ui(ui, buffer, method, 0, extra, asked).map(|_| unchanged)
             }
             Ask::Symbols(p) => {
                 let method = ("textDocument/documentSymbol", "documentSymbolProvider");
                 self.send_ui(ui, p.buffer_id, method, 0, json!({}), Asked::Symbols)
             }
             Ask::Save { buffer, settings } => {
-                if self.format_before_save(ui, buffer, &settings) {
+                let Some(revision) = docs.get(&buffer).map(Document::revision) else { return missing(buffer) };
+                if self.format_before_save(ui, buffer, &settings, revision) {
                     return None;
                 }
-                let Some(doc) = docs.get_mut(&buffer) else { return missing(buffer) };
-                let saved = crate::save_document(doc, settings.trim_trailing_whitespace, settings.insert_final_newline);
-                let answer = saved.and_then(|_| json_ok(state(buffer, doc)));
-                self.saved(buffer, docs);
-                Some(answer)
+                Some(self.save_now(buffer, &settings, docs))
             }
             Ask::Restart(p) => {
                 let indexes: Vec<usize> =
@@ -517,21 +652,59 @@ impl Languages {
         None
     }
 
+    /// Saves a document without formatting it.
+    fn save_now(&mut self, buffer: u32, settings: &Effective, docs: &mut HashMap<u32, Document>) -> Result<Value, RpcError> {
+        let Some(doc) = docs.get_mut(&buffer) else { return Err(crate::unknown_buffer(buffer)) };
+        let saved = crate::save_document(doc, settings.trim_trailing_whitespace, settings.insert_final_newline);
+        let answer = saved.and_then(|_| json_ok(state(buffer, doc)));
+        self.saved(buffer, docs);
+        answer
+    }
+
     /// Formats a document before it is saved; `false` when no server can,
     /// and the document is to be saved at once. The reply comes after the
     /// save.
-    fn format_before_save(&mut self, ui: u64, buffer: u32, settings: &Effective) -> bool {
+    fn format_before_save(&mut self, ui: u64, buffer: u32, settings: &Effective, revision: u64) -> bool {
         let Some(index) = self.client_for(buffer, "documentFormattingProvider") else { return false };
         let client = &mut self.clients[index];
         let uri = client.docs[&buffer].uri.clone();
         let params =
             json!({"textDocument": {"uri": uri}, "options": {"tabSize": settings.tab_size, "insertSpaces": settings.insert_spaces}});
-        let ask = Asked::FormatOnSave { trim: settings.trim_trailing_whitespace, final_newline: settings.insert_final_newline };
+        let (trim, final_newline) = (settings.trim_trailing_whitespace, settings.insert_final_newline);
+        let ask = Asked::FormatOnSave { trim, final_newline, revision };
         let request = client.request("textDocument/formatting", params, Pending::Ui { ui, buffer, ask });
-        if let Some(events) = &self.events {
-            transport::timeout(events, client.conn, request, FORMAT_ON_SAVE_WAIT);
-        }
+        let conn = client.conn;
+        self.limit(conn, request);
         true
+    }
+
+    /// Gives up on a request the UI waits on at the time limit of the UI
+    /// request being handled.
+    fn limit(&self, conn: u32, request: i64) {
+        if let Some(events) = &self.events {
+            transport::after(events, self.deadline.saturating_duration_since(Instant::now()), Incoming::Timeout { conn, request });
+        }
+    }
+
+    /// Answers a UI request that waited too long for its server to start:
+    /// empty, and a save happens without formatting.
+    fn give_up(&mut self, ask: Ask, docs: &mut HashMap<u32, Document>) -> Result<Value, RpcError> {
+        self.tell(TIMED_OUT);
+        match ask {
+            Ask::Save { buffer, settings } => self.save_now(buffer, &settings, docs),
+            Ask::Format { buffer, .. } => {
+                docs.get(&buffer).map_or_else(|| Err(crate::unknown_buffer(buffer)), |d| json_ok(state(buffer, d)))
+            }
+            Ask::PrepareRename(_) => json_ok(PrepareRenameResult { placeholder: None, error: Some(TIMED_OUT.into()) }),
+            Ask::Rename(_) => json_ok(EditResult { buffers: Vec::new(), files: 0, errors: vec![TIMED_OUT.into()] }),
+            Ask::Symbols(_) => json_ok(SymbolsResult { symbols: Vec::new() }),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// Shows a message in the status bar.
+    fn tell(&mut self, text: &str) {
+        self.outbox.push(Out::Note(Notification::LanguageMessage(LanguageMessageParams { text: text.to_string(), error: false })));
     }
 
     /// The first running server of the buffer that offers `provider`.
@@ -547,10 +720,10 @@ impl Languages {
             l.clients.iter().any(|c| c.docs.contains_key(&buffer) && c.state == LanguageServerState::Starting && c.transport.is_some())
         };
         let (ready, waiting): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.waiting).into_iter().partition(|(_, ask)| !ask.buffer().is_some_and(|b| starting(self, b)));
+            std::mem::take(&mut self.waiting).into_iter().partition(|(_, ask, _)| !ask.buffer().is_some_and(|b| starting(self, b)));
         self.waiting = waiting;
-        for (ui, ask) in ready {
-            if let Some(answer) = self.ask(ui, ask, docs) {
+        for (ui, ask, deadline) in ready {
+            if let Some(answer) = self.ask_until(ui, ask, deadline, docs) {
                 self.outbox.push(Out::Reply(ui, answer));
             }
         }
@@ -575,25 +748,39 @@ impl Languages {
             params.extend(extra.clone());
         }
         cancel_stale(client, &asked, &mut self.outbox);
-        client.request(method.0, params, Pending::Ui { ui, buffer, ask: asked });
+        let limited = asked.limited();
+        let request = client.request(method.0, params, Pending::Ui { ui, buffer, ask: asked });
+        if limited {
+            let conn = client.conn;
+            self.limit(conn, request);
+        }
         None
     }
 
     /// Stops a server and starts it again, as the person asked.
     fn restart(&mut self, index: usize, docs: &mut HashMap<u32, Document>) {
+        self.stop(index, docs);
+        self.clients[index].crashes.clear();
+        if self.clients[index].blocked && !self.trust.trusted {
+            return;
+        }
+        self.start(index, Some(docs));
+    }
+
+    /// Asks a server to exit and stops it, off the main loop; what was
+    /// asked of it gets no answer.
+    fn stop(&mut self, index: usize, docs: &mut HashMap<u32, Document>) {
         let client = &mut self.clients[index];
         if client.is_up() {
             client.request("shutdown", Value::Null, Pending::Shutdown);
             client.notify("exit", Value::Null);
         }
         client.state = LanguageServerState::Stopped;
-        client.stop_transport();
-        client.crashes = 0;
+        stop_later(client.transport.take());
         let pending: Vec<Pending> = client.pending.drain().map(|(_, p)| p).collect();
         let id = client.id;
-        self.fail(pending, "The language server restarted.", docs);
+        self.fail(pending, "The language server stopped.", docs);
         self.clear_diagnostics(id, docs);
-        self.start(index, Some(docs));
     }
 
     /// Handles what a connection sent.
@@ -618,8 +805,15 @@ impl Languages {
                 let Some(client) = self.clients.iter_mut().find(|c| c.conn == conn) else { return };
                 let Some(pending) = client.pending.remove(&request) else { return };
                 client.notify("$/cancelRequest", json!({"id": request}));
-                eprintln!("[{}] formatting took too long; saving without it", client.name);
-                self.fail(vec![pending], "Formatting took too long.", docs);
+                eprintln!("[{}] request {request} took too long", client.name);
+                self.tell(TIMED_OUT);
+                self.fail(vec![pending], TIMED_OUT, docs);
+            }
+            Incoming::Waited { ui } => {
+                let Some(at) = self.waiting.iter().position(|(id, _, _)| *id == ui) else { return };
+                let (_, ask, _) = self.waiting.remove(at);
+                let answer = self.give_up(ask, docs);
+                self.outbox.push(Out::Reply(ui, answer));
             }
         }
     }
@@ -656,7 +850,7 @@ impl Languages {
                     eprintln!("[{}] initialize failed: {error}", client.name);
                     client.state = LanguageServerState::Stopped;
                     client.message = Some(error);
-                    client.stop_transport();
+                    stop_later(client.transport.take());
                 }
             },
             Pending::Shutdown => {}
@@ -723,16 +917,24 @@ impl Languages {
                 let error = placeholder.is_none().then(|| "The element can't be renamed.".to_string());
                 json_ok(PrepareRenameResult { placeholder, error })
             }
-            Asked::Rename => match result {
+            _ if ask.revision().is_some_and(|r| docs.get(&buffer).is_some_and(|d| d.revision() != r)) => {
+                let why = match ask {
+                    Asked::Rename { .. } => "The document changed before the rename finished; nothing was renamed.",
+                    _ => "The document changed before formatting finished; it was not formatted.",
+                };
+                self.tell(why);
+                failed(ask, buffer, why, docs)
+            }
+            Asked::Rename { .. } => match result {
                 Value::Null => json_ok(EditResult { buffers: Vec::new(), files: 0, errors: vec!["No result.".into()] }),
                 edit => json_ok(apply_workspace_edit(&edit, encoding, docs)),
             },
-            Asked::Format => {
+            Asked::Format { .. } => {
                 let Some(doc) = docs.get_mut(&buffer) else { return Err(crate::unknown_buffer(buffer)) };
                 apply_text_edits(doc, &result, encoding);
                 json_ok(state(buffer, doc))
             }
-            Asked::FormatOnSave { trim, final_newline } => {
+            Asked::FormatOnSave { trim, final_newline, .. } => {
                 let saved = docs.get_mut(&buffer).map(|doc| {
                     apply_text_edits(doc, &result, encoding);
                     crate::save_document(doc, *trim, *final_newline).map(|_| state(buffer, doc))
@@ -767,24 +969,27 @@ impl Languages {
     }
 
     /// A connection closed. A server that stopped by itself starts again,
-    /// up to `RESTARTS` times.
+    /// unless it stops too often (see `restart_after_crash`).
     fn closed(&mut self, index: usize, docs: &mut HashMap<u32, Document>) {
         let client = &mut self.clients[index];
-        client.stop_transport();
+        stop_later(client.transport.take());
         if client.state == LanguageServerState::Stopped {
             return;
         }
         let pending: Vec<Pending> = client.pending.drain().map(|(_, p)| p).collect();
-        client.crashes += 1;
-        let (id, name, crashes) = (client.id, client.name.clone(), client.crashes);
-        eprintln!("[{name}] stopped unexpectedly ({crashes})");
-        if crashes > RESTARTS {
+        let again = restart_after_crash(&mut client.crashes, Instant::now());
+        let (id, name, crashes) = (client.id, client.name.clone(), client.crashes.len());
+        eprintln!("[{name}] stopped unexpectedly ({crashes} in {} minutes)", CRASH_WINDOW.as_secs() / 60);
+        if !again {
             client.state = LanguageServerState::Crashed;
-            client.message = Some(format!("{name} stopped {crashes} times. Run Developer: Restart Language Server to start it again."));
+            client.message = Some(format!(
+                "{name} stopped {crashes} times in {} minutes. Run Developer: Restart Language Server to start it again.",
+                CRASH_WINDOW.as_secs() / 60
+            ));
         }
         self.fail(pending, &format!("{name} stopped."), docs);
         self.clear_diagnostics(id, docs);
-        if crashes <= RESTARTS {
+        if again {
             self.start(index, Some(docs));
         }
     }
@@ -863,14 +1068,21 @@ impl Languages {
                     .collect();
                 Ok(Value::Array(values))
             }
-            "client/registerCapability" => {
-                let registrations = params.get("registrations").and_then(Value::as_array).cloned().unwrap_or_default();
-                if registrations.iter().any(|r| r.get("method").and_then(Value::as_str) == Some("workspace/didChangeWatchedFiles")) {
-                    self.clients[index].watches_files = true;
+            "client/registerCapability" | "client/unregisterCapability" => {
+                // `unregisterations` is the protocol's spelling.
+                let key = if method == "client/registerCapability" { "registrations" } else { "unregisterations" };
+                let list = params.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+                let watchers = &mut self.clients[index].watchers;
+                for r in list.iter().filter(|r| r.get("method").and_then(Value::as_str) == Some("workspace/didChangeWatchedFiles")) {
+                    let id = r.get("id").and_then(Value::as_str).unwrap_or("");
+                    match r.get("registerOptions") {
+                        Some(options) if key == "registrations" => watchers.register(id, options),
+                        _ => watchers.unregister(id),
+                    }
                 }
                 Ok(Value::Null)
             }
-            "client/unregisterCapability" | "window/workDoneProgress/create" => Ok(Value::Null),
+            "window/workDoneProgress/create" => Ok(Value::Null),
             "workspace/applyEdit" => {
                 let encoding = self.clients[index].encoding;
                 let edit = params.get("edit").cloned().unwrap_or(Value::Null);
@@ -896,6 +1108,34 @@ impl Languages {
             m => Err((METHOD_NOT_FOUND, format!("vstui does not handle {m}"))),
         };
         self.clients[index].respond(id, result);
+    }
+
+    /// The problems an extension's collection reports for a file; they
+    /// show with the servers' problems, and an empty list takes them away.
+    pub fn set_external_diagnostics(&mut self, p: SetDiagnosticsParams, docs: &mut HashMap<u32, Document>) {
+        let next = &mut self.next_id;
+        let id = *self.external.entry(p.source).or_insert_with(|| {
+            *next += 1;
+            *next - 1
+        });
+        let list: Vec<Value> = p
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let severity = d.severity.min(3) + 1;
+                json!({"range": d.range, "severity": severity, "message": d.message, "source": d.source, "code": d.code})
+            })
+            .collect();
+        let path = real_path(Path::new(&p.path));
+        let entry = self.diagnostics.entry(path.clone()).or_default();
+        match list.is_empty() {
+            true => entry.remove(&id),
+            false => entry.insert(id, (Encoding::Utf16, list)),
+        };
+        if entry.is_empty() {
+            self.diagnostics.remove(&path);
+        }
+        self.publish(&path, docs);
     }
 
     /// Diagnostics of a file, drawn in its open buffer, sent to the UI.
@@ -995,9 +1235,9 @@ fn empty(ask: &Asked) -> Value {
         }
         Asked::Resolve { .. } => serde_json::to_value(CompletionResolveResult { detail: None, documentation: None }),
         Asked::PrepareRename { .. } => serde_json::to_value(PrepareRenameResult { placeholder: None, error: Some("No result.".into()) }),
-        Asked::Rename => serde_json::to_value(EditResult { buffers: Vec::new(), files: 0, errors: vec!["No result.".into()] }),
+        Asked::Rename { .. } => serde_json::to_value(EditResult { buffers: Vec::new(), files: 0, errors: vec!["No result.".into()] }),
         Asked::Symbols => serde_json::to_value(SymbolsResult { symbols: Vec::new() }),
-        Asked::Format | Asked::FormatOnSave { .. } => Ok(Value::Null),
+        Asked::Format { .. } | Asked::FormatOnSave { .. } => Ok(Value::Null),
     };
     value.unwrap_or(Value::Null)
 }
@@ -1007,9 +1247,9 @@ fn empty(ask: &Asked) -> Value {
 fn failed(ask: &Asked, buffer: u32, error: &str, docs: &mut HashMap<u32, Document>) -> Result<Value, RpcError> {
     match ask {
         Asked::PrepareRename { .. } => json_ok(PrepareRenameResult { placeholder: None, error: Some(error.to_string()) }),
-        Asked::Rename => json_ok(EditResult { buffers: Vec::new(), files: 0, errors: vec![error.to_string()] }),
-        Asked::Format => docs.get(&buffer).map_or_else(|| Err(crate::unknown_buffer(buffer)), |doc| json_ok(state(buffer, doc))),
-        Asked::FormatOnSave { trim, final_newline } => {
+        Asked::Rename { .. } => json_ok(EditResult { buffers: Vec::new(), files: 0, errors: vec![error.to_string()] }),
+        Asked::Format { .. } => docs.get(&buffer).map_or_else(|| Err(crate::unknown_buffer(buffer)), |doc| json_ok(state(buffer, doc))),
+        Asked::FormatOnSave { trim, final_newline, .. } => {
             let doc = docs.get_mut(&buffer).ok_or_else(|| crate::unknown_buffer(buffer))?;
             crate::save_document(doc, *trim, *final_newline)?;
             json_ok(state(buffer, doc))
@@ -1075,6 +1315,42 @@ fn apply_workspace_edit(edit: &Value, encoding: Encoding, docs: &mut HashMap<u32
     result
 }
 
+/// Where an extension's provider is asked, in VS Code's positions: the
+/// primary cursor, or the char at a cell under the mouse.
+pub fn position_for_extensions(doc: &Document, at: Option<CellPosition>) -> LanguagePositionResult {
+    let pos = match at {
+        Some(cell) => pos_at_cell(doc, cell),
+        None => Some(doc.buffer().primary().head),
+    };
+    let Some(pos) = pos else { return LanguagePositionResult { position: None, prefix: String::new() } };
+    let text = doc.buffer().text();
+    let word = convert::word_start(text, pos);
+    LanguagePositionResult { position: Some(crate::documents::position(doc.buffer(), pos)), prefix: text.slice(word..pos).to_string() }
+}
+
+/// Puts an extension's completion item in place of the word before the
+/// cursor, as one undo step; the cursor goes to the snippet's `$0` or the end.
+pub fn insert_completion(doc: &mut Document, p: &InsertCompletionParams) {
+    let head = doc.buffer().primary().head;
+    let word = convert::word_start(doc.buffer().text(), head);
+    let (text, cursor) = match p.snippet {
+        true => snippet::with_cursor(&p.text),
+        false => (p.text.clone(), None),
+    };
+    doc.edit(|b| {
+        b.apply_edits(vec![(word..head, text)], Some(0));
+        if let Some(cursor) = cursor {
+            b.set_selections(vec![Selection::cursor(word + cursor)], 0);
+        }
+    });
+}
+
+/// Extensions' locations as the UI lists them.
+pub fn describe_locations(locations: &[ExternalLocation], docs: &HashMap<u32, Document>) -> LocationsResult {
+    let items = locations.iter().filter_map(|l| location_item(&l.uri, &json!(l.range), Encoding::Utf16, docs)).collect();
+    LocationsResult { locations: items }
+}
+
 /// A location as the UI lists it, with its line for a preview.
 fn location_item(target: &str, range: &Value, encoding: Encoding, docs: &HashMap<u32, Document>) -> Option<LocationItem> {
     let path = real_path(&uri::to_path(target)?);
@@ -1131,18 +1407,33 @@ fn did_open(synced: &Synced) -> Value {
     json!({"textDocument": {"uri": synced.uri, "languageId": synced.language, "version": synced.version, "text": synced.text.to_string()}})
 }
 
-/// The folder a server for `path` runs in: the nearest folder above the
-/// file with one of `markers`, not above the workspace; else the
-/// workspace, or the file's folder when it is outside the workspace.
-fn root_for(path: &Path, workspace: &Path, markers: &[String]) -> PathBuf {
+/// The project folder of `path`: the nearest folder above it with one of
+/// `markers`, not above the workspace when the file is in it.
+fn marked_root(path: &Path, workspace: &Path, markers: &[String]) -> Option<PathBuf> {
     let inside = path.starts_with(workspace);
     let mut folders = path.ancestors().skip(1).take_while(|dir| !inside || dir.starts_with(workspace));
-    match (folders.find(|dir| markers.iter().any(|m| dir.join(m).exists())), inside) {
-        (Some(dir), _) => dir.to_path_buf(),
-        (None, true) => workspace.to_path_buf(),
-        (None, false) => path.parent().unwrap_or(workspace).to_path_buf(),
+    folders.find(|dir| markers.iter().any(|m| dir.join(m).exists())).map(Path::to_path_buf)
+}
+
+/// Counts a crash at `now`; whether the server starts again: not after
+/// more than `CRASHES` crashes in `CRASH_WINDOW`.
+fn restart_after_crash(crashes: &mut Vec<Instant>, now: Instant) -> bool {
+    crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
+    crashes.push(now);
+    crashes.len() <= CRASHES
+}
+
+/// Stops a server's connection off the main loop: a server gets a moment
+/// to exit before it is killed.
+fn stop_later(transport: Option<Box<dyn Transport>>) {
+    if let Some(mut transport) = transport {
+        std::thread::spawn(move || transport.stop());
     }
 }
+
+/// The status of a server that waits for the workspace to be trusted.
+const RESTRICTED: &str = "Restricted Mode: language servers start once you trust this folder.";
+const RESTRICTED_OUTSIDE: &str = "Restricted Mode: language features are off for files outside trusted folders.";
 
 fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
@@ -1254,10 +1545,25 @@ mod unit_tests {
         std::fs::create_dir_all(w.join("crate/src")).unwrap();
         std::fs::write(w.join("crate/Cargo.toml"), "").unwrap();
         let markers = ["Cargo.toml".to_string()];
-        assert_eq!(root_for(&w.join("crate/src/a.rs"), w, &markers), w.join("crate"));
-        assert_eq!(root_for(&w.join("crate/src/a.rs"), w, &[]), w);
-        assert_eq!(root_for(&w.join("other/a.rs"), w, &markers), w);
-        assert_eq!(root_for(Path::new("/elsewhere/x/a.rs"), w, &[]), Path::new("/elsewhere/x"));
+        assert_eq!(marked_root(&w.join("crate/src/a.rs"), w, &markers), Some(w.join("crate")));
+        assert_eq!(marked_root(&w.join("crate/src/a.rs"), w, &[]), None);
+        assert_eq!(marked_root(&w.join("other/a.rs"), w, &markers), None);
+        assert_eq!(marked_root(&w.join("x/a.rs"), &w.join("crate"), &markers), None, "outside: up to /");
+    }
+
+    #[test]
+    fn crashes_count_within_three_minutes() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut crashes = Vec::new();
+        for i in 0..5 {
+            assert!(restart_after_crash(&mut crashes, at(i * 10)), "crash {} restarts", i + 1);
+        }
+        assert!(!restart_after_crash(&mut crashes, at(50)), "the sixth crash in three minutes stops it");
+        let mut rare = Vec::new();
+        for i in 0..10 {
+            assert!(restart_after_crash(&mut rare, at(i * 60)), "rare crashes always restart");
+        }
     }
 
     #[test]

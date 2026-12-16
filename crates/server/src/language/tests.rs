@@ -15,6 +15,7 @@ use super::framing::{read_message, write_message};
 use super::transport::{Spawner, Transport, read_loop};
 use super::uri;
 use crate::{Event, Server, step};
+use vstui_protocol::InitializeParams;
 
 /// Answers one message; pushes what the fake sends back. `false` makes the
 /// fake exit, as a crash.
@@ -25,6 +26,8 @@ struct FakeSpawner {
     received: Arc<Mutex<Vec<Value>>>,
     spawns: Arc<AtomicU32>,
     missing: Vec<String>,
+    /// How long stopping a connection takes, as a slow server's exit.
+    stop_delay: Arc<Mutex<Duration>>,
 }
 
 impl Spawner for FakeSpawner {
@@ -55,12 +58,12 @@ impl Spawner for FakeSpawner {
         });
         let name = program.display().to_string();
         std::thread::spawn(move || read_loop(client_read, conn, &name, &events));
-        Ok(Box::new(FramedWriter(Some(client_write))))
+        Ok(Box::new(FramedWriter(Some(client_write), Arc::clone(&self.stop_delay))))
     }
 }
 
 /// The client's end of a pipe to the fake; stopping closes it.
-struct FramedWriter<W>(Option<W>);
+struct FramedWriter<W>(Option<W>, Arc<Mutex<Duration>>);
 
 impl<W: Write + Send> Transport for FramedWriter<W> {
     fn send(&mut self, message: &Value) -> io::Result<()> {
@@ -71,6 +74,8 @@ impl<W: Write + Send> Transport for FramedWriter<W> {
     }
 
     fn stop(&mut self) {
+        let delay = *self.1.lock().unwrap();
+        std::thread::sleep(delay);
         self.0 = None;
     }
 }
@@ -117,6 +122,21 @@ fn range(line: u32, a: u32, b: u32) -> Value {
     json!({"start": {"line": line, "character": a}, "end": {"line": line, "character": b}})
 }
 
+/// The test's user settings with the fake as the Rust language server,
+/// named as the real one, and with Workspace Trust off; a test that sets
+/// either keeps its own.
+fn user_settings_with_fake(text: Option<&str>) -> Value {
+    let mut settings: Value = serde_json::from_str(text.unwrap_or("{}")).unwrap();
+    let object = settings.as_object_mut().unwrap();
+    object.entry("vstui.languageServers").or_insert(json!({"rust": {"command": ["rust-analyzer"]}}));
+    object.entry("security.workspace.trust.enabled").or_insert(json!(false));
+    settings
+}
+
+/// How long a test's server waits for a language server's answer to a
+/// request the UI waits on.
+const ANSWER_LIMIT: Duration = Duration::from_millis(400);
+
 struct H {
     _dir: TempDir,
     _config: TempDir,
@@ -126,6 +146,7 @@ struct H {
     lines: Vec<Value>,
     received: Arc<Mutex<Vec<Value>>>,
     spawns: Arc<AtomicU32>,
+    stop_delay: Arc<Mutex<Duration>>,
     next: u64,
 }
 
@@ -142,22 +163,23 @@ impl H {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        if let Some(settings) = user_settings {
-            std::fs::write(config.path().join("settings.json"), settings).unwrap();
-        }
+        std::fs::write(config.path().join("settings.json"), user_settings_with_fake(user_settings).to_string()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let received = Arc::new(Mutex::new(Vec::new()));
         let spawns = Arc::new(AtomicU32::new(0));
+        let stop_delay = Arc::new(Mutex::new(Duration::ZERO));
         let spawner = FakeSpawner {
             handler,
             received: Arc::clone(&received),
             spawns: Arc::clone(&spawns),
             missing: missing.iter().map(|m| m.to_string()).collect(),
+            stop_delay: Arc::clone(&stop_delay),
         };
-        let server =
+        let mut server =
             Server::new(dir.path().to_path_buf()).with_config_dir(config.path().to_path_buf()).with_language(Box::new(spawner), tx);
+        server.language.set_answer_limit(ANSWER_LIMIT);
         let root = dir.path().canonicalize().unwrap();
-        let mut h = Self { _dir: dir, _config: config, root, server, rx, lines: Vec::new(), received, spawns, next: 1 };
+        let mut h = Self { _dir: dir, _config: config, root, server, rx, lines: Vec::new(), received, spawns, stop_delay, next: 1 };
         h.call("initialize", json!({}));
         h
     }
@@ -577,24 +599,50 @@ fn server_requests_configuration_and_edits() {
 }
 
 #[test]
-fn a_crashed_server_restarts_up_to_three_times() {
+fn a_server_that_crashes_five_times_in_three_minutes_stays_stopped() {
     let crash = handler(|m, _| (method(m) == "textDocument/hover").then_some(false));
     let mut h = H::new(&[("a.rs", "x\n")], crash);
     let id = h.open("a.rs");
-    for restart in 1..=4 {
+    for crash in 1..=6 {
         let hover = h.call("language/hover", json!({"bufferId": id}));
         assert_eq!(hover["text"], "");
-        if restart <= 3 {
-            h.received("initialize", restart + 1);
-            h.received("textDocument/didOpen", restart + 1);
+        if crash <= 5 {
+            h.received("initialize", crash + 1);
+            h.received("textDocument/didOpen", crash + 1);
         }
     }
     let status = h.note("language/status", |p| p["servers"][0]["state"] == "crashed");
     assert!(status["servers"][0]["message"].as_str().unwrap().contains("Restart Language Server"));
-    assert_eq!(h.spawns.load(Ordering::SeqCst), 4);
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 6);
     h.call("language/restart", json!({"bufferId": id}));
-    h.received("initialize", 5);
+    h.received("initialize", 7);
     h.note("language/status", |p| p["servers"][0]["state"] == "running");
+}
+
+#[test]
+fn files_outside_the_workspace_go_to_the_running_server() {
+    let outside = tempfile::tempdir().unwrap();
+    let o = outside.path().canonicalize().unwrap();
+    for (name, text) in
+        [("lib/x.rs", "x\n"), ("other/y.rs", "y\n"), ("proj/Cargo.toml", ""), ("proj/src/z.rs", "z\n"), ("proj/src/w.rs", "w\n")]
+    {
+        std::fs::create_dir_all(o.join(name).parent().unwrap()).unwrap();
+        std::fs::write(o.join(name), text).unwrap();
+    }
+    let settings = r#"{"vstui.languageServers": {"rust": {"command": ["rust-analyzer"], "rootMarkers": ["Cargo.toml"]}}}"#;
+    let mut h = H::with(&[("a.rs", "a\n")], Some(settings), handler(|_, _| None), &[]);
+    h.open("a.rs");
+    for name in ["lib/x.rs", "other/y.rs"] {
+        h.call("buffer/open", json!({"path": o.join(name), "width": 40, "height": 10}));
+    }
+    h.received("textDocument/didOpen", 3);
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 1, "no project root: the workspace's server serves them");
+    // A root marker finds a project: it gets a server of its own, once.
+    h.call("buffer/open", json!({"path": o.join("proj/src/z.rs"), "width": 40, "height": 10}));
+    h.call("buffer/open", json!({"path": o.join("proj/src/w.rs"), "width": 40, "height": 10}));
+    h.received("textDocument/didOpen", 5);
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 2);
+    assert_eq!(h.received("initialize", 2)["params"]["rootUri"], uri::from_path(&o.join("proj")));
 }
 
 #[test]
@@ -643,22 +691,55 @@ fn symbols_of_the_document() {
 }
 
 #[test]
-fn watched_files_changes_are_sent() {
-    let watch = handler(|m, out| {
-        (method(m) == "initialized").then(|| {
-            let registration = json!({"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [{"globPattern": "**/*.rs"}]}});
-            out.push(json!({"jsonrpc": "2.0", "id": 99, "method": "client/registerCapability", "params": {"registrations": [registration]}}));
-            true
-        })
+fn watched_files_are_filtered_by_the_registered_watchers() {
+    let watch = handler(|m, out| match method(m) {
+        "textDocument/didOpen" => {
+            let uri = m["params"]["textDocument"]["uri"].as_str().unwrap();
+            let base = uri.trim_end_matches("/src/a.rs");
+            let watchers = json!([{"globPattern": "**/*.rs"}, {"globPattern": {"baseUri": base, "pattern": "Cargo.toml"}, "kind": 2}]);
+            let registration = json!({"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": watchers}});
+            out.push(
+                json!({"jsonrpc": "2.0", "id": 99, "method": "client/registerCapability", "params": {"registrations": [registration]}}),
+            );
+            Some(true)
+        }
+        "textDocument/hover" => {
+            let gone = json!({"unregisterations": [{"id": "w", "method": "workspace/didChangeWatchedFiles"}]});
+            out.push(json!({"jsonrpc": "2.0", "id": 100, "method": "client/unregisterCapability", "params": gone}));
+            out.push(reply(m, Value::Null));
+            Some(true)
+        }
+        _ => None,
     });
-    let mut h = H::new(&[("a.rs", "x\n"), ("b.rs", "y\n")], watch);
-    h.open("a.rs");
+    let mut h = H::new(&[("src/a.rs", "x\n"), ("Cargo.toml", "[package]\n"), ("target/x.o", "")], watch);
+    let id = h.open("src/a.rs");
+    // Nothing is registered yet: nothing is sent.
+    h.event(Event::FsChanged(vec![h.root.join("src/a.rs")]));
     h.received("textDocument/didOpen", 1);
     h.answer(json!(99));
-    let gone = h.root.join("gone.rs");
-    h.event(Event::FsChanged(vec![h.root.join("b.rs"), gone]));
+    h.event(Event::FsChanged(vec![h.root.join("target/x.o")]));
+    // File times can lag the clock by a few milliseconds.
+    std::thread::sleep(Duration::from_millis(30));
+    std::fs::write(h.root.join("src/a.rs"), "changed\n").unwrap();
+    std::fs::write(h.root.join("src/new.rs"), "").unwrap();
+    let created = if std::fs::metadata(h.root.join("src/new.rs")).unwrap().created().is_ok() { 1 } else { 2 };
+    let paths = ["src/a.rs", "src/new.rs", "src/gone.rs", "target/x.o"].map(|p| h.root.join(p)).to_vec();
+    h.event(Event::FsChanged(paths));
     let changes = h.received("workspace/didChangeWatchedFiles", 1)["params"]["changes"].clone();
-    assert_eq!(changes, json!([{"uri": h.uri("b.rs"), "type": 2}, {"uri": h.uri("gone.rs"), "type": 3}]));
+    let root = h.root.clone();
+    let change = |p: &str, t: u32| json!({"uri": uri::from_path(&root.join(p)), "type": t});
+    assert_eq!(changes, json!([change("src/a.rs", 2), change("src/new.rs", created), change("src/gone.rs", 3)]));
+    // Cargo.toml is watched for changes only.
+    h.event(Event::FsChanged(vec![h.root.join("Cargo.toml")]));
+    assert_eq!(h.received("workspace/didChangeWatchedFiles", 2)["params"]["changes"], json!([change("Cargo.toml", 2)]));
+    std::fs::remove_file(h.root.join("Cargo.toml")).unwrap();
+    h.event(Event::FsChanged(vec![h.root.join("Cargo.toml")]));
+    // After the server takes its registration back, nothing is sent.
+    h.call("language/hover", json!({"bufferId": id}));
+    h.answer(json!(100));
+    h.event(Event::FsChanged(vec![h.root.join("src/a.rs")]));
+    h.call("language/hover", json!({"bufferId": id}));
+    assert_eq!(h.count("workspace/didChangeWatchedFiles"), 2);
 }
 
 #[test]
@@ -677,4 +758,281 @@ fn files_of_other_languages_start_nothing() {
     let state = h.call("buffer/open", json!({"path": "a.txt", "width": 40, "height": 10}));
     assert!(state.get("language").is_none_or(Value::is_null));
     assert_eq!(h.spawns.load(Ordering::SeqCst), 0);
+}
+
+/// A handler that never answers `method`.
+fn never(name: &'static str) -> Handler {
+    handler(move |m, _| (method(m) == name).then_some(true))
+}
+
+#[test]
+fn a_save_does_not_wait_long_for_a_server_that_never_starts() {
+    let settings = r#"{"editor.formatOnSave": true}"#;
+    let mut h = H::with(&[("a.rs", "xx\n")], Some(settings), never("initialize"), &[]);
+    let id = h.open("a.rs");
+    h.command(id, json!({"type": "insert", "text": "y"}));
+    let started = Instant::now();
+    let saved = h.call("buffer/save", json!({"bufferId": id}));
+    assert!(started.elapsed() < ANSWER_LIMIT * 3, "it waited {:?}", started.elapsed());
+    assert_eq!(saved["dirty"], false);
+    assert_eq!(std::fs::read_to_string(h.root.join("a.rs")).unwrap(), "yxx\n");
+    h.note("language/message", |p| p["text"].as_str().unwrap().contains("did not answer in time"));
+}
+
+#[test]
+fn formatting_does_not_wait_long_for_a_server_that_never_answers() {
+    let mut h = H::new(&[("a.rs", "fn  f() {}\n")], never("textDocument/formatting"));
+    let id = h.open("a.rs");
+    h.received("textDocument/didOpen", 1);
+    let started = Instant::now();
+    let state = h.call("language/format", json!({"bufferId": id}));
+    assert!(started.elapsed() < ANSWER_LIMIT * 3, "it waited {:?}", started.elapsed());
+    assert_eq!(texts(&state)[0], "fn  f() {}");
+    h.note("language/message", |p| p["text"].as_str().unwrap().contains("did not answer in time"));
+    let cancel = h.received("$/cancelRequest", 1);
+    let format = h.received("textDocument/formatting", 1);
+    assert_eq!(cancel["params"]["id"], format["id"]);
+    // A rename and the symbols do not wait long either.
+    let mut h = H::new(&[("a.rs", "fn f() {}\n")], never("textDocument/documentSymbol"));
+    let id = h.open("a.rs");
+    h.received("textDocument/didOpen", 1);
+    assert_eq!(h.call("language/symbols", json!({"bufferId": id}))["symbols"], json!([]));
+}
+
+#[test]
+fn an_edit_made_while_formatting_drops_the_formatting() {
+    let format = handler(|m, out| {
+        (method(m) == "textDocument/formatting").then(|| {
+            out.push(reply(m, json!([{"range": range(0, 0, 1), "newText": "Z"}])));
+            true
+        })
+    });
+    let mut h = H::new(&[("a.rs", "abc\n")], format);
+    let id = h.open("a.rs");
+    h.received("textDocument/didOpen", 1);
+    let format = h.send("language/format", json!({"bufferId": id}));
+    // The person types before the server's answer is read.
+    h.send("buffer/command", json!({"bufferId": id, "command": {"type": "insert", "text": "q"}}));
+    let state = h.reply(format);
+    assert_eq!(texts(&state)[0], "qabc");
+    h.note("language/message", |p| p["text"].as_str().unwrap().contains("changed"));
+}
+
+#[test]
+fn an_edit_made_while_renaming_drops_the_rename() {
+    let rename = handler(|m, out| match method(m) {
+        "textDocument/prepareRename" => {
+            out.push(reply(m, json!({"range": range(0, 0, 3), "placeholder": "abc"})));
+            Some(true)
+        }
+        "textDocument/rename" => {
+            let uri = m["params"]["textDocument"]["uri"].clone();
+            out.push(reply(m, json!({"changes": {uri.as_str().unwrap(): [{"range": range(0, 0, 3), "newText": "xyz"}]}})));
+            Some(true)
+        }
+        _ => None,
+    });
+    let mut h = H::new(&[("a.rs", "abc\n")], rename);
+    let id = h.open("a.rs");
+    h.received("textDocument/didOpen", 1);
+    let renamed = h.send("language/rename", json!({"bufferId": id, "newName": "xyz"}));
+    h.send("buffer/command", json!({"bufferId": id, "command": {"type": "insert", "text": "q"}}));
+    let result = h.reply(renamed);
+    assert_eq!(result["buffers"], json!([]));
+    assert!(result["errors"][0].as_str().unwrap().contains("changed"));
+}
+
+const TRUST_ON: &str = r#"{"security.workspace.trust.enabled": true}"#;
+const OUTSIDE: &str = "Restricted Mode: language features are off for files outside trusted folders.";
+
+#[test]
+fn no_server_starts_before_the_folder_is_trusted() {
+    let mut h = H::with(&[("a.rs", "a\n"), ("b.rs", "b\n")], Some(TRUST_ON), handler(|_, _| None), &[]);
+    let id = h.open("a.rs");
+    let required = h.note("workspace/trustRequired", |_| true);
+    assert_eq!((required["enabled"].as_bool(), required["trusted"].as_bool()), (Some(true), Some(false)));
+    let status = h.note("language/status", |p| p["servers"][0]["state"] == "stopped");
+    assert!(status["servers"][0]["message"].as_str().unwrap().contains("Restricted Mode"));
+    assert_eq!(h.call("workspace/trust", json!({}))["trusted"], false);
+    // Requests get empty answers at once, and a save does not wait.
+    assert_eq!(h.call("language/hover", json!({"bufferId": id}))["text"], "");
+    assert_eq!(h.call("buffer/save", json!({"bufferId": id}))["dirty"], false);
+    h.open("b.rs");
+    let asked = h.lines.iter().filter(|l| l["method"] == "workspace/trustRequired").count();
+    assert_eq!(asked, 1, "the UI is asked once");
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 0);
+    // Trusting the folder starts the server with both documents.
+    assert_eq!(h.call("workspace/setTrust", json!({"trusted": true}))["trusted"], true);
+    h.note("workspace/trustChanged", |p| p["trusted"] == true);
+    h.received("textDocument/didOpen", 2);
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 1);
+    let listed = std::fs::read_to_string(h._config.path().join("trusted-folders.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&listed).unwrap()["folders"], json!([h.root]));
+    // Taking the trust away stops the server.
+    assert_eq!(h.call("workspace/setTrust", json!({"trusted": false}))["trusted"], false);
+    h.received("exit", 1);
+    h.note("language/status", |p| p["servers"][0]["state"] == "stopped" && p["servers"][0]["message"].as_str().is_some());
+    let listed = std::fs::read_to_string(h._config.path().join("trusted-folders.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&listed).unwrap()["folders"], json!([]));
+    // A restart does not start it while the folder is not trusted.
+    h.call("language/restart", json!({"bufferId": id}));
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn trust_is_kept_covers_subfolders_and_can_be_turned_off() {
+    let config = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let work = parent.path().join("project");
+    std::fs::create_dir_all(&work).unwrap();
+    let trust = |config: &Path| {
+        let mut server = Server::new(work.clone()).with_config_dir(config.to_path_buf());
+        server.initialize(InitializeParams { root: None }).unwrap();
+        server.trust_state()
+    };
+    std::fs::write(config.path().join("settings.json"), TRUST_ON).unwrap();
+    assert!(!trust(config.path()).trusted);
+    let listed = json!({"folders": [parent.path().canonicalize().unwrap()]});
+    std::fs::write(config.path().join("trusted-folders.json"), listed.to_string()).unwrap();
+    let state = trust(config.path());
+    assert!(state.trusted, "a trusted parent trusts the workspace");
+    assert_eq!(PathBuf::from(state.folder), work.canonicalize().unwrap());
+    let parent_entry = parent.path().canonicalize().unwrap().display().to_string();
+    assert_eq!(state.trusted_by.as_deref(), Some(parent_entry.as_str()));
+    // Stopping the trust of the workspace keeps the parent's: the parent
+    // goes only when named.
+    let mut server = Server::new(work.clone()).with_config_dir(config.path().to_path_buf());
+    server.initialize(InitializeParams { root: None }).unwrap();
+    assert!(server.set_trust(false, None).unwrap().trusted);
+    assert!(server.set_trust(false, Some("/elsewhere".into())).is_err(), "only a folder above the workspace");
+    let state = server.set_trust(false, Some(parent_entry.clone())).unwrap();
+    assert!(!state.trusted && state.trusted_by.is_none());
+    std::fs::remove_file(config.path().join("trusted-folders.json")).unwrap();
+    let mut server = Server::new(work.clone()).with_config_dir(config.path().to_path_buf());
+    server.initialize(InitializeParams { root: None }).unwrap();
+    assert!(server.set_trust(true, None).unwrap().trusted);
+    assert!(trust(config.path()).trusted, "the choice is kept for the next session");
+    std::fs::write(config.path().join("settings.json"), r#"{"security.workspace.trust.enabled": false}"#).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut server = Server::new(other.path().to_path_buf()).with_config_dir(config.path().to_path_buf());
+    server.initialize(InitializeParams { root: None }).unwrap();
+    let state = server.trust_state();
+    assert_eq!((state.enabled, state.trusted), (false, true), "with the setting off every folder is trusted");
+}
+
+#[test]
+fn a_file_outside_the_trusted_folders_starts_no_server() {
+    let outside = tempfile::tempdir().unwrap();
+    let o = outside.path().canonicalize().unwrap();
+    for (name, text) in [("x.rs", "x\n"), ("proj/Cargo.toml", ""), ("proj/src/z.rs", "z\n")] {
+        std::fs::create_dir_all(o.join(name).parent().unwrap()).unwrap();
+        std::fs::write(o.join(name), text).unwrap();
+    }
+    let settings = r#"{"security.workspace.trust.enabled": true,
+        "vstui.languageServers": {"rust": {"command": ["rust-analyzer"], "rootMarkers": ["Cargo.toml"]}}}"#;
+    let mut h = H::with(&[("a.rs", "a\n")], Some(settings), handler(|_, _| None), &[]);
+    assert_eq!(h.call("workspace/setTrust", json!({"trusted": true}))["trusted"], true);
+    // No server runs yet: a file outside does not start one, nor does a
+    // project its root marker finds there.
+    h.call("buffer/open", json!({"path": o.join("x.rs"), "width": 40, "height": 10}));
+    h.call("buffer/open", json!({"path": o.join("proj/src/z.rs"), "width": 40, "height": 10}));
+    let outside_only = |p: &Value| {
+        let servers = p["servers"].as_array().unwrap();
+        servers.len() == 2 && servers.iter().all(|s| s["state"] == "stopped" && s["message"] == OUTSIDE)
+    };
+    h.note("language/status", outside_only);
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 0);
+    assert!(!h.lines.iter().any(|l| l["method"] == "workspace/trustRequired"), "no question: trusting the workspace does not help");
+    // Trusting the project's folder (here, by another window) starts its server.
+    let listed = json!({"folders": [h.root, o.join("proj")]});
+    std::fs::write(h._config.path().join("trusted-folders.json"), listed.to_string()).unwrap();
+    h.call("workspace/trust", json!({}));
+    assert_eq!(h.received("initialize", 1)["params"]["rootUri"], uri::from_path(&o.join("proj")));
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn buffers_without_a_file_keep_no_language_when_associations_change() {
+    let mut h = H::new(&[("a.txt", "a\n")], handler(|_, _| None));
+    let params = json!({"name": "notes.rs", "text": "x\n", "language": null, "readOnly": false, "width": 40, "height": 10});
+    let id = h.call("buffer/openVirtual", params)["bufferId"].clone();
+    let associations = json!({"scope": "workspace", "key": "files.associations", "value": {"*.md": "markdown"}});
+    assert_eq!(h.call("settings/update", associations)["error"], Value::Null);
+    assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": false}))["languageId"], Value::Null);
+    assert_eq!(h.spawns.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_restart_does_not_wait_for_the_old_server_to_stop() {
+    let mut h = H::new(&[("a.rs", "x\n")], handler(|_, _| None));
+    let id = h.open("a.rs");
+    h.received("textDocument/didOpen", 1);
+    *h.stop_delay.lock().unwrap() = Duration::from_millis(1500);
+    let started = Instant::now();
+    h.call("language/restart", json!({"bufferId": id}));
+    assert!(started.elapsed() < Duration::from_millis(500), "it waited {:?}", started.elapsed());
+    h.received("initialize", 2);
+}
+
+#[test]
+fn positions_for_extensions_count_utf16_units() {
+    let mut h = H::new(&[("a.rs", "é😀 ab_c x\n")], handler(|_, _| None));
+    let id = h.open("a.rs");
+    h.select(id, 0, 7);
+    let at = h.call("language/position", json!({"bufferId": id}));
+    assert_eq!(at, json!({"position": {"line": 0, "character": 8}, "prefix": "ab_c"}));
+    // The cell under the mouse: 😀 takes two cells.
+    let at = h.call("language/position", json!({"bufferId": id, "at": {"row": 0, "col": 4}}));
+    assert_eq!(at["position"], json!({"line": 0, "character": 4}));
+    assert_eq!(h.call("language/position", json!({"bufferId": id, "at": {"row": 0, "col": 30}}))["position"], Value::Null);
+}
+
+#[test]
+fn locations_from_extensions_get_chars_and_previews() {
+    let mut h = H::new(&[("a.rs", "x\n"), ("b.rs", "  😀 target\n")], handler(|_, _| None));
+    h.open("a.rs");
+    let range = json!({"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 11}});
+    let result = h.call("language/describeLocations", json!({"locations": [{"uri": h.uri("b.rs"), "range": range}]}));
+    let b = h.root.join("b.rs").display().to_string();
+    assert_eq!(result["locations"], json!([{"path": b, "line": 0, "start": 4, "end": 10, "preview": "😀 target"}]));
+}
+
+#[test]
+fn extension_diagnostics_show_with_the_servers() {
+    let mut h = H::new(&[("a.rs", "let 😀 = bad;\n")], handler(|_, _| None));
+    let id = h.open("a.rs");
+    let path = h.root.join("a.rs").display().to_string();
+    let range = json!({"start": {"line": 0, "character": 9}, "end": {"line": 0, "character": 12}});
+    let diagnostic = json!({"range": range, "severity": 1, "message": "bad word", "source": "lint"});
+    let params = json!({"source": "test.lint:words", "path": path, "diagnostics": [diagnostic]});
+    assert_eq!(h.call("language/setDiagnostics", params), json!({}));
+    let note = h.note("language/diagnostics", |p| p["problems"].as_array().is_some_and(|p| !p.is_empty()));
+    let problem = &note["problems"][0];
+    assert_eq!((problem["line"].as_u64(), problem["column"].as_u64(), problem["endColumn"].as_u64()), (Some(0), Some(8), Some(11)));
+    assert_eq!(
+        (problem["severity"].as_str(), problem["message"].as_str(), problem["source"].as_str()),
+        (Some("warning"), Some("bad word"), Some("lint"))
+    );
+    let marks = &note["buffers"][0]["frame"]["lines"][0]["marks"];
+    // Marks count screen cells: 😀 takes two.
+    assert_eq!(marks, &json!([{"start": 9, "end": 12, "severity": "warning"}]));
+    assert_eq!(note["buffers"][0]["bufferId"], id);
+    // An empty list takes them away.
+    h.call("language/setDiagnostics", json!({"source": "test.lint:words", "path": path, "diagnostics": []}));
+    h.note("language/diagnostics", |p| p["problems"] == json!([]));
+}
+
+#[test]
+fn an_extension_snippet_takes_the_place_of_the_word_before_the_cursor() {
+    let mut h = H::new(&[("a.txt", "x lo\n")], handler(|_, _| None));
+    let id = h.open("a.txt");
+    h.select(id, 0, 4);
+    let state = h.call("language/insertCompletion", json!({"bufferId": id, "text": "log(${1:msg}, $0)", "snippet": true}));
+    assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": true}))["text"], "x log(msg, )\n");
+    assert_eq!((state["cursorLine"].as_u64(), state["cursorCol"].as_u64()), (Some(1), Some(12)));
+    // Plain text goes in as it is; the cursor ends after it.
+    h.select(id, 0, 1);
+    let state = h.call("language/insertCompletion", json!({"bufferId": id, "text": "y$0", "snippet": false}));
+    assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": true}))["text"], "y$0 log(msg, )\n");
+    assert_eq!(state["cursorCol"].as_u64(), Some(4));
 }

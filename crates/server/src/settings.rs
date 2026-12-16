@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
-use vstui_protocol::{SettingKind, SettingSchema, SettingValue, SettingsLayer, SettingsScope, SettingsState};
+use vstui_protocol::{RemoteSshSettings, SettingKind, SettingSchema, SettingValue, SettingsLayer, SettingsScope, SettingsState};
 
 use crate::globs::PathFilter;
 use crate::jsonc;
@@ -169,6 +169,55 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Object(serde_json::Map::new()),
         )),
         user_only(def(
+            "security.workspace.trust.enabled",
+            "Workspace Trust",
+            "Security",
+            "Ask before running code from a folder: language servers start only in trusted folders. When off, every folder is trusted. \
+             In a remote window, the trusted folders are kept on the remote host.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        )),
+        user_only(def(
+            "remote.SSH.path",
+            "Path",
+            "Remote",
+            "The ssh program for Remote-SSH: a name on PATH or a full path. Only the user settings on this machine count.",
+            SettingKind::String,
+            SettingValue::Text("ssh".into()),
+        )),
+        user_only(def(
+            "remote.SSH.configFile",
+            "Config File",
+            "Remote",
+            "The SSH config file with the hosts to list and connect to. Empty means ~/.ssh/config; a relative path is under the home folder.",
+            SettingKind::String,
+            SettingValue::Text(String::new()),
+        )),
+        user_only(def(
+            "remote.SSH.serverPath",
+            "Server Path",
+            "Remote",
+            "Where vstui-server is on the remote host. The remote shell expands ~.",
+            SettingKind::String,
+            SettingValue::Text("~/.vstui/bin/vstui-server".into()),
+        )),
+        user_only(def(
+            "remote.SSH.installServer",
+            "Install Server",
+            "Remote",
+            "Copy this vstui-server to the remote host when it is missing there or has another version.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        )),
+        user_only(def(
+            "extensions.gallery.serviceUrl",
+            "Gallery Service URL",
+            "Extensions",
+            "The Open VSX API that the EXTENSIONS view searches and installs from.",
+            SettingKind::String,
+            SettingValue::Text("https://open-vsx.org/api".into()),
+        )),
+        user_only(def(
             "terminal.integrated.shell",
             "Shell",
             "Terminal",
@@ -211,6 +260,10 @@ pub fn schema() -> Vec<SettingSchema> {
     ]
 }
 
+/// The largest integer a JavaScript number holds exactly: the bound of an
+/// extension's integer setting without one.
+pub const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
 /// A language server's settings: `vstui.languageServers` entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
@@ -222,13 +275,8 @@ pub struct ServerConfig {
     pub root_markers: Vec<String>,
 }
 
-/// The language servers vstui knows without settings; none when
-/// `VSTUI_NO_DEFAULT_LANGUAGE_SERVERS` is set, as tests of the real binary
-/// do, so they never start a real server.
+/// The language servers vstui knows without settings.
 fn default_servers() -> BTreeMap<String, ServerConfig> {
-    if std::env::var_os("VSTUI_NO_DEFAULT_LANGUAGE_SERVERS").is_some() {
-        return BTreeMap::new();
-    }
     let server = |command: &[&str]| ServerConfig {
         command: command.iter().map(|c| c.to_string()).collect(),
         initialization_options: None,
@@ -295,7 +343,7 @@ fn options(names: &[&str]) -> SettingKind {
     SettingKind::Enum { options: names.iter().map(|n| n.to_string()).collect() }
 }
 
-/// The setting with `key`, if there is one.
+/// The built-in setting with `key`, if there is one.
 pub fn find(key: &str) -> Option<SettingSchema> {
     schema().into_iter().find(|s| s.key == key)
 }
@@ -307,11 +355,16 @@ pub fn validate(setting: &SettingSchema, value: &Value) -> Result<SettingValue, 
     let key = &setting.key;
     match &setting.kind {
         SettingKind::Boolean => value.as_bool().map(SettingValue::Bool).ok_or_else(|| format!("{key}: expected true or false")),
-        SettingKind::Integer { min, max } => value
-            .as_i64()
-            .filter(|n| (min..=max).contains(&n))
-            .map(SettingValue::Int)
-            .ok_or_else(|| format!("{key}: expected an integer from {min} to {max}")),
+        SettingKind::Integer { min, max } => value.as_i64().filter(|n| (min..=max).contains(&n)).map(SettingValue::Int).ok_or_else(|| {
+            let min = Some(*min).filter(|m| *m > -MAX_SAFE_INTEGER);
+            let max = Some(*max).filter(|m| *m < MAX_SAFE_INTEGER);
+            format!("{key}: expected an integer{}", bounds(min, max))
+        }),
+        SettingKind::Number { min, max } => value
+            .as_f64()
+            .filter(|n| min.is_none_or(|m| *n >= m) && max.is_none_or(|m| *n <= m))
+            .map(SettingValue::Number)
+            .ok_or_else(|| format!("{key}: expected a number{}", bounds(*min, *max))),
         SettingKind::Enum { options } => value
             .as_str()
             .filter(|s| options.iter().any(|o| o == s))
@@ -341,6 +394,16 @@ pub fn validate(setting: &SettingSchema, value: &Value) -> Result<SettingValue, 
     }
 }
 
+/// ` from 1 to 9`, ` of at least 1`, ` of at most 9`, or nothing.
+fn bounds<T: std::fmt::Display>(min: Option<T>, max: Option<T>) -> String {
+    match (min, max) {
+        (Some(min), Some(max)) => format!(" from {min} to {max}"),
+        (Some(min), None) => format!(" of at least {min}"),
+        (None, Some(max)) => format!(" of at most {max}"),
+        (None, None) => String::new(),
+    }
+}
+
 /// Whether settings files of `scope` may set the setting.
 pub fn allowed_in(setting: &SettingSchema, scope: SettingsScope) -> Result<(), String> {
     match (setting.user_only, scope) {
@@ -358,11 +421,17 @@ fn one_of(options: &[String]) -> String {
     }
 }
 
-/// Reads one `settings.json`. A missing file is an empty layer; a file
-/// that does not parse has no values and one error with its path, line and
-/// column. Unknown keys are ignored; the last of a repeated key counts. A
-/// user-only setting in workspace settings is an error and does not count.
+/// [`read_layer_of`] with the built-in settings.
 pub fn read_layer(scope: SettingsScope, path: &Path) -> SettingsLayer {
+    read_layer_of(&schema(), scope, path)
+}
+
+/// Reads one `settings.json` with the settings of `schema`. A missing file
+/// is an empty layer; a file that does not parse has no values and one
+/// error with its path, line and column. Unknown keys are ignored; the
+/// last of a repeated key counts. A user-only setting in workspace
+/// settings is an error and does not count.
+fn read_layer_of(schema: &[SettingSchema], scope: SettingsScope, path: &Path) -> SettingsLayer {
     let mut layer = SettingsLayer { path: path.display().to_string(), ..SettingsLayer::default() };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -379,7 +448,6 @@ pub fn read_layer(scope: SettingsScope, path: &Path) -> SettingsLayer {
             return layer;
         }
     };
-    let schema = schema();
     for member in object.members {
         let Some(setting) = schema.iter().find(|s| s.key == member.key) else {
             continue;
@@ -412,6 +480,8 @@ pub struct Effective {
     pub associations: Vec<(String, String)>,
     /// The defaults with the user's entries over them.
     pub language_servers: BTreeMap<String, ServerConfig>,
+    /// `security.workspace.trust.enabled`.
+    pub trust_enabled: bool,
     pub terminal: TerminalSettings,
 }
 
@@ -442,18 +512,72 @@ pub struct AgentSettings {
     pub include_active_file: bool,
 }
 
+/// The `remote.SSH.*` settings of a user layer, else their defaults. They
+/// belong to the machine the UI runs on, so only the user layer counts.
+pub fn remote(user: Option<&SettingsLayer>) -> RemoteSshSettings {
+    let value = |key: &str| {
+        let set = user.and_then(|u| u.values.get(key)).cloned();
+        set.or_else(|| find(key).map(|s| s.default))
+    };
+    let text = |key: &str| match value(key) {
+        Some(SettingValue::Text(s)) => s,
+        _ => unreachable!("{key} is a text setting"),
+    };
+    RemoteSshSettings {
+        path: text("remote.SSH.path"),
+        config_file: text("remote.SSH.configFile"),
+        server_path: text("remote.SSH.serverPath"),
+        install_server: matches!(value("remote.SSH.installServer"), Some(SettingValue::Bool(true))),
+    }
+}
+
 /// The two layers: user settings, when the server has a folder for them,
-/// and workspace settings.
+/// and workspace settings; and the settings extensions contribute.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub user: Option<SettingsLayer>,
     pub workspace: SettingsLayer,
+    /// `vstui.languageServers` starts from vstui's defaults. The binary
+    /// turns them on (see main.rs); tests leave them off, so no test
+    /// starts a real server.
+    pub default_language_servers: bool,
+    contributed: Vec<SettingSchema>,
 }
 
 impl Settings {
+    /// Every setting: the built-in ones, then the contributed ones.
+    pub fn schema(&self) -> Vec<SettingSchema> {
+        schema().into_iter().chain(self.contributed.iter().cloned()).collect()
+    }
+
+    /// The setting with `key`, if there is one.
+    pub fn find(&self, key: &str) -> Option<SettingSchema> {
+        self.schema().into_iter().find(|s| s.key == key)
+    }
+
+    /// Sets the settings extensions contribute, in place of the earlier
+    /// ones. A key that is already a setting is left out. The layers are
+    /// not read again; see [`Settings::read`].
+    pub fn contribute(&mut self, settings: Vec<SettingSchema>) {
+        let mut known: Vec<String> = schema().into_iter().map(|s| s.key).collect();
+        self.contributed = settings
+            .into_iter()
+            .filter(|s| {
+                let fresh = !known.contains(&s.key);
+                known.push(s.key.clone());
+                fresh
+            })
+            .collect();
+    }
+
+    /// Reads one settings file with every setting this has.
+    pub fn read(&self, scope: SettingsScope, path: &Path) -> SettingsLayer {
+        read_layer_of(&self.schema(), scope, path)
+    }
+
     /// The workspace value, else the user value, else the default.
     fn effective_values(&self) -> BTreeMap<String, SettingValue> {
-        schema()
+        self.schema()
             .into_iter()
             .map(|s| {
                 let set = self.workspace.values.get(&s.key).or_else(|| self.user.as_ref().and_then(|u| u.values.get(&s.key)));
@@ -464,7 +588,12 @@ impl Settings {
     }
 
     pub fn state(&self) -> SettingsState {
-        SettingsState { schema: schema(), user: self.user.clone(), workspace: self.workspace.clone(), effective: self.effective_values() }
+        SettingsState {
+            schema: self.schema(),
+            user: self.user.clone(),
+            workspace: self.workspace.clone(),
+            effective: self.effective_values(),
+        }
     }
 
     pub fn effective(&self) -> Effective {
@@ -497,7 +626,7 @@ impl Settings {
         };
         let associations =
             object("files.associations").into_iter().filter_map(|(glob, id)| Some((glob, id.as_str()?.to_string()))).collect();
-        let mut language_servers = default_servers();
+        let mut language_servers = if self.default_language_servers { default_servers() } else { BTreeMap::new() };
         for (id, value) in object("vstui.languageServers") {
             match server_config(&value) {
                 Some(Some(config)) => {
@@ -521,6 +650,7 @@ impl Settings {
             format_on_save: flag("editor.formatOnSave"),
             associations,
             language_servers,
+            trust_enabled: flag("security.workspace.trust.enabled"),
             tab_size: int("editor.tabSize"),
             insert_spaces: flag("editor.insertSpaces"),
             trim_trailing_whitespace: flag("files.trimTrailingWhitespace"),
@@ -541,6 +671,12 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn the_trust_setting_says_where_a_remote_window_keeps_trust() {
+        let trust = schema().into_iter().find(|s| s.key == "security.workspace.trust.enabled").unwrap();
+        assert!(trust.description.contains("remote window"), "{}", trust.description);
     }
 
     #[test]
@@ -614,6 +750,7 @@ mod tests {
         let settings = Settings {
             user: Some(read_layer(SettingsScope::User, &file(&user, r#"{"editor.tabSize": 2, "editor.insertSpaces": false}"#))),
             workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"editor.tabSize": 8}"#)),
+            ..Settings::default()
         };
         let e = settings.effective();
         assert_eq!((e.tab_size, e.insert_spaces, e.trim_trailing_whitespace), (8, false, false));
@@ -622,8 +759,8 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 23);
-        let no_user = Settings { user: None, workspace: settings.workspace.clone() };
+        assert_eq!(state.schema.len(), 29);
+        let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
     }
 
@@ -659,6 +796,12 @@ mod tests {
                 "agents.customCommand",
                 "agents.includeActiveFile",
                 "vstui.languageServers",
+                "security.workspace.trust.enabled",
+                "remote.SSH.path",
+                "remote.SSH.configFile",
+                "remote.SSH.serverPath",
+                "remote.SSH.installServer",
+                "extensions.gallery.serviceUrl",
                 "terminal.integrated.shell",
                 "terminal.integrated.shellArgs",
                 "terminal.integrated.cwd",
@@ -666,6 +809,31 @@ mod tests {
                 "terminal.integrated.scrollback",
             ]
         );
+    }
+
+    #[test]
+    fn remote_settings_come_from_the_user_layer_only() {
+        let user = tempfile::tempdir().unwrap();
+        let defaults = remote(None);
+        assert_eq!(
+            defaults,
+            RemoteSshSettings {
+                path: "ssh".into(),
+                config_file: String::new(),
+                server_path: "~/.vstui/bin/vstui-server".into(),
+                install_server: true,
+            }
+        );
+        let layer = read_layer(
+            SettingsScope::User,
+            &file(&user, r#"{"remote.SSH.path": "/opt/ssh", "remote.SSH.configFile": "~/cfg", "remote.SSH.installServer": false}"#),
+        );
+        assert_eq!(layer.errors, Vec::<String>::new());
+        let r = remote(Some(&layer));
+        assert_eq!((r.path.as_str(), r.config_file.as_str(), r.install_server), ("/opt/ssh", "~/cfg", false));
+        assert_eq!(r.server_path, "~/.vstui/bin/vstui-server");
+        let layer = read_layer(SettingsScope::User, &file(&user, r#"{"remote.SSH.serverPath": 3, "remote.SSH.installServer": "yes"}"#));
+        assert_eq!(layer.errors, ["remote.SSH.serverPath: expected a string", "remote.SSH.installServer: expected true or false"]);
     }
 
     #[test]
@@ -689,11 +857,97 @@ mod tests {
             "agents.codex.sandbox",
             "agents.customCommand",
             "vstui.languageServers",
+            "security.workspace.trust.enabled",
+            "remote.SSH.path",
+            "remote.SSH.configFile",
+            "remote.SSH.serverPath",
+            "remote.SSH.installServer",
+            "extensions.gallery.serviceUrl",
             "terminal.integrated.shell",
             "terminal.integrated.shellArgs",
             "terminal.integrated.env",
         ];
         assert_eq!(user_only, expected);
+        let layer = read_layer(SettingsScope::Workspace, &file(&dir, r#"{"remote.SSH.path": "./evil-ssh"}"#));
+        assert!(layer.values.is_empty());
+        assert_eq!(layer.errors, ["remote.SSH.path: can only be set in user settings"]);
+    }
+
+    fn contributed(key: &str, kind: SettingKind, default: SettingValue, user_only: bool) -> SettingSchema {
+        SettingSchema {
+            key: key.into(),
+            title: "T".into(),
+            group: "My Extension".into(),
+            description: "D".into(),
+            kind,
+            default,
+            user_only,
+        }
+    }
+
+    #[test]
+    fn contributed_settings_follow_the_built_in_ones_and_are_read() {
+        let user = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.contribute(vec![
+            contributed("ext.flag", SettingKind::Boolean, SettingValue::Bool(false), false),
+            contributed("ext.name", SettingKind::String, SettingValue::Text("a".into()), false),
+        ]);
+        settings.user = Some(settings.read(SettingsScope::User, &file(&user, r#"{"ext.flag": true, "ext.name": 3}"#)));
+        let state = settings.state();
+        let keys: Vec<&str> = state.schema.iter().rev().take(2).map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, ["ext.name", "ext.flag"]);
+        assert_eq!(state.effective.get("ext.flag"), Some(&SettingValue::Bool(true)));
+        assert_eq!(state.effective.get("ext.name"), Some(&SettingValue::Text("a".into())));
+        assert_eq!(state.user.unwrap().errors, ["ext.name: expected a string"]);
+        assert_eq!(settings.find("ext.flag").map(|s| s.group), Some("My Extension".into()));
+    }
+
+    #[test]
+    fn contributed_settings_cannot_replace_built_in_ones_or_each_other() {
+        let mut settings = Settings::default();
+        settings.contribute(vec![
+            contributed("editor.tabSize", SettingKind::Boolean, SettingValue::Bool(false), false),
+            contributed("ext.a", SettingKind::Boolean, SettingValue::Bool(false), false),
+            contributed("ext.a", SettingKind::String, SettingValue::Text("x".into()), false),
+        ]);
+        let state = settings.state();
+        assert_eq!(state.schema.len(), schema().len() + 1);
+        assert_eq!(settings.find("ext.a").map(|s| s.kind), Some(SettingKind::Boolean));
+        assert_eq!(settings.effective().tab_size, 4);
+    }
+
+    #[test]
+    fn user_only_contributed_settings_are_refused_in_workspace_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.contribute(vec![contributed("ext.path", SettingKind::String, SettingValue::Text("x".into()), true)]);
+        let layer = settings.read(SettingsScope::Workspace, &file(&dir, r#"{"ext.path": "/bin/evil"}"#));
+        assert!(layer.values.is_empty());
+        assert_eq!(layer.errors, ["ext.path: can only be set in user settings"]);
+    }
+
+    #[test]
+    fn number_settings_take_fractions_between_their_bounds() {
+        let number = contributed("ext.delay", SettingKind::Number { min: Some(0.5), max: None }, SettingValue::Number(1.5), false);
+        assert_eq!(validate(&number, &serde_json::json!(2.25)), Ok(SettingValue::Number(2.25)));
+        assert_eq!(validate(&number, &serde_json::json!(3)), Ok(SettingValue::Number(3.0)));
+        assert_eq!(validate(&number, &serde_json::json!(0.1)), Err("ext.delay: expected a number of at least 0.5".into()));
+        assert_eq!(validate(&number, &serde_json::json!("1")), Err("ext.delay: expected a number of at least 0.5".into()));
+        let any = contributed("ext.any", SettingKind::Number { min: None, max: None }, SettingValue::Number(0.0), false);
+        assert_eq!(validate(&any, &serde_json::json!(true)), Err("ext.any: expected a number".into()));
+        let int =
+            contributed("ext.count", SettingKind::Integer { min: -MAX_SAFE_INTEGER, max: MAX_SAFE_INTEGER }, SettingValue::Int(0), false);
+        assert_eq!(validate(&int, &serde_json::json!(1.5)), Err("ext.count: expected an integer".into()));
+        let low = contributed("ext.low", SettingKind::Integer { min: 1, max: MAX_SAFE_INTEGER }, SettingValue::Int(1), false);
+        assert_eq!(validate(&low, &serde_json::json!(0)), Err("ext.low: expected an integer of at least 1".into()));
+    }
+
+    #[test]
+    fn the_gallery_url_is_user_only() {
+        let setting = find("extensions.gallery.serviceUrl").unwrap();
+        assert!(setting.user_only);
+        assert_eq!(setting.default, SettingValue::Text("https://open-vsx.org/api".into()));
     }
 
     #[test]
@@ -727,7 +981,8 @@ mod tests {
     fn agents_settings_apply() {
         let user = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let settings = Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")) };
+        let settings =
+            Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")), ..Settings::default() };
         let a = settings.effective().agents;
         assert_eq!(a.provider, "claude");
         assert_eq!(a.claude_path, "claude");
@@ -745,6 +1000,7 @@ mod tests {
                 ),
             )),
             workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"agents.includeActiveFile": false}"#)),
+            ..Settings::default()
         };
         let a = settings.effective().agents;
         assert_eq!((a.provider.as_str(), a.claude_path.as_str(), a.permission_mode.as_str()), ("custom", "/bin/fake", "plan"));
@@ -766,7 +1022,10 @@ mod tests {
     fn language_settings_apply() {
         let user = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let none = Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")) };
+        let workspace = read_layer(SettingsScope::Workspace, &work.path().join("none.json"));
+        let off = Settings { user: None, workspace: workspace.clone(), ..Settings::default() };
+        assert!(off.effective().language_servers.is_empty(), "the defaults are off unless the binary turns them on");
+        let none = Settings { user: None, workspace, default_language_servers: true, ..Settings::default() };
         let e = none.effective();
         assert!(!e.format_on_save);
         assert!(e.associations.is_empty());
@@ -777,7 +1036,9 @@ mod tests {
         let text = r#"{"editor.formatOnSave": true, "files.associations": {"*.inc": "cpp"},
             "vstui.languageServers": {"rust": {"command": ["ra", "--x"], "initializationOptions": {"a": 1}, "rootMarkers": ["Cargo.toml"]},
                 "python": null, "lua": {"command": ["lua-ls"]}}}"#;
-        let settings = Settings { user: Some(read_layer(SettingsScope::User, &file(&user, text))), workspace: none.workspace.clone() };
+        let user_layer = Some(read_layer(SettingsScope::User, &file(&user, text)));
+        let settings =
+            Settings { user: user_layer, workspace: none.workspace.clone(), default_language_servers: true, ..Settings::default() };
         assert_eq!(settings.user.as_ref().unwrap().errors, Vec::<String>::new());
         let e = settings.effective();
         assert!(e.format_on_save);
@@ -813,12 +1074,17 @@ mod tests {
     fn terminal_settings_apply() {
         let user = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let none = Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")) };
+        let none =
+            Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")), ..Settings::default() };
         let t = none.effective().terminal;
         assert_eq!((t.shell.as_str(), t.shell_args.len(), t.cwd.as_str(), t.env.len(), t.scrollback), ("", 0, "", 0, 1000));
         let text = r#"{"terminal.integrated.shell": "/bin/sh", "terminal.integrated.shellArgs": ["-i"],
             "terminal.integrated.env": {"A": "1", "B": null}, "terminal.integrated.cwd": "sub", "terminal.integrated.scrollback": 50}"#;
-        let settings = Settings { user: Some(read_layer(SettingsScope::User, &file(&user, text))), workspace: none.workspace.clone() };
+        let settings = Settings {
+            user: Some(read_layer(SettingsScope::User, &file(&user, text))),
+            workspace: none.workspace.clone(),
+            ..Settings::default()
+        };
         assert_eq!(settings.user.as_ref().unwrap().errors, Vec::<String>::new());
         let t = settings.effective().terminal;
         assert_eq!(

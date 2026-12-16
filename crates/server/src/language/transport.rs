@@ -24,11 +24,15 @@ pub enum Incoming {
     Closed {
         conn: u32,
     },
-    /// A request that must not wait long (formatting before a save) is
-    /// still unanswered.
+    /// A request the UI waits on is still unanswered at its time limit.
     Timeout {
         conn: u32,
         request: i64,
+    },
+    /// A UI request that waited for a starting server reached its time
+    /// limit.
+    Waited {
+        ui: u64,
     },
 }
 
@@ -106,7 +110,7 @@ impl Spawner for Processes {
             let name = name.clone();
             thread::spawn(move || log_lines(stderr, &name));
         }
-        Ok(Box::new(Process { stdin: child.stdin.take(), child }))
+        Ok(Box::new(Process { stdin: child.stdin.take(), child, stopped: false }))
     }
 }
 
@@ -125,6 +129,7 @@ const GRACE: Duration = Duration::from_millis(1000);
 struct Process {
     stdin: Option<ChildStdin>,
     child: Child,
+    stopped: bool,
 }
 
 impl Transport for Process {
@@ -135,25 +140,32 @@ impl Transport for Process {
         }
     }
 
+    /// Processes the server started stay in its group after it exits;
+    /// they are killed too.
     fn stop(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
         self.stdin = None;
+        let pid = self.child.id();
         let deadline = Instant::now() + GRACE;
         while Instant::now() < deadline {
             match self.child.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
+                Ok(Some(_)) | Err(_) => {
+                    kill_group_only(pid);
+                    return;
+                }
                 Ok(None) => thread::sleep(Duration::from_millis(10)),
             }
         }
-        kill_group(self.child.id());
+        kill_group(pid);
         let _ = self.child.wait();
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            self.stop();
-        }
+        self.stop();
     }
 }
 
@@ -169,16 +181,67 @@ fn kill_group(pid: u32) {
     }
 }
 
+/// Kills what is left of an exited server's group. A pid is not given to
+/// a new process while a group with its number has members, so this
+/// reaches only the server's own children.
+#[cfg(unix)]
+fn kill_group_only(pid: u32) {
+    // SAFETY: kill only sends a signal.
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group_only(_pid: u32) {}
+
 #[cfg(not(unix))]
 fn kill_group(pid: u32) {
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
 }
 
-/// Sends `Timeout` for `request` after `after`.
-pub fn timeout(events: &Sender<Event>, conn: u32, request: i64, after: Duration) {
+/// Sends `incoming` after `delay`.
+pub fn after(events: &Sender<Event>, delay: Duration, incoming: Incoming) {
     let events = events.clone();
     thread::spawn(move || {
-        thread::sleep(after);
-        let _ = events.send(Event::Language(Incoming::Timeout { conn, request }));
+        thread::sleep(delay);
+        let _ = events.send(Event::Language(incoming));
     });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn the_children_of_a_server_that_exits_are_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '{}'; exit 0", pid_file.display());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut transport = Processes::default().spawn(Path::new("/bin/sh"), &["-c".into(), script], dir.path(), 1, tx).unwrap();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Language(Incoming::Closed { .. }) => break,
+                _ => continue,
+            }
+        }
+        let child: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        transport.stop();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while alive(child) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let left = alive(child);
+        if left {
+            // SAFETY: the test started this process.
+            unsafe { libc::kill(child, libc::SIGKILL) };
+        }
+        assert!(!left, "the server's child is still running");
+    }
 }

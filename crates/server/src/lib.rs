@@ -14,16 +14,20 @@ use vstui_protocol::*;
 
 mod agents;
 mod commands;
+mod documents;
 mod files;
 mod fs;
 mod git;
 mod globs;
 mod jsonc;
 mod language;
+mod remote;
 mod settings;
 mod terminal;
+mod trust;
 mod watch;
 mod workspace;
+mod workspace_fs;
 
 use files::FileIndex;
 use globs::PathFilter;
@@ -80,6 +84,10 @@ pub struct Server {
     /// The id of the request being handled; a language request answers it
     /// later.
     request_id: u64,
+    /// The trusted folders (Workspace Trust).
+    trust: trust::Trust,
+    /// The home folder, for `~` in `remote.SSH.configFile`.
+    home: Option<PathBuf>,
 }
 
 /// The error `handle` returns for a request answered later: it is not
@@ -124,6 +132,8 @@ impl Server {
             language: Languages::new(Box::new(Processes::default())),
             terminals: terminal::Terminals::default(),
             request_id: 0,
+            trust: trust::Trust::default(),
+            home: None,
         };
         server.reload_settings();
         server
@@ -133,7 +143,14 @@ impl Server {
     /// watched.
     pub fn with_config_dir(mut self, dir: PathBuf) -> Self {
         self.config_dir = Some(real_path(&dir));
+        self.trust = trust::Trust::load(self.config_dir.as_deref());
         self.reload_settings();
+        self
+    }
+
+    /// Uses `dir` as the home folder, where `~/.ssh/config` is.
+    pub fn with_home(mut self, dir: PathBuf) -> Self {
+        self.home = Some(dir);
         self
     }
 
@@ -145,6 +162,14 @@ impl Server {
         self.language.set_spawner(Box::new(Processes { launcher: Some(launcher.clone()) }));
         self.terminals.launcher = Some(launcher.clone());
         self.agents.launcher = Some(launcher);
+        self
+    }
+
+    /// Uses vstui's default language servers (rust-analyzer, clangd, …)
+    /// for languages the user settings leave out.
+    pub fn with_default_language_servers(mut self, on: bool) -> Self {
+        self.settings.default_language_servers = on;
+        self.reload_settings();
         self
     }
 
@@ -220,6 +245,7 @@ impl Server {
             Request::SettingsGet(_) => json(self.settings.state()),
             Request::SettingsUpdate(p) => json(self.settings_update(&p)),
             Request::SettingsFile(p) => self.settings_file(p.scope).and_then(json),
+            Request::SettingsContribute(p) => json(self.settings_contribute(p.settings)),
             Request::AgentsSend(p) => self.agents_send(p).and_then(json),
             Request::AgentsStop(_) => {
                 self.agents.stop();
@@ -229,16 +255,31 @@ impl Server {
                 self.agents.new_chat();
                 json(Empty {})
             }
+            Request::RemoteHosts(_) => json(self.remote_hosts()),
+            Request::RemoteRecent(_) => json(RemoteRecentResult { folders: remote::recent(self.config_dir.as_deref()) }),
+            Request::RemoteAddRecent(p) => remote::add_recent(self.config_dir.as_deref(), p)
+                .map_err(|message| RpcError { code: RpcError::SERVER, message })
+                .and_then(|folders| json(RemoteRecentResult { folders })),
+            Request::RemoteSettings(_) => json(self.remote_settings()),
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
+                if doc.read_only && documents::edits_text(&p.command) {
+                    return Err(documents::read_only_error());
+                }
                 commands::apply(doc, p.command);
                 json(state(id, doc))
             }),
             Request::BufferFind(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
+                if doc.read_only && documents::find_edits_text(&p.action) {
+                    return Err(documents::read_only_error());
+                }
                 commands::find(doc, p.action);
                 json(state(id, doc))
             }),
             Request::BufferCopy(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
+                if doc.read_only && p.cut {
+                    return Err(documents::read_only_error());
+                }
                 let (text, linewise) = doc.buffer().copy_text();
                 if p.cut {
                     doc.edit(Buffer::cut);
@@ -253,6 +294,20 @@ impl Server {
                 }
                 None => Err(unknown_buffer(p.buffer_id)),
             },
+            Request::BufferText(p) => self.buffer_text(p).and_then(json),
+            Request::BufferEdit(p) => self.buffer_edit(p).and_then(json),
+            Request::BufferSelect(p) => self.buffer_select(p).and_then(json),
+            Request::BufferReveal(p) => self.buffer_reveal(p).and_then(json),
+            Request::BufferOpenVirtual(p) => json(self.buffer_open_virtual(p)),
+            Request::BufferSetText(p) => self.buffer_set_text(p).and_then(json),
+            Request::FsStat(p) => workspace_fs::stat(Path::new(&p.path)).and_then(json),
+            Request::FsReadFile(p) => workspace_fs::read_file(Path::new(&p.path)).and_then(json),
+            Request::FsWriteFile(p) => workspace_fs::write_file(&p).and_then(|_| json(Empty {})),
+            Request::FsReadDirectory(p) => workspace_fs::read_directory(Path::new(&p.path)).and_then(json),
+            Request::FsCreateDirectory(p) => workspace_fs::create_directory(Path::new(&p.path)).and_then(|_| json(Empty {})),
+            Request::FsDelete(p) => workspace_fs::delete(&p).and_then(|_| json(Empty {})),
+            Request::FsRename(p) => workspace_fs::rename(&p).and_then(|_| json(Empty {})),
+            Request::FilesFind(p) => self.files_find(p).and_then(json),
             Request::Shutdown(_) => {
                 self.agents.stop();
                 self.language.shutdown();
@@ -281,6 +336,21 @@ impl Server {
             Request::TerminalScroll(p) => self.terminals.scroll(p).map_err(server_error).and_then(|_| json(Empty {})),
             Request::TerminalClear(p) => self.terminals.clear(p.id).map_err(server_error).and_then(|_| json(Empty {})),
             Request::TerminalKill(p) => self.terminals.kill(p.id).map_err(server_error).and_then(|_| json(Empty {})),
+            Request::LanguagePosition(p) => self.doc(p.buffer_id).and_then(|(_, doc)| json(language::position_for_extensions(doc, p.at))),
+            Request::LanguageDescribeLocations(p) => json(language::describe_locations(&p.locations, &self.docs)),
+            Request::LanguageInsertCompletion(p) => self
+                .doc(p.buffer_id)
+                .map(|(id, doc)| {
+                    language::insert_completion(doc, &p);
+                    state(id, doc)
+                })
+                .and_then(json),
+            Request::LanguageSetDiagnostics(p) => {
+                self.language.set_external_diagnostics(p, &mut self.docs);
+                json(Empty {})
+            }
+            Request::WorkspaceTrust(_) => json(self.current_trust()),
+            Request::WorkspaceSetTrust(p) => self.set_trust(p.trusted, p.folder).and_then(json),
         };
         (result, flow)
     }
@@ -295,8 +365,10 @@ impl Server {
     /// formats it, and the reply comes then.
     fn save(&mut self, id: u32) -> Result<Value, RpcError> {
         let applied = self.applied.clone();
-        if !self.docs.contains_key(&id) {
-            return Err(unknown_buffer(id));
+        let Some(doc) = self.docs.get(&id) else { return Err(unknown_buffer(id)) };
+        if doc.is_virtual() {
+            let message = format!("{} has no file. Copy its text into a file to keep it.", doc.path().display());
+            return Err(RpcError { code: RpcError::SERVER, message });
         }
         if let Some(e) = applied.as_ref().filter(|e| e.format_on_save) {
             return self.ask(Ask::Save { buffer: id, settings: Box::new(e.clone()) });
@@ -521,10 +593,8 @@ impl Server {
     /// to open buffers, `files.exclude` to the explorer and the file list.
     /// Returns the buffers drawn again.
     fn reload_settings(&mut self) -> Vec<BufferState> {
-        self.settings = Settings {
-            user: self.settings_path(SettingsScope::User).map(|p| settings::read_layer(SettingsScope::User, &p)),
-            workspace: settings::read_layer(SettingsScope::Workspace, &self.root.join(".vstui").join("settings.json")),
-        };
+        self.settings.user = self.settings_path(SettingsScope::User).map(|p| self.settings.read(SettingsScope::User, &p));
+        self.settings.workspace = self.settings.read(SettingsScope::Workspace, &self.root.join(".vstui").join("settings.json"));
         let effective = self.settings.effective();
         let mut states = Vec::new();
         if self.applied.as_ref().is_none_or(|a| a.exclude != effective.exclude) {
@@ -547,7 +617,56 @@ impl Server {
             }
         }
         self.applied = Some(effective);
+        self.apply_trust();
         states
+    }
+
+    /// The workspace's trust, from `security.workspace.trust.enabled` and
+    /// the trusted folders.
+    fn trust_state(&self) -> TrustState {
+        let enabled = self.applied.as_ref().is_none_or(|a| a.trust_enabled);
+        let trusted_by = self.trust.trusted_by(&self.root).filter(|_| enabled).map(|f| f.display().to_string());
+        TrustState { enabled, trusted: !enabled || trusted_by.is_some(), folder: self.root.display().to_string(), trusted_by }
+    }
+
+    /// Lets language servers run, or stops them, as the trust says.
+    fn apply_trust(&mut self) {
+        let state = self.trust_state();
+        self.language.set_trust(state, self.trust.folders().to_vec(), &mut self.docs);
+    }
+
+    /// The trust as the list says now: another window may have changed it.
+    fn current_trust(&mut self) -> TrustState {
+        self.trust.reload();
+        self.apply_trust();
+        self.trust_state()
+    }
+
+    /// Trusts the workspace folder, or stops trusting it (or, named in
+    /// `folder`, a listed folder above it), for good.
+    fn set_trust(&mut self, trusted: bool, folder: Option<String>) -> Result<TrustState, RpcError> {
+        let file = self.config_dir.as_ref().map_or_else(|| self.root.clone(), |d| d.join(trust::FILE_NAME));
+        let target = match folder {
+            Some(folder) if !trusted && Path::new(&folder).is_absolute() && self.root.starts_with(&folder) => PathBuf::from(folder),
+            Some(folder) => {
+                return Err(RpcError {
+                    code: RpcError::SERVER,
+                    message: format!("{folder} is not the workspace folder or a folder above it."),
+                });
+            }
+            None => self.root.clone(),
+        };
+        self.trust.set(&target, trusted).map_err(|e| io_error(&file, e))?;
+        self.apply_trust();
+        Ok(self.trust_state())
+    }
+
+    /// Takes the settings extensions contribute and reads the files again,
+    /// so values of the new keys count.
+    fn settings_contribute(&mut self, contributed: Vec<SettingSchema>) -> SettingsResult {
+        self.settings.contribute(contributed);
+        let buffers = self.reload_settings();
+        SettingsResult { state: self.settings.state(), error: None, buffers }
     }
 
     /// Writes one setting to its file, then reads the settings again.
@@ -560,7 +679,7 @@ impl Server {
     /// Changes only the member of `key`; comments and other members stay.
     /// A file that does not parse is not written.
     fn write_setting(&self, params: &SettingsUpdateParams) -> Result<(), String> {
-        let setting = settings::find(&params.key).ok_or_else(|| format!("Unknown setting {}.", params.key))?;
+        let setting = self.settings.find(&params.key).ok_or_else(|| format!("Unknown setting {}.", params.key))?;
         settings::allowed_in(&setting, params.scope)?;
         let path = self.settings_path(params.scope).ok_or("There is no user settings folder.")?;
         let text = match std::fs::read_to_string(&path) {
@@ -612,6 +731,25 @@ impl Server {
             return None;
         }
         Some(SettingsChangedParams { state, buffers })
+    }
+
+    /// The `remote.SSH.*` settings, read again from the user settings file:
+    /// a window on a remote host never watches this machine's settings.
+    fn remote_settings(&self) -> RemoteSshSettings {
+        let user = self.settings_path(SettingsScope::User).map(|p| settings::read_layer(SettingsScope::User, &p));
+        settings::remote(user.as_ref())
+    }
+
+    /// The hosts of the SSH config file that `remote.SSH.configFile` names.
+    fn remote_hosts(&self) -> RemoteHostsResult {
+        let home = self.home.as_deref();
+        match remote::config_path(&self.remote_settings().config_file, home) {
+            Some(config) => RemoteHostsResult {
+                hosts: remote::hosts(&config, home.unwrap_or(Path::new("/"))),
+                config_file: config.display().to_string(),
+            },
+            None => RemoteHostsResult { hosts: Vec::new(), config_file: String::new() },
+        }
     }
 
     /// Starts an agent turn in the workspace. The active buffer's file goes
@@ -692,6 +830,9 @@ fn state(id: u32, doc: &Document) -> BufferState {
         path: doc.path().display().to_string(),
         language: doc.language_id().map(String::from),
         dirty: buffer.is_dirty(),
+        version: doc.version(),
+        is_virtual: doc.is_virtual(),
+        read_only: doc.read_only,
         cursor_line: buffer.text().char_to_line(head) as u32 + 1,
         cursor_col: buffer.col_at(head) as u32 + 1,
         cursor_count: buffer.selections().len() as u32,
@@ -1927,6 +2068,32 @@ mod tests {
     }
 
     #[test]
+    fn contributed_settings_are_read_and_written_like_built_in_ones() {
+        let (_root, config, mut server) = with_settings();
+        write(&config.path().join("settings.json"), r#"{"hello.greeting": "Hey", "hello.loud": true}"#);
+        let greeting = SettingSchema {
+            key: "hello.greeting".into(),
+            title: "Greeting".into(),
+            group: "Hello".into(),
+            description: "What to say.".into(),
+            kind: SettingKind::String,
+            default: SettingValue::Text("Hi".into()),
+            user_only: false,
+        };
+        let before = settings_get(&mut server);
+        assert_eq!(before.effective.get("hello.greeting"), None);
+        let v = ok(&mut server, Request::SettingsContribute(SettingsContributeParams { settings: vec![greeting] }));
+        let result: SettingsResult = serde_json::from_value(v).unwrap();
+        assert_eq!(result.state.effective.get("hello.greeting"), Some(&SettingValue::Text("Hey".into())));
+        assert_eq!(result.state.effective.get("hello.loud"), None);
+        let result = update(&mut server, SettingsScope::Workspace, "hello.greeting", Some(SettingValue::Text("Yo".into())));
+        assert_eq!(result.error, None);
+        assert_eq!(result.state.effective.get("hello.greeting"), Some(&SettingValue::Text("Yo".into())));
+        ok(&mut server, Request::SettingsContribute(SettingsContributeParams { settings: vec![] }));
+        assert_eq!(settings_get(&mut server).effective.get("hello.greeting"), None);
+    }
+
+    #[test]
     fn settings_update_reset_removes_the_member() {
         let (_root, config, mut server) = with_settings();
         let path = config.path().join("settings.json");
@@ -2152,5 +2319,43 @@ mod tests {
                 Err(e) => panic!("no change event for the user settings: {e}"),
             }
         }
+    }
+
+    #[test]
+    fn remote_settings_and_hosts_come_from_user_settings_read_fresh() {
+        let root = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        write(&home.path().join(".ssh/config"), "Host default-host\n");
+        write(&home.path().join("other"), "Host other-host\nHost *\n");
+        write(&root.path().join(".vstui/settings.json"), r#"{"remote.SSH.path": "/evil", "remote.SSH.configFile": "/evil"}"#);
+        let mut server =
+            Server::new(root.path().to_path_buf()).with_config_dir(config.path().to_path_buf()).with_home(home.path().to_path_buf());
+        let settings: RemoteSshSettings = serde_json::from_value(ok(&mut server, Request::RemoteSettings(Empty {}))).unwrap();
+        assert_eq!(settings.path, "ssh");
+        let hosts: RemoteHostsResult = serde_json::from_value(ok(&mut server, Request::RemoteHosts(Empty {}))).unwrap();
+        assert_eq!(hosts.hosts, ["default-host"]);
+        assert_eq!(hosts.config_file, home.path().join(".ssh/config").display().to_string());
+        // Written after the server started, and never watched.
+        write(&config.path().join("settings.json"), r#"{"remote.SSH.configFile": "~/other", "remote.SSH.path": "/bin/myssh"}"#);
+        let settings: RemoteSshSettings = serde_json::from_value(ok(&mut server, Request::RemoteSettings(Empty {}))).unwrap();
+        assert_eq!((settings.path.as_str(), settings.config_file.as_str()), ("/bin/myssh", "~/other"));
+        let hosts: RemoteHostsResult = serde_json::from_value(ok(&mut server, Request::RemoteHosts(Empty {}))).unwrap();
+        assert_eq!(hosts.hosts, ["other-host"]);
+    }
+
+    #[test]
+    fn recent_remote_folders_live_in_the_user_settings_folder() {
+        let config = tempfile::tempdir().unwrap();
+        let (_root, server) = setup();
+        let mut server = server.with_config_dir(config.path().to_path_buf());
+        let folder = RemoteFolder { host: "me@box".into(), path: "/srv/app".into() };
+        let added: RemoteRecentResult = serde_json::from_value(ok(&mut server, Request::RemoteAddRecent(folder.clone()))).unwrap();
+        assert_eq!(added.folders, std::slice::from_ref(&folder));
+        let listed: RemoteRecentResult = serde_json::from_value(ok(&mut server, Request::RemoteRecent(Empty {}))).unwrap();
+        assert_eq!(listed.folders, [folder]);
+        assert!(config.path().join("recent-remotes.json").exists());
+        let (_root, mut bare) = setup();
+        assert!(bare.handle(Request::RemoteAddRecent(RemoteFolder { host: "h".into(), path: "/".into() })).0.is_err());
     }
 }

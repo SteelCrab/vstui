@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use ropey::Rope;
 use serde_json::{Value, json};
@@ -10,6 +11,7 @@ use vstui_protocol::{LanguageServerState, LanguageServerStatus};
 
 use super::position::Encoding;
 use super::transport::Transport;
+use super::watchers::Registrations;
 use crate::settings::ServerConfig;
 
 /// What a request to the server was for.
@@ -44,12 +46,19 @@ pub enum Asked {
     PrepareRename {
         word: Option<String>,
     },
-    Rename,
-    Format,
+    /// `revision`: the document's when asked; an answer for another is
+    /// dropped.
+    Rename {
+        revision: u64,
+    },
+    Format {
+        revision: u64,
+    },
     /// Formats, then saves with these clean-ups.
     FormatOnSave {
         trim: bool,
         final_newline: bool,
+        revision: u64,
     },
     Symbols,
 }
@@ -59,6 +68,22 @@ impl Asked {
     pub fn same_kind(&self, other: &Asked) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
             && matches!(self, Asked::Hover | Asked::Locations | Asked::Completion { .. } | Asked::Resolve { .. } | Asked::Symbols)
+    }
+
+    /// The UI waits on it, so it has a time limit.
+    pub fn limited(&self) -> bool {
+        matches!(
+            self,
+            Asked::PrepareRename { .. } | Asked::Rename { .. } | Asked::Format { .. } | Asked::FormatOnSave { .. } | Asked::Symbols
+        )
+    }
+
+    /// The document revision the answer must be for.
+    pub fn revision(&self) -> Option<u64> {
+        match self {
+            Asked::Rename { revision } | Asked::Format { revision } | Asked::FormatOnSave { revision, .. } => Some(*revision),
+            _ => None,
+        }
     }
 }
 
@@ -100,10 +125,12 @@ pub struct Client {
     pub docs: BTreeMap<u32, Synced>,
     /// The languages it was started for.
     pub languages: Vec<String>,
-    /// Restarts after crashes since the last start by the person.
-    pub crashes: u32,
-    /// It registered `workspace/didChangeWatchedFiles`.
-    pub watches_files: bool,
+    /// When it stopped by itself lately (see `restart_after_crash`).
+    pub crashes: Vec<Instant>,
+    /// Its `workspace/didChangeWatchedFiles` registrations.
+    pub watchers: Registrations,
+    /// It waits for the workspace to be trusted.
+    pub blocked: bool,
 }
 
 impl Client {
@@ -126,8 +153,9 @@ impl Client {
             encoding: Encoding::Utf16,
             docs: BTreeMap::new(),
             languages: vec![language],
-            crashes: 0,
-            watches_files: false,
+            crashes: Vec::new(),
+            watchers: Registrations::default(),
+            blocked: false,
         }
     }
 
@@ -143,7 +171,8 @@ impl Client {
         self.queue.clear();
         self.capabilities = Value::Null;
         self.encoding = Encoding::Utf16;
-        self.watches_files = false;
+        self.watchers.clear();
+        self.blocked = false;
     }
 
     /// Whether it can take requests now or after `initialize`.

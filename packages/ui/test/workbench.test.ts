@@ -1,14 +1,18 @@
 // End-to-end: the real server binary behind the real UI, on a test terminal.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { ImageRenderable, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
+import type { RemoteFolder } from "@vstui/protocol"
+import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { ACTIVITY_WIDTH } from "../src/panels"
-import { Workbench } from "../src/workbench"
+import { STALL_MS, Workbench } from "../src/workbench"
+import { inProcess, writeExtension } from "./extension-harness"
+import { sampleExtension, vsix } from "./zip-writer"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 
@@ -19,7 +23,18 @@ const FILES = {
   "src/lib.rs": "pub fn f() {}\n",
 }
 
-type Env = { root: string; config: string; t: TestRendererSetup; wb: Workbench; server: ServerProcess; quits: number; copied: string[] }
+type Env = {
+  root: string
+  config: string
+  extensionsDir: string
+  t: TestRendererSetup
+  wb: Workbench
+  server: ServerProcess
+  quits: number
+  copied: string[]
+  /** What the window asked to switch to. */
+  switches: LaunchTarget[]
+}
 let env: Env | null = null
 
 type Options = {
@@ -31,6 +46,16 @@ type Options = {
   files?: Record<string, string>
   /** The text of the user settings.json. */
   userSettings?: string
+  /** The workspace folder is trusted (Workspace Trust); the default. */
+  trusted?: boolean
+  /** Runs an extension host (in this process) on an empty extensions folder. */
+  extensions?: boolean
+  /** Fills the extensions folder before the window starts. */
+  installed?: (extensionsDir: string) => void
+  /** The window shows this folder of a remote host. */
+  remote?: RemoteFolder
+  /** The recent remote folders file. */
+  recentRemotes?: RemoteFolder[]
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -58,7 +83,12 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   // Never the real user settings: every server gets its own folder.
   const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
   if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
-  const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config })
+  // Tests run language servers without the trust prompt unless they test it.
+  if (options.trusted ?? true) writeFileSync(join(config, "trusted-folders.json"), JSON.stringify({ folders: [realpathSync(dir)] }))
+  if (options.recentRemotes) writeFileSync(join(config, "recent-remotes.json"), JSON.stringify(options.recentRemotes))
+  // Nor the real home folder, where ~/.ssh/config is.
+  const home = mkdtempSync(join(tmpdir(), "vstui-home-"))
+  const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config, HOME: home })
   const { root } = await server.client.call("initialize", {})
   // Same as main.ts: Ctrl+C is copy, not exit.
   const t = await createTestRenderer({
@@ -75,10 +105,15 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
       return call(method as never, params)
     }) as typeof server.client.call
   }
-  const e: Env = { root, config, t, server, quits: 0, copied: [], wb: undefined as never }
+  const extensionsDir = mkdtempSync(join(tmpdir(), "vstui-extensions-"))
+  options.installed?.(extensionsDir)
+  const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
     clipboard: { write: (text) => void e.copied.push(text) },
+    onSwitch: (target) => void e.switches.push(target),
+    remote: options.remote ? { ...options.remote, path: root } : null,
+    extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
   })
   await e.wb.start(open ? join(root, open) : undefined)
   env = e
@@ -87,6 +122,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
 
 afterEach(async () => {
   if (!env) return
+  await env.wb.dispose()
   await env.t.dispose()
   await env.server.stop()
   env = null
@@ -198,6 +234,37 @@ describe("workbench", () => {
     await shows(e.t, "xhello")
     e.t.mockInput.pressKey("q", { ctrl: true })
     await shows(e.t, "Unsaved changes")
+    expect(e.quits).toBe(0)
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await until(e.t, () => e.quits === 1, "a quit")
+  })
+
+  /** Makes every later request to the server hang, as a server that stopped answering. */
+  function hang(server: ServerProcess): void {
+    server.client.call = (() => new Promise(() => {})) as typeof server.client.call
+  }
+
+  test("Ctrl+Q quits while a request hangs, without waiting for it", async () => {
+    const e = await setup("notes.txt")
+    await shows(e.t, "hello")
+    hang(e.server)
+    e.t.mockInput.pressKey("p", { ctrl: true })
+    await e.t.mockInput.typeText("a")
+    await Bun.sleep(STALL_MS + 200)
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await until(e.t, () => e.quits === 1, "a quit")
+  })
+
+  test("Ctrl+Q while a request hangs asks once when changes are unsaved", async () => {
+    const e = await setup("notes.txt")
+    await shows(e.t, "hello")
+    await e.t.mockInput.typeText("x")
+    await shows(e.t, "xhello")
+    hang(e.server)
+    await e.t.mockInput.typeText("y")
+    await Bun.sleep(STALL_MS + 200)
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await shows(e.t, "not answering")
     expect(e.quits).toBe(0)
     e.t.mockInput.pressKey("q", { ctrl: true })
     await until(e.t, () => e.quits === 1, "a quit")
@@ -439,12 +506,13 @@ describe("workbench", () => {
     await until(t, (f) => f.includes("SEARCH") && !f.includes("EXPLORER"), "the search view")
   })
 
-  test("a view of a later stage says so", async () => {
+  test("the extensions icon shows the extensions view", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
     await shows(t, "EXPLORER")
-    await t.mockMouse.click(2, 13)
-    await shows(t, "REMOTE")
-    await shows(t, "later stage")
+    await t.mockMouse.click(2, 16)
+    await shows(t, "EXTENSIONS")
+    const frame = await shows(t, "INSTALLED  0")
+    expect(frame).not.toContain("later stage")
   })
 
   test("the gear shows the settings view", async () => {
@@ -884,7 +952,8 @@ describe("language features", () => {
   const editorText = (e: Env, frame: string) => frame.split("\n").map((r) => r.slice(ACTIVITY_WIDTH + 28)).join("\n")
 
   test("problems show in the editor, the status bar and the PROBLEMS panel; Enter goes to one", async () => {
-    const { t } = await start("fn main() {\n    let x = bad;\n}\n")
+    // Ctrl+J needs the Kitty protocol: elsewhere it is a line feed, as Shift+Enter may be.
+    const { t } = await start("fn main() {\n    let x = bad;\n}\n", true)
     await shows(t, "⊗ 1 ⚠ 0")
     t.mockInput.pressKey("j", { ctrl: true })
     const frame = await shows(t, "bad word")
@@ -978,6 +1047,661 @@ describe("language features", () => {
   })
 })
 
+describe("workspace trust", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  const userSettings = JSON.stringify({ "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } } })
+  const files = { "b.rs": "fn main() {\n    let x = bad;\n}\n" }
+  const size = { width: 100, height: 20 }
+  const QUESTION = "Do you trust the authors of the files in this folder?"
+  const statusRow = (f: string) => f.split("\n").at(-2) ?? ""
+  const trusted = (config: string) =>
+    existsSync(join(config, "trusted-folders.json")) ? JSON.parse(readFileSync(join(config, "trusted-folders.json"), "utf8")).folders : []
+
+  test("the first language server asks; yes starts it and is kept", async () => {
+    const { t, config, root } = await setup("b.rs", { files, userSettings, trusted: false, size })
+    const frame = await shows(t, QUESTION)
+    expect(frame).toContain("Yes, I trust the authors")
+    expect(frame).toContain("No, stay in Restricted Mode")
+    expect(statusRow(frame)).toContain("Restricted Mode")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running")
+    expect(trusted(config)).toEqual([root])
+  })
+
+  test("no keeps Restricted Mode; its status bar item asks again", async () => {
+    const { t, config } = await setup("b.rs", { files, userSettings, trusted: false, size })
+    await shows(t, QUESTION)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    let frame = await until(t, (f) => !f.includes(QUESTION), "the question closed")
+    expect(statusRow(frame)).toContain("Restricted Mode")
+    expect(frame).not.toContain("⊗ 1")
+    expect(trusted(config)).toEqual([])
+    const at = locate(frame, "Restricted Mode")
+    await t.mockMouse.click(at.x + 2, at.y)
+    await shows(t, QUESTION)
+    t.mockInput.pressEnter()
+    frame = await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running")
+  })
+
+  test("Workspaces: Manage Workspace Trust takes trust away and gives it back", async () => {
+    const { t, config, root } = await setup("b.rs", { files, userSettings, size })
+    await shows(t, "⊗ 1")
+    const palette = async () => {
+      t.mockInput.pressKey("F1")
+      await t.mockInput.typeText("manage workspace trust")
+      await shows(t, "Workspaces: Manage Workspace Trust")
+      t.mockInput.pressEnter()
+    }
+    await palette()
+    await shows(t, "Stop trusting this folder")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, (f) => statusRow(f).includes("Restricted Mode") && !f.includes("⊗ 1"), "Restricted Mode")
+    expect(trusted(config)).toEqual([])
+    await palette()
+    await shows(t, QUESTION)
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running again")
+    expect(trusted(config)).toEqual([root])
+  })
+})
+
+/** An extension that shows a message for each saved document, opens an
+ * untitled document at start, and has a command that runs Save All. */
+function saveWatcher(dir: string): void {
+  writeExtension(dir, {
+    name: "saves",
+    manifest: { activationEvents: ["*"], contributes: { commands: [{ command: "saves.all", title: "Saves: Save Everything" }] } },
+    main: `const vscode = require("vscode")
+exports.activate = async (context) => {
+  context.subscriptions.push(
+    vscode.workspace.onDidSaveTextDocument((d) => vscode.window.showInformationMessage("SavedEvent " + require("path").basename(d.fileName))),
+    vscode.commands.registerCommand("saves.all", () => vscode.commands.executeCommand("workbench.action.files.saveAll")),
+  )
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: "draft" }))
+}`,
+  })
+}
+
+describe("extensions", () => {
+  const tall = { width: 100, height: 24 }
+  const hello = () =>
+    vsix(
+      sampleExtension({
+        manifest: {
+          displayName: "Hello",
+          activationEvents: ["onStartupFinished"],
+          contributes: { commands: [{ command: "hello.say", title: "Say Hello", category: "Hello" }] },
+        },
+        main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10)
+  item.text = "$(check) HelloItem"
+  item.command = "hello.say"
+  item.show()
+  context.subscriptions.push(item, vscode.commands.registerCommand("hello.say", () => vscode.window.showInformationMessage("Hello from the test")))
+}`,
+      }),
+    )
+
+  /** Runs a palette command by typing part of its title. */
+  async function palette(t: TestRendererSetup, typed: string, title: string): Promise<void> {
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText(typed)
+    await shows(t, title)
+    t.mockInput.pressEnter()
+  }
+
+  test("install a VSIX, run its command, see its status item, disable and uninstall it", async () => {
+    const e = await setup(undefined, { size: tall, extensions: true })
+    const { t } = e
+    const file = join(e.config, "hello.vsix")
+    writeFileSync(file, hello())
+    await shows(t, "EXPLORER")
+    await palette(t, "install from vsix", "Extensions: Install from VSIX...")
+    await shows(t, "Path of the VSIX file")
+    await t.mockInput.typeText(file)
+    t.mockInput.pressEnter()
+    await shows(t, "Installed Hello v1.0.0")
+    await shows(t, "✓ HelloItem")
+
+    await palette(t, "say hello", "Hello: Say Hello")
+    await shows(t, "Hello from the test")
+
+    await palette(t, "disable ext", "Extensions: Disable Extension")
+    await shows(t, "test.hello")
+    t.mockInput.pressEnter()
+    await shows(t, "Disabled Hello")
+    await until(t, (f) => !f.includes("HelloItem"), "the status item gone")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("say hello")
+    await shows(t, "No results")
+    t.mockInput.pressEscape()
+
+    await palette(t, "uninstall ext", "Extensions: Uninstall Extension")
+    await shows(t, "test.hello")
+    t.mockInput.pressEnter()
+    await shows(t, "Uninstalled Hello")
+    expect(readFileSync(join(e.extensionsDir, "extensions.json"), "utf8")).not.toContain("test.hello")
+  })
+
+  test("Ctrl+Shift+X shows the installed extensions; d disables the selected one", async () => {
+    const e = await setup(undefined, { size: tall, extensions: true, kitty: true })
+    const { t } = e
+    const file = join(e.config, "hello.vsix")
+    writeFileSync(file, hello())
+    await shows(t, "EXPLORER")
+    await palette(t, "install from vsix", "Extensions: Install from VSIX...")
+    await shows(t, "Path of the VSIX file")
+    await t.mockInput.typeText(file)
+    t.mockInput.pressEnter()
+    await shows(t, "✓ HelloItem")
+    t.mockInput.pressKey("x", { ctrl: true, shift: true })
+    await shows(t, "INSTALLED  1")
+    await shows(t, "Hello")
+    t.mockInput.pressArrow("down")
+    await t.mockInput.typeText("d")
+    await shows(t, "Disabled")
+    await until(t, (f) => !f.includes("HelloItem"), "the status item gone")
+  })
+
+  test("an extension's key never takes a key from the find widget, a sidebar view or a picker", async () => {
+    const e = await setup("a.txt", { size: tall, extensions: true, kitty: true })
+    const { t } = e
+    const file = join(e.config, "keys.vsix")
+    writeFileSync(
+      file,
+      vsix(
+        sampleExtension({
+          manifest: {
+            displayName: "Keys",
+            activationEvents: ["*"],
+            contributes: { commands: [{ command: "keys.run", title: "Run Keys" }], keybindings: [{ key: "alt+c", command: "keys.run" }] },
+          },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => context.subscriptions.push(vscode.commands.registerCommand("keys.run", () => vscode.window.showInformationMessage("KeyRan")))`,
+        }),
+      ),
+    )
+    await shows(t, "EXPLORER")
+    await palette(t, "install from vsix", "Extensions: Install from VSIX...")
+    await shows(t, "Path of the VSIX file")
+    await t.mockInput.typeText(file)
+    t.mockInput.pressEnter()
+    await shows(t, "Installed Keys v1.0.0")
+    // Alt+C toggles Match Case in the find widget.
+    t.mockInput.pressKey("f", { ctrl: true })
+    await shows(t, "Aa .* ab")
+    t.mockInput.pressKey("c", { meta: true })
+    await t.mockInput.typeText("x")
+    await shows(t, "No results")
+    // And in the SEARCH view.
+    t.mockInput.pressEscape()
+    t.mockInput.pressKey("f", { ctrl: true, shift: true })
+    await shows(t, "SEARCH")
+    t.mockInput.pressKey("c", { meta: true })
+    await t.mockInput.typeText("y")
+    // The picker takes it too.
+    t.mockInput.pressKey("p", { ctrl: true })
+    await shows(t, "a.txt")
+    t.mockInput.pressKey("c", { meta: true })
+    t.mockInput.pressEscape()
+    await Bun.sleep(300)
+    expect(await shows(t, "SEARCH")).not.toContain("KeyRan")
+    // In the editor the extension's key works.
+    t.mockInput.pressKey("e", { ctrl: true, shift: true })
+    await shows(t, "EXPLORER")
+    t.mockInput.pressEscape()
+    t.mockInput.pressKey("c", { meta: true })
+    await shows(t, "KeyRan")
+  })
+
+  test("Save All of an extension skips buffers without a file and tells extensions of each save", async () => {
+    const e = await setup("a.rs", { size: tall, extensions: true, installed: saveWatcher })
+    const { t } = e
+    await shows(t, "Untitled-1")
+    await t.mockInput.typeText("more ")
+    const tab = locate(await shows(t, "a.rs ×"), "a.rs ×")
+    await t.mockMouse.click(tab.x, tab.y)
+    await shows(t, "fn main")
+    await t.mockInput.typeText("// ")
+    await palette(t, "save everything", "Saves: Save Everything")
+    await shows(t, "SavedEvent a.rs")
+    expect(readFileSync(join(e.root, "a.rs"), "utf8")).toBe("// fn main() {}\nlet x = 1;\n")
+  })
+
+  test("vscode.open takes a plain path as it is and a file URI decoded", async () => {
+    const e = await setup(undefined, {
+      size: tall,
+      extensions: true,
+      files: { "100%.txt": "percent file", "a b.txt": "space file" },
+      installed: (dir) =>
+        writeExtension(dir, {
+          name: "opener",
+          manifest: { activationEvents: ["*"], contributes: { commands: [{ command: "opener.go", title: "Opener: Open Both" }] } },
+          main: `const vscode = require("vscode")
+const path = require("path")
+exports.activate = (context) => context.subscriptions.push(vscode.commands.registerCommand("opener.go", async () => {
+  const root = vscode.workspace.workspaceFolders[0].uri.fsPath
+  await vscode.commands.executeCommand("vscode.open", path.join(root, "100%.txt"))
+  await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(path.join(root, "a b.txt")).toString())
+}))`,
+        }),
+    })
+    const { t } = e
+    await shows(t, "EXPLORER")
+    await palette(t, "open both", "Opener: Open Both")
+    await shows(t, "100%.txt")
+    await shows(t, "space file")
+  })
+
+    test("a click on an extension's status item runs its command", async () => {
+    const e = await setup(undefined, { size: tall, extensions: true })
+    const { t } = e
+    const file = join(e.config, "hello.vsix")
+    writeFileSync(file, hello())
+    await shows(t, "EXPLORER")
+    await palette(t, "install from vsix", "Extensions: Install from VSIX...")
+    await shows(t, "Path of the VSIX file")
+    await t.mockInput.typeText(file)
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "✓ HelloItem")
+    // Let the install message go first.
+    await palette(t, "toggle sidebar", "View: Toggle Sidebar")
+    const at = locate(await shows(t, "✓ HelloItem"), "HelloItem")
+    void frame
+    await t.mockMouse.click(at.x, at.y)
+    await shows(t, "Hello from the test")
+  })
+})
+
+describe("test isolation", () => {
+  test("HOME is a temp folder, so no test server can read the real ~/.ssh", () => {
+    expect(process.env.HOME).not.toBe(userInfo().homedir)
+    expect(process.env.HOME!).toStartWith(tmpdir())
+  })
+})
+
+describe("remote", () => {
+  const tall = { width: 100, height: 24 }
+  const REMOTE_TILE = { x: 2, y: 13 }
+
+  /** User settings with a temp SSH config listing `hosts`. */
+  function sshConfig(...hosts: string[]): string {
+    const dir = mkdtempSync(join(tmpdir(), "vstui-ssh-config-"))
+    const file = join(dir, "config")
+    writeFileSync(file, hosts.map((h) => `Host ${h}\n  HostName ${h}.example\n`).join("") + "Host *\n  User me\n")
+    return JSON.stringify({ "remote.SSH.configFile": file })
+  }
+
+  async function palette(t: TestRendererSetup, command: string): Promise<void> {
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText(command)
+    await shows(t, command)
+    t.mockInput.pressEnter()
+  }
+
+  test("a test server's default SSH config is in the temp HOME", async () => {
+    const { server } = await setup()
+    const hosts = await server.client.call("remote/hosts", {})
+    expect(hosts.configFile).not.toStartWith(join(userInfo().homedir, ".ssh"))
+    expect(realpathSync(dirname(dirname(hosts.configFile)))).toStartWith(realpathSync(tmpdir()))
+    expect(hosts.hosts).toEqual([])
+  })
+
+  test("the REMOTE view lists the SSH config hosts and recent folders", async () => {
+    const recentRemotes = [{ host: "alpha", path: "/srv/app" }]
+    const { t } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha", "beta"), recentRemotes })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    const frame = await shows(t, "beta")
+    expect(frame).toContain("REMOTE")
+    expect(frame).toContain("Connect to Host...")
+    expect(frame).toContain("alpha")
+    expect(frame).toContain("/srv/app")
+    expect(frame).not.toContain("later stage")
+  })
+
+  test("Connect to Host asks for a host, then a folder, then switches", async () => {
+    const { t, switches } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha") })
+    await shows(t, "EXPLORER")
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await shows(t, "Select a host")
+    await shows(t, "alpha")
+    await t.mockInput.typeText("me@box")
+    await shows(t, "Connect to a new host")
+    t.mockInput.pressEnter()
+    await shows(t, "Folder on me@box")
+    await t.mockInput.typeText("/srv/x")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches).toEqual([{ kind: "remote", host: "me@box", path: "/srv/x" }])
+  })
+
+  test("a host that ssh would read as an option is refused", async () => {
+    const { t, switches } = await setup(undefined, { size: tall, userSettings: sshConfig() })
+    await shows(t, "EXPLORER")
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await shows(t, "Select a host")
+    await t.mockInput.typeText("-oProxyCommand=x")
+    t.mockInput.pressEnter()
+    await shows(t, "cannot start with -")
+    expect(switches).toEqual([])
+  })
+
+  test("Enter on a host asks for its folder, Enter there opens the home folder; a recent folder opens at once", async () => {
+    const recentRemotes = [{ host: "beta", path: "/srv/app" }]
+    const { t, switches } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha", "beta"), recentRemotes })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await shows(t, "Connect to Host...")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Folder on alpha")
+    await shows(t, "Open the home folder")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches[0]).toEqual({ kind: "remote", host: "alpha", path: "" })
+    for (let i = 0; i < 3; i++) t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 2, "a second switch")
+    expect(switches[1]).toEqual({ kind: "remote", host: "beta", path: "/srv/app" })
+  })
+
+  test("unsaved changes ask before switching: Cancel stays, Save All saves and switches", async () => {
+    const recentRemotes = [{ host: "beta", path: "/srv/app" }]
+    const { t, root, switches } = await setup("a.rs", { size: tall, userSettings: sshConfig(), recentRemotes })
+    await shows(t, "fn main")
+    await t.mockInput.typeText("// ")
+    await shows(t, "// fn main")
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await shows(t, "Select a host")
+    await t.mockInput.typeText("srv/app")
+    await shows(t, "/srv/app [SSH: beta]")
+    t.mockInput.pressEnter()
+    await shows(t, "Save changes to 1 file before leaving this window?")
+    await t.mockInput.typeText("cancel")
+    await shows(t, "Cancel")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes("Cancel"), "the question closed")
+    expect(switches).toEqual([])
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await t.mockInput.typeText("srv/app")
+    await shows(t, "/srv/app [SSH: beta]")
+    t.mockInput.pressEnter()
+    await shows(t, "Save All")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(readFileSync(join(root, "a.rs"), "utf8")).toBe("// fn main() {}\nlet x = 1;\n")
+  })
+
+  test("Save All before switching skips buffers without a file and tells extensions of each save", async () => {
+    const recentRemotes = [{ host: "beta", path: "/srv/app" }]
+    const { t, root, switches } = await setup("a.rs", { size: tall, userSettings: sshConfig(), recentRemotes, extensions: true, installed: saveWatcher })
+    await shows(t, "Untitled-1")
+    await t.mockInput.typeText("more ")
+    await shows(t, "more draft")
+    const tab = locate(await shows(t, "a.rs ×"), "a.rs ×")
+    await t.mockMouse.click(tab.x, tab.y)
+    await shows(t, "fn main")
+    await t.mockInput.typeText("// ")
+    await shows(t, "// fn main")
+    await palette(t, "Remote-SSH: Connect to Host...")
+    await t.mockInput.typeText("srv/app")
+    await shows(t, "/srv/app [SSH: beta]")
+    t.mockInput.pressEnter()
+    await shows(t, "Save changes to 2 files before leaving this window?")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(readFileSync(join(root, "a.rs"), "utf8")).toBe("// fn main() {}\nlet x = 1;\n")
+    await shows(t, "SavedEvent a.rs")
+  })
+
+  test("Don't Save switches without saving", async () => {
+    const recentRemotes = [{ host: "beta", path: "/srv/app" }]
+    const { t, root, switches } = await setup("a.rs", { size: tall, userSettings: sshConfig(), recentRemotes })
+    await shows(t, "fn main")
+    await t.mockInput.typeText("// ")
+    await shows(t, "// fn main")
+    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await shows(t, "/srv/app")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Save changes to 1 file")
+    await t.mockInput.typeText("don't")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(readFileSync(join(root, "a.rs"), "utf8")).toBe(FILES["a.rs"])
+  })
+
+  test("a local window shows the remote icon; a click opens Connect to Host", async () => {
+    const { t } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha") })
+    const frame = await shows(t, "EXPLORER")
+    const last = frame.split("\n").filter((l) => l.trim()).at(-1)!
+    expect(last).not.toContain("SSH:")
+    await t.mockMouse.click(1, tall.height - 1)
+    await shows(t, "Select a host")
+  })
+
+  test("a remote window shows SSH: host and Close Remote Connection goes local", async () => {
+    const { t, switches } = await setup(undefined, { size: tall, remote: { host: "box", path: "" } })
+    await shows(t, "SSH: box")
+    await palette(t, "Remote: Close Remote Connection")
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches).toEqual([{ kind: "local" }])
+  })
+
+  test("Close Remote Connection in a local window says it is local", async () => {
+    const { t, switches } = await setup(undefined, { size: tall })
+    await shows(t, "EXPLORER")
+    await palette(t, "Remote: Close Remote Connection")
+    await shows(t, "not connected to a remote host")
+    expect(switches).toEqual([])
+  })
+
+  test("a dropped connection says so; Enter reconnects", async () => {
+    const { t, wb, root, switches } = await setup(undefined, { size: tall, remote: { host: "box", path: "" } })
+    await shows(t, "SSH: box")
+    wb.disconnected()
+    await shows(t, "Disconnected from box")
+    await shows(t, "Reconnect")
+    t.mockInput.pressEnter()
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches).toEqual([{ kind: "remote", host: "box", path: root }])
+  })
+
+  test("Remote-SSH: Reconnect after a drop, and the REMOTE view offers it", async () => {
+    const { t, wb, root, switches } = await setup(undefined, { size: tall, remote: { host: "box", path: "" }, userSettings: sshConfig() })
+    await shows(t, "SSH: box")
+    wb.disconnected()
+    await shows(t, "Disconnected from box")
+    t.mockInput.pressEscape()
+    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await shows(t, "SSH: box (disconnected)")
+    await palette(t, "Remote-SSH: Reconnect")
+    await until(t, () => switches.length === 1, "a switch")
+    expect(switches).toEqual([{ kind: "remote", host: "box", path: root }])
+  })
+
+  test("progress and errors from the app show in the status bar", async () => {
+    const { t, wb } = await setup(undefined, { size: tall })
+    await shows(t, "EXPLORER")
+    wb.notify("Connecting to box…", false)
+    await shows(t, "Connecting to box…")
+    wb.notify("Could not connect to box: Permission denied.", true)
+    await shows(t, "Permission denied")
+  })
+
+  test("destroy takes the window off the screen and stops listening to keys", async () => {
+    const { t, wb, quits } = await setup(undefined, { size: tall })
+    await shows(t, "EXPLORER")
+    wb.destroy()
+    await until(t, (f) => !f.includes("EXPLORER"), "an empty screen")
+    t.mockInput.pressKey("q", { ctrl: true })
+    await t.renderOnce()
+    expect(env!.quits).toBe(quits)
+  })
+})
+
+describe("extension language features", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  const settings = JSON.stringify({
+    "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } },
+    "files.associations": { "*.myrs": "rust" },
+  })
+  const code = "fn target() {}\nfn main() {  target();  }\n"
+  const files = { "b.rs": code, "lib.rs": "// lib\nfn helper() {}\n", "c.myrs": "fn other() {}\n", "d.txt": "plain text\n" }
+  const size = { width: 100, height: 20 }
+  const statusRow = (f: string) => f.split("\n").at(-2) ?? ""
+
+  /** A Rust helper: hover, completion and definition providers, and a
+   * diagnostic collection that warns of each `main`; a command clears it. */
+  function helper(dir: string): void {
+    writeExtension(dir, {
+      name: "helper",
+      manifest: {
+        activationEvents: ["onLanguage:rust"],
+        contributes: { commands: [{ command: "helper.clear", title: "Helper: Clear Warnings" }] },
+      },
+      main: `const vscode = require("vscode")
+const path = require("path")
+exports.activate = (context) => {
+  const rust = { language: "rust" }
+  const words = vscode.languages.createDiagnosticCollection("words")
+  const check = (doc) => {
+    if (doc.languageId !== "rust") return
+    const found = []
+    doc.getText().split("\\n").forEach((text, line) => {
+      const at = text.indexOf("main")
+      if (at >= 0) found.push(new vscode.Diagnostic(new vscode.Range(line, at, line, at + 4), "Helper dislikes main", vscode.DiagnosticSeverity.Warning))
+    })
+    words.set(doc.uri, found)
+  }
+  context.subscriptions.push(
+    words,
+    vscode.languages.registerHoverProvider(rust, { provideHover: (doc) => new vscode.Hover("Helper hover for " + doc.languageId) }),
+    vscode.languages.registerCompletionItemProvider(rust, {
+      provideCompletionItems: () => [new vscode.CompletionItem("helper_item", vscode.CompletionItemKind.Function)],
+    }),
+    vscode.languages.registerDefinitionProvider(rust, {
+      provideDefinition: () => new vscode.Location(vscode.Uri.file(path.join(vscode.workspace.rootPath, "lib.rs")), new vscode.Position(1, 3)),
+    }),
+    vscode.workspace.onDidOpenTextDocument(check),
+    vscode.workspace.onDidChangeTextDocument((e) => check(e.document)),
+    vscode.commands.registerCommand("helper.clear", () => words.clear()),
+  )
+  vscode.workspace.textDocuments.forEach(check)
+}`,
+    })
+  }
+
+  async function start(open = "b.rs", kitty = false): Promise<Env> {
+    const e = await setup(open, { files, userSettings: settings, size, kitty, extensions: true, installed: helper })
+    await until(e.t, (f) => f.includes("⊗ "), "the problem counts")
+    return e
+  }
+
+  const hover = (t: TestRendererSetup) => {
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("i", { ctrl: true })
+  }
+
+  test("the hover shows the language server's and the extension's content", async () => {
+    const { t } = await start()
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("right")
+    await until(t, (f) => f.includes("⚠ 1"), "the extension's warning")
+    hover(t)
+    const frame = await until(t, (f) => f.includes("The target word.") && f.includes("Helper hover for rust"), "both hovers")
+    expect(frame.indexOf("The target word.")).toBeLessThan(frame.indexOf("Helper hover for rust"))
+  })
+
+  test("completion lists the items of both; Enter inserts the extension's item", async () => {
+    const e = await start()
+    const { t } = e
+    await until(t, (f) => f.includes("⚠ 1"), "the extension running")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressKey("END")
+    await shows(t, "Ln 2, Col 26")
+    t.mockInput.pressKey(" ", { ctrl: true })
+    await until(t, (f) => f.includes("target_fn") && f.includes("helper_item"), "both lists")
+    await t.mockInput.typeText("hel")
+    await until(t, (f) => !f.includes("target_fn"), "the list filtered")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("}helper_item") && statusRow(f).includes("Ln 2, Col 37"), "the item inserted")
+  })
+
+  test("F12 goes to the extension's definition", async () => {
+    const { t } = await start()
+    await until(t, (f) => f.includes("⚠ 1"), "the extension running")
+    // The language server knows no definition of `fn`.
+    t.mockInput.pressKey("F12")
+    const frame = await until(t, (f) => f.includes("fn helper() {}") && statusRow(f).includes("Ln 2, Col 4"), "lib.rs")
+    expect(frame).toContain("lib.rs")
+  })
+
+  test("the extension's diagnostics are problems until it clears them", async () => {
+    const { t } = await start("b.rs", true)
+    await shows(t, "⊗ 0 ⚠ 1")
+    t.mockInput.pressKey("j", { ctrl: true })
+    const frame = await shows(t, "Helper dislikes main")
+    expect(frame).toContain("PROBLEMS 1")
+    expect(frame).toContain("[Ln 2, Col 4]")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("helper clear")
+    await shows(t, "Helper: Clear Warnings")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("⊗ 0 ⚠ 0") && f.includes("No problems have been detected"), "no problems")
+  })
+
+  test("providers are asked by the language files.associations gives, and only for their language", async () => {
+    const { t } = await start("c.myrs")
+    hover(t)
+    await shows(t, "Helper hover for rust")
+    t.mockInput.pressEscape()
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("d.txt")
+    await shows(t, "d.txt")
+    t.mockInput.pressEnter()
+    await shows(t, "plain text")
+    hover(t)
+    await Bun.sleep(300)
+    for (let i = 0; i < 5; i++) await t.renderOnce()
+    expect(t.captureCharFrame()).not.toContain("Helper hover")
+  })
+})
+
+describe("workspace trust for extensions", () => {
+  const QUESTION = "Do you trust the authors of the files in this folder?"
+
+  function watcher(dir: string): void {
+    writeExtension(dir, {
+      name: "watcher",
+      manifest: { activationEvents: ["*"] },
+      main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => vscode.window.showInformationMessage("Granted " + vscode.workspace.isTrusted)))
+  vscode.window.showInformationMessage("Trusted " + vscode.workspace.isTrusted)
+}`,
+    })
+  }
+
+  test("isTrusted is false in Restricted Mode and turns true when trust is granted", async () => {
+    const { t } = await setup(undefined, { trusted: false, size: { width: 100, height: 20 }, extensions: true, installed: watcher })
+    const frame = await shows(t, "Trusted false")
+    const at = locate(frame, "Restricted Mode")
+    await t.mockMouse.click(at.x + 2, at.y)
+    await shows(t, QUESTION)
+    t.mockInput.pressEnter()
+    await shows(t, "Granted true")
+  })
+
+  test("isTrusted is true in a trusted folder", async () => {
+    const { t } = await setup(undefined, { size: { width: 100, height: 20 }, extensions: true, installed: watcher })
+    await shows(t, "Trusted true")
+  })
+})
+
 describe("terminal", () => {
   // /bin/sh with a fixed prompt, HOME in a temp folder and no startup file.
   const home = mkdtempSync(join(tmpdir(), "vstui-term-home-"))
@@ -1047,6 +1771,18 @@ describe("terminal", () => {
     await shows(t, "Ctrl+Shift+` opens a terminal.")
   })
 
+  test("a task's command runs in a terminal that reports its exit and stays until a key", async () => {
+    const { t, wb } = await setup(undefined, { userSettings, size })
+    const task = await wb.runInTerminal({ command: ["sh", "-c", "echo task-out; exit 2"], name: "build" })
+    expect(await task.exited).toBe(2)
+    await row(t, "task-out")
+    await shows(t, "press any key to close it.")
+    // Asked again after the exit, the code is still known.
+    expect(await wb.terminalExited(task.id)).toBe(2)
+    t.mockInput.pressKey("x")
+    await shows(t, "Ctrl+Shift+` opens a terminal.")
+  })
+
   test("after the last terminal exits, keys work as before", async () => {
     const { t } = await setup(undefined, { userSettings, size })
     await palette(t, "Terminal: Create New Terminal")
@@ -1111,7 +1847,7 @@ describe("terminal", () => {
     await palette(t, "Terminal: Create New Terminal")
     await shows(t, "2: sh")
     await palette(t, "Terminal: Rename")
-    await shows(t, "Press Enter to rename")
+    await shows(t, "Rename the terminal")
     for (let i = 0; i < 2; i++) t.mockInput.pressBackspace()
     await t.mockInput.typeText("build")
     t.mockInput.pressEnter()

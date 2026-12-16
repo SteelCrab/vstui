@@ -67,6 +67,8 @@ describe("global keys", () => {
     ["show explorer", key("e", { ctrl: true, shift: true }), { kind: "showView", view: "explorer" }],
     ["show source control", key("g", { ctrl: true, shift: true }), { kind: "showView", view: "scm" }],
     ["ctrl+g alone does nothing", key("g", { ctrl: true }), null],
+    ["show extensions", key("x", { ctrl: true, shift: true }), { kind: "showView", view: "extensions" }],
+    ["ctrl+x is not global (cut)", key("x", { ctrl: true }), null],
     ["open settings", key(",", { ctrl: true }), { kind: "showView", view: "settings" }],
     ["replace", key("h", { ctrl: true }), { kind: "replace" }],
     ["open chat", key("i", { ctrl: true, meta: true }), { kind: "showView", view: "agents" }],
@@ -116,7 +118,8 @@ describe("language keys", () => {
     ["Ctrl+- goes back (legacy Ctrl+_)", key("_", { ctrl: true }), lang("back")],
     ["Ctrl+Shift+- goes forward (Kitty)", key("-", { ctrl: true, shift: true }), lang("forward")],
     ["Ctrl+J toggles the panel", key("j", { ctrl: true }), { kind: "togglePanel" }],
-    ["Ctrl+J toggles the panel (legacy line feed)", key("linefeed"), { kind: "togglePanel" }],
+    // Shift+Enter comes as a line feed in some terminals; it must not toggle the panel.
+    ["a line feed does nothing (Shift+Enter in some terminals)", key("linefeed"), null],
     ["Ctrl+Shift+M shows problems (Kitty)", key("m", { ctrl: true, shift: true }), { kind: "toggleProblems" }],
     ["Ctrl+K starts a chord", key("k", { ctrl: true }), { kind: "chord" }],
   ]

@@ -7,6 +7,7 @@ import type {
   EditorCommand,
   FindAction,
   FsChangedParams,
+  RemoteFolder,
   ScmResult,
   ScmStatus,
   SettingsLayer,
@@ -14,9 +15,19 @@ import type {
   SettingsState,
   SettingValue,
 } from "@vstui/protocol"
-import { basename, join } from "node:path"
+import { existsSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, isAbsolute, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { AgentsModel, AgentsView, providerName, type AgentsIntent } from "./agents-view"
-import { commandByTitle, commandItems } from "./commands"
+import { commandById, commandItems, type Command } from "./commands"
+import { ExtensionsModel, ExtensionsView, type ExtensionsIntent } from "./extensions-view"
+import { processLauncher, type HostLauncher } from "./extensions/client"
+import { formatKeybinding } from "./extensions/keybinding"
+import type { ExtensionInfo } from "./extensions/protocol"
+import { ExtensionsService, type PickRequest, type WorkbenchPort } from "./extensions/service"
+import { extensionsDir } from "./extensions/store"
+import { hostError, remotePathError, type LaunchTarget } from "./cli"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
 import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
@@ -29,6 +40,7 @@ import {
   type EditorAction,
   type ExplorerAction,
   type GlobalAction,
+  type KeyInput,
   type LanguageCommand,
   type TerminalCommand,
 } from "./keymap"
@@ -49,8 +61,9 @@ import {
   type SidebarView,
   type StatusMessage,
 } from "./panels"
-import { fileItem, filterItems, PICKER_WIDTH, PickerModel, PickerView, symbolItem, type PickerIntent } from "./picker"
+import { fileItem, filterItems, PICKER_WIDTH, PickerModel, PickerView, symbolItem, type PickerIntent, type PickerItem, type Prompt } from "./picker"
 import type { SymbolItem } from "@vstui/protocol"
+import { RemoteModel, RemoteView, type RemoteIntent } from "./remote-view"
 import type { RpcClient } from "./rpc"
 import {
   badgeCount,
@@ -64,7 +77,8 @@ import {
 } from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
-import { TerminalUi } from "./terminal-ui"
+import { TerminalUi, type CommandSpec } from "./terminal-ui"
+import { WorkspaceTrust } from "./trust"
 
 export type Clipboard = { write: (text: string) => void }
 
@@ -74,7 +88,33 @@ export type WorkbenchOptions = {
   clipboard?: Clipboard
   /** Activity bar icons; see `iconSet`. */
   icons?: Icons
+  /** Where extensions live and how their host starts; `false` runs none.
+   * By default: `VSTUI_EXTENSIONS_DIR` or ~/.vstui/extensions, and a host
+   * process that logs to the temp folder. */
+  extensions?: { dir: string; launcher: HostLauncher } | false
+  /** Asks the app to show another folder in this terminal: one on a remote
+   * host, or the local folder. Unsaved changes were saved or dropped first. */
+  onSwitch?: (target: LaunchTarget) => void
+  /** The folder this window shows on a remote host; absent for a local window. */
+  remote?: RemoteFolder | null
+  /** The server on this machine: SSH hosts, recent remote folders. By
+   * default the window's own server. */
+  local?: RpcClient
 }
+
+/** A question the picker asks, and what its answer is for. */
+type Asking =
+  | { kind: "host" }
+  | { kind: "folder"; host: string }
+  /** Unsaved changes before the window closes; `done(true)` goes on. */
+  | { kind: "leave"; done: (go: boolean) => void }
+  | { kind: "disconnected" }
+  | { kind: "remoteMenu" }
+  /** Terminal: Rename; an empty name gives the terminal its own back. */
+  | { kind: "renameTerminal" }
+
+/** A picker item that is a fixed choice. */
+const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
 
 type Focus = "editor" | "sidebar" | "find" | "panel"
 /** A place to go back to: a line and char of a file. */
@@ -85,12 +125,51 @@ type Confirm =
   | { kind: "replaceAll" }
   | { kind: "discard"; paths: string[] }
   | { kind: "commitAll" }
+  | { kind: "uninstall"; id: string }
 
 /** Typing in the search view searches after this long without a key. */
 export const SEARCH_DELAY_MS = 250
 /** The source control status is read again this long after the last file
  * or git change. */
 export const SCM_DELAY_MS = 300
+/** Typing in the extensions view searches the marketplace after this long. */
+export const EXTENSIONS_SEARCH_DELAY_MS = 400
+
+/** VS Code command ids that extensions may run, by the action they take. */
+const BUILTIN_ACTIONS: Record<string, GlobalAction | EditorAction> = {
+  "workbench.action.files.save": { kind: "save" },
+  "workbench.action.closeActiveEditor": { kind: "closeTab" },
+  "workbench.action.nextEditor": { kind: "nextTab" },
+  "workbench.action.previousEditor": { kind: "prevTab" },
+  "workbench.action.toggleSidebarVisibility": { kind: "toggleSidebar" },
+  "workbench.action.showCommands": { kind: "commandPalette" },
+  "workbench.view.explorer": { kind: "showView", view: "explorer" },
+  "workbench.view.search": { kind: "showView", view: "search" },
+  "workbench.view.scm": { kind: "showView", view: "scm" },
+  "workbench.view.extensions": { kind: "showView", view: "extensions" },
+  "workbench.action.openSettings": { kind: "showView", view: "settings" },
+  "workbench.action.openSettingsJson": { kind: "openSettingsFile", scope: "user" },
+  "workbench.action.openWorkspaceSettingsFile": { kind: "openSettingsFile", scope: "workspace" },
+  "workbench.action.quit": { kind: "quit" },
+  "actions.find": { kind: "find" },
+  "editor.action.startFindReplaceAction": { kind: "replace" },
+  "editor.action.nextMatchFindAction": { kind: "findNext" },
+  "editor.action.previousMatchFindAction": { kind: "findPrevious" },
+  "undo": { kind: "command", command: { type: "undo" } },
+  "redo": { kind: "command", command: { type: "redo" } },
+  "editor.action.selectAll": { kind: "command", command: { type: "selectAll" } },
+  "editor.action.insertCursorAbove": { kind: "command", command: { type: "addCursorAbove" } },
+  "editor.action.insertCursorBelow": { kind: "command", command: { type: "addCursorBelow" } },
+  "editor.action.clipboardCopyAction": { kind: "copy", cut: false },
+  "editor.action.clipboardCutAction": { kind: "copy", cut: true },
+  "editor.action.clipboardPasteAction": { kind: "paste" },
+}
+/** Ids that take arguments or do nothing in vstui. */
+const BUILTIN_OTHERS = ["setContext", "vscode.open", "workbench.action.quickOpen", "workbench.action.files.saveAll", "workbench.extensions.installExtension", "workbench.action.reloadWindow"]
+
+/** A task that runs this long waits on a server that stopped answering:
+ * Ctrl+Q then quits without waiting for it. */
+export const STALL_MS = 1000
 
 export class Workbench {
   private tabs: BufferState[] = []
@@ -142,11 +221,10 @@ export class Workbench {
   private readonly pickerView: PickerView
   /** What accepting an item of a list in the picker does. */
   private pickList: ((index: number) => Promise<void>) | null = null
-  /** What accepting the text of a prompt in the picker does. */
-  private pickPrompt: ((text: string) => Promise<void>) | null = null
   /** The symbols the picker's `@` mode lists, and the buffer state they are of. */
   private symbols: { seq: number; bufferId: number; items: SymbolItem[] } | null = null
   private readonly lang: LanguageUi
+  private readonly trust: WorkspaceTrust
   private readonly panel: PanelView
   private panelOpen = false
   private readonly term: TerminalUi
@@ -155,6 +233,40 @@ export class Workbench {
   /** Where Go Back and Go Forward go. */
   private back: Location[] = []
   private forward: Location[] = []
+  /** Answers an extension's picker when it closes. */
+  private pickDone: ((answer: number[] | string | null) => void) | null = null
+  /** Extension pickers wait for the one before them. */
+  private picks: Promise<unknown> = Promise.resolve()
+  private readonly extensionsModel = new ExtensionsModel()
+  private readonly extensionsView: ExtensionsView
+  private extensionsTimer: ReturnType<typeof setTimeout> | null = null
+  /** Answers that wait on the queue; `destroy` ends them, as the queue then runs nothing. */
+  private readonly waiting = new Set<() => void>()
+  /** Null when extensions are off. */
+  private extensions: ExtensionsService | null = null
+  private disposed = false
+  /** What the open prompt asks; see `ask`. */
+  private asking: Asking | null = null
+  private readonly remoteModel = new RemoteModel()
+  private readonly remoteView: RemoteView
+  /** The folder on a remote host this window shows; null when local. */
+  private readonly remote: RemoteFolder | null
+  private readonly local: RpcClient
+  /** The whole window, taken off the screen by `destroy`. */
+  private readonly window: BoxRenderable
+  private destroyed = false
+  /** Tasks queued or running; see `run`. */
+  private pending = 0
+  /** When the running task started. */
+  private taskStart = 0
+  /** Ctrl+Q was pressed once while a task stalled, with unsaved changes. */
+  private stalledQuit = false
+  private readonly onKeypress = (k: KeyEvent) => {
+    // Quit must work when a request never comes back: it does not queue.
+    if (globalAction(k)?.kind === "quit" && this.stalled()) return this.quitStalled()
+    this.input((confirm) => this.onKey(k, confirm))
+  }
+  private readonly onPasteEvent = (e: PasteEvent) => this.input(() => this.onPaste(e))
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -163,12 +275,15 @@ export class Workbench {
     private readonly options: WorkbenchOptions,
   ) {
     this.tree = new FileTree(root, async (path) => (await rpc.call("fs/list", { path })).entries)
+    this.remote = options.remote ?? null
+    this.local = options.local ?? rpc
+    this.remoteModel.current = this.remote
     this.clipboard = options.clipboard ?? { write: (text) => void renderer.copyToClipboardOSC52(text) }
 
     // A click outside the picker closes it, as focus moves to what was clicked.
     const click = (task: (confirm: Confirm | null) => Promise<void>) =>
       this.input(async (confirm) => {
-        this.picker.open = false
+        this.closePicker()
         await task(confirm)
       })
     this.icons = options.icons ?? iconSet(undefined)
@@ -289,18 +404,36 @@ export class Workbench {
         this.run(() => this.command({ type: "resize", width, height }))
       },
     })
-    this.status = new StatusBar(renderer, { problems: () => click(async () => this.showPanel("problems")) })
+    this.status = new StatusBar(renderer, {
+      click: (id) =>
+        click(async () => {
+          const item = this.extensions?.statusItems.get(id)
+          if (item?.command) this.runExtensionCommand(item.command.command, item.command.args)
+        }),
+      remote: () => click(() => this.remoteMenu()),
+      problems: () => click(async () => this.showPanel("problems")),
+      trust: () => click(async () => this.trust.manage()),
+    })
+    const pick = (placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>) => {
+      this.closePicker()
+      this.lang.closeAll()
+      this.picker.showList(placeholder, items)
+      this.pickList = accept
+    }
     this.lang = new LanguageUi(renderer, rpc, root, {
       tab: () => this.tabs[this.active] ?? null,
       update: (state) => this.update(state),
       openAt: (path, line, start, end) => this.openAt(path, line, start, end),
       flash: (text, error) => this.flash(text, error),
       run: (task) => this.run(task),
-      pick: (placeholder, items, accept) => {
-        this.lang.closeAll()
-        this.picker.showList(placeholder, items)
-        this.pickList = accept
-      },
+      pick,
+    })
+    this.trust = new WorkspaceTrust(rpc, {
+      run: (task) => this.run(task),
+      pick,
+      flash: (text, error) => this.flash(text, error),
+      trustChanged: (trusted) => this.extensions?.trustChanged(trusted),
+      busy: () => this.picker.open,
     })
     this.term = new TerminalUi(rpc, {
       run: (task) => this.run(task),
@@ -335,6 +468,32 @@ export class Workbench {
         }),
     })
     this.panel.tabs = [this.lang.problemsContent, this.term.content]
+    this.extensionsView = new ExtensionsView(renderer, this.extensionsModel, {
+      focus: (field) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.extensionsModel.field = field
+        }),
+      row: (index) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.extensionsModel.field = "list"
+          this.extensionsModel.selected = index
+        }),
+    })
+    this.remoteView = new RemoteView(
+      renderer,
+      this.remoteModel,
+      {
+        row: (index) =>
+          click(async () => {
+            this.focus = "sidebar"
+            const intent = this.remoteModel.click(index)
+            if (intent) await this.onRemote(intent)
+          }),
+      },
+      this.icons.glyph.remote,
+    )
     this.explorer.tree = this.tree
     this.findWidget = new FindWidget(renderer, this.findModel, {
       toggle: (option) =>
@@ -370,15 +529,57 @@ export class Workbench {
     main.add(this.scmView)
     main.add(this.agentsView)
     main.add(this.settingsView)
+    main.add(this.extensionsView)
+    main.add(this.remoteView)
     main.add(editorColumn)
-    const window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
-    window.add(main)
-    window.add(this.status)
-    window.add(this.pickerView)
-    window.add(this.lang.hoverWidget)
-    window.add(this.lang.completionWidget)
-    window.add(this.lang.renameWidget)
-    renderer.root.add(window)
+    this.window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
+    this.window.add(main)
+    this.window.add(this.status)
+    this.window.add(this.pickerView)
+    this.window.add(this.lang.hoverWidget)
+    this.window.add(this.lang.completionWidget)
+    this.window.add(this.lang.renameWidget)
+    renderer.root.add(this.window)
+  }
+
+  /** Takes the window off the screen and stops listening to keys and timers.
+   * The app calls it before it builds the window of another folder. */
+  destroy(): void {
+    this.destroyed = true
+    this.closePicker()
+    this.lang.closeAll()
+    // The queue runs nothing more: what waits on it ends now.
+    for (const cancel of this.waiting) cancel()
+    this.waiting.clear()
+    if (this.extensionsTimer) clearTimeout(this.extensionsTimer)
+    this.renderer.keyInput.off("keypress", this.onKeypress)
+    this.renderer.keyInput.off("paste", this.onPasteEvent)
+    for (const timer of [this.searchTimer, this.scmTimer]) if (timer) clearTimeout(timer)
+    this.stopAgentsTimer()
+    this.renderer.root.remove(this.window)
+    this.window.destroyRecursively()
+    this.renderer.requestRender()
+  }
+
+  /** Shows a message from the app, such as connection progress. */
+  notify(text: string, error: boolean): void {
+    this.run(async () => this.flash(text, error))
+  }
+
+  /** The connection to the remote host dropped: says so and offers to
+   * reconnect. */
+  disconnected(): void {
+    this.run(async () => {
+      if (!this.remote) return
+      this.remoteModel.disconnected = true
+      this.remoteModel.reset()
+      const text = `Disconnected from ${this.remote.host}.`
+      this.flash(text, true)
+      this.ask(
+        { kind: "disconnected" },
+        { placeholder: `${text} Enter reconnects.`, items: [choice("reconnect", "Reconnect"), choice("close", "Close Remote Connection")] },
+      )
+    })
   }
 
   async start(openPath?: string): Promise<void> {
@@ -396,15 +597,171 @@ export class Workbench {
         this.scheduleScm()
       }),
     )
-    this.renderer.keyInput.on("keypress", (k: KeyEvent) => this.input((confirm) => this.onKey(k, confirm)))
-    this.renderer.keyInput.on("paste", (e: PasteEvent) => this.input(() => this.onPaste(e)))
+    this.renderer.keyInput.on("keypress", this.onKeypress)
+    this.renderer.keyInput.on("paste", this.onPasteEvent)
     this.run(async () => {
       await this.applySettings(await this.rpc.call("settings/get", {}))
+      // Without an answer the trust stays unknown: extensions see an untrusted folder.
+      await this.trust.load().catch((e: unknown) => this.flash(`Workspace Trust: ${errorText(e)}`, true))
       await this.tree.load()
       await this.refreshScm()
       if (openPath) await this.openFile(openPath)
     })
     await this.queue
+    this.startExtensions()
+  }
+
+  /** Starts the extension host; the window does not wait for it. */
+  private startExtensions(): void {
+    const options =
+      this.options.extensions === undefined
+        ? { dir: extensionsDir(), launcher: processLauncher(join(tmpdir(), `vstui-extensions-${process.pid}.log`)) }
+        : this.options.extensions
+    if (!options || this.disposed || this.destroyed) return
+    const service = new ExtensionsService(this.rpc, this.root, this.port(), { launcher: options.launcher, extensionsDir: options.dir })
+    this.extensions = service
+    this.lang.providers.add(service.languageProvider())
+    this.run(async () => {
+      const settings = this.settingsModel.state ?? (await this.rpc.call("settings/get", {}))
+      void service.start(settings).catch((e: unknown) => this.run(async () => this.flash(`Extensions did not start: ${errorText(e)}`, true)))
+    })
+  }
+
+  /** Stops the extension host: extensions get `deactivate`. The owner of
+   * the window calls it when the window closes (the app, on a switch or quit). */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.closePicker()
+    if (this.extensionsTimer) clearTimeout(this.extensionsTimer)
+    await this.extensions?.stop()
+  }
+
+  /** What the extensions service may do in the window. */
+  private port(): WorkbenchPort {
+    return {
+      queue: (task) => this.queued(task),
+      flash: (text, error) => this.run(async () => this.flash(text, error)),
+      pick: (request) => this.pick(request),
+      textSize: () => this.textSize,
+      tabs: () => this.tabs,
+      update: (state) => this.update(state),
+      showBuffer: async (state, preserveFocus) => {
+        const i = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
+        if (i >= 0) this.active = i
+        else {
+          this.tabs.push(state)
+          this.active = this.tabs.length - 1
+          this.extensions?.opened(state)
+        }
+        if (!preserveFocus) this.focus = "editor"
+      },
+      clipboardRead: () => this.clip?.text ?? "",
+      clipboardWrite: (text) => {
+        this.clip = { text, linewise: false }
+        this.clipboard.write(text)
+      },
+      executeBuiltin: (command, args) => this.builtin(command, args),
+      builtinCommands: () => [...Object.keys(BUILTIN_ACTIONS), ...BUILTIN_OTHERS],
+      settingsChanged: async (result) => {
+        await this.applySettings(result.state)
+        for (const state of result.buffers) this.update(state)
+      },
+      changed: () => this.run(async () => this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])),
+      trusted: () => this.trust.trusted,
+    }
+  }
+
+  /** Runs `task` in the queue and gives back its result. */
+  private queued<T>(task: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const cancel = () => reject(new Error("The window is closed."))
+      if (this.destroyed) return cancel()
+      this.waiting.add(cancel)
+      this.run(async () => {
+        try {
+          resolve(await task())
+        } catch (e) {
+          reject(e)
+        } finally {
+          this.waiting.delete(cancel)
+        }
+      })
+    })
+  }
+
+  /** Shows an extension's picker after the ones before it. */
+  private pick(request: PickRequest): Promise<number[] | string | null> {
+    const answer = this.picks.then(
+      () =>
+        new Promise<number[] | string | null>((resolve) => {
+          const cancel = () => resolve(null)
+          if (this.destroyed || this.disposed) return cancel()
+          this.waiting.add(cancel)
+          this.run(async () => {
+            this.waiting.delete(cancel)
+            this.closePicker()
+            if (request.kind === "items") this.picker.showChoices(request)
+            else this.picker.showInput(request)
+            this.pickDone = resolve
+          })
+        }),
+    )
+    this.picks = answer.catch(() => {})
+    return answer
+  }
+
+  /** Closes the picker: an extension's picker answers "closed", and an
+   * open question gets no answer. */
+  private closePicker(): void {
+    this.picker.open = false
+    this.picker.custom = null
+    this.dropAsking()
+    const done = this.pickDone
+    this.pickDone = null
+    done?.(null)
+  }
+
+  /** Runs an extension's command without holding up the window: it may
+   * ask the window for things. */
+  private runExtensionCommand(command: string, args: unknown[] = []): void {
+    const service = this.extensions
+    if (!service?.running) return this.flash("Extensions are not running.", true)
+    void service.execute(command, args).catch((e: unknown) => this.run(async () => this.flash(errorText(e), true)))
+  }
+
+  /** A VS Code command an extension runs (`commands.executeCommand`). */
+  private async builtin(command: string, args: unknown[]): Promise<unknown> {
+    const action = BUILTIN_ACTIONS[command]
+    if (action) {
+      if (action.kind === "command" || action.kind === "copy" || action.kind === "paste") await this.onEditor(action)
+      else await this.onGlobal(action, null)
+      return null
+    }
+    switch (command) {
+      case "setContext":
+      case "workbench.action.reloadWindow":
+        return null
+      case "workbench.action.quickOpen":
+        return this.openPicker(typeof args[0] === "string" ? args[0] : "")
+      case "workbench.action.files.saveAll":
+        await this.saveAll()
+        return null
+      case "vscode.open": {
+        // A Uri, a file:// URI string, or a plain path, which is taken as it is.
+        const target = args[0] as { fsPath?: string; scheme?: string } | string | undefined
+        const path = typeof target === "string" ? (target.startsWith("file://") ? fileURLToPath(target) : target) : target?.scheme === "file" ? target.fsPath : undefined
+        if (!path) throw new Error("vscode.open opens files only")
+        return this.openFile(path)
+      }
+      case "workbench.extensions.installExtension": {
+        const id = typeof args[0] === "string" ? args[0] : ""
+        const [namespace, name] = id.split(".")
+        if (!namespace || !name) throw new Error(`not an extension id: ${id}`)
+        this.installGallery(namespace, name)
+        return null
+      }
+    }
+    throw new Error(`command '${command}' not found`)
   }
 
   /**
@@ -414,10 +771,38 @@ export class Workbench {
    * that work after input that came later.
    */
   private run(task: () => Promise<void>): void {
+    this.pending++
     this.queue = this.queue
-      .then(task)
-      .catch((e: unknown) => this.flash(e instanceof Error ? e.message : String(e), true))
-      .finally(() => this.sync())
+      .then(() => {
+        this.taskStart = Date.now()
+        return this.destroyed ? undefined : task()
+      })
+      .catch((e: unknown) => {
+        // Every request fails once the connection is gone: say why once.
+        const gone = this.remote && this.remoteModel.disconnected
+        this.flash(gone ? `Disconnected from ${this.remote!.host}.` : e instanceof Error ? e.message : String(e), true)
+      })
+      .finally(() => {
+        if (--this.pending === 0) this.stalledQuit = false
+        this.sync()
+      })
+  }
+
+  /** A task has waited on the server for longer than `STALL_MS`. */
+  private stalled(): boolean {
+    return this.pending > 0 && Date.now() - this.taskStart > STALL_MS
+  }
+
+  /** Ctrl+Q while the server does not answer: nothing can be saved, so it
+   * quits, after a second press when changes are unsaved. */
+  private quitStalled(): void {
+    const dirty = this.tabs.filter((t) => t.dirty).length
+    if (dirty > 0 && !this.stalledQuit) {
+      this.stalledQuit = true
+      this.flash(`The server is not answering. Press Ctrl+Q again to quit; unsaved changes in ${plural(dirty, "file")} will be lost.`, true)
+      return this.sync()
+    }
+    this.options.onQuit()
   }
 
   /**
@@ -460,6 +845,10 @@ export class Workbench {
     // A focused terminal takes every key but the few it keeps.
     if (this.terminalFocused()) return global && terminalKeeps(global) ? this.onGlobal(global, confirm) : this.term.key(k)
     if (global) return this.onGlobal(global, confirm)
+    // An open completion list or hover takes its keys before extensions do.
+    if (this.focus === "editor" && (await this.lang.key(k))) return
+    const bound = this.extensionKey(k)
+    if (bound) return this.runExtensionCommand(bound.command, bound.args === undefined ? [] : [bound.args])
     if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
     if (this.focus === "panel") return this.onPanelKey(k)
     if (this.focus === "find") {
@@ -467,7 +856,6 @@ export class Workbench {
       if (intent) await this.onFind(intent)
       return
     }
-    if (await this.lang.key(k)) return
     const action = editorAction(k)
     if (action) await this.onEditor(action)
   }
@@ -532,10 +920,9 @@ export class Workbench {
       case "rename": {
         const entry = this.term.model.current()
         if (!entry) return
-        this.lang.closeAll()
-        this.pickList = null
-        this.picker.showPrompt("Enter terminal name", entry.name, "Press Enter to rename the terminal, Escape to cancel.")
-        this.pickPrompt = async (name) => this.term.rename(name)
+        const typed = (text: string) =>
+          choice(text, text.trim() || entry.ownName, text.trim() ? "Rename the terminal" : "Give the terminal its own name back")
+        this.ask({ kind: "renameTerminal" }, { placeholder: "Enter terminal name", items: [], typed, typedFirst: true }, entry.name)
         return
       }
     }
@@ -596,6 +983,18 @@ export class Workbench {
     return this.lang.command(command)
   }
 
+  /** An extension's key, unless the key does something in vstui. Only the
+   * editor gives keys to extensions: the find widget and the sidebar views
+   * have text fields and keys of their own (the picker comes first). */
+  private extensionKey(k: KeyInput): { command: string; args: unknown } | null {
+    if (this.focus !== "editor") return null
+    const bound = this.extensions?.keybinding(k)
+    if (!bound) return null
+    const action = editorAction(k)
+    if (action && !(action.kind === "command" && action.command.type === "insert")) return null
+    return bound
+  }
+
   /** A key for the focused sidebar view. */
   private async onSidebarKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
     if (this.sidebarView === "explorer") {
@@ -623,7 +1022,342 @@ export class Workbench {
       if (intent) await this.onAgents(intent)
       return
     }
+    if (this.sidebarView === "extensions") {
+      const intent = this.extensionsModel.key(k)
+      if (intent) await this.onExtensions(intent, confirm)
+      return
+    }
+    if (this.sidebarView === "remote") {
+      const intent = this.remoteModel.key(k)
+      if (intent) await this.onRemote(intent)
+      return
+    }
     if (k.name === "escape") this.focus = "editor"
+  }
+
+  /** What a key in the extensions view asks for. */
+  private async onExtensions(intent: ExtensionsIntent, confirm: Confirm | null): Promise<void> {
+    switch (intent.kind) {
+      case "close":
+        this.focus = "editor"
+        return
+      case "search":
+        return this.scheduleExtensionsSearch()
+      case "install":
+        return this.installGallery(intent.namespace, intent.name)
+      case "setEnabled":
+        return this.setExtensionEnabled(intent.id, intent.enabled)
+      case "uninstall":
+        if (confirm?.kind !== "uninstall" || confirm.id !== intent.id) {
+          this.confirm = { kind: "uninstall", id: intent.id }
+          return this.flash(`Press Delete again to uninstall ${intent.name}.`, true)
+        }
+        return this.uninstallExtension(intent.id)
+      case "details": {
+        // Extensions are on this machine; a remote window opens the remote host's files.
+        const readme = this.remote ? undefined : ["README.md", "readme.md", "README"].map((name) => join(intent.info.path, name)).find((p) => existsSync(p))
+        if (readme) return this.openFile(readme)
+        return this.flash(intent.info.description || `${intent.info.id} has no README.`, false)
+      }
+    }
+  }
+
+  private scheduleExtensionsSearch(): void {
+    if (this.extensionsTimer) clearTimeout(this.extensionsTimer)
+    this.extensionsTimer = setTimeout(() => {
+      this.extensionsTimer = null
+      const query = this.extensionsModel.query.text.trim()
+      const service = this.extensions
+      if (!query) return
+      if (!service?.running) return this.run(async () => this.extensionsModel.setResults(query, [], "Extensions are not running."))
+      service.search(query).then(
+        (results) => this.run(async () => this.extensionsModel.setResults(query, results, null)),
+        (e: unknown) => this.run(async () => this.extensionsModel.setResults(query, [], errorText(e))),
+      )
+    }, EXTENSIONS_SEARCH_DELAY_MS)
+  }
+
+  /** Runs extension work outside the queue: it waits for the host, which
+   * may ask the window for things. Errors go to the status bar. */
+  private background(task: (service: ExtensionsService) => Promise<void>): void {
+    const service = this.extensions
+    if (!service?.running) return this.flash("Extensions are not running.", true)
+    task(service)
+      .catch((e: unknown) => this.run(async () => this.flash(errorText(e), true)))
+      .finally(() =>
+        this.run(async () => {
+          this.extensionsModel.busy = null
+        }),
+      )
+  }
+
+  private extensionName(id: string): string {
+    const info = this.extensions?.extensions().find((e) => e.id.toLowerCase() === id.toLowerCase())
+    return info ? info.displayName || info.name : id
+  }
+
+  private installGallery(namespace: string, name: string): void {
+    this.extensionsModel.busy = `Installing ${namespace}.${name}…`
+    this.background(async (service) => {
+      const id = await service.installGallery(namespace, name)
+      this.run(async () => this.flash(`Installed ${this.installedLabel(id)}`, false))
+    })
+  }
+
+  private installedLabel(id: string): string {
+    const info = this.extensions?.extensions().find((e) => e.id === id)
+    return info ? `${info.displayName || info.name} v${info.version}` : id
+  }
+
+  /** Extensions: Install from VSIX...: asks for the file's path. */
+  private installVsix(): void {
+    this.background(async (service) => {
+      const typed = await this.pick({
+        kind: "input",
+        title: null,
+        prompt: "Path of the VSIX file to install. Enter installs it, Escape cancels.",
+        placeholder: "Path of the VSIX file",
+        value: "",
+        password: false,
+        message: null,
+      })
+      if (typeof typed !== "string" || !typed.trim()) return
+      const path = typed.trim().replace(/^~(?=\/)/, process.env.HOME ?? "~")
+      // The file is on this machine, also in a remote window.
+      const id = await service.installVsix(isAbsolute(path) ? path : resolve(this.remote ? process.cwd() : this.root, path))
+      this.run(async () => this.flash(`Installed ${this.installedLabel(id)}`, false))
+    })
+  }
+
+  private setExtensionEnabled(id: string, enabled: boolean): void {
+    this.background(async (service) => {
+      await service.setEnabled(id, enabled)
+      this.run(async () => this.flash(`${enabled ? "Enabled" : "Disabled"} ${this.extensionName(id)}`, false))
+    })
+  }
+
+  private uninstallExtension(id: string): void {
+    const name = this.extensionName(id)
+    this.background(async (service) => {
+      await service.uninstall(id)
+      this.run(async () => this.flash(`Uninstalled ${name}`, false))
+    })
+  }
+
+  /** Extensions: Enable, Disable or Uninstall Extension: asks which one. */
+  private pickExtension(action: "enable" | "disable" | "uninstall"): void {
+    this.background(async (service) => {
+      const list = service.extensions().filter((e: ExtensionInfo) => (action === "enable" ? !e.enabled : action === "disable" ? e.enabled : true))
+      if (list.length === 0) {
+        const none = { enable: "No extension is disabled.", disable: "No extension is enabled.", uninstall: "No extension is installed." }
+        return this.run(async () => this.flash(none[action], false))
+      }
+      const verb = { enable: "enable", disable: "disable", uninstall: "uninstall" }[action]
+      const items = list.map((e) => ({ label: e.displayName || e.name, description: e.id }))
+      const chosen = await this.pick({ kind: "items", title: `Choose an extension to ${verb}`, placeholder: null, items, canPickMany: false })
+      const info = Array.isArray(chosen) && chosen.length > 0 ? list[chosen[0]!] : undefined
+      if (!info) return
+      if (action === "uninstall") return this.uninstallExtension(info.id)
+      return this.setExtensionEnabled(info.id, action === "enable")
+    })
+  }
+
+  /** Output: Show Output Channel...: asks which channel. */
+  private pickOutput(): void {
+    this.background(async (service) => {
+      const names = [...service.outputs.keys()]
+      if (names.length === 0) return this.run(async () => this.flash("No extension has written output.", false))
+      const chosen = await this.pick({ kind: "items", title: "Choose an output channel", placeholder: null, items: names.map((label) => ({ label })), canPickMany: false })
+      const name = Array.isArray(chosen) ? names[chosen[0] ?? -1] : undefined
+      if (name !== undefined) await this.queued(() => service.showOutput(name))
+    })
+  }
+
+  /** Contributed commands of enabled extensions, for the palette. */
+  private extensionCommands(): Command[] {
+    return (this.extensions?.commands() ?? []).map((c) => ({
+      id: `ext:${c.command}`,
+      title: c.title,
+      keys: c.keys ? formatKeybinding(c.keys) : undefined,
+      action: { kind: "extensionCommand", command: c.command },
+    }))
+  }
+
+  /** What a key or click in the REMOTE view asks for. */
+  private async onRemote(intent: RemoteIntent): Promise<void> {
+    switch (intent.kind) {
+      case "close":
+        this.focus = "editor"
+        return
+      case "connect":
+        return this.remoteConnect()
+      case "host":
+        return this.askFolder(intent.host)
+      case "open":
+        return this.leave({ kind: "remote", ...intent.folder })
+      case "closeRemote":
+        return this.remoteClose()
+      case "reconnect":
+        return this.remoteReconnect()
+    }
+  }
+
+  /** Reads the SSH hosts and recent remote folders from this machine. */
+  private async refreshRemote(): Promise<void> {
+    const [hosts, recent] = await Promise.all([this.local.call("remote/hosts", {}), this.local.call("remote/recent", {})])
+    this.remoteModel.setHosts(hosts.hosts, hosts.configFile)
+    this.remoteModel.setRecent(recent.folders)
+  }
+
+  /** Opens a question in the picker. */
+  private ask(asking: Asking, prompt: Prompt, text = ""): void {
+    this.closePicker()
+    this.asking = asking
+    this.picker.ask(prompt, text)
+  }
+
+  /** Forgets the open question: a question about unsaved changes that got
+   * no answer means stay. */
+  private dropAsking(): void {
+    const asking = this.asking
+    this.asking = null
+    if (asking?.kind === "leave") asking.done(false)
+  }
+
+  /** Remote-SSH: Connect to Host...: a host of the SSH config, a recent
+   * folder, or a typed `user@host`. */
+  private async remoteConnect(): Promise<void> {
+    await this.refreshRemote()
+    const items = [
+      ...this.remoteModel.hosts.map((host) => choice(JSON.stringify({ host }), host)),
+      ...this.remoteModel.recent.map((f) => choice(JSON.stringify(f), `${f.path} [SSH: ${f.host}]`, "recent")),
+    ]
+    const typed = (text: string) => (text ? choice(JSON.stringify({ host: text }), text, "Connect to a new host") : null)
+    this.ask({ kind: "host" }, { placeholder: "Select a host, or type user@host", items, typed })
+  }
+
+  /** Asks for the folder to open on `host`; Enter on nothing opens the home folder. */
+  private async askFolder(host: string): Promise<void> {
+    const error = hostError(host)
+    if (error) return this.flash(error, true)
+    const items = this.remoteModel.recent.filter((f) => f.host === host).map((f) => choice(f.path, f.path, "recent"))
+    const typed = (text: string) => choice(text, text || "~", text ? "Open this folder" : "Open the home folder")
+    this.ask({ kind: "folder", host }, { placeholder: `Folder on ${host}. Enter opens the home folder.`, items, typed, typedFirst: true })
+  }
+
+  /** Switches the window to `target`, asking first about unsaved changes
+   * unless `force` (the server that holds them is gone). */
+  private leave(target: LaunchTarget, force = false): void {
+    if (force) return this.options.onSwitch?.(target)
+    this.askLeave((go) => {
+      if (go) this.options.onSwitch?.(target)
+    })
+  }
+
+  /** Asks Save All, Don't Save or Cancel when changes are unsaved; `done`
+   * hears whether to go on. It is not awaited: the answer is a later key. */
+  private askLeave(done: (go: boolean) => void): void {
+    const dirty = this.tabs.filter((t) => t.dirty).length
+    if (dirty === 0) return done(true)
+    this.ask(
+      { kind: "leave", done },
+      {
+        placeholder: `Save changes to ${plural(dirty, "file")} before leaving this window?`,
+        items: [choice("save", "Save All"), choice("discard", "Don't Save"), choice("cancel", "Cancel")],
+      },
+    )
+  }
+
+  /** Asks about unsaved changes right before the app closes this window:
+   * edits may have come in while the next folder was opening. Resolves
+   * true to close (after Save All or Don't Save), false to stay. */
+  /** Runs a command in a new terminal of the panel, as tasks do (VS Code's
+   * task terminal): it shows the panel, and the terminal stays after the
+   * command ends until a key closes it. `exited` resolves with the exit
+   * code; with none when the command is killed or ends by a signal. */
+  async runInTerminal(spec: CommandSpec): Promise<{ id: number; exited: Promise<number | null> }> {
+    this.showPanel("terminal")
+    this.term.guessWidth(this.editor.width)
+    const entry = await this.term.create(spec)
+    this.sync()
+    return { id: entry.id, exited: this.term.exited(entry.id) }
+  }
+
+  /** How a terminal's program ended, as `runInTerminal`'s `exited`; it
+   * resolves at once when the program ended already. */
+  terminalExited(id: number): Promise<number | null> {
+    return this.term.exited(id)
+  }
+
+  confirmLeave(): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false)
+    return new Promise((resolve) =>
+      this.run(async () => {
+        // The server that holds the changes is gone: nothing can be saved.
+        if (this.remoteModel.disconnected) return resolve(true)
+        this.askLeave(resolve)
+      }),
+    )
+  }
+
+  /** Remote: Close Remote Connection: back to the local folder. */
+  private async remoteClose(): Promise<void> {
+    if (!this.remote) return this.flash("This window is not connected to a remote host.", false)
+    return this.leave({ kind: "local" }, this.remoteModel.disconnected)
+  }
+
+  /** Remote-SSH: Reconnect, after the connection dropped. */
+  private async remoteReconnect(): Promise<void> {
+    if (!this.remote) return this.flash("This window is not connected to a remote host.", false)
+    if (!this.remoteModel.disconnected) return this.flash(`Connected to ${this.remote.host}.`, false)
+    this.options.onSwitch?.({ kind: "remote", ...this.remote })
+  }
+
+  /** A click on the remote indicator: Connect to Host in a local window,
+   * the connection's commands in a remote one. */
+  private async remoteMenu(): Promise<void> {
+    if (!this.remote) return this.remoteConnect()
+    const items = [
+      ...(this.remoteModel.disconnected ? [choice("reconnect", "Reconnect")] : []),
+      choice("close", "Close Remote Connection"),
+      choice("connect", "Connect to Host..."),
+    ]
+    this.ask({ kind: "remoteMenu" }, { placeholder: `SSH: ${this.remote.host}`, items })
+  }
+
+  /** The answer to a question in the picker. */
+  private async onAnswer(asking: Asking, item: PickerItem): Promise<void> {
+    switch (asking.kind) {
+      case "host": {
+        const answer = JSON.parse(item.id) as { host: string; path?: string }
+        if (answer.path !== undefined) return this.leave({ kind: "remote", host: answer.host, path: answer.path })
+        return this.askFolder(answer.host)
+      }
+      case "folder": {
+        const error = remotePathError(item.id)
+        if (error) return this.flash(error, true)
+        return this.leave({ kind: "remote", host: asking.host, path: item.id })
+      }
+      case "leave":
+        if (item.id === "cancel") return asking.done(false)
+        if (item.id === "save") {
+          try {
+            await this.saveAll()
+          } catch (e) {
+            asking.done(false)
+            throw e
+          }
+        }
+        return asking.done(true)
+      case "renameTerminal":
+        return this.term.rename(item.id)
+      case "disconnected":
+      case "remoteMenu":
+        if (item.id === "reconnect") return this.remoteReconnect()
+        if (item.id === "close") return this.remoteClose()
+        if (item.id === "connect") return this.remoteConnect()
+        return
+    }
   }
 
   /** What a key in the agents view asks for. */
@@ -869,6 +1603,7 @@ export class Workbench {
    * Each error in a settings file is flashed once, when it appears. */
   private async applySettings(state: SettingsState): Promise<void> {
     this.settingsModel.setState(state)
+    this.extensions?.settingsChanged(state)
     const value = state.effective
     this.editor.lineNumbers = value["editor.lineNumbers"] !== "off"
     this.editor.changeMarks = value["scm.diffDecorations"] !== false
@@ -905,10 +1640,15 @@ export class Workbench {
     this.focus = "sidebar"
     if (view === "search") this.searchModel.field = "query"
     if (view === "settings") this.settingsModel.field = "query"
+    if (view === "extensions") {
+      this.extensionsModel.field = "query"
+      this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])
+    }
     if (view === "scm") {
       this.scmModel.field = "message"
       await this.refreshScm()
     }
+    if (view === "remote") await this.refreshRemote()
   }
 
   private async onEditor(action: EditorAction): Promise<void> {
@@ -954,6 +1694,13 @@ export class Workbench {
     if (this.focus === "sidebar" && this.sidebarView === "agents") {
       this.agentsModel.input.insert(text)
       return
+    }
+    if (this.focus === "sidebar" && this.sidebarView === "extensions") {
+      this.extensionsModel.field = "query"
+      this.extensionsModel.query.insert(text)
+      this.extensionsModel.selected = 0
+      this.extensionsModel.searching = this.extensionsModel.marketplace()
+      return this.scheduleExtensionsSearch()
     }
     if (this.focus === "sidebar" && this.sidebarView === "settings") {
       const field = this.settingsModel.field
@@ -1016,9 +1763,17 @@ export class Workbench {
         return this.newTerminal()
       case "terminal":
         return this.onTerminal(action.command)
+      case "manageTrust":
+        return this.trust.manage()
       case "chord":
         this.chord = true
         return this.flash("(Ctrl+K) was pressed. Waiting for second key of chord...", false)
+      case "remoteConnect":
+        return this.remoteConnect()
+      case "remoteReconnect":
+        return this.remoteReconnect()
+      case "remoteClose":
+        return this.remoteClose()
       case "nextTab":
         return this.activate(this.active + 1)
       case "prevTab":
@@ -1035,10 +1790,24 @@ export class Workbench {
         return this.openPicker("")
       case "commandPalette":
         return this.openPicker(">")
+      case "extensionsInstallVsix":
+        return this.installVsix()
+      case "extensionsShowInstalled":
+        this.extensionsModel.query.set("")
+        await this.showView("extensions")
+        if (this.extensionsModel.rows().length > 0) this.extensionsModel.field = "list"
+        return
+      case "extensionsPick":
+        return this.pickExtension(action.action)
+      case "showOutput":
+        return this.pickOutput()
+      case "extensionCommand":
+        return this.runExtensionCommand(action.command)
     }
   }
 
   private async openPicker(text: string): Promise<void> {
+    this.closePicker()
     this.lang.closeAll()
     this.pickList = null
     this.picker.show(text)
@@ -1058,22 +1827,37 @@ export class Workbench {
 
   private async onPicker(intent: PickerIntent): Promise<void> {
     const picker = this.picker
+    if (picker.mode === "custom") {
+      if (intent === "change") return picker.filterChoices()
+      if (intent === "close") return this.closePicker()
+      const answer = picker.answer()
+      // An empty list of choices has nothing to accept.
+      if (Array.isArray(answer) && answer.length === 0 && picker.custom?.kind === "choices" && !picker.custom.many) return
+      const done = this.pickDone
+      this.pickDone = null
+      picker.open = false
+      picker.custom = null
+      done?.(answer)
+      return
+    }
     switch (intent) {
       case "close":
-        picker.open = false
+        this.closePicker()
         return
       case "change":
-        if (picker.mode === "commands") return picker.setItems(commandItems(picker.query()))
+        if (picker.mode === "prompt") return picker.setItems(picker.promptItems())
+        if (picker.mode === "commands") return picker.setItems(commandItems(picker.query(), this.extensionCommands()))
         if (picker.mode === "list") return picker.setItems(picker.filterList())
-        if (picker.mode === "prompt") return picker.setItems([])
         if (picker.mode === "symbols") return picker.setItems(filterItems(picker.query(), (await this.editorSymbols()).map(symbolItem)))
         return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
       case "accept": {
         const item = picker.current()
         const mode = picker.mode
+        const asking = this.asking
         picker.open = false
-        if (mode === "prompt") return this.pickPrompt?.(picker.input.text)
+        this.asking = null
         if (!item) return
+        if (mode === "prompt") return asking ? this.onAnswer(asking, item) : undefined
         if (mode === "files") return this.openFile(join(this.root, item.id))
         if (mode === "list") return this.pickList?.(Number(item.id))
         if (mode === "symbols") {
@@ -1082,7 +1866,7 @@ export class Workbench {
           if (symbol && tab) await this.openAt(tab.path, symbol.line, symbol.start, symbol.end)
           return
         }
-        const command = commandByTitle(item.id)
+        const command = commandById(item.id, this.extensionCommands())
         if (!command) return
         const action = command.action
         if (action.kind === "command" || action.kind === "copy" || action.kind === "paste") return this.onEditor(action)
@@ -1154,6 +1938,7 @@ export class Workbench {
   private async onFsChanged(params: FsChangedParams): Promise<void> {
     await this.tree.refresh(params.paths)
     for (const state of params.buffers) this.update(state)
+    this.extensions?.filesChanged(params.paths)
     this.reportConflicts(params.conflicts)
     this.scheduleScm()
   }
@@ -1197,6 +1982,7 @@ export class Workbench {
       } else {
         this.tabs.push(state)
         this.active = this.tabs.length - 1
+        this.extensions?.opened(state)
       }
     }
     this.focus = "editor"
@@ -1206,7 +1992,9 @@ export class Workbench {
    * change notification can arrive after a newer reply. */
   private update(state: BufferState): void {
     const i = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
-    if (i >= 0 && state.seq >= this.tabs[i]!.seq) this.tabs[i] = state
+    if (i < 0 || state.seq < this.tabs[i]!.seq) return
+    this.tabs[i] = state
+    this.extensions?.updated(state, i === this.active)
   }
 
   /** Makes another tab active. The index wraps around. */
@@ -1223,7 +2011,17 @@ export class Workbench {
     const tab = this.tabs[this.active]
     if (!tab) return
     this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
+    this.extensions?.saved(tab)
     this.flash(`Saved ${basename(tab.path)}`, false)
+  }
+
+  /** Saves every changed buffer that has a file and takes edits; untitled
+   * and read-only buffers have nowhere to go. */
+  private async saveAll(): Promise<void> {
+    for (const tab of this.tabs.filter((t) => t.dirty && !t.isVirtual && !t.readOnly)) {
+      this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
+      this.extensions?.saved(tab)
+    }
   }
 
   private async closeTab(confirm: Confirm | null): Promise<void> {
@@ -1236,6 +2034,7 @@ export class Workbench {
     }
     await this.rpc.call("buffer/close", { bufferId: tab.bufferId })
     this.tabs = this.tabs.filter((t) => t.bufferId !== tab.bufferId)
+    this.extensions?.closed(tab)
     this.active = Math.min(this.active, this.tabs.length - 1)
     this.message = null
   }
@@ -1259,8 +2058,22 @@ export class Workbench {
     this.message = { text, error }
   }
 
+  /** Extension status items, and the active editor for the host. */
+  private syncExtensions(tab: BufferState | null): void {
+    const service = this.extensions
+    if (!service) return
+    service.activeChanged(tab)
+    const items = [...service.statusItems.values()].filter((i) => i.visible && i.text).sort((a, b) => b.priority - a.priority)
+    const messages = [...service.statusMessages.values()].map((text) => ({ id: null, text }))
+    this.status.extensionLeft = [...messages, ...items.filter((i) => i.alignment === "left").map((i) => ({ id: i.command ? i.id : null, text: i.text }))]
+    this.status.extensionRight = items.filter((i) => i.alignment === "right").map((i) => ({ id: i.command ? i.id : null, text: i.text }))
+  }
+
   /** Copies state into the views and asks for a new frame. */
   private sync(): void {
+    if (this.destroyed) return
+    // The picker closed without an answer, for example by a click elsewhere.
+    if (!this.picker.open) this.dropAsking()
     const tab = this.tabs[this.active] ?? null
     this.editor.state = tab
     this.editor.hasFocus = this.focus === "editor" && !this.picker.open
@@ -1277,14 +2090,19 @@ export class Workbench {
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
     this.explorer.visible = this.sidebarOpen && this.sidebarView === "explorer"
     this.explorer.hasFocus = this.focus === "sidebar"
-    const built = ["explorer", "search", "scm", "agents", "settings"].includes(this.sidebarView)
+    const built = ["explorer", "search", "scm", "agents", "settings", "remote", "extensions"].includes(this.sidebarView)
+    this.extensionsView.visible = this.sidebarOpen && this.sidebarView === "extensions"
+    this.extensionsView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.placeholder.visible = this.sidebarOpen && !built
     this.agentsView.visible = this.sidebarOpen && this.sidebarView === "agents"
     this.agentsView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.settingsView.visible = this.sidebarOpen && this.sidebarView === "settings"
     this.settingsView.hasFocus = this.focus === "sidebar" && !this.picker.open
+    this.remoteView.visible = this.sidebarOpen && this.sidebarView === "remote"
+    this.remoteView.hasFocus = this.focus === "sidebar" && !this.picker.open
     // Read back, `width` is the last layout's value, so keep the new one here.
-    for (const view of [this.explorer, this.placeholder, this.searchView, this.scmView, this.agentsView, this.settingsView]) {
+    const views = [this.explorer, this.placeholder, this.searchView, this.scmView, this.agentsView, this.settingsView, this.remoteView, this.extensionsView]
+    for (const view of views) {
       view.width = this.sidebarWidth
     }
     this.searchView.visible = this.sidebarOpen && this.sidebarView === "search"
@@ -1303,11 +2121,15 @@ export class Workbench {
     this.tabBar.tabs = this.tabs.map((t) => ({ title: basename(t.path), dirty: t.dirty }))
     this.tabBar.activeIndex = this.active
     this.status.workspace = basename(this.root)
+    this.status.remote = this.remote ? `SSH: ${this.remote.host}` : this.icons.glyph.remote
+    this.status.remoteActive = this.remote !== null
     // With nothing flashed, the problem at the cursor shows (VS Code's
     // status bar does this with `problems.showCurrentInStatus`).
     this.status.message = this.message ?? (tab?.problem ? { text: tab.problem, error: false } : null)
     this.status.problems = this.lang.statusProblems()
     this.status.hint = this.lang.statusHint(tab)
+    this.status.restricted = this.trust.restricted
+    this.syncExtensions(tab)
     this.status.rightItems = tab
       ? [
           `Ln ${tab.cursorLine}, Col ${tab.cursorCol}`,
@@ -1328,4 +2150,8 @@ export class Workbench {
     this.editor.hasFocus = editorFocused && !this.lang.rename.open
     this.renderer.requestRender()
   }
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
 }

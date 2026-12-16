@@ -32,3 +32,22 @@ test("a merged completion list applies an item through the provider that gave it
   await p.applyCompletion(set, 3, 3)
   expect(applied).toEqual([["b", 3, 20, 1]])
 })
+
+test("providers are asked for completions at once; the list keeps their order", async () => {
+  const started: string[] = []
+  const slow = (name: string, ms: number): LanguageProvider => ({
+    completion: async () => {
+      started.push(name)
+      await Bun.sleep(ms)
+      return { resultId: 1, items: [entry(name)], isIncomplete: false, prefix: "" }
+    },
+  })
+  const p = new LanguageProviders()
+  p.add(slow("a", 150))
+  p.add(slow("b", 150))
+  const asked = Date.now()
+  const set = await p.completion(tab, null)
+  expect(Date.now() - asked).toBeLessThan(280)
+  expect(started).toEqual(["a", "b"])
+  expect(set.result.items.map((i) => i.label)).toEqual(["a", "b"])
+})

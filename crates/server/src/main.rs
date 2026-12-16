@@ -4,6 +4,11 @@ use std::sync::mpsc;
 use vstui_server::{Server, config_dir_from, read_requests, serve};
 
 fn main() -> io::Result<()> {
+    // Remote-SSH compares this with the copy on a remote host.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("vstui-server {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     #[cfg(unix)]
     {
         let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -16,12 +21,17 @@ fn main() -> io::Result<()> {
     }
     let root = std::env::current_dir()?;
     let (tx, rx) = mpsc::channel();
-    let mut server = Server::with_watch(root, tx.clone());
+    let var = std::env::var_os;
+    // Tests of the binary set this, so they never start a real language server.
+    let defaults = var("VSTUI_NO_DEFAULT_LANGUAGE_SERVERS").is_none();
+    let mut server = Server::with_watch(root, tx.clone()).with_default_language_servers(defaults);
     #[cfg(unix)]
     if let Ok(exe) = std::env::current_exe() {
         server = server.with_agent_launcher(exe);
     }
-    let var = std::env::var_os;
+    if let Some(home) = var("HOME").filter(|h| !h.is_empty()) {
+        server = server.with_home(home.into());
+    }
     if let Some(dir) = config_dir_from(var("VSTUI_CONFIG_DIR"), var("XDG_CONFIG_HOME"), var("HOME")) {
         // Created so it can be watched for a settings file to appear.
         match std::fs::create_dir_all(&dir) {

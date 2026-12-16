@@ -4,6 +4,7 @@
 import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
 import type { FileMatch, SymbolItem } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
+import type { QuickPickItemData } from "./extensions/protocol"
 import { fuzzyMatch } from "./fuzzy"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
@@ -23,6 +24,25 @@ export type PickerItem = {
 
 export type PickerIntent = "change" | "accept" | "close"
 
+/** A picker an extension asked for: a list to choose from, or a line to type. */
+export type CustomPick =
+  | { kind: "choices"; title: string | null; placeholder: string | null; items: QuickPickItemData[]; many: boolean; checked: Set<number> }
+  | { kind: "input"; title: string | null; prompt: string | null; placeholder: string | null; password: boolean; message: string | null }
+
+/** A question with its own answers, such as a host to connect to. */
+export type Prompt = {
+  placeholder: string
+  items: PickerItem[]
+  /** An item for the typed text; null when the text is no answer. It is
+   * listed after the items that match, or first when none do. */
+  typed?: (text: string) => PickerItem | null
+  /** List the typed item first always: the text is the answer, the items
+   * are suggestions. */
+  typedFirst?: boolean
+}
+
+const FILES_PLACEHOLDER = "Go to file. Type > for commands, @ for symbols."
+
 export class PickerModel {
   open = false
   readonly input = new LineInput()
@@ -30,26 +50,18 @@ export class PickerModel {
   selected = 0
   /** A list given to pick from, which the picker filters itself. */
   private list: { placeholder: string; items: PickerItem[] } | null = null
-  /** A question that takes the typed text, such as a new name. */
-  private prompt: { placeholder: string; hint: string } | null = null
+  /** Set while an extension's picker shows. */
+  custom: CustomPick | null = null
+  /** The question the picker asks; null for quick open and the palette. */
+  prompt: Prompt | null = null
 
   show(text: string): void {
     this.open = true
     this.list = null
+    this.custom = null
     this.prompt = null
     this.input.set(text)
     this.setItems([])
-  }
-
-  /** Asks for text, starting with `value`; accepting takes `input.text`. */
-  showPrompt(placeholder: string, value: string, hint: string): void {
-    this.show(value)
-    this.prompt = { placeholder, hint }
-  }
-
-  /** The line under the input of a prompt. */
-  hint(): string {
-    return this.prompt?.hint ?? ""
   }
 
   /** Shows `items` to pick from, such as the references of a symbol. */
@@ -64,10 +76,91 @@ export class PickerModel {
     return filterItems(this.query(), this.list?.items ?? [])
   }
 
+  /** Shows an extension's list (`window.showQuickPick`, message buttons). */
+  showChoices(request: { title: string | null; placeholder: string | null; items: QuickPickItemData[]; canPickMany: boolean }): void {
+    this.show("")
+    const checked = new Set(request.items.flatMap((item, i) => (request.canPickMany && item.picked ? [i] : [])))
+    this.custom = { kind: "choices", title: request.title, placeholder: request.placeholder, items: request.items, many: request.canPickMany, checked }
+    this.filterChoices()
+  }
+
+  /** Shows an extension's input line (`window.showInputBox`). */
+  showInput(request: { title: string | null; prompt: string | null; placeholder: string | null; value: string; password: boolean; message: string | null }): void {
+    this.show(request.value)
+    this.custom = { kind: "input", title: request.title, prompt: request.prompt, placeholder: request.placeholder, password: request.password, message: request.message }
+    const note = request.message ?? request.prompt ?? "Press Enter to confirm or Escape to cancel."
+    this.setItems([{ id: "", label: note, labelMatches: [] }])
+  }
+
+  /** Lists the choices that match the query; separators show only without one. */
+  filterChoices(): void {
+    const custom = this.custom
+    if (custom?.kind !== "choices") return
+    const query = this.input.text.trim()
+    const box = (i: number) => (custom.many ? (custom.checked.has(i) ? "☑ " : "☐ ") : "")
+    const shift = custom.many ? 2 : 0
+    const selected = this.current()?.id
+    this.items = custom.items.flatMap((item, i) => {
+      if (item.separator) return []
+      const match = fuzzyMatch(query, item.label)
+      if (!match) return []
+      const detail = [item.description, item.detail].filter(Boolean).join("  ")
+      return [{ id: String(i), label: box(i) + item.label, labelMatches: match.indices.map((m) => m + shift), detail }]
+    })
+    const keep = this.items.findIndex((i) => i.id === selected)
+    this.selected = keep >= 0 ? keep : 0
+  }
+
+  /** What accepting gives the extension: the chosen indexes, or the typed text. */
+  answer(): number[] | string | null {
+    const custom = this.custom
+    if (!custom) return null
+    if (custom.kind === "input") return this.input.text
+    if (custom.many) {
+      if (custom.checked.size > 0) return [...custom.checked].sort((a, b) => a - b)
+      const item = this.current()
+      return item ? [Number(item.id)] : []
+    }
+    const item = this.current()
+    return item ? [Number(item.id)] : null
+  }
+
+  /** The query as drawn: a password as dots. */
+  shownText(): string {
+    return this.custom?.kind === "input" && this.custom.password ? "•".repeat([...this.input.text].length) : this.input.text
+  }
+
+  /** Opens the picker on a question; `text` starts the input. */
+  ask(prompt: Prompt, text = ""): void {
+    this.open = true
+    this.list = null
+    this.custom = null
+    this.prompt = prompt
+    this.input.set(text)
+    this.setItems(this.promptItems())
+  }
+
   placeholder(): string {
     if (this.prompt) return this.prompt.placeholder
     if (this.list) return this.list.placeholder
-    return this.mode === "symbols" ? "Go to symbol in editor." : "Go to file. Type > for commands, @ for symbols."
+    return this.mode === "symbols" ? "Go to symbol in editor." : FILES_PLACEHOLDER
+  }
+
+  /** The prompt's items that match the input, best first, and the typed
+   * item unless an item has the typed text as its label. */
+  promptItems(): PickerItem[] {
+    const prompt = this.prompt
+    if (!prompt) return []
+    const query = this.query()
+    const matches = prompt.items.flatMap((item, order) => {
+      const match = fuzzyMatch(query, item.label)
+      return match ? [{ item: { ...item, labelMatches: match.indices }, order, score: match.score }] : []
+    })
+    matches.sort((a, b) => b.score - a.score || a.order - b.order)
+    const typed = prompt.typed?.(query) ?? null
+    const listed = matches.map((m) => m.item)
+    if (!typed || prompt.items.some((i) => i.label === query)) return listed
+    return prompt.typedFirst || listed.length === 0 ? [typed, ...listed] : [...listed, typed]
   }
 
   setItems(items: PickerItem[]): void {
@@ -77,7 +170,8 @@ export class PickerModel {
 
   /** A query that starts with `>` lists commands, `@` the symbols of the
    * editor; any other lists files. */
-  get mode(): "files" | "commands" | "symbols" | "list" | "prompt" {
+  get mode(): "files" | "commands" | "symbols" | "list" | "prompt" | "custom" {
+    if (this.custom) return "custom"
     if (this.prompt) return "prompt"
     if (this.list) return "list"
     const text = this.input.text
@@ -86,6 +180,7 @@ export class PickerModel {
 
   query(): string {
     const text = this.input.text
+    if (this.custom) return text.trim()
     return (this.mode === "commands" || this.mode === "symbols" ? text.slice(1) : text).trim()
   }
 
@@ -110,6 +205,16 @@ export class PickerModel {
       case "pagedown":
         this.selected = Math.max(0, Math.min(this.items.length - 1, this.selected + PICKER_ROWS))
         return null
+      case "space": {
+        const custom = this.custom
+        const item = this.current()
+        if (custom?.kind !== "choices" || !custom.many || !item) break
+        const i = Number(item.id)
+        if (custom.checked.has(i)) custom.checked.delete(i)
+        else custom.checked.add(i)
+        this.filterChoices()
+        return "change"
+      }
     }
     const before = this.input.text
     this.input.key(k)
@@ -183,46 +288,59 @@ export class PickerView extends Renderable {
   ) {
     super(ctx, { position: "absolute", top: 1, left: 0, width: PICKER_WIDTH, height: 2, zIndex: 20, visible: false })
     this.onMouseDown = (e) => {
-      const row = e.y - this.y - 1
+      if (this.model.custom?.kind === "input") return
+      const row = e.y - this.y - 1 - this.titleRows()
       if (row >= 0 && this.scrollTop + row < this.model.items.length) events.accept(this.scrollTop + row)
     }
   }
 
-  /** Rows the picker needs: the query line and at least one list row. */
+  /** Rows the picker needs: a title, the query line and at least one list row. */
   rows(): number {
-    return 1 + Math.max(1, Math.min(PICKER_ROWS, this.model.items.length))
+    return this.titleRows() + 1 + Math.max(1, Math.min(PICKER_ROWS, this.model.items.length))
+  }
+
+  private titleRows(): number {
+    return this.model.custom?.title ? 1 : 0
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     const bg = color(theme.widget)
     fill(buf, this.x, this.y, this.width, this.height, bg)
-    this.drawQuery(buf)
+    const title = this.model.custom?.title
+    if (title) text(buf, this.x + 2, this.y, title, this.width - 3, color(theme.bright), bg)
+    const top = this.titleRows()
+    this.drawQuery(buf, this.y + top)
 
     const { items, selected } = this.model
-    const visible = this.height - 1
+    const visible = this.height - 1 - top
     if (selected < this.scrollTop) this.scrollTop = selected
     if (selected >= this.scrollTop + visible) this.scrollTop = selected - visible + 1
     if (items.length === 0) {
-      const empty = this.model.hint() || (this.model.query() ? "No results" : "")
+      const empty = this.model.query() ? "No results" : ""
       text(buf, this.x + 2, this.y + 1, empty, this.width - 3, color(theme.faint), bg)
       return
     }
+    const note = this.model.custom?.kind === "input"
     for (let row = 0; row < visible; row++) {
       const index = this.scrollTop + row
       const item = items[index]
       if (!item) break
-      this.drawItem(buf, this.y + 1 + row, item, index === selected)
+      if (note) text(buf, this.x + 2, this.y + 1 + top + row, item.label, this.width - 3, color(this.model.custom?.kind === "input" && this.model.custom.message ? theme.error : theme.dim), bg)
+      else this.drawItem(buf, this.y + 1 + top + row, item, index === selected)
     }
   }
 
-  private drawQuery(buf: OptimizedBuffer): void {
+  private drawQuery(buf: OptimizedBuffer, y: number): void {
     const fieldBg = color(theme.inputFocused)
     const w = this.width - 2
-    fill(buf, this.x + 1, this.y, w, 1, fieldBg)
+    fill(buf, this.x + 1, y, w, 1, fieldBg)
+    const custom = this.model.custom
     const view = this.model.input.view(w - 2)
-    if (view.text) buf.drawText(view.text, this.x + 2, this.y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 2, this.y, this.model.placeholder(), w - 2, color(theme.faint), fieldBg)
-    this._ctx.setCursorPosition(this.x + 2 + view.cursor + 1, this.y + 1, true)
+    const shown = custom?.kind === "input" && custom.password ? "•".repeat([...view.text].length) : view.text
+    const placeholder = custom ? (custom.placeholder ?? "") : this.model.placeholder()
+    if (shown) buf.drawText(shown, this.x + 2, y, color(theme.bright), fieldBg)
+    else text(buf, this.x + 2, y, placeholder, w - 2, color(theme.faint), fieldBg)
+    this._ctx.setCursorPosition(this.x + 2 + view.cursor + 1, y + 1, true)
   }
 
   private drawItem(buf: OptimizedBuffer, y: number, item: PickerItem, selected: boolean): void {
