@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { KeyInput } from "../src/keymap"
-import { fileItem, PickerModel, type PickerItem } from "../src/picker"
+import { fileItem, filterItems, PickerModel, symbolItem, type PickerItem } from "../src/picker"
 
 function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
   return { name, sequence: name.length === 1 ? name : "", ctrl: false, shift: false, meta: false, option: false, ...mods }
@@ -47,9 +47,45 @@ describe("PickerModel", () => {
     expect([p.mode, p.query()]).toEqual(["commands", "undo"])
   })
 
+  test("a leading @ lists the symbols of the editor", () => {
+    const p = picker("@ main")
+    expect([p.mode, p.query()]).toEqual(["symbols", "main"])
+  })
+
+  test("a list of its own, such as references, until it is shown again", () => {
+    const p = new PickerModel()
+    p.showList("References", items(3))
+    expect([p.mode, p.placeholder(), p.items.length]).toEqual(["list", "References", 3])
+    p.input.set("2")
+    expect(p.filterList().map((i) => i.id)).toEqual(["2"])
+    p.show("")
+    expect(p.mode).toBe("files")
+  })
+
   test("the selected item is undefined when there are none", () => {
     expect(picker("", 0).current()).toBeUndefined()
     expect(picker("", 2).current()?.id).toBe("0")
+  })
+})
+
+describe("filterItems", () => {
+  test("keeps the order when the query is empty; else the best match first", () => {
+    const list: PickerItem[] = [
+      { id: "1", label: "parse_args", labelMatches: [] },
+      { id: "2", label: "main", labelMatches: [] },
+      { id: "3", label: "Mapping", labelMatches: [] },
+    ]
+    expect(filterItems("", list).map((i) => i.id)).toEqual(["1", "2", "3"])
+    const found = filterItems("ma", list)
+    expect(found.map((i) => i.id)).toEqual(["2", "3"])
+    expect(found[0]!.labelMatches).toEqual([0, 1])
+  })
+})
+
+describe("symbolItem", () => {
+  test("nested symbols are indented and show their kind and line", () => {
+    const item = symbolItem({ name: "run", detail: "fn()", kind: 6, depth: 1, line: 9, start: 4, end: 7 }, 3)
+    expect(item).toEqual({ id: "3", label: "  run", labelMatches: [], detail: "method · fn() · 10", detailMatches: [] })
   })
 })
 
@@ -164,6 +200,6 @@ describe("PickerModel prompts", () => {
     p.show(">")
     expect(p.mode).toBe("commands")
     expect(p.prompt).toBeNull()
-    expect(p.placeholder()).toBe("Go to file. Type > for commands.")
+    expect(p.placeholder()).toBe("Go to file. Type > for commands, @ for symbols.")
   })
 })

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use ropey::Rope;
 
 use crate::buffer::Buffer;
+use crate::diagnostic::{self, Diagnostic};
 use crate::diff::{LineChange, line_changes};
 use crate::search::{FindStatus, Matcher, Query};
 use crate::syntax::{Lang, Syntax};
@@ -50,6 +51,9 @@ pub struct Document {
     diff_base: Option<String>,
     /// The gutter mark of each line, from `diff_base`.
     changes: Vec<Option<LineChange>>,
+    /// VS Code's language id, such as `rust`; `None` is plain text.
+    language_id: Option<String>,
+    diagnostics: Vec<Diagnostic>,
     /// Grows with every change of the text.
     version: u32,
     /// Made by [`Document::from_text`]: `path` is only a name.
@@ -105,6 +109,8 @@ impl Document {
             disk,
             diff_base: None,
             changes: Vec::new(),
+            language_id: None,
+            diagnostics: Vec::new(),
             version: 1,
             is_virtual: false,
             read_only: false,
@@ -126,6 +132,8 @@ impl Document {
             disk: None,
             diff_base: None,
             changes: Vec::new(),
+            language_id: None,
+            diagnostics: Vec::new(),
             version: 1,
             is_virtual: true,
             read_only: false,
@@ -155,6 +163,36 @@ impl Document {
         &self.buffer
     }
 
+    pub fn language_id(&self) -> Option<&str> {
+        self.language_id.as_deref()
+    }
+
+    pub fn set_language_id(&mut self, id: Option<String>) {
+        self.language_id = id;
+    }
+
+    /// Grows with every change of the text, so a reader can tell whether
+    /// the text changed since it last looked.
+    pub fn revision(&self) -> u64 {
+        u64::from(self.version)
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// Sets the problems to draw; their ranges then follow edits.
+    pub fn set_diagnostics(&mut self, diagnostics: Vec<Diagnostic>) {
+        self.diagnostics = diagnostics;
+    }
+
+    /// The message of the most severe problem at the primary cursor.
+    pub fn problem_at_cursor(&self) -> Option<&str> {
+        let head = self.buffer.primary().head;
+        let at = self.diagnostics.iter().filter(|d| d.range.start <= head && head <= d.range.end);
+        at.min_by_key(|d| d.severity).map(|d| d.message.as_str())
+    }
+
     /// Runs an edit or cursor change, then updates the syntax tree and
     /// scrolls the view to the primary cursor.
     pub fn edit(&mut self, f: impl FnOnce(&mut Buffer)) {
@@ -175,6 +213,7 @@ impl Document {
         }
         if !edits.is_empty() {
             self.version += 1;
+            diagnostic::shift(&mut self.diagnostics, &edits);
             self.refresh_changes();
         }
     }
@@ -364,7 +403,7 @@ impl Document {
             None => Vec::new(),
         };
         let matches = self.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
-        self.view.render(&self.buffer, &styles, matches, &self.changes)
+        self.view.render_marked(&self.buffer, &styles, matches, &self.changes, &self.diagnostics)
     }
 }
 
@@ -738,5 +777,40 @@ mod tests {
         assert!(doc.clean_up_for_save(true, true));
         doc.save().unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("f.txt")).unwrap(), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn revision_grows_with_text_changes_only() {
+        let (_dir, mut doc) = open_with("ab");
+        let start = doc.revision();
+        doc.edit(|b| b.click(0, 1, false));
+        assert_eq!(doc.revision(), start);
+        doc.edit(|b| b.insert("x"));
+        assert!(doc.revision() > start);
+    }
+
+    #[test]
+    fn language_id_is_kept() {
+        let (_dir, mut doc) = open_with("");
+        assert_eq!(doc.language_id(), None);
+        doc.set_language_id(Some("rust".into()));
+        assert_eq!(doc.language_id(), Some("rust"));
+    }
+
+    #[test]
+    fn diagnostics_follow_edits_and_show_in_the_frame() {
+        use crate::diagnostic::{Diagnostic, Severity};
+        let (_dir, mut doc) = open_with("let bad = 1;\nok\n");
+        let error = Diagnostic { range: 4..7, severity: Severity::Error, message: "bad name".into() };
+        let warning = Diagnostic { range: 4..5, severity: Severity::Warning, message: "style".into() };
+        doc.set_diagnostics(vec![warning, error]);
+        assert_eq!(doc.frame().lines[0].marks, vec![(4, 5, Severity::Warning), (4, 7, Severity::Error)]);
+        doc.edit(|b| b.insert("  "));
+        assert_eq!(doc.diagnostics()[1].range, 6..9);
+        assert_eq!(doc.problem_at_cursor(), None);
+        doc.edit(|b| b.click(0, 8, false));
+        assert_eq!(doc.problem_at_cursor(), Some("bad name"));
+        doc.edit(|b| b.click(0, 6, false));
+        assert_eq!(doc.problem_at_cursor(), Some("bad name"), "the most severe first");
     }
 }

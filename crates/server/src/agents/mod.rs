@@ -15,6 +15,7 @@ mod claude;
 mod codex;
 mod process;
 
+pub(crate) use process::find_program;
 #[cfg(unix)]
 pub use process::{NEW_SESSION_FLAG, exec_in_new_session};
 // The fakes are `sh` scripts.

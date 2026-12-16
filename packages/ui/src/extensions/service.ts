@@ -3,14 +3,22 @@
 // through the workbench), and keeps what the workbench shows: the
 // installed extensions, status bar items and output channels.
 
-import type { BufferState, SettingsResult, SettingsState } from "@vstui/protocol"
+import type { BufferState, CellPosition, CompletionEntry, LocationKind, SettingsResult, SettingsState } from "@vstui/protocol"
 import { spawn } from "node:child_process"
 import type { RpcClient } from "../rpc"
 import type { HostConnection, HostLauncher } from "./client"
 import type { GalleryExtension } from "./gallery"
 import { keyMatches, parseKeybinding, type ParsedKey } from "./keybinding"
 import type { KeyInput } from "../keymap"
-import { SERVER_PASSTHROUGH, type DocumentData, type HostNotifications, type ExtensionInfo, type HostState, type QuickPickItemData, type StatusItemData } from "./protocol"
+import type { LanguageProvider } from "../language-providers"
+import {
+  SERVER_PASSTHROUGH,
+  type CompletionData,
+  type DiagnosticData,
+  type DocumentData,
+  type HostMethods,
+  type RunKind, type HostNotifications, type ExtensionInfo, type HostState, type QuickPickItemData, type StatusItemData,
+} from "./protocol"
 import { Uri } from "./vscode/types"
 
 /** What the workbench shows for a host request that waits for the person. */
@@ -39,6 +47,8 @@ export interface WorkbenchPort {
   /** The installed extensions, status items or output channels changed. */
   changed(): void
   openExternal?(uri: string): boolean
+  /** Workspace Trust: code from the folder may run. */
+  trusted(): boolean
 }
 
 export type ExtensionsOptions = {
@@ -48,6 +58,8 @@ export type ExtensionsOptions = {
   activationMs?: number
   /** How long a command may run before the host is checked. */
   commandMs?: number
+  /** How long a language provider may take before it is left out. */
+  providerMs?: number
 }
 
 /** Answers that wait longer than this mean the host is stuck. */
@@ -55,6 +67,9 @@ const CALL_TIMEOUT_MS = 30_000
 const SHUTDOWN_TIMEOUT_MS = 6_000
 const ACTIVATION_MS = 10_000
 const COMMAND_MS = 30_000
+const PROVIDER_MS = 3_000
+/** How many completion lists of extensions are kept for their items' insertion. */
+const COMPLETION_LISTS = 4
 /** A host that does not answer a check in this time is stuck. */
 const PING_MS = 2_000
 
@@ -89,6 +104,10 @@ export class ExtensionsService {
   private readonly unresponsive = new Set<string>()
   /** Why the host was killed, said when it ends. */
   private killedFor: string | null = null
+  /** The files each diagnostic collection reported problems for. */
+  private readonly reported = new Map<string, Set<string>>()
+  private readonly completions = new Map<number, CompletionData[]>()
+  private nextCompletion = 1
 
   constructor(
     private readonly rpc: RpcClient,
@@ -109,7 +128,16 @@ export class ExtensionsService {
     try {
       state = await connection.peer.call(
         "initialize",
-        { root: this.root, extensionsDir: this.options.extensionsDir, settings, documents, activeUri: this.activeUri, unresponsive: [...this.unresponsive] },
+        {
+          root: this.root,
+          extensionsDir: this.options.extensionsDir,
+          settings,
+          documents,
+          activeUri: this.activeUri,
+          unresponsive: [...this.unresponsive],
+          trusted: this.port.trusted(),
+          providerMs: this.providerMs(),
+        },
         CALL_TIMEOUT_MS,
       )
     } catch (e) {
@@ -132,11 +160,12 @@ export class ExtensionsService {
   /** Times extension code the host runs. When it runs too long and the host
    * does not answer a check, the host hangs: it is killed and started again
    * without that extension. */
-  private onRunning(connection: HostConnection, { token, id, kind, done }: { token: number; id: string; kind: "activate" | "command"; done: boolean }): void {
+  private onRunning(connection: HostConnection, { token, id, kind, done }: { token: number; id: string; kind: RunKind; done: boolean }): void {
     clearTimeout(this.runs.get(token)?.timer)
     this.runs.delete(token)
     if (done) return
-    const limit = kind === "activate" ? (this.options.activationMs ?? ACTIVATION_MS) : (this.options.commandMs ?? COMMAND_MS)
+    const limits = { activate: this.options.activationMs ?? ACTIVATION_MS, command: this.options.commandMs ?? COMMAND_MS, provider: this.providerMs() }
+    const limit = limits[kind]
     const check = async (): Promise<void> => {
       if (this.connection !== connection || !this.runs.has(token)) return
       try {
@@ -149,6 +178,10 @@ export class ExtensionsService {
       if (this.runs.has(token)) this.runs.set(token, { id, timer: setTimeout(() => void check(), limit) })
     }
     this.runs.set(token, { id, timer: setTimeout(() => void check(), limit) })
+  }
+
+  private providerMs(): number {
+    return this.options.providerMs ?? PROVIDER_MS
   }
 
   private hung(connection: HostConnection, id: string): void {
@@ -183,6 +216,7 @@ export class ExtensionsService {
     this.stopTimers()
     this.statusItems.clear()
     this.statusMessages.clear()
+    this.clearDiagnostics()
     const killedFor = this.killedFor
     this.killedFor = null
     if (this.restarted) {
@@ -355,6 +389,100 @@ export class ExtensionsService {
     this.notify("files/changed", { paths })
   }
 
+  trustChanged(trusted: boolean): void {
+    this.notify("workspace/trustChanged", { trusted })
+  }
+
+  // Language features of extensions
+
+  /** The extensions' hover, definition and completion providers, for the
+   * workbench's language features; their results join the language servers'. */
+  languageProvider(): LanguageProvider {
+    return {
+      hover: async (tab, at) => {
+        const answer = await this.askProviders("languages/hover", tab, at)
+        const text = (answer?.result ?? []).filter((t) => t.trim() !== "").join("\n\n")
+        return text ? { text, markdown: true } : null
+      },
+      locations: async (tab, kind) => this.definitions(tab, kind),
+      completion: async (tab) => {
+        const answer = await this.askProviders("languages/completion", tab, null)
+        if (!answer || answer.result.length === 0) return null
+        const resultId = this.nextCompletion++
+        this.completions.set(resultId, answer.result)
+        this.completions.delete(resultId - COMPLETION_LISTS)
+        return { resultId, items: answer.result.map(completionEntry), isIncomplete: false, prefix: answer.prefix }
+      },
+      applyCompletion: (bufferId, resultId, index) => this.applyCompletion(bufferId, resultId, index),
+    }
+  }
+
+  /** Asks the host's providers about a buffer at its cursor or a cell; `null`
+   * when no host runs or the cell has no text. A provider that does not
+   * answer in time is left out (the host's limit); a host that does not
+   * answer at all gives nothing. */
+  private async askProviders<M extends "languages/hover" | "languages/completion" | "languages/definition">(
+    method: M,
+    tab: BufferState,
+    at: CellPosition | null,
+  ): Promise<{ result: HostMethods[M]["result"]; prefix: string } | null> {
+    const connection = this.connection
+    if (!connection) return null
+    const where = await this.rpc.call("language/position", at ? { bufferId: tab.bufferId, at } : { bufferId: tab.bufferId })
+    if (!where.position) return null
+    // The host has the text the person sees before it is asked.
+    await this.outbox
+    const params = { uri: this.uri(tab), line: where.position.line, character: where.position.character }
+    const result = await connection.peer.call(method, params as HostMethods[M]["params"], this.providerMs() + PING_MS)
+    return { result, prefix: where.prefix }
+  }
+
+  private async definitions(tab: BufferState, kind: LocationKind) {
+    if (kind !== "definition") return []
+    const answer = await this.askProviders("languages/definition", tab, null)
+    if (!answer || answer.result.length === 0) return []
+    return (await this.rpc.call("language/describeLocations", { locations: answer.result })).locations
+  }
+
+  /** Puts an item of an extension's list in place of the word before the
+   * cursor; the server turns a snippet into text. */
+  private async applyCompletion(bufferId: number, resultId: number, index: number): Promise<BufferState> {
+    const item = this.completions.get(resultId)?.[index]
+    if (!item) throw new Error("The completion list is gone.")
+    return this.rpc.call("language/insertCompletion", { bufferId, text: item.insertText, snippet: item.snippet })
+  }
+
+  /** A diagnostic collection's problems for a document, to the server,
+   * which shows them with the language servers' problems. */
+  private async setDiagnostics(owner: string, uri: string, diagnostics: DiagnosticData[]): Promise<void> {
+    const parsed = Uri.parse(uri)
+    // Problems belong to files; documents without one have none.
+    if (parsed.scheme !== "file") return
+    const path = parsed.fsPath
+    const paths = this.reported.get(owner) ?? new Set<string>()
+    if (diagnostics.length > 0) paths.add(path)
+    else paths.delete(path)
+    if (paths.size > 0) this.reported.set(owner, paths)
+    else this.reported.delete(owner)
+    const list = diagnostics.map((d) => ({
+      range: d.range,
+      severity: d.severity,
+      message: d.message,
+      ...(d.source === null ? {} : { source: d.source }),
+      ...(d.code === null ? {} : { code: d.code }),
+    }))
+    await this.rpc.call("language/setDiagnostics", { source: owner, path, diagnostics: list })
+  }
+
+  /** Takes away the problems of a host that ended. */
+  private clearDiagnostics(): void {
+    const reported = [...this.reported]
+    this.reported.clear()
+    for (const [owner, paths] of reported) {
+      for (const path of paths) void this.rpc.call("language/setDiagnostics", { source: owner, path, diagnostics: [] }).catch(() => {})
+    }
+  }
+
   /** Opens an output channel's text in a read-only tab. */
   async showOutput(name: string): Promise<void> {
     const text = this.outputs.get(name) ?? ""
@@ -380,6 +508,7 @@ export class ExtensionsService {
       uri: this.uri(state),
       path: state.path,
       serverLanguage: text.language,
+      languageId: text.languageId,
       language: null,
       version: text.version,
       dirty: text.dirty,
@@ -528,11 +657,30 @@ export class ExtensionsService {
     peer.on("extensions/changed", (state) => void this.setState(state).catch((e: unknown) => port.flash(message(e), true)))
     peer.on("extensions/error", ({ message: text }) => port.flash(text, true))
     peer.on("extensions/running", (run) => this.onRunning(connection, run))
+    peer.on("languages/diagnostics", ({ owner, uri, diagnostics }) => {
+      if (this.connection !== connection) return
+      void this.setDiagnostics(owner, uri, diagnostics).catch((e: unknown) => port.flash(message(e), true))
+    })
   }
 }
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
+}
+
+/** An extension's completion item as the completion list shows it. */
+function completionEntry(item: CompletionData): CompletionEntry {
+  return {
+    label: item.label,
+    // VS Code's kinds count from 0, LSP's from 1.
+    kind: item.kind === null ? 0 : item.kind + 1,
+    ...(item.detail ? { detail: item.detail } : {}),
+    ...(item.documentation ? { documentation: item.documentation } : {}),
+    filterText: item.label,
+    sortText: item.label,
+    insertText: item.insertText,
+    preselect: false,
+  }
 }
 
 function cursorKey(state: BufferState): string {

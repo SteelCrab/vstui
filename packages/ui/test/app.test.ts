@@ -44,7 +44,9 @@ async function setup(
   const config = mkdtempSync(join(tmpdir(), "vstui-app-config-"))
   const sshConfig = join(config, "ssh_config")
   writeFileSync(sshConfig, "Host box\n  HostName box.example\n")
-  writeFileSync(join(config, "settings.json"), JSON.stringify({ "remote.SSH.path": ssh.path, "remote.SSH.configFile": sshConfig }))
+  // Workspace Trust off: these tests are not about its prompt.
+  const settings = { "remote.SSH.path": ssh.path, "remote.SSH.configFile": sshConfig, "security.workspace.trust.enabled": false }
+  writeFileSync(join(config, "settings.json"), JSON.stringify(settings))
   const t = await createTestRenderer({ ...SIZE, exitOnCtrlC: false })
   const e: Env = { t, ssh, local, remote, config, quits: 0, app: undefined as never }
   e.app = new App(t.renderer, {

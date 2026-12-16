@@ -31,4 +31,8 @@ cursorLine: number, cursorCol: number, cursorCount: number,
 /**
  * Present while a find query is active.
  */
-find?: FindStatus, frame: Frame, };
+find?: FindStatus, 
+/**
+ * The message of the most severe problem at the primary cursor.
+ */
+problem?: string, frame: Frame, };

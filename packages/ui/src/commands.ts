@@ -1,7 +1,7 @@
 // Commands for the command palette. Each runs the same action as its key.
 
 import { fuzzyMatch } from "./fuzzy"
-import type { EditorAction, GlobalAction } from "./keymap"
+import type { EditorAction, GlobalAction, LanguageCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 
 /** `id` tells apart commands with one title (extensions'); else the title is the id. */
@@ -11,6 +11,8 @@ const editor = (type: "undo" | "redo" | "selectAll" | "addCursorAbove" | "addCur
   kind: "command",
   command: { type },
 })
+
+const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
 
 export const COMMANDS: Command[] = [
   { title: "Go to File", keys: "Ctrl+P", action: { kind: "quickOpen" } },
@@ -53,6 +55,21 @@ export const COMMANDS: Command[] = [
   { title: "Edit: Paste", keys: "Ctrl+V", action: { kind: "paste" } },
   { title: "Edit: Add Cursor Above", keys: "Ctrl+Alt+Up", action: editor("addCursorAbove") },
   { title: "Edit: Add Cursor Below", keys: "Ctrl+Alt+Down", action: editor("addCursorBelow") },
+  { title: "Go to Definition", keys: "F12", action: language("definition") },
+  { title: "Go to Type Definition", action: language("typeDefinition") },
+  { title: "Go to Implementations", action: language("implementation") },
+  { title: "Go to References", keys: "Shift+F12", action: language("references") },
+  { title: "Go to Symbol in Editor...", keys: "Ctrl+Shift+O", action: language("symbols") },
+  { title: "Go Back", keys: "Ctrl+-", action: language("back") },
+  { title: "Go Forward", keys: "Ctrl+Shift+-", action: language("forward") },
+  { title: "Rename Symbol", keys: "F2", action: language("rename") },
+  { title: "Format Document", keys: "Shift+Alt+F", action: language("format") },
+  { title: "Trigger Suggest", keys: "Ctrl+Space", action: language("suggest") },
+  { title: "Show or Focus Hover", keys: "Ctrl+K Ctrl+I", action: language("hover") },
+  { title: "Developer: Restart Language Server", action: language("restart") },
+  { title: "Workspaces: Manage Workspace Trust", action: { kind: "manageTrust" } },
+  { title: "View: Toggle Panel", keys: "Ctrl+J", action: { kind: "togglePanel" } },
+  { title: "View: Toggle Problems", keys: "Ctrl+Shift+M", action: { kind: "toggleProblems" } },
   { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },
 ]
 

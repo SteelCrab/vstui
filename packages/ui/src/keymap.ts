@@ -13,6 +13,21 @@ export type KeyInput = {
   option: boolean
 }
 
+/** Language features, from a language server or another source. */
+export type LanguageCommand =
+  | "definition"
+  | "typeDefinition"
+  | "implementation"
+  | "references"
+  | "rename"
+  | "format"
+  | "suggest"
+  | "hover"
+  | "symbols"
+  | "restart"
+  | "back"
+  | "forward"
+
 export type GlobalAction =
   | { kind: "save" }
   | { kind: "closeTab" }
@@ -31,6 +46,11 @@ export type GlobalAction =
   | { kind: "openSettingsFile"; scope: SettingsScope }
   | { kind: "agentsNew" }
   | { kind: "agentsStop" }
+  | { kind: "language"; command: LanguageCommand }
+  | { kind: "togglePanel" }
+  | { kind: "toggleProblems" }
+  /** Workspaces: Manage Workspace Trust. */
+  | { kind: "manageTrust" }
   | { kind: "extensionsInstallVsix" }
   | { kind: "extensionsShowInstalled" }
   | { kind: "extensionsPick"; action: "enable" | "disable" | "uninstall" }
@@ -39,6 +59,8 @@ export type GlobalAction =
   | { kind: "remoteConnect" }
   | { kind: "remoteReconnect" }
   | { kind: "remoteClose" }
+  /** Ctrl+K: the next key completes a chord; see `chordAction`. */
+  | { kind: "chord" }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }
@@ -53,11 +75,33 @@ export type ExplorerAction =
 
 const PAGE = 10
 
+const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
+
 export function globalAction(k: KeyInput): GlobalAction | null {
   if (k.name === "f3") return { kind: k.shift ? "findPrevious" : "findNext" }
   if (k.name === "f1") return { kind: "commandPalette" }
+  if (k.name === "f12") return language(k.shift ? "references" : "definition")
+  if (k.name === "f2" && !k.shift) return language("rename")
+  // Ctrl+J toggles the panel only where the terminal tells it from Enter
+  // (Kitty protocol): a line feed may also be Shift+Enter.
+  // Shift+Alt+F needs the Kitty keyboard protocol: elsewhere it is ESC F.
+  if (k.name === "f" && k.shift && (k.meta || k.option) && !k.ctrl) return language("format")
   if (!k.ctrl) return null
   switch (k.name) {
+    case "space":
+      return language("suggest")
+    case "-": // Ctrl+Shift+- needs the Kitty keyboard protocol.
+      return language(k.shift ? "forward" : "back")
+    case "_": // Ctrl+- without the Kitty keyboard protocol.
+      return language("back")
+    case "j":
+      return { kind: "togglePanel" }
+    case "m": // Needs the Kitty keyboard protocol; elsewhere Ctrl+M is Enter.
+      return k.shift ? { kind: "toggleProblems" } : null
+    case "o": // Ctrl+Shift+O needs the Kitty keyboard protocol.
+      return k.shift ? language("symbols") : null
+    case "k":
+      return { kind: "chord" }
     case "s":
       return { kind: "save" }
     case "w":
@@ -87,6 +131,13 @@ export function globalAction(k: KeyInput): GlobalAction | null {
     case "i": // Ctrl+Alt+I needs the Kitty keyboard protocol; elsewhere Ctrl+I is Tab.
       return k.meta || k.option ? { kind: "showView", view: "agents" } : null
   }
+  return null
+}
+
+/** The second key of a Ctrl+K chord. */
+export function chordAction(k: KeyInput): GlobalAction | null {
+  // Ctrl+I arrives as Tab without the Kitty keyboard protocol.
+  if ((k.ctrl && k.name === "i") || (k.name === "tab" && !k.shift)) return language("hover")
   return null
 }
 

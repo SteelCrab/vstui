@@ -614,7 +614,7 @@ export function createVscodeApi(host: ExtensionHost) {
       return host.workspaceTrusted()
     },
     fs,
-    onDidGrantWorkspaceTrust: never<void>(),
+    onDidGrantWorkspaceTrust: host.onDidGrantWorkspaceTrust.event,
     onDidChangeConfiguration: host.onDidChangeConfiguration.event,
     onDidOpenTextDocument: host.onDidOpenTextDocument.event,
     onDidCloseTextDocument: host.onDidCloseTextDocument.event,
@@ -755,14 +755,26 @@ export function createVscodeApi(host: ExtensionHost) {
   }
 
   function createDiagnosticCollection(name?: string) {
-    const key = name ?? `diagnostics${host.diagnostics.size + 1}`
+    const collectionName = name ?? `diagnostics${host.diagnostics.size + 1}`
+    // The UI knows it by the extension and the name.
+    const owner = `${host.callerExtension()?.installed.manifest.id ?? "vstui"}:${collectionName}`
+    let key = owner
+    for (let n = 2; host.diagnostics.has(key); n++) key = `${owner}#${n}`
     const entries = new Map<string, unknown[]>()
     host.diagnostics.set(key, entries)
-    const changed = (uris: string[]) => host.onDidChangeDiagnostics.fire({ uris: uris.map((u) => Uri.parse(u)) })
+    let disposed = false
+    const changed = (uris: string[]) => {
+      const unique = [...new Set(uris)]
+      for (const uri of unique) host.publishDiagnostics(key, uri, entries.get(uri) ?? [])
+      host.onDidChangeDiagnostics.fire({ uris: unique.map((u) => Uri.parse(u)) })
+    }
     const collection = {
-      name: key,
+      name: collectionName,
       set(a: Uri | [Uri, unknown[] | undefined][], diags?: unknown[]) {
+        if (disposed) return
         if (Array.isArray(a)) {
+          // The list replaces what the collection had for its documents.
+          for (const [uri] of a) entries.delete(uri.toString())
           for (const [uri, list] of a) {
             if (list) entries.set(uri.toString(), [...(entries.get(uri.toString()) ?? []), ...list])
             else entries.delete(uri.toString())
@@ -788,7 +800,10 @@ export function createVscodeApi(host: ExtensionHost) {
       get: (uri: Uri) => entries.get(uri.toString()),
       has: (uri: Uri) => entries.has(uri.toString()),
       dispose() {
+        if (disposed) return
+        disposed = true
         const uris = [...entries.keys()]
+        entries.clear()
         host.diagnostics.delete(key)
         changed(uris)
       },

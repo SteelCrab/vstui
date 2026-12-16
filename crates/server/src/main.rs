@@ -18,12 +18,14 @@ fn main() -> io::Result<()> {
     }
     let root = std::env::current_dir()?;
     let (tx, rx) = mpsc::channel();
-    let mut server = Server::with_watch(root, tx.clone());
+    let var = std::env::var_os;
+    // Tests of the binary set this, so they never start a real language server.
+    let defaults = var("VSTUI_NO_DEFAULT_LANGUAGE_SERVERS").is_none();
+    let mut server = Server::with_watch(root, tx.clone()).with_default_language_servers(defaults);
     #[cfg(unix)]
     if let Ok(exe) = std::env::current_exe() {
         server = server.with_agent_launcher(exe);
     }
-    let var = std::env::var_os;
     if let Some(home) = var("HOME").filter(|h| !h.is_empty()) {
         server = server.with_home(home.into());
     }

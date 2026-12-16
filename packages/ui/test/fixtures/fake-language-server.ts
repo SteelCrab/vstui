@@ -1,0 +1,145 @@
+// A small language server for the end-to-end tests, over stdin and stdout
+// with LSP's Content-Length framing. It knows words, not a language:
+// - every "bad" is an error;
+// - `fn NAME` defines NAME: F12 on NAME goes there, symbols list them;
+// - completion offers `target_fn`, which adds `use lib;` at the top;
+// - rename renames every NAME in the document;
+// - formatting turns runs of spaces into one space.
+
+export {}
+
+type Position = { line: number; character: number }
+type Range = { start: Position; end: Position }
+type Message = { id?: number | string; method?: string; params?: any }
+
+const docs = new Map<string, string>()
+
+function send(message: object): void {
+  const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...message }))
+  process.stdout.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`), body]))
+}
+
+const lines = (text: string) => text.split("\n")
+const range = (line: number, start: number, end: number): Range => ({
+  start: { line, character: start },
+  end: { line, character: end },
+})
+
+/** Every whole-word occurrence of `word`. */
+function occurrences(text: string, word: string): Range[] {
+  const found: Range[] = []
+  lines(text).forEach((l, line) => {
+    for (const m of l.matchAll(new RegExp(`\\b${word}\\b`, "g"))) found.push(range(line, m.index!, m.index! + word.length))
+  })
+  return found
+}
+
+function wordAt(text: string, p: Position): { word: string; range: Range } | null {
+  const l = lines(text)[p.line] ?? ""
+  for (const m of l.matchAll(/\w+/g)) {
+    if (m.index! <= p.character && p.character <= m.index! + m[0].length) {
+      return { word: m[0], range: range(p.line, m.index!, m.index! + m[0].length) }
+    }
+  }
+  return null
+}
+
+function publish(uri: string): void {
+  const diagnostics = occurrences(docs.get(uri) ?? "", "bad").map((r) => ({ range: r, severity: 1, message: "bad word", source: "fake" }))
+  send({ method: "textDocument/publishDiagnostics", params: { uri, diagnostics } })
+}
+
+function definitions(text: string): { name: string; range: Range }[] {
+  const found: { name: string; range: Range }[] = []
+  lines(text).forEach((l, line) => {
+    for (const m of l.matchAll(/\bfn (\w+)/g)) found.push({ name: m[1]!, range: range(line, m.index! + 3, m.index! + 3 + m[1]!.length) })
+  })
+  return found
+}
+
+function answer(m: Message): unknown {
+  const p = m.params
+  const uri: string = p?.textDocument?.uri ?? ""
+  const text = docs.get(uri) ?? ""
+  switch (m.method) {
+    case "initialize":
+      return {
+        capabilities: {
+          textDocumentSync: 1,
+          hoverProvider: true,
+          definitionProvider: true,
+          referencesProvider: true,
+          completionProvider: { triggerCharacters: ["."] },
+          renameProvider: { prepareProvider: true },
+          documentFormattingProvider: true,
+          documentSymbolProvider: true,
+        },
+      }
+    case "textDocument/hover": {
+      const w = wordAt(text, p.position)
+      return w ? { contents: { kind: "markdown", value: `\`\`\`rust\nfn ${w.word}()\n\`\`\`\n\nThe **${w.word}** word.` } } : null
+    }
+    case "textDocument/definition": {
+      const w = wordAt(text, p.position)
+      const d = w && definitions(text).find((d) => d.name === w.word)
+      return d ? { uri, range: d.range } : null
+    }
+    case "textDocument/references": {
+      const w = wordAt(text, p.position)
+      return w ? occurrences(text, w.word).map((r) => ({ uri, range: r })) : []
+    }
+    case "textDocument/completion":
+      return {
+        isIncomplete: false,
+        items: [
+          { label: "target_fn", kind: 3, detail: "fn()", insertText: "target_fn()", additionalTextEdits: [{ range: range(0, 0, 0), newText: "use lib;\n" }] },
+          { label: "other", kind: 6 },
+        ],
+      }
+    case "textDocument/prepareRename":
+      return wordAt(text, p.position)?.range ?? null
+    case "textDocument/rename": {
+      const w = wordAt(text, p.position)
+      if (!w) return null
+      return { changes: { [uri]: occurrences(text, w.word).map((r) => ({ range: r, newText: p.newName })) } }
+    }
+    case "textDocument/formatting": {
+      const all = lines(text)
+      const whole = { start: { line: 0, character: 0 }, end: { line: all.length - 1, character: all[all.length - 1]!.length } }
+      return [{ range: whole, newText: text.replace(/ {2,}/g, " ") }]
+    }
+    case "textDocument/documentSymbol":
+      return definitions(text).map((d) => ({ name: d.name, kind: 12, range: d.range, selectionRange: d.range }))
+    default:
+      return null
+  }
+}
+
+function handle(m: Message): void {
+  switch (m.method) {
+    case "textDocument/didOpen":
+      docs.set(m.params.textDocument.uri, m.params.textDocument.text)
+      return publish(m.params.textDocument.uri)
+    case "textDocument/didChange":
+      docs.set(m.params.textDocument.uri, m.params.contentChanges.at(-1).text)
+      return publish(m.params.textDocument.uri)
+    case "exit":
+      process.exit(0)
+  }
+  if (m.id !== undefined && m.method) send({ id: m.id, result: answer(m) })
+}
+
+let input = Buffer.alloc(0)
+process.stdin.on("data", (chunk: Buffer) => {
+  input = Buffer.concat([input, chunk])
+  for (;;) {
+    const end = input.indexOf("\r\n\r\n")
+    if (end < 0) return
+    const length = Number(/Content-Length: *(\d+)/i.exec(input.subarray(0, end).toString())?.[1])
+    if (input.length < end + 4 + length) return
+    const body = input.subarray(end + 4, end + 4 + length).toString()
+    input = input.subarray(end + 4 + length)
+    handle(JSON.parse(body))
+  }
+})
+process.stdin.on("end", () => process.exit(0))

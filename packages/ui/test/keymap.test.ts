@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { editorAction, explorerAction, globalAction, type KeyInput } from "../src/keymap"
+import { chordAction, editorAction, explorerAction, globalAction, type GlobalAction, type KeyInput, type LanguageCommand } from "../src/keymap"
 
 function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
   return { name, sequence: name.length === 1 ? name : "", ctrl: false, shift: false, meta: false, option: false, ...mods }
@@ -91,4 +91,33 @@ describe("explorer keys", () => {
   for (const [name, input, want] of cases) {
     test(name, () => expect(explorerAction(input)).toEqual(want as never))
   }
+})
+
+describe("language keys", () => {
+  const lang = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
+  const cases: [string, KeyInput, unknown][] = [
+    ["F12 goes to the definition", key("f12"), lang("definition")],
+    ["Shift+F12 finds references", key("f12", { shift: true }), lang("references")],
+    ["F2 renames", key("f2"), lang("rename")],
+    ["Ctrl+Space suggests", key("space", { ctrl: true }), lang("suggest")],
+    ["Shift+Alt+F formats (Kitty)", key("f", { shift: true, meta: true, option: true }), lang("format")],
+    ["Ctrl+Shift+O lists symbols (Kitty)", key("o", { ctrl: true, shift: true }), lang("symbols")],
+    ["Ctrl+- goes back (Kitty)", key("-", { ctrl: true }), lang("back")],
+    ["Ctrl+- goes back (legacy Ctrl+_)", key("_", { ctrl: true }), lang("back")],
+    ["Ctrl+Shift+- goes forward (Kitty)", key("-", { ctrl: true, shift: true }), lang("forward")],
+    ["Ctrl+J toggles the panel", key("j", { ctrl: true }), { kind: "togglePanel" }],
+    // Shift+Enter comes as a line feed in some terminals; it must not toggle the panel.
+    ["a line feed does nothing (Shift+Enter in some terminals)", key("linefeed"), null],
+    ["Ctrl+Shift+M shows problems (Kitty)", key("m", { ctrl: true, shift: true }), { kind: "toggleProblems" }],
+    ["Ctrl+K starts a chord", key("k", { ctrl: true }), { kind: "chord" }],
+  ]
+  for (const [name, input, want] of cases) {
+    test(name, () => expect(globalAction(input)).toEqual(want as never))
+  }
+
+  test("Ctrl+K Ctrl+I shows the hover; Ctrl+I may come as Tab", () => {
+    expect(chordAction(key("i", { ctrl: true }))).toEqual(lang("hover"))
+    expect(chordAction(key("tab"))).toEqual(lang("hover"))
+    expect(chordAction(key("x"))).toBeNull()
+  })
 })

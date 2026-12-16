@@ -20,6 +20,8 @@ export type ExtensionInfo = {
   source: InstallSource
   /** Why activation failed, if it did. */
   activationError: string | null
+  /** It does not run in Restricted Mode and waits for the folder's trust. */
+  restricted: boolean
   commands: CommandContribution[]
   keybindings: KeybindingContribution[]
   settings: SettingSchema[]
@@ -43,6 +45,8 @@ export type DocumentData = {
   path: string
   /** The server's language for the file, such as `rust`; null when it has none. */
   serverLanguage: string | null
+  /** The server's VS Code language id, from `files.associations` and the file name. */
+  languageId: string | null
   /** The language an untitled document was opened with. */
   language: string | null
   version: number
@@ -61,6 +65,10 @@ export type HostInit = {
   activeUri: string | null
   /** Extensions that stopped answering in an earlier host of this window: they stay off. */
   unresponsive: string[]
+  /** Workspace Trust: code from the folder may run. */
+  trusted: boolean
+  /** How long a language provider may take; the host answers without it after that. */
+  providerMs: number
 }
 
 export type QuickPickItemData = { label: string; description?: string; detail?: string; picked?: boolean; separator?: boolean }
@@ -77,8 +85,19 @@ export type StatusItemData = {
   visible: boolean
 }
 
-/** Completion, hover and definition results for later stages. */
-export type CompletionData = { label: string; kind: number | null; detail: string | null; documentation: string | null; insertText: string }
+/** Extension code the UI times: an activation, a command or a language provider. */
+export type RunKind = "activate" | "command" | "provider"
+
+/** Results of extensions' language providers. */
+export type CompletionData = {
+  label: string
+  kind: number | null
+  detail: string | null
+  documentation: string | null
+  insertText: string
+  /** `insertText` is a snippet (from a `SnippetString`). */
+  snippet: boolean
+}
 export type LocationData = { uri: string; range: TextRange }
 export type DiagnosticData = { range: TextRange; message: string; severity: number; source: string | null; code: string | null }
 
@@ -114,6 +133,7 @@ export type HostNotifications = {
   "editor/selection": { uri: string }
   "configuration/changed": { settings: SettingsState }
   "files/changed": { paths: string[] }
+  "workspace/trustChanged": { trusted: boolean }
 }
 
 /** Server methods the host may call through the UI. */
@@ -170,5 +190,8 @@ export type UiNotifications = {
   "extensions/error": { id: string; message: string }
   /** Extension code starts (`done: false`) or ends: an `activate`, or a
    * command the UI runs. The UI times it to find a host that hangs. */
-  "extensions/running": { token: number; id: string; kind: "activate" | "command"; done: boolean }
+  "extensions/running": { token: number; id: string; kind: RunKind; done: boolean }
+  /** The diagnostics a collection (`owner`, such as `publisher.name:collection`)
+   * has for a document now; an empty list takes them away. */
+  "languages/diagnostics": { owner: string; uri: string; diagnostics: DiagnosticData[] }
 }

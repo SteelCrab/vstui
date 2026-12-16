@@ -22,6 +22,7 @@ function ext(name: string, more: Partial<ExtensionInfo> = {}): ExtensionInfo {
     active: false,
     source: "vsix",
     activationError: null,
+    restricted: false,
     commands: [],
     keybindings: [],
     settings: [],
@@ -101,4 +102,20 @@ describe("ExtensionsView", () => {
     expect(frame).toContain("About alpha.")
     t.renderer.destroy()
   })
+})
+
+test("an extension that waits for trust says Disabled in Restricted Mode", async () => {
+  const t = await createTestRenderer({ width: 60, height: 16 })
+  const m = new ExtensionsModel()
+  m.setInstalled([ext("gamma", { restricted: true })])
+  m.field = "list"
+  const view = new ExtensionsView(t.renderer, m, { focus: () => {}, row: () => {} })
+  view.visible = true
+  view.hasFocus = true
+  t.renderer.root.add(view)
+  await t.renderOnce()
+  const frame = t.captureCharFrame()
+  expect(frame).toContain("Restricted")
+  expect(frame).toContain("Disabled in Restricted")
+  t.renderer.destroy()
 })

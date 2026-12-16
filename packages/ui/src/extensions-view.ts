@@ -279,7 +279,7 @@ export class ExtensionsView extends Renderable {
 
   private drawInstalled(buf: OptimizedBuffer, y: number, w: number, info: ExtensionInfo, bg: RGBA): void {
     const fg = color(info.enabled ? theme.fg : theme.faint)
-    const mark = info.activationError ? "⚠" : info.enabled ? "" : "Disabled"
+    const mark = info.activationError ? "⚠" : !info.enabled ? "Disabled" : info.restricted ? "Restricted" : ""
     const right = mark || `v${info.version}`
     const rightWidth = width(right)
     text(buf, this.x + 1, y, info.displayName || info.name, Math.max(0, w - rightWidth - 3), fg, bg)
@@ -310,7 +310,9 @@ export class ExtensionsView extends Renderable {
         ? `Activation failed: ${info.activationError}`
         : !info.enabled
           ? "Disabled"
-          : info.active
+          : info.restricted
+            ? "Disabled in Restricted Mode"
+            : info.active
             ? "Active"
             : "Starts when needed"
       lines.push({ text: `${info.id} v${info.version}`, fg: color(theme.dim) })

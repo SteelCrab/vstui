@@ -17,6 +17,14 @@ test("the agents commands open the chat, start a new one and stop the agent", ()
   expect(commandByTitle("Agents: Stop")?.action).toEqual({ kind: "agentsStop" })
 })
 
+test("the language commands are in the palette, with keys that need the Kitty protocol", () => {
+  expect(commandByTitle("Format Document")).toEqual({ title: "Format Document", keys: "Shift+Alt+F", action: { kind: "language", command: "format" } })
+  expect(commandByTitle("Developer: Restart Language Server")?.action).toEqual({ kind: "language", command: "restart" })
+  expect(commandByTitle("View: Toggle Problems")?.action).toEqual({ kind: "toggleProblems" })
+  expect(commandByTitle("Go to Symbol in Editor...")?.keys).toBe("Ctrl+Shift+O")
+  expect(commandByTitle("Workspaces: Manage Workspace Trust")?.action).toEqual({ kind: "manageTrust" })
+})
+
 test("the extensions commands", () => {
   expect(commandByTitle("View: Show Extensions")).toEqual({ title: "View: Show Extensions", keys: "Ctrl+Shift+X", action: { kind: "showView", view: "extensions" } })
   expect(commandByTitle("Extensions: Install from VSIX...")?.action).toEqual({ kind: "extensionsInstallVsix" })
