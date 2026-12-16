@@ -48,6 +48,9 @@ methods! {
     "settings/update" => SettingsUpdate(SettingsUpdateParams) -> SettingsResult;
     "settings/file" => SettingsFile(SettingsFileParams) -> SettingsFileResult;
     "settings/contribute" => SettingsContribute(SettingsContributeParams) -> SettingsResult;
+    "keybindings/get" => KeybindingsGet(Empty) -> KeybindingsState;
+    "keybindings/file" => KeybindingsFile(Empty) -> SettingsFileResult;
+    "keybindings/add" => KeybindingsAdd(KeybindingsAddParams) -> KeybindingsResult;
     "agents/send" => AgentsSend(AgentsSendParams) -> AgentsSendResult;
     "agents/stop" => AgentsStop(Empty) -> Empty;
     "agents/new" => AgentsNew(Empty) -> Empty;
@@ -122,6 +125,7 @@ notifications! {
     "fs/changed" => FsChanged(FsChangedParams);
     "scm/changed" => ScmChanged(ScmChangedParams);
     "settings/changed" => SettingsChanged(SettingsChangedParams);
+    "keybindings/changed" => KeybindingsChanged(KeybindingsState);
     "agents/event" => AgentsEvent(AgentsEventParams);
     "language/diagnostics" => LanguageDiagnostics(DiagnosticsParams);
     "language/status" => LanguageStatus(LanguageStatusParams);
@@ -482,10 +486,57 @@ pub struct SettingsState {
     pub schema: Vec<SettingSchema>,
     /// `None` when the server has no user settings folder.
     pub user: Option<SettingsLayer>,
+    /// The workspace file that workspace changes go to: `.vscode/settings.json`
+    /// when it exists and `.vstui/settings.json` does not, else
+    /// `.vstui/settings.json`.
     pub workspace: SettingsLayer,
-    /// The value that applies to every setting: workspace, else user, else
-    /// the default.
+    /// `.vscode/settings.json` when `.vstui/settings.json` exists too: it
+    /// applies under `workspace`.
+    pub workspace_base: Option<Box<SettingsLayer>>,
+    /// The value that applies to every setting: workspace, else the
+    /// workspace base, else user, else the default.
     pub effective: std::collections::BTreeMap<String, SettingValue>,
+}
+
+/// One entry of `keybindings.json`, as VS Code has it. A `command` that
+/// starts with `-` removes the default binding of that command.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeybindingEntry {
+    /// A key, such as `ctrl+shift+p`, or a chord, such as `ctrl+k ctrl+s`.
+    pub key: String,
+    pub command: String,
+    pub when: Option<String>,
+    /// What the command gets; null when the entry has none.
+    #[ts(type = "unknown")]
+    pub args: Option<serde_json::Value>,
+}
+
+/// The user's `keybindings.json`, next to the user `settings.json`.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct KeybindingsState {
+    /// Empty when the server has no user settings folder.
+    pub path: String,
+    /// The valid entries, in file order: later ones win.
+    pub entries: Vec<KeybindingEntry>,
+    /// One line each: a parse error, or an entry that is not one.
+    pub errors: Vec<String>,
+}
+
+/// Adds entries at the end of `keybindings.json`.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeybindingsAddParams {
+    pub entries: Vec<KeybindingEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeybindingsResult {
+    pub state: KeybindingsState,
+    /// Why nothing was written.
+    pub error: Option<String>,
 }
 
 /// Sets a setting in one `settings.json`; `value: null` removes it there.
@@ -623,7 +674,13 @@ pub enum EditorCommand {
     Insert { text: String },
     Backspace,
     DeleteForward,
+    /// VS Code's `deleteWordLeft` and `deleteWordRight`.
+    DeleteWordLeft,
+    DeleteWordRight,
     Newline,
+    /// VS Code's `editor.action.insertLineAfter` and `insertLineBefore`.
+    InsertLineAfter,
+    InsertLineBefore,
     Tab,
     Move { motion: MotionKind, extend: bool },
     Undo,

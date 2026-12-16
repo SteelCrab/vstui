@@ -41,6 +41,9 @@ import type { HoverResult } from "./HoverResult";
 import type { InitializeParams } from "./InitializeParams";
 import type { InitializeResult } from "./InitializeResult";
 import type { InsertCompletionParams } from "./InsertCompletionParams";
+import type { KeybindingsAddParams } from "./KeybindingsAddParams";
+import type { KeybindingsResult } from "./KeybindingsResult";
+import type { KeybindingsState } from "./KeybindingsState";
 import type { LanguageEditedParams } from "./LanguageEditedParams";
 import type { LanguageMessageParams } from "./LanguageMessageParams";
 import type { LanguagePositionParams } from "./LanguagePositionParams";
@@ -105,6 +108,9 @@ export interface Methods {
   "settings/update": { params: SettingsUpdateParams; result: SettingsResult };
   "settings/file": { params: SettingsFileParams; result: SettingsFileResult };
   "settings/contribute": { params: SettingsContributeParams; result: SettingsResult };
+  "keybindings/get": { params: Empty; result: KeybindingsState };
+  "keybindings/file": { params: Empty; result: SettingsFileResult };
+  "keybindings/add": { params: KeybindingsAddParams; result: KeybindingsResult };
   "agents/send": { params: AgentsSendParams; result: AgentsSendResult };
   "agents/stop": { params: Empty; result: Empty };
   "agents/new": { params: Empty; result: Empty };
@@ -162,6 +168,7 @@ export interface Notifications {
   "fs/changed": FsChangedParams;
   "scm/changed": ScmChangedParams;
   "settings/changed": SettingsChangedParams;
+  "keybindings/changed": KeybindingsState;
   "agents/event": AgentsEventParams;
   "language/diagnostics": DiagnosticsParams;
   "language/status": LanguageStatusParams;

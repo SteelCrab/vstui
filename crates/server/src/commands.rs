@@ -17,7 +17,11 @@ pub fn apply(doc: &mut Document, command: EditorCommand) {
         }
         EditorCommand::Backspace => doc.edit(Buffer::backspace),
         EditorCommand::DeleteForward => doc.edit(Buffer::delete_forward),
+        EditorCommand::DeleteWordLeft => doc.edit(Buffer::delete_word_left),
+        EditorCommand::DeleteWordRight => doc.edit(Buffer::delete_word_right),
         EditorCommand::Newline => doc.edit(Buffer::newline),
+        EditorCommand::InsertLineAfter => doc.edit(Buffer::insert_line_after),
+        EditorCommand::InsertLineBefore => doc.edit(Buffer::insert_line_before),
         EditorCommand::Tab => doc.edit(Buffer::insert_tab),
         EditorCommand::Move { motion, extend } => {
             let page = doc.view.height.saturating_sub(1).max(1);

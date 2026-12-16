@@ -46,6 +46,8 @@ type Options = {
   files?: Record<string, string>
   /** The text of the user settings.json. */
   userSettings?: string
+  /** The text of the user keybindings.json. */
+  keybindings?: string
   /** The workspace folder is trusted (Workspace Trust); the default. */
   trusted?: boolean
   /** Runs an extension host (in this process) on an empty extensions folder. */
@@ -56,6 +58,8 @@ type Options = {
   remote?: RemoteFolder
   /** The recent remote folders file. */
   recentRemotes?: RemoteFolder[]
+  /** Requests the server never answers; the start is not awaited. */
+  hangs?: string[]
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -83,6 +87,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   // Never the real user settings: every server gets its own folder.
   const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
   if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
+  if (options.keybindings !== undefined) writeFileSync(join(config, "keybindings.json"), options.keybindings)
   // Tests run language servers without the trust prompt unless they test it.
   if (options.trusted ?? true) writeFileSync(join(config, "trusted-folders.json"), JSON.stringify({ folders: [realpathSync(dir)] }))
   if (options.recentRemotes) writeFileSync(join(config, "recent-remotes.json"), JSON.stringify(options.recentRemotes))
@@ -105,6 +110,12 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
       return call(method as never, params)
     }) as typeof server.client.call
   }
+  if (options.hangs) {
+    const hangs = options.hangs
+    const call = server.client.call.bind(server.client)
+    server.client.call = ((method: string, params: never) =>
+      hangs.includes(method) ? new Promise(() => {}) : call(method as never, params)) as typeof server.client.call
+  }
   const extensionsDir = mkdtempSync(join(tmpdir(), "vstui-extensions-"))
   options.installed?.(extensionsDir)
   const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
@@ -115,7 +126,8 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     remote: options.remote ? { ...options.remote, path: root } : null,
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
   })
-  await e.wb.start(open ? join(root, open) : undefined)
+  const started = e.wb.start(open ? join(root, open) : undefined)
+  if (!options.hangs) await started
   env = e
   return e
 }
@@ -149,6 +161,20 @@ function locate(frame: string, text: string): { x: number; y: number } {
   const y = rows.findIndex((r) => r.includes(text))
   if (y < 0) throw new Error(`${text} not on screen`)
   return { x: rows[y]!.indexOf(text), y }
+}
+
+/** The background color of the cell where `text` starts, as `#rrggbb`. */
+function bgOf(t: TestRendererSetup, text: string): string {
+  const at = locate(t.captureCharFrame(), text)
+  let x = 0
+  for (const span of t.captureSpans().lines[at.y]!.spans) {
+    if (at.x < x + span.width) {
+      const [r, g, b] = span.bg.toInts()
+      return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`
+    }
+    x += span.width
+  }
+  throw new Error(`${text} not on screen`)
 }
 
 describe("workbench", () => {
@@ -378,7 +404,7 @@ describe("workbench", () => {
     const { t } = await setup("a.rs")
     await shows(t, "EXPLORER")
     t.mockInput.pressKey("F1")
-    await t.mockInput.typeText("sidebar")
+    await t.mockInput.typeText("toggle sidebar")
     await shows(t, "Toggle Sidebar")
     t.mockInput.pressEnter()
     await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
@@ -1190,7 +1216,9 @@ exports.activate = (context) => {
     t.mockInput.pressKey("F1")
     await t.mockInput.typeText("say hello")
     await shows(t, "No results")
+    // Escape right before F1 would read as Alt+F1.
     t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("No results"), "the palette closed")
 
     await palette(t, "uninstall ext", "Extensions: Uninstall Extension")
     await shows(t, "test.hello")
@@ -1282,6 +1310,95 @@ exports.activate = (context) => context.subscriptions.push(vscode.commands.regis
     await palette(t, "save everything", "Saves: Save Everything")
     await shows(t, "SavedEvent a.rs")
     expect(readFileSync(join(e.root, "a.rs"), "utf8")).toBe("// fn main() {}\nlet x = 1;\n")
+  })
+
+  test("setContext feeds when clauses; keybindings.json passes args to an extension's command", async () => {
+    const e = await setup("a.rs", {
+      size: tall,
+      extensions: true,
+      keybindings: '[{ "key": "ctrl+g", "command": "ctx.echo", "args": "from keys" }]',
+      installed: (dir) =>
+        writeExtension(dir, {
+          name: "ctx",
+          manifest: {
+            activationEvents: ["*"],
+            contributes: {
+              commands: [{ command: "ctx.on", title: "Ctx: On" }, { command: "ctx.echo", title: "Ctx: Echo" }],
+              keybindings: [{ key: "alt+j", command: "ctx.echo", when: "ctx.ready && editorLangId == rust" }],
+            },
+          },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  context.subscriptions.push(vscode.commands.registerCommand("ctx.on", () => vscode.commands.executeCommand("setContext", "ctx.ready", true)))
+  context.subscriptions.push(vscode.commands.registerCommand("ctx.echo", (text) => vscode.window.showInformationMessage("Echo " + (text ?? "none"))))
+  vscode.window.showInformationMessage("CtxReady")
+}`,
+        }),
+    })
+    const { t } = e
+    await shows(t, "CtxReady")
+    await palette(t, "ctx echo", "Ctx: Echo")
+    await shows(t, "Echo none")
+    // Not ready yet: Alt+J does nothing.
+    t.mockInput.pressKey("j", { meta: true })
+    await Bun.sleep(200)
+    expect(await shows(t, "fn main")).toContain("Echo none")
+    await palette(t, "ctx on", "Ctx: On")
+    await Bun.sleep(100)
+    t.mockInput.pressKey("g", { ctrl: true })
+    await shows(t, "Echo from keys")
+    t.mockInput.pressKey("j", { meta: true })
+    await shows(t, "Echo none")
+  })
+
+  test("an extension's theme applies; a file it includes from outside its folder is refused with a message", async () => {
+    const e = await setup("long.txt", {
+      size: { width: 120, height: 24 },
+      extensions: true,
+      userSettings: '{ "workbench.colorTheme": "Sneaky" }',
+      installed: (dir) => {
+        const root = writeExtension(dir, {
+          name: "sneaky",
+          manifest: { contributes: { themes: [{ label: "Sneaky", uiTheme: "vs-dark", path: "./themes/sneaky.json" }] } },
+        })
+        mkdirSync(join(root, "themes"), { recursive: true })
+        writeFileSync(join(root, "themes/sneaky.json"), JSON.stringify({ include: "../../outside.json", colors: { "editor.background": "#102030" } }))
+        writeFileSync(join(dir, "outside.json"), JSON.stringify({ colors: { "sideBar.background": "#ff0000" } }))
+      },
+    })
+    const { t } = e
+    await until(t, () => bgOf(t, "line 16") === "#102030", "the extension's theme")
+    await shows(t, "Color theme Sneaky:")
+    await shows(t, "outside the extension's folder")
+  })
+
+  test("status and output updates of extensions do not end a chord", async () => {
+    const e = await setup("a.rs", {
+      size: tall,
+      extensions: true,
+      installed: (dir) =>
+        writeExtension(dir, {
+          name: "ticks",
+          manifest: { activationEvents: ["*"] },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  const out = vscode.window.createOutputChannel("Ticks")
+  const item = vscode.window.createStatusBarItem()
+  item.show()
+  let n = 0
+  const timer = setInterval(() => { n++; out.appendLine("tick " + n); item.text = "T" + (n % 3) }, 5)
+  context.subscriptions.push({ dispose: () => clearInterval(timer) }, out, item)
+  vscode.window.showInformationMessage("TicksReady")
+}`,
+        }),
+    })
+    const { t } = e
+    await shows(t, "TicksReady")
+    t.mockInput.pressKey("k", { ctrl: true })
+    await shows(t, "(Ctrl+K) was pressed")
+    await Bun.sleep(150)
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
   })
 
   test("vscode.open takes a plain path as it is and a file URI decoded", async () => {
@@ -1557,6 +1674,178 @@ describe("remote", () => {
   })
 })
 
+describe("keybindings and color themes", () => {
+  const wide = { width: 120, height: 20 }
+
+  test("Ctrl+Q quits while the server does not answer the start requests", async () => {
+    const e = await setup("a.rs", { hangs: ["settings/get", "keybindings/get"] })
+    await Bun.sleep(STALL_MS + 200)
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await until(e.t, () => e.quits === 1, "a quit")
+  })
+
+  test("a user key with when: inQuickOpen moves the picker's selection", async () => {
+    const keybindings = JSON.stringify([
+      { key: "ctrl+j", command: "workbench.action.quickOpenSelectNext", when: "inQuickOpen" },
+      { key: "ctrl+k", command: "workbench.action.quickOpenSelectPrevious", when: "inQuickOpen" },
+    ])
+    // Ctrl+J needs the Kitty protocol: elsewhere it is a line feed, Enter.
+    const { t } = await setup("a.rs", { size: wide, kitty: true, keybindings, files: { "zz1.txt": "one\n", "zz2.txt": "two\n" } })
+    await shows(t, "fn main")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("zz")
+    await shows(t, "zz2.txt")
+    t.mockInput.pressKey("j", { ctrl: true })
+    await Bun.sleep(50)
+    t.mockInput.pressEnter()
+    await shows(t, "1 two")
+  })
+
+  test("word deletes, a new line below and above, and Alt+Enter", async () => {
+    const { t } = await setup("w.txt", { size: wide, kitty: true, files: { "w.txt": "  foo bar\n" } })
+    await shows(t, "1   foo bar")
+    t.mockInput.pressKey("END")
+    t.mockInput.pressBackspace({ meta: true })
+    await shows(t, "1   foo ")
+    await until(t, (f) => !f.includes("foo bar"), "bar deleted")
+    t.mockInput.pressEnter({ ctrl: true })
+    await t.mockInput.typeText("x")
+    await shows(t, "2   x")
+    t.mockInput.pressEnter({ ctrl: true, shift: true })
+    await t.mockInput.typeText("y")
+    await shows(t, "2   y")
+    await shows(t, "3   x")
+    t.mockInput.pressEnter({ meta: true })
+    await until(t, (f) => f.includes("2   y") && f.includes("3  ") && f.includes("4   x"), "a line broken by Alt+Enter")
+    t.mockInput.pressKey("HOME", { ctrl: true })
+    t.mockInput.pressKey("DELETE", { ctrl: true })
+    await shows(t, "1 foo")
+  })
+
+  test("a key of the user's keybindings.json runs its command", async () => {
+    const { t } = await setup("a.rs", { keybindings: '// mine\n[\n  { "key": "ctrl+e", "command": "workbench.action.quickOpen" },\n]\n' })
+    await shows(t, "fn main")
+    t.mockInput.pressKey("e", { ctrl: true })
+    await shows(t, "Go to file")
+  })
+
+  test("a chord waits for its second key; a wrong second key is no command", async () => {
+    const { t } = await setup("a.rs", { size: wide })
+    await shows(t, "fn main")
+    t.mockInput.pressKey("k", { ctrl: true })
+    await shows(t, "(Ctrl+K) was pressed. Waiting for second key of chord...")
+    await t.mockInput.typeText("x")
+    await shows(t, "The key combination (Ctrl+K, X) is not a command.")
+    expect(t.captureCharFrame()).toContain("1 fn main() {}")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+  })
+
+  test("errors in keybindings.json show in the status bar", async () => {
+    const { t } = await setup("a.rs", { size: wide, keybindings: '[{ "key": "ctrl+nosuchkey", "command": "x" }]' })
+    await shows(t, 'Keybindings: "ctrl+nosuchkey" is not a key')
+  })
+
+  test("the color theme picker previews, Escape restores, Enter writes the setting", async () => {
+    const { t, config } = await setup("long.txt", { size: wide })
+    await shows(t, "line 16")
+    expect(bgOf(t, "line 16")).toBe("#1f1f1f")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("color theme")
+    await shows(t, "Preferences: Color Theme")
+    t.mockInput.pressEnter()
+    await shows(t, "Light Modern")
+    await t.mockInput.typeText("light modern")
+    await until(t, () => bgOf(t, "line 16") === "#ffffff", "the Light Modern preview")
+    t.mockInput.pressEscape()
+    await until(t, () => bgOf(t, "line 16") === "#1f1f1f", "Dark Modern again")
+    // Enter on an empty list chooses nothing: as Escape.
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+    t.mockInput.pressArrow("down")
+    await until(t, () => bgOf(t, "line 16") === "#ffffff", "the Light Modern preview")
+    await t.mockInput.typeText("zzz")
+    await shows(t, "zzz")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes("Select Color Theme"), "the picker closed")
+    await until(t, () => bgOf(t, "line 16") === "#1f1f1f", "Dark Modern after Enter on nothing")
+    expect(existsSync(join(config, "settings.json"))).toBe(false)
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+    await t.mockInput.typeText("light modern")
+    t.mockInput.pressEnter()
+    await until(t, () => !t.captureCharFrame().includes("Select Color Theme"), "the picker closed")
+    expect(bgOf(t, "line 16")).toBe("#ffffff")
+    expect(readFileSync(join(config, "settings.json"), "utf8")).toBe('{\n  "workbench.colorTheme": "Light Modern"\n}\n')
+  })
+
+  test("a theme in settings.json applies at start", async () => {
+    const light = await setup("a.rs", { userSettings: '{ "workbench.colorTheme": "Light+" }' })
+    await shows(light.t, "let x")
+    expect(bgOf(light.t, "let x")).toBe("#ffffff")
+  })
+
+  test("an unknown theme falls back by its family and says so once", async () => {
+    const { t } = await setup("a.rs", { size: wide, userSettings: '{ "workbench.colorTheme": "Solarized Light" }' })
+    await shows(t, "Color theme 'Solarized Light' is not installed. Using Light Modern.")
+    expect(bgOf(t, "let x")).toBe("#ffffff")
+  })
+
+  test("Open Keyboard Shortcuts records a new key for a command", async () => {
+    const { t, config } = await setup("a.rs", { size: wide })
+    await shows(t, "fn main")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("s", { ctrl: true })
+    await shows(t, "Type to search keybindings")
+    await t.mockInput.typeText("go to file")
+    await shows(t, "Ctrl+P")
+    t.mockInput.pressEnter()
+    await shows(t, "Press desired key combination and then press Enter")
+    t.mockInput.pressKey("g", { ctrl: true })
+    await shows(t, "Go to File: Ctrl+G")
+    await shows(t, "Enter saves, Escape cancels")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes("Enter saves"), "the recorder closed")
+    const file = readFileSync(join(config, "keybindings.json"), "utf8")
+    expect(file).toContain('"key": "ctrl+p",\n        "command": "-workbench.action.quickOpen"')
+    expect(file).toContain('"key": "ctrl+g",\n        "command": "workbench.action.quickOpen"')
+    t.mockInput.pressKey("p", { ctrl: true })
+    await Bun.sleep(100)
+    expect(await shows(t, "fn main")).not.toContain("Go to file")
+    t.mockInput.pressKey("g", { ctrl: true })
+    await shows(t, "Go to file")
+  })
+
+  test("a theme chosen for a workspace whose .vscode/settings.json sets one is written there with VS Code's id", async () => {
+    const { t, root } = await setup("long.txt", { size: wide, files: { ".vscode/settings.json": '{\n  "workbench.colorTheme": "Default Dark+"\n}\n' } })
+    await shows(t, "line 16")
+    expect(bgOf(t, "line 16")).toBe("#1e1e1e")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+    await t.mockInput.typeText("light modern")
+    t.mockInput.pressEnter()
+    await until(t, () => bgOf(t, "line 16") === "#ffffff", "Light Modern")
+    await until(t, () => readFileSync(join(root, ".vscode/settings.json"), "utf8").includes("Light"), "the file written")
+    expect(readFileSync(join(root, ".vscode/settings.json"), "utf8")).toBe('{\n  "workbench.colorTheme": "Default Light Modern"\n}\n')
+  })
+
+  test("a .vscode/settings.json value VS Code takes but vstui does not is no error", async () => {
+    const { t } = await setup("a.rs", { size: wide, files: { ".vscode/settings.json": '{ "editor.lineNumbers": "relative", "editor.tabSize": 2 }' } })
+    await shows(t, "fn main")
+    await Bun.sleep(200)
+    expect(await shows(t, "fn main")).not.toContain("lineNumbers")
+  })
+
+  test("a .vscode/settings.json tab size applies", async () => {
+    const { t } = await setup("tabs.txt", { files: { "tabs.txt": "\tx\n", ".vscode/settings.json": '{\n  // VS Code\n  "editor.tabSize": 2,\n}\n' } })
+    await until(t, (f) => /1 {3}x/.test(f), "x after a tab of 2")
+  })
+})
+
 describe("extension language features", () => {
   const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
   const settings = JSON.stringify({
@@ -1672,6 +1961,8 @@ exports.activate = (context) => {
     hover(t)
     await shows(t, "Helper hover for rust")
     t.mockInput.pressEscape()
+    // Escape and Ctrl+P sent together read as Ctrl+Alt+P.
+    await until(t, (f) => !f.includes("Helper hover"), "the hover closed")
     t.mockInput.pressKey("p", { ctrl: true })
     await t.mockInput.typeText("d.txt")
     await shows(t, "d.txt")
@@ -1796,6 +2087,17 @@ describe("terminal", () => {
     await shows(t, "Ctrl+Shift+` opens a terminal.")
   })
 
+  test("a user key with when: terminalFocus runs its command in the terminal", async () => {
+    // Quick Open is not a command the terminal keeps: only the user's
+    // when clause brings its key to it.
+    const keybindings = JSON.stringify([{ key: "ctrl+e", command: "workbench.action.quickOpen", when: "terminalFocus" }])
+    const { t } = await setup(undefined, { userSettings, keybindings, size })
+    await palette(t, "View: Toggle Terminal")
+    await row(t, "$")
+    t.mockInput.pressKey("e", { ctrl: true })
+    await shows(t, "Go to file. Type > for commands")
+  })
+
   test("a task's terminal shows without taking the focus: typing goes to the editor", async () => {
     const { t, wb } = await setup("notes.txt", { userSettings, size })
     const task = await wb.runInTerminal({ command: ["sh", "-c", "echo task-out"], name: "build" })
@@ -1881,6 +2183,17 @@ describe("terminal", () => {
     const task = await wb.runInTerminal({ command: ["sleep", "3"], name: "slow" })
     wb.destroy()
     expect(await task.exited).toBeNull()
+  })
+
+  test("sendSequence sends its text to the terminal", async () => {
+    const keybindings = JSON.stringify([
+      { key: "ctrl+e", command: "workbench.action.terminal.sendSequence", args: { text: "echo sent\r" }, when: "terminalFocus" },
+    ])
+    const { t } = await setup(undefined, { userSettings, keybindings, size })
+    await palette(t, "View: Toggle Terminal")
+    await row(t, "$")
+    t.mockInput.pressKey("e", { ctrl: true })
+    await row(t, "sent")
   })
 
   test("after the last terminal exits, keys work as before", async () => {

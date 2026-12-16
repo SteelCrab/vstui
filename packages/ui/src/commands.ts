@@ -1,101 +1,237 @@
-// Commands for the command palette. Each runs the same action as its key.
+// The command registry: every built-in command by its VS Code id, with its
+// title, default keys, `when` clause and the action it runs. The palette,
+// key handling (keybindings.ts), extensions' `executeCommand` and
+// keybindings.json all use it.
 
+import type { MotionKind } from "@vstui/protocol"
 import { fuzzyMatch } from "./fuzzy"
 import type { EditorAction, GlobalAction, LanguageCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 
-/** `id` tells apart commands with one title (extensions'); else the title is the id. */
-export type Command = { id?: string; title: string; keys?: string; action: GlobalAction | EditorAction }
+export type Action = GlobalAction | EditorAction
 
-const editor = (type: "undo" | "redo" | "selectAll" | "addCursorAbove" | "addCursorBelow"): EditorAction => ({
-  kind: "command",
-  command: { type },
-})
+/** A default key: a key string, or one with its own `when` clause. */
+export type DefaultKey = string | { key: string; when: string }
 
+export type CommandSpec = {
+  /** VS Code's id, or `vstui.*` for commands VS Code does not have. */
+  id: string
+  /** The palette title; commands without one, such as cursor moves, are not listed. */
+  title?: string
+  keys?: DefaultKey[]
+  /** When the default keys apply. */
+  when?: string
+  action: Action
+}
+
+/** A command the palette lists. Extension commands come with their own ids. */
+export type Command = { id: string; title: string; action: Action }
+
+type EditorCommandType =
+  | "undo"
+  | "redo"
+  | "selectAll"
+  | "addCursorAbove"
+  | "addCursorBelow"
+  | "backspace"
+  | "deleteForward"
+  | "deleteWordLeft"
+  | "deleteWordRight"
+  | "insertLineAfter"
+  | "insertLineBefore"
+  | "tab"
+  | "collapseCursors"
+const editor = (type: EditorCommandType): EditorAction => ({ kind: "command", command: { type } })
+const move = (motion: MotionKind, extend: boolean): EditorAction => ({ kind: "command", command: { type: "move", motion, extend } })
+
+const TEXT = "editorTextFocus"
 const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
 const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
 
-export const COMMANDS: Command[] = [
-  { title: "Go to File", keys: "Ctrl+P", action: { kind: "quickOpen" } },
-  { title: "File: Save", keys: "Ctrl+S", action: { kind: "save" } },
-  { title: "View: Close Editor", keys: "Ctrl+W", action: { kind: "closeTab" } },
-  { title: "View: Next Editor", keys: "Ctrl+PageDown", action: { kind: "nextTab" } },
-  { title: "View: Previous Editor", keys: "Ctrl+PageUp", action: { kind: "prevTab" } },
-  { title: "View: Toggle Sidebar", keys: "Ctrl+B", action: { kind: "toggleSidebar" } },
-  { title: "View: Toggle Sidebar Focus", keys: "Ctrl+E", action: { kind: "toggleFocus" } },
-  { title: "View: Show Explorer", keys: "Ctrl+Shift+E", action: { kind: "showView", view: "explorer" } },
-  { title: "View: Show Search", keys: "Ctrl+Shift+F", action: { kind: "showView", view: "search" } },
-  { title: "View: Show Source Control", keys: "Ctrl+Shift+G", action: { kind: "showView", view: "scm" } },
-  { title: "Search: Find in Files", keys: "Ctrl+Shift+F", action: { kind: "showView", view: "search" } },
-  { title: "Preferences: Open Settings", keys: "Ctrl+,", action: { kind: "showView", view: "settings" } },
-  { title: "Preferences: Open User Settings (JSON)", action: { kind: "openSettingsFile", scope: "user" } },
-  { title: "Preferences: Open Workspace Settings (JSON)", action: { kind: "openSettingsFile", scope: "workspace" } },
-  { title: "Agents: Open Chat", keys: "Ctrl+Alt+I", action: { kind: "showView", view: "agents" } },
-  { title: "Agents: New Chat", action: { kind: "agentsNew" } },
-  { title: "Agents: Stop", action: { kind: "agentsStop" } },
-  { title: "View: Show Extensions", keys: "Ctrl+Shift+X", action: { kind: "showView", view: "extensions" } },
-  { title: "Extensions: Install from VSIX...", action: { kind: "extensionsInstallVsix" } },
-  { title: "Extensions: Show Installed Extensions", action: { kind: "extensionsShowInstalled" } },
-  { title: "Extensions: Enable Extension", action: { kind: "extensionsPick", action: "enable" } },
-  { title: "Extensions: Disable Extension", action: { kind: "extensionsPick", action: "disable" } },
-  { title: "Extensions: Uninstall Extension", action: { kind: "extensionsPick", action: "uninstall" } },
-  { title: "Output: Show Output Channel...", action: { kind: "showOutput" } },
-  { title: "Remote-SSH: Connect to Host...", action: { kind: "remoteConnect" } },
-  { title: "Remote-SSH: Reconnect", action: { kind: "remoteReconnect" } },
-  { title: "Remote: Close Remote Connection", action: { kind: "remoteClose" } },
-  { title: "View: Show Remote Explorer", action: { kind: "showView", view: "remote" } },
-  { title: "Find", keys: "Ctrl+F", action: { kind: "find" } },
-  { title: "Replace", keys: "Ctrl+H", action: { kind: "replace" } },
-  { title: "Find Next", keys: "F3", action: { kind: "findNext" } },
-  { title: "Find Previous", keys: "Shift+F3", action: { kind: "findPrevious" } },
-  { title: "Edit: Undo", keys: "Ctrl+Z", action: editor("undo") },
-  { title: "Edit: Redo", keys: "Ctrl+Y", action: editor("redo") },
-  { title: "Edit: Select All", keys: "Ctrl+A", action: editor("selectAll") },
-  { title: "Edit: Copy", keys: "Ctrl+C", action: { kind: "copy", cut: false } },
-  { title: "Edit: Cut", keys: "Ctrl+X", action: { kind: "copy", cut: true } },
-  { title: "Edit: Paste", keys: "Ctrl+V", action: { kind: "paste" } },
-  { title: "Edit: Add Cursor Above", keys: "Ctrl+Alt+Up", action: editor("addCursorAbove") },
-  { title: "Edit: Add Cursor Below", keys: "Ctrl+Alt+Down", action: editor("addCursorBelow") },
-  { title: "Go to Definition", keys: "F12", action: language("definition") },
-  { title: "Go to Type Definition", action: language("typeDefinition") },
-  { title: "Go to Implementations", action: language("implementation") },
-  { title: "Go to References", keys: "Shift+F12", action: language("references") },
-  { title: "Go to Symbol in Editor...", keys: "Ctrl+Shift+O", action: language("symbols") },
-  { title: "Go Back", keys: "Ctrl+-", action: language("back") },
-  { title: "Go Forward", keys: "Ctrl+Shift+-", action: language("forward") },
-  { title: "Rename Symbol", keys: "F2", action: language("rename") },
-  { title: "Format Document", keys: "Shift+Alt+F", action: language("format") },
-  { title: "Trigger Suggest", keys: "Ctrl+Space", action: language("suggest") },
-  { title: "Show or Focus Hover", keys: "Ctrl+K Ctrl+I", action: language("hover") },
-  { title: "Developer: Restart Language Server", action: language("restart") },
-  { title: "Workspaces: Manage Workspace Trust", action: { kind: "manageTrust" } },
-  { title: "View: Toggle Panel", keys: "Ctrl+J", action: { kind: "togglePanel" } },
-  { title: "View: Toggle Problems", keys: "Ctrl+Shift+M", action: { kind: "toggleProblems" } },
-  { title: "View: Toggle Terminal", keys: "Ctrl+`", action: { kind: "toggleTerminal" } },
-  { title: "Terminal: Create New Terminal", keys: "Ctrl+Shift+`", action: { kind: "newTerminal" } },
-  { title: "Terminal: Kill the Active Terminal Instance", action: terminal("kill") },
-  { title: "Terminal: Focus Next Terminal", action: terminal("next") },
-  { title: "Terminal: Focus Previous Terminal", action: terminal("previous") },
-  { title: "Terminal: Clear", action: terminal("clear") },
-  { title: "Terminal: Rename", action: terminal("rename") },
-  { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },
-]
-
-/** Commands that match the query, best first; `extra` are the extensions'. */
-export function commandItems(query: string, extra: Command[] = []): PickerItem[] {
-  return [...COMMANDS, ...extra].flatMap((command, order) => {
-    const match = fuzzyMatch(query, command.title)
-    return match ? [{ command, order, match }] : []
-  })
-    .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
-    .map(({ command, match }) => ({ id: command.id ?? command.title, label: command.title, labelMatches: match.indices, keys: command.keys }))
+/** VS Code's cursor commands: `cursorLeft`, and `cursorLeftSelect` with Shift. */
+function cursor(id: string, motion: MotionKind, keys: string[]): CommandSpec[] {
+  return [
+    { id, keys, when: TEXT, action: move(motion, false) },
+    { id: `${id}Select`, keys: keys.map((k) => `shift+${k}`), when: TEXT, action: move(motion, true) },
+  ]
 }
 
-export function commandByTitle(title: string): Command | undefined {
-  return COMMANDS.find((c) => c.title === title)
+export const COMMANDS: CommandSpec[] = [
+  { id: "workbench.action.quickOpen", title: "Go to File", keys: ["ctrl+p"], action: { kind: "quickOpen" } },
+  { id: "workbench.action.showCommands", title: "Show All Commands", keys: ["ctrl+shift+p", "f1"], action: { kind: "commandPalette" } },
+  { id: "workbench.action.files.save", title: "File: Save", keys: ["ctrl+s"], action: { kind: "save" } },
+  { id: "workbench.action.files.saveAll", title: "File: Save All", action: { kind: "saveAll" } },
+  { id: "workbench.action.closeActiveEditor", title: "View: Close Editor", keys: ["ctrl+w"], action: { kind: "closeTab" } },
+  { id: "workbench.action.nextEditor", title: "View: Next Editor", keys: ["ctrl+pagedown"], action: { kind: "nextTab" } },
+  { id: "workbench.action.previousEditor", title: "View: Previous Editor", keys: ["ctrl+pageup"], action: { kind: "prevTab" } },
+  { id: "workbench.action.toggleSidebarVisibility", title: "View: Toggle Sidebar", keys: ["ctrl+b"], action: { kind: "toggleSidebar" } },
+  // Ctrl+E goes back and forth between the editor and the sidebar.
+  {
+    id: "workbench.action.focusSideBar",
+    title: "View: Focus into Primary Side Bar",
+    keys: ["ctrl+0", { key: "ctrl+e", when: "!sideBarFocus" }],
+    action: { kind: "focusSideBar" },
+  },
+  {
+    id: "workbench.action.focusActiveEditorGroup",
+    title: "View: Focus Active Editor Group",
+    keys: [{ key: "ctrl+e", when: "sideBarFocus" }],
+    action: { kind: "focusEditor" },
+  },
+  { id: "workbench.action.focusFirstEditorGroup", title: "View: Focus First Editor Group", keys: ["ctrl+1"], action: { kind: "focusEditor" } },
+  { id: "workbench.view.explorer", title: "View: Show Explorer", keys: ["ctrl+shift+e"], action: { kind: "showView", view: "explorer" } },
+  { id: "workbench.view.search", title: "View: Show Search", keys: ["ctrl+shift+f"], action: { kind: "showView", view: "search" } },
+  { id: "workbench.view.scm", title: "View: Show Source Control", keys: ["ctrl+shift+g"], action: { kind: "showView", view: "scm" } },
+  { id: "workbench.action.findInFiles", title: "Search: Find in Files", keys: ["ctrl+shift+f"], action: { kind: "showView", view: "search" } },
+  { id: "workbench.action.openSettings", title: "Preferences: Open Settings", keys: ["ctrl+,"], action: { kind: "showView", view: "settings" } },
+  { id: "workbench.action.openSettingsJson", title: "Preferences: Open User Settings (JSON)", action: { kind: "openSettingsFile", scope: "user" } },
+  {
+    id: "workbench.action.openWorkspaceSettingsFile",
+    title: "Preferences: Open Workspace Settings (JSON)",
+    action: { kind: "openSettingsFile", scope: "workspace" },
+  },
+  {
+    id: "workbench.action.openGlobalKeybindings",
+    title: "Preferences: Open Keyboard Shortcuts",
+    keys: ["ctrl+k ctrl+s"],
+    action: { kind: "openKeybindings" },
+  },
+  { id: "workbench.action.openGlobalKeybindingsFile", title: "Preferences: Open Keyboard Shortcuts (JSON)", action: { kind: "openKeybindingsFile" } },
+  { id: "workbench.action.selectTheme", title: "Preferences: Color Theme", keys: ["ctrl+k ctrl+t"], action: { kind: "selectTheme" } },
+  { id: "workbench.action.chat.open", title: "Agents: Open Chat", keys: ["ctrl+alt+i"], action: { kind: "showView", view: "agents" } },
+  { id: "workbench.action.chat.newChat", title: "Agents: New Chat", action: { kind: "agentsNew" } },
+  { id: "workbench.action.chat.cancel", title: "Agents: Stop", action: { kind: "agentsStop" } },
+  { id: "workbench.view.extensions", title: "View: Show Extensions", keys: ["ctrl+shift+x"], action: { kind: "showView", view: "extensions" } },
+  { id: "workbench.extensions.action.installVSIX", title: "Extensions: Install from VSIX...", action: { kind: "extensionsInstallVsix" } },
+  {
+    id: "workbench.extensions.action.showInstalledExtensions",
+    title: "Extensions: Show Installed Extensions",
+    action: { kind: "extensionsShowInstalled" },
+  },
+  { id: "vstui.extensions.enable", title: "Extensions: Enable Extension", action: { kind: "extensionsPick", action: "enable" } },
+  { id: "vstui.extensions.disable", title: "Extensions: Disable Extension", action: { kind: "extensionsPick", action: "disable" } },
+  { id: "vstui.extensions.uninstall", title: "Extensions: Uninstall Extension", action: { kind: "extensionsPick", action: "uninstall" } },
+  { id: "workbench.action.showOutputChannels", title: "Output: Show Output Channel...", action: { kind: "showOutput" } },
+  { id: "opensshremotes.openEmptyWindowInCurrentWindow", title: "Remote-SSH: Connect to Host...", action: { kind: "remoteConnect" } },
+  { id: "workbench.action.remote.reconnect", title: "Remote-SSH: Reconnect", action: { kind: "remoteReconnect" } },
+  { id: "workbench.action.remote.close", title: "Remote: Close Remote Connection", action: { kind: "remoteClose" } },
+  { id: "workbench.view.remote", title: "View: Show Remote Explorer", action: { kind: "showView", view: "remote" } },
+  { id: "actions.find", title: "Find", keys: ["ctrl+f"], action: { kind: "find" } },
+  { id: "editor.action.startFindReplaceAction", title: "Replace", keys: ["ctrl+h"], action: { kind: "replace" } },
+  { id: "editor.action.nextMatchFindAction", title: "Find Next", keys: ["f3"], action: { kind: "findNext" } },
+  { id: "editor.action.previousMatchFindAction", title: "Find Previous", keys: ["shift+f3"], action: { kind: "findPrevious" } },
+  { id: "undo", title: "Edit: Undo", keys: ["ctrl+z"], when: TEXT, action: editor("undo") },
+  { id: "redo", title: "Edit: Redo", keys: ["ctrl+y", "ctrl+shift+z"], when: TEXT, action: editor("redo") },
+  { id: "editor.action.selectAll", title: "Edit: Select All", keys: ["ctrl+a"], when: TEXT, action: editor("selectAll") },
+  { id: "editor.action.clipboardCopyAction", title: "Edit: Copy", keys: ["ctrl+c"], when: TEXT, action: { kind: "copy", cut: false } },
+  { id: "editor.action.clipboardCutAction", title: "Edit: Cut", keys: ["ctrl+x"], when: TEXT, action: { kind: "copy", cut: true } },
+  { id: "editor.action.clipboardPasteAction", title: "Edit: Paste", keys: ["ctrl+v"], when: TEXT, action: { kind: "paste" } },
+  {
+    id: "editor.action.insertCursorAbove",
+    title: "Edit: Add Cursor Above",
+    keys: ["ctrl+alt+up", "shift+alt+up"],
+    when: TEXT,
+    action: editor("addCursorAbove"),
+  },
+  {
+    id: "editor.action.insertCursorBelow",
+    title: "Edit: Add Cursor Below",
+    keys: ["ctrl+alt+down", "shift+alt+down"],
+    when: TEXT,
+    action: editor("addCursorBelow"),
+  },
+  ...cursor("cursorLeft", "left", ["left"]),
+  ...cursor("cursorRight", "right", ["right"]),
+  ...cursor("cursorUp", "up", ["up"]),
+  ...cursor("cursorDown", "down", ["down"]),
+  // Alt+Left as on macOS; terminals send Option+Left as ESC b, which is Alt+B.
+  ...cursor("cursorWordLeft", "wordLeft", ["ctrl+left", "alt+left", "alt+b"]),
+  ...cursor("cursorWordRight", "wordRight", ["ctrl+right", "alt+right", "alt+f"]),
+  ...cursor("cursorHome", "lineStart", ["home"]),
+  ...cursor("cursorEnd", "lineEnd", ["end"]),
+  ...cursor("cursorTop", "docStart", ["ctrl+home"]),
+  ...cursor("cursorBottom", "docEnd", ["ctrl+end"]),
+  ...cursor("cursorPageUp", "pageUp", ["pageup"]),
+  ...cursor("cursorPageDown", "pageDown", ["pagedown"]),
+  { id: "deleteLeft", keys: ["backspace", "shift+backspace"], when: TEXT, action: editor("backspace") },
+  { id: "deleteRight", keys: ["delete"], when: TEXT, action: editor("deleteForward") },
+  // Option+Backspace arrives as Alt+Backspace (ESC DEL).
+  { id: "deleteWordLeft", keys: ["ctrl+backspace", "alt+backspace"], when: TEXT, action: editor("deleteWordLeft") },
+  { id: "deleteWordRight", keys: ["ctrl+delete", "alt+delete"], when: TEXT, action: editor("deleteWordRight") },
+  // Ctrl+Enter needs the Kitty keyboard protocol; elsewhere it is Enter.
+  { id: "editor.action.insertLineAfter", title: "Insert Line Below", keys: ["ctrl+enter"], when: TEXT, action: editor("insertLineAfter") },
+  { id: "editor.action.insertLineBefore", title: "Insert Line Above", keys: ["ctrl+shift+enter"], when: TEXT, action: editor("insertLineBefore") },
+  { id: "tab", keys: ["tab"], when: TEXT, action: editor("tab") },
+  { id: "removeSecondaryCursors", keys: ["escape"], when: TEXT, action: editor("collapseCursors") },
+  // After removeSecondaryCursors: Escape closes the find widget first.
+  { id: "closeFindWidget", keys: ["escape"], when: "editorFocus && findWidgetVisible", action: { kind: "closeFind" } },
+  { id: "type", action: { kind: "type" } },
+  // Language features (stage 4). Their keys act on the editor's text.
+  { id: "editor.action.revealDefinition", title: "Go to Definition", keys: ["f12"], when: TEXT, action: language("definition") },
+  { id: "editor.action.goToTypeDefinition", title: "Go to Type Definition", action: language("typeDefinition") },
+  { id: "editor.action.goToImplementation", title: "Go to Implementations", action: language("implementation") },
+  { id: "editor.action.goToReferences", title: "Go to References", keys: ["shift+f12"], when: TEXT, action: language("references") },
+  // Ctrl+Shift+O, Ctrl+Shift+- and Shift+Alt+F need the Kitty keyboard
+  // protocol; without it Ctrl+- arrives as Ctrl+_.
+  { id: "workbench.action.gotoSymbol", title: "Go to Symbol in Editor...", keys: ["ctrl+shift+o"], action: language("symbols") },
+  { id: "workbench.action.navigateBack", title: "Go Back", keys: ["ctrl+-", "ctrl+_"], action: language("back") },
+  { id: "workbench.action.navigateForward", title: "Go Forward", keys: ["ctrl+shift+-"], action: language("forward") },
+  { id: "editor.action.rename", title: "Rename Symbol", keys: ["f2"], when: TEXT, action: language("rename") },
+  { id: "editor.action.formatDocument", title: "Format Document", keys: ["shift+alt+f"], when: TEXT, action: language("format") },
+  { id: "editor.action.triggerSuggest", title: "Trigger Suggest", keys: ["ctrl+space"], when: TEXT, action: language("suggest") },
+  // Without the Kitty keyboard protocol Ctrl+I arrives as Tab.
+  { id: "editor.action.showHover", title: "Show or Focus Hover", keys: ["ctrl+k ctrl+i", "ctrl+k tab"], when: TEXT, action: language("hover") },
+  { id: "vstui.languageServer.restart", title: "Developer: Restart Language Server", action: language("restart") },
+  { id: "workbench.trust.manage", title: "Workspaces: Manage Workspace Trust", action: { kind: "manageTrust" } },
+  // The panel and the terminal (stage 5). Ctrl+` needs the Kitty keyboard
+  // protocol: elsewhere it arrives as Ctrl+Space.
+  { id: "workbench.action.togglePanel", title: "View: Toggle Panel", keys: ["ctrl+j"], action: { kind: "togglePanel" } },
+  { id: "workbench.actions.view.problems", title: "View: Toggle Problems", keys: ["ctrl+shift+m"], action: { kind: "toggleProblems" } },
+  { id: "workbench.action.terminal.toggleTerminal", title: "View: Toggle Terminal", keys: ["ctrl+`"], action: { kind: "toggleTerminal" } },
+  { id: "workbench.action.terminal.new", title: "Terminal: Create New Terminal", keys: ["ctrl+shift+`", "ctrl+shift+~"], action: { kind: "newTerminal" } },
+  { id: "workbench.action.terminal.kill", title: "Terminal: Kill the Active Terminal Instance", action: terminal("kill") },
+  { id: "workbench.action.terminal.focusNext", title: "Terminal: Focus Next Terminal", action: terminal("next") },
+  { id: "workbench.action.terminal.focusPrevious", title: "Terminal: Focus Previous Terminal", action: terminal("previous") },
+  { id: "workbench.action.terminal.clear", title: "Terminal: Clear", action: terminal("clear") },
+  { id: "workbench.action.terminal.rename", title: "Terminal: Rename", action: terminal("rename") },
+  {
+    id: "workbench.action.terminal.sendSequence",
+    title: "Terminal: Send Custom Sequence to Terminal",
+    action: { kind: "terminalSend" },
+  },
+  // The picker's commands, for keybindings.json: VS Code has no default
+  // keys for them on Linux.
+  { id: "workbench.action.quickOpenSelectNext", when: "inQuickOpen", action: { kind: "pickerKey", key: "down" } },
+  { id: "workbench.action.quickOpenSelectPrevious", when: "inQuickOpen", action: { kind: "pickerKey", key: "up" } },
+  { id: "workbench.action.acceptSelectedQuickOpenItem", when: "inQuickOpen", action: { kind: "pickerKey", key: "return" } },
+  { id: "workbench.action.closeQuickOpen", when: "inQuickOpen", action: { kind: "pickerKey", key: "escape" } },
+  { id: "workbench.action.quit", title: "Quit", keys: ["ctrl+q"], action: { kind: "quit" } },
+]
+
+const BY_ID = new Map(COMMANDS.map((c) => [c.id, c]))
+
+export function commandSpec(id: string): CommandSpec | undefined {
+  return BY_ID.get(id)
+}
+
+/** Built-in commands with a title, then `extra` (the extensions'). */
+function listed(extra: Command[]): { itemId: string; command: Command }[] {
+  const builtin = COMMANDS.flatMap((c) => (c.title ? [{ itemId: c.id, command: { id: c.id, title: c.title, action: c.action } }] : []))
+  return [...builtin, ...extra.map((command) => ({ itemId: `ext:${command.id}`, command }))]
+}
+
+/** Commands that match the query, best first, with the key `keyLabel` gives each. */
+export function commandItems(query: string, extra: Command[], keyLabel: (id: string) => string | undefined): PickerItem[] {
+  return listed(extra)
+    .flatMap((entry, order) => {
+      const match = fuzzyMatch(query, entry.command.title)
+      return match ? [{ ...entry, order, match }] : []
+    })
+    .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
+    .map(({ itemId, command, match }) => ({ id: itemId, label: command.title, labelMatches: match.indices, keys: keyLabel(command.id) }))
 }
 
 /** The command of a picker item id. */
-export function commandById(id: string, extra: Command[] = []): Command | undefined {
-  return [...COMMANDS, ...extra].find((c) => (c.id ?? c.title) === id)
+export function commandById(itemId: string, extra: Command[]): Command | undefined {
+  return listed(extra).find((e) => e.itemId === itemId)?.command
 }

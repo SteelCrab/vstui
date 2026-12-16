@@ -5,7 +5,8 @@ import type { OptimizedBuffer } from "@opentui/core"
 import type { TerminalCursor, TerminalModes, TerminalRun, TerminalScreenParams } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
 import type { PanelAction, PanelContent } from "./panel"
-import { color, terminalAnsi, theme } from "./theme"
+import { ANSI_FIELDS } from "./color-theme"
+import { color, theme } from "./theme"
 
 /** Bits of `TerminalRun.style`; the first four are OpenTUI's attributes too. */
 const BOLD = 1
@@ -19,7 +20,7 @@ const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`
 /** The color of a palette index: the theme's 16, then xterm's 6x6x6 cube
  * and 24 grays. */
 export function paletteColor(index: number): string {
-  if (index < 16) return terminalAnsi[index] ?? theme.terminalForeground
+  if (index < 16) return theme[ANSI_FIELDS[index]!]
   if (index < 232) {
     const level = (n: number) => (n === 0 ? 0 : 55 + n * 40)
     const i = index - 16
@@ -39,8 +40,8 @@ function runColor(value: number | undefined, fallback: string, bold: boolean): s
 /** The colors and OpenTUI attributes a run is drawn with. */
 export function runColors(run: TerminalRun): { fg: string; bg: string; attributes: number } {
   const style = run.style ?? 0
-  const fg = runColor(run.fg, theme.terminalForeground, (style & BOLD) !== 0)
-  const bg = runColor(run.bg, theme.panel, false)
+  const fg = runColor(run.fg, theme.terminalFg, (style & BOLD) !== 0)
+  const bg = runColor(run.bg, theme.terminalBg, false)
   const inverse = (style & INVERSE) !== 0
   return { fg: inverse ? bg : fg, bg: inverse ? fg : bg, attributes: style & ATTRIBUTES }
 }
@@ -161,7 +162,7 @@ export class TerminalContent implements PanelContent {
       this.reported = { cols: w, rows: h }
       queueMicrotask(() => this.events.resize(w, h))
     }
-    const bg = color(theme.panel)
+    const bg = color(theme.terminalBg)
     fill(buf, x, y, w, h, bg)
     const entry = this.model.current()
     if (!entry) {
@@ -173,7 +174,7 @@ export class TerminalContent implements PanelContent {
     if (!cursor.visible || cursor.row >= h || cursor.col >= w) return null
     if (focused) return { x: x + cursor.col, y: y + cursor.row }
     const under = charAt(lines[cursor.row] ?? [], cursor.col)
-    buf.drawText(under, x + cursor.col, y + cursor.row, bg, color(theme.cursor))
+    buf.drawText(under, x + cursor.col, y + cursor.row, bg, color(theme.terminalCursor))
     return null
   }
 }

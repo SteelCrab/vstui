@@ -39,6 +39,10 @@ export type Prompt = {
   /** List the typed item first always: the text is the answer, the items
    * are suggestions. */
   typedFirst?: boolean
+  /** The id of the item selected at first. */
+  selected?: string
+  /** The query matches the detail too, after the label. */
+  searchDetail?: boolean
 }
 
 const FILES_PLACEHOLDER = "Go to file. Type > for commands, @ for symbols."
@@ -138,6 +142,8 @@ export class PickerModel {
     this.prompt = prompt
     this.input.set(text)
     this.setItems(this.promptItems())
+    const first = this.items.findIndex((i) => i.id === prompt.selected)
+    if (first >= 0) this.selected = first
   }
 
   placeholder(): string {
@@ -152,11 +158,24 @@ export class PickerModel {
     const prompt = this.prompt
     if (!prompt) return []
     const query = this.query()
+    // With `searchDetail` the keys count too: `ctrl+p` finds Ctrl+P first.
+    const keyQuery = query.trim().toLowerCase().replace(/\s+/g, " ")
+    const keyRank = (item: PickerItem): number | null => {
+      const keys = prompt.searchDetail && keyQuery ? item.keys?.toLowerCase() : undefined
+      if (keys === keyQuery) return 0
+      return keys?.includes(keyQuery) ? 2 : null
+    }
+    // Lower ranks first: the exact key, the label, part of a key, the detail.
     const matches = prompt.items.flatMap((item, order) => {
+      const byKey = keyRank(item)
+      if (byKey === 0) return [{ item: { ...item, labelMatches: [] }, order, score: 0, rank: 0 }]
       const match = fuzzyMatch(query, item.label)
-      return match ? [{ item: { ...item, labelMatches: match.indices }, order, score: match.score }] : []
+      if (match) return [{ item: { ...item, labelMatches: match.indices }, order, score: match.score, rank: 1 }]
+      if (byKey !== null) return [{ item: { ...item, labelMatches: [] }, order, score: 0, rank: byKey }]
+      const detail = prompt.searchDetail && item.detail ? fuzzyMatch(query, item.detail) : null
+      return detail ? [{ item: { ...item, labelMatches: [], detailMatches: detail.indices }, order, score: detail.score, rank: 3 }] : []
     })
-    matches.sort((a, b) => b.score - a.score || a.order - b.order)
+    matches.sort((a, b) => a.rank - b.rank || b.score - a.score || a.order - b.order)
     const typed = prompt.typed?.(query) ?? null
     const listed = matches.map((m) => m.item)
     if (!typed || prompt.items.some((i) => i.label === query)) return listed
@@ -350,7 +369,7 @@ export class PickerView extends Renderable {
     const keysWidth = keys ? width(keys) + 2 : 0
     const room = this.width - 3 - keysWidth
     let x = this.x + 2
-    x += matched(buf, x, y, item.label, item.labelMatches, room, color(theme.bright), bg)
+    x += matched(buf, x, y, item.label, item.labelMatches, room, color(selected ? theme.listSelectionFg : theme.bright), bg)
     if (item.detail) matched(buf, x + 1, y, item.detail, item.detailMatches ?? [], this.x + 2 + room - x - 1, color(theme.dim), bg)
     if (keys) buf.drawText(keys, this.x + this.width - keysWidth, y, color(theme.dim), bg)
   }

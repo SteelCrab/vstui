@@ -1,93 +1,22 @@
-// Colors of the dark theme and of syntax highlight names.
+// The colors views draw with, from the color theme (color-theme.ts). Views
+// read `theme` while they draw, so applying another theme redraws all at once.
 
-import { RGBA } from "@opentui/core"
+import { RGBA, TextAttributes } from "@opentui/core"
+import { builtinThemes, loadTheme, type LoadedTheme, type ThemeColors } from "./color-theme"
 
-export const theme = {
-  bg: "#1e1e1e",
-  fg: "#cccccc",
-  panel: "#181818",
-  border: "#2b2b2b",
-  dim: "#858585",
-  faint: "#6e6e6e",
-  bright: "#ffffff",
-  accent: "#4fc1ff",
-  lineNumber: "#6e7681",
-  currentLine: "#282828",
-  selection: "#264f78",
-  cursor: "#aeafad",
-  treeSelected: "#37373d",
-  treeSelectedFocused: "#04395e",
-  tabInactive: "#8b8b8b",
-  modified: "#e2c08d",
-  error: "#f14c4c",
-  ok: "#73c991",
-  findMatch: "#623315",
-  widget: "#252526",
-  input: "#313131",
-  inputFocused: "#3c3c3c",
-  toggleOn: "#1f4f73",
-  added: "#81b88b",
-  untracked: "#73c991",
-  deleted: "#c74e39",
-  conflict: "#e4676b",
-  badge: "#0078d4",
-  button: "#0e639c",
-  gutterAdded: "#2ea043",
-  gutterModified: "#0078d4",
-  gutterRemoved: "#f85149",
-  warning: "#cca700",
-  info: "#3794ff",
-  /** Backgrounds of text with a problem, under its underline. */
-  errorBg: "#4b1d1d",
-  warningBg: "#3d3416",
-  infoBg: "#1b3147",
-  /** VS Code's `terminal.foreground`; the background is the panel's. */
-  terminalForeground: "#cccccc",
-} as const
+let current: LoadedTheme = loadTheme(builtinThemes()[0]!)
 
-/** VS Code's `terminal.ansiBlack` to `terminal.ansiBrightWhite` (Dark Modern). */
-export const terminalAnsi: readonly string[] = [
-  "#000000",
-  "#cd3131",
-  "#0dbc79",
-  "#e5e510",
-  "#2472c8",
-  "#bc3fbc",
-  "#11a8cd",
-  "#e5e5e5",
-  "#666666",
-  "#f14c4c",
-  "#23d18b",
-  "#f5f543",
-  "#3b8eea",
-  "#d670d6",
-  "#29b8db",
-  "#e5e5e5",
-]
+/** The colors of the theme that applies: Dark Modern until another applies. */
+export const theme: ThemeColors = { ...current.colors }
 
-const syntax: Record<string, string> = {
-  attribute: "#dcdcaa",
-  comment: "#6a9955",
-  constant: "#4fc1ff",
-  "constant.builtin": "#569cd6",
-  constructor: "#4ec9b0",
-  escape: "#d7ba7d",
-  function: "#dcdcaa",
-  "function.macro": "#4ec9b0",
-  keyword: "#569cd6",
-  label: "#c8c8c8",
-  module: "#4ec9b0",
-  number: "#b5cea8",
-  operator: "#d4d4d4",
-  property: "#9cdcfe",
-  punctuation: "#d4d4d4",
-  string: "#ce9178",
-  "string.special": "#d16969",
-  tag: "#569cd6",
-  type: "#4ec9b0",
-  variable: "#9cdcfe",
-  "variable.builtin": "#569cd6",
-  "variable.parameter": "#9cdcfe",
+/** Makes `t` the theme views draw with. */
+export function applyTheme(t: LoadedTheme): void {
+  current = t
+  Object.assign(theme, t.colors)
+}
+
+export function currentTheme(): LoadedTheme {
+  return current
 }
 
 const cache = new Map<string, RGBA>()
@@ -101,11 +30,20 @@ export function color(hex: string): RGBA {
   return c
 }
 
-/** Color of a highlight name; `function.method` falls back to `function`. */
+/** The text color of a list row: on the focused selected row every part is
+ * in the list's selection color (list.activeSelectionForeground), as VS
+ * Code draws it; elsewhere `hex`. */
+export function rowFg(selected: boolean, hex: string): RGBA {
+  return color(selected ? theme.listSelectionFg : hex)
+}
+
+/** Color of a highlight name such as `function.method`. */
 export function styleColor(style: string): RGBA {
-  for (let name = style; name; name = name.slice(0, Math.max(0, name.lastIndexOf(".")))) {
-    const hex = syntax[name]
-    if (hex) return color(hex)
-  }
-  return color(theme.fg)
+  return color(current.syntax(style).foreground ?? theme.fg)
+}
+
+/** Bold, italic and underline of a highlight name, as text attributes. */
+export function styleAttributes(style: string): number {
+  const s = current.syntax(style)
+  return (s.bold ? TextAttributes.BOLD : 0) | (s.italic ? TextAttributes.ITALIC : 0) | (s.underline ? TextAttributes.UNDERLINE : 0)
 }

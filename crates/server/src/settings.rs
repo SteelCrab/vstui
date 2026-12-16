@@ -104,6 +104,14 @@ pub fn schema() -> Vec<SettingSchema> {
             int(20, 80),
             SettingValue::Int(28),
         ),
+        def(
+            "workbench.colorTheme",
+            "Color Theme",
+            "Workbench",
+            "The color theme: Dark Modern, Light Modern, Dark+, Light+, High Contrast Dark, or a theme of an extension. Preferences: Color Theme (Ctrl+K Ctrl+T) previews them.",
+            SettingKind::String,
+            SettingValue::Text("Dark Modern".into()),
+        ),
         user_only(def(
             "agents.provider",
             "Provider",
@@ -430,8 +438,11 @@ pub fn read_layer(scope: SettingsScope, path: &Path) -> SettingsLayer {
 /// is an empty layer; a file that does not parse has no values and one
 /// error with its path, line and column. Unknown keys are ignored; the
 /// last of a repeated key counts. A user-only setting in workspace
-/// settings is an error and does not count.
+/// settings is an error and does not count. A value of `.vscode/settings.json`
+/// that VS Code takes but vstui does not, such as `"relative"` line numbers,
+/// is ignored without an error: the file is VS Code's.
 fn read_layer_of(schema: &[SettingSchema], scope: SettingsScope, path: &Path) -> SettingsLayer {
+    let vscode = path.parent().and_then(Path::file_name).is_some_and(|name| name == ".vscode");
     let mut layer = SettingsLayer { path: path.display().to_string(), ..SettingsLayer::default() };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -460,6 +471,7 @@ fn read_layer_of(schema: &[SettingSchema], scope: SettingsScope, path: &Path) ->
             Ok(value) => {
                 layer.values.insert(member.key, value);
             }
+            Err(_) if vscode => {}
             Err(error) => layer.errors.push(error),
         }
     }
@@ -531,12 +543,14 @@ pub fn remote(user: Option<&SettingsLayer>) -> RemoteSshSettings {
     }
 }
 
-/// The two layers: user settings, when the server has a folder for them,
-/// and workspace settings; and the settings extensions contribute.
+/// The layers: user settings, when the server has a folder for them, and
+/// workspace settings, with `.vscode/settings.json` under them when both
+/// workspace files exist; and the settings extensions contribute.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub user: Option<SettingsLayer>,
     pub workspace: SettingsLayer,
+    pub workspace_base: Option<SettingsLayer>,
     /// `vstui.languageServers` starts from vstui's defaults. The binary
     /// turns them on (see main.rs); tests leave them off, so no test
     /// starts a real server.
@@ -575,12 +589,16 @@ impl Settings {
         read_layer_of(&self.schema(), scope, path)
     }
 
-    /// The workspace value, else the user value, else the default.
+    /// The workspace value, else the workspace base value, else the user
+    /// value, else the default.
     fn effective_values(&self) -> BTreeMap<String, SettingValue> {
         self.schema()
             .into_iter()
             .map(|s| {
-                let set = self.workspace.values.get(&s.key).or_else(|| self.user.as_ref().and_then(|u| u.values.get(&s.key)));
+                let set = [Some(&self.workspace), self.workspace_base.as_ref(), self.user.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|layer| layer.values.get(&s.key));
                 let value = set.cloned().unwrap_or(s.default);
                 (s.key, value)
             })
@@ -592,6 +610,7 @@ impl Settings {
             schema: self.schema(),
             user: self.user.clone(),
             workspace: self.workspace.clone(),
+            workspace_base: self.workspace_base.clone().map(Box::new),
             effective: self.effective_values(),
         }
     }
@@ -759,9 +778,41 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 29);
+        assert_eq!(state.schema.len(), 30);
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
+    }
+
+    #[test]
+    fn vstui_workspace_wins_over_the_vscode_base_which_wins_over_user() {
+        let user = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            user: Some(read_layer(
+                SettingsScope::User,
+                &file(&user, r#"{"editor.tabSize": 2, "editor.insertSpaces": false, "scm.diffDecorations": false}"#),
+            )),
+            workspace_base: Some(read_layer(
+                SettingsScope::Workspace,
+                &file(&base, r#"{"editor.tabSize": 3, "editor.insertSpaces": true}"#),
+            )),
+            workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"editor.tabSize": 8}"#)),
+            ..Settings::default()
+        };
+        let e = settings.state().effective;
+        assert_eq!(e.get("editor.tabSize"), Some(&SettingValue::Int(8)));
+        assert_eq!(e.get("editor.insertSpaces"), Some(&SettingValue::Bool(true)));
+        assert_eq!(e.get("scm.diffDecorations"), Some(&SettingValue::Bool(false)));
+        assert!(settings.state().workspace_base.is_some());
+    }
+
+    #[test]
+    fn the_color_theme_is_a_workbench_setting_with_dark_modern_by_default() {
+        let setting = find("workbench.colorTheme").unwrap();
+        assert_eq!((setting.group.as_str(), setting.user_only), ("Workbench", false));
+        assert_eq!(setting.kind, SettingKind::String);
+        assert_eq!(setting.default, SettingValue::Text("Dark Modern".into()));
     }
 
     #[test]
@@ -770,6 +821,23 @@ mod tests {
         let layer = read_layer(SettingsScope::User, &file(&dir, r#"{"editor.fontSize": 14, "editor.tabSize": 3}"#));
         assert_eq!(layer.errors, Vec::<String>::new());
         assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["editor.tabSize"]);
+    }
+
+    #[test]
+    fn values_vstui_does_not_take_are_ignored_in_vscode_settings_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"editor.lineNumbers": "relative", "scm.diffDecorations": "gutter", "editor.tabSize": 2}"#;
+        std::fs::create_dir(dir.path().join(".vscode")).unwrap();
+        let vscode = dir.path().join(".vscode/settings.json");
+        std::fs::write(&vscode, text).unwrap();
+        let layer = read_layer(SettingsScope::Workspace, &vscode);
+        assert_eq!(layer.errors, Vec::<String>::new());
+        assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["editor.tabSize"]);
+        // A syntax error is still one.
+        std::fs::write(&vscode, "{ \"editor.tabSize\": }").unwrap();
+        assert_eq!(read_layer(SettingsScope::Workspace, &vscode).errors.len(), 1);
+        let vstui = read_layer(SettingsScope::Workspace, &file(&dir, text));
+        assert_eq!(vstui.errors.len(), 2);
     }
 
     #[test]
@@ -788,6 +856,7 @@ mod tests {
                 "files.associations",
                 "scm.diffDecorations",
                 "workbench.sideBar.width",
+                "workbench.colorTheme",
                 "agents.provider",
                 "agents.claude.path",
                 "agents.claude.permissionMode",

@@ -8,8 +8,7 @@ import { spawn } from "node:child_process"
 import type { RpcClient } from "../rpc"
 import type { HostConnection, HostLauncher } from "./client"
 import type { GalleryExtension } from "./gallery"
-import { keyMatches, parseKeybinding, type ParsedKey } from "./keybinding"
-import type { KeyInput } from "../keymap"
+import type { EntryLike } from "../keybindings"
 import type { LanguageProvider } from "../language-providers"
 import {
   SERVER_PASSTHROUGH,
@@ -98,7 +97,6 @@ export class ExtensionsService {
   /** The last version and cursor told to the host, by buffer id. */
   private readonly told = new Map<number, { version: number; cursor: string }>()
   private activeUri: string | null = null
-  private keys: { key: ParsedKey; command: string; args: unknown }[] = []
   private readonly runs = new Map<number, Running>()
   /** Extensions that hung a host of this window: they stay off. */
   private readonly unresponsive = new Set<string>()
@@ -259,22 +257,15 @@ export class ExtensionsService {
   }
 
   /** Contributed commands of enabled extensions. */
-  commands(): { command: string; title: string; keys: string | undefined }[] {
+  commands(): { command: string; title: string }[] {
     return this.state.extensions
       .filter((e) => e.enabled)
-      .flatMap((e) =>
-        e.commands.map((c) => ({
-          command: c.command,
-          title: c.category ? `${c.category}: ${c.title}` : c.title,
-          keys: e.keybindings.find((k) => k.command === c.command)?.key,
-        })),
-      )
+      .flatMap((e) => e.commands.map((c) => ({ command: c.command, title: c.category ? `${c.category}: ${c.title}` : c.title })))
   }
 
-  /** The command a key runs, from enabled extensions' keybindings. */
-  keybinding(k: KeyInput): { command: string; args: unknown } | null {
-    const hit = this.keys.find((b) => keyMatches(b.key, k))
-    return hit ? { command: hit.command, args: hit.args } : null
+  /** The keybindings of enabled extensions, in VS Code's format. */
+  keybindings(): EntryLike[] {
+    return this.state.extensions.filter((e) => e.enabled).flatMap((e) => e.keybindings)
   }
 
   /** Runs a command in the host; the answer does not hold up the workbench. */
@@ -313,7 +304,7 @@ export class ExtensionsService {
     await this.setState(await this.host().call("extensions/uninstall", { id }, CALL_TIMEOUT_MS))
   }
 
-  /** Takes a new list of extensions: their settings go to the server, their keys to the key map. */
+  /** Takes a new list of extensions: their settings go to the server. */
   /** States apply one after another, so a caller that waits for one also
    * waits for the settings an earlier one gave the server. */
   private applying: Promise<void> = Promise.resolve()
@@ -329,12 +320,6 @@ export class ExtensionsService {
     const before = JSON.stringify(this.state.extensions.filter((e) => e.enabled).map((e) => e.settings))
     this.state = state
     const enabled = state.extensions.filter((e) => e.enabled)
-    this.keys = enabled.flatMap((e) =>
-      e.keybindings.flatMap((b) => {
-        const key = parseKeybinding(b.key)
-        return key ? [{ key, command: b.command, args: b.args }] : []
-      }),
-    )
     for (const [id, item] of this.statusItems) if (!enabled.some((e) => e.key === item.extension)) this.statusItems.delete(id)
     if (JSON.stringify(enabled.map((e) => e.settings)) !== before) {
       const result = await this.rpc.call("settings/contribute", { settings: enabled.flatMap((e) => e.settings) })

@@ -34,7 +34,7 @@ exports.activate = (context) => {
     const ext = r.service.extensions()[0]!
     expect(ext.id).toBe("test.hello")
     expect(ext.active).toBe(true)
-    expect(r.service.commands()).toEqual([{ command: "hello.say", title: "Hello: Say Hello", keys: undefined }])
+    expect(r.service.commands()).toEqual([{ command: "hello.say", title: "Hello: Say Hello" }])
     await r.service.execute("hello.say")
     await until(() => r!.port.flashes.includes("Hello from the test"), "the message")
   })

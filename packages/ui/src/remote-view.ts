@@ -5,7 +5,7 @@ import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/c
 import type { RemoteFolder } from "@vstui/protocol"
 import { fill, text } from "./draw"
 import type { KeyInput } from "./keymap"
-import { color, theme } from "./theme"
+import { color, rowFg, theme } from "./theme"
 
 export type RemoteRow =
   | { kind: "header"; text: string }
@@ -188,11 +188,12 @@ export class RemoteView extends Renderable {
       const on = index === selected
       const rowBg = on ? color(this.hasFocus ? theme.treeSelectedFocused : theme.treeSelected) : bg
       fill(buf, this.x, y, w, 1, rowBg)
-      const fg = color(on ? theme.bright : theme.fg)
-      const dim = color(theme.dim)
+      const focusedRow = on && this.hasFocus
+      const fg = rowFg(focusedRow, on ? theme.bright : theme.fg)
+      const dim = rowFg(focusedRow, theme.dim)
       switch (row.kind) {
         case "header":
-          text(buf, this.x + 1, y, `▾ ${row.text}`, w - 1, color(theme.fg), rowBg, true)
+          text(buf, this.x + 1, y, `▾ ${row.text}`, w - 1, rowFg(focusedRow, theme.fg), rowBg, true)
           break
         case "note":
           text(buf, this.x + 3, y, row.text, w - 3, dim, rowBg)

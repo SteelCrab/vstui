@@ -262,6 +262,91 @@ impl Buffer {
         self.edit(changes, EditKind::Other);
     }
 
+    /// Deletes each selection, or from each cursor to the start of its word
+    /// (VS Code's `deleteWordLeft`).
+    pub fn delete_word_left(&mut self) {
+        let changes = self
+            .selections
+            .iter()
+            .map(|s| match s.is_empty() {
+                true => Change { start: self.spaces_left(s.head).unwrap_or_else(|| self.word_left(s.head)), end: s.head, text: String::new() },
+                false => Change { start: s.start(), end: s.end(), text: String::new() },
+            })
+            .collect();
+        self.edit(merged(changes), EditKind::Other);
+    }
+
+    /// Deletes each selection, or from each cursor to the end of its word
+    /// (VS Code's `deleteWordRight`).
+    pub fn delete_word_right(&mut self) {
+        let changes = self
+            .selections
+            .iter()
+            .map(|s| match s.is_empty() {
+                true => Change { start: s.head, end: self.spaces_right(s.head).unwrap_or_else(|| self.word_right(s.head)), text: String::new() },
+                false => Change { start: s.start(), end: s.end(), text: String::new() },
+            })
+            .collect();
+        self.edit(merged(changes), EditKind::Other);
+    }
+
+    /// Opens an empty line under each cursor's line, with that line's
+    /// indentation, and puts the cursor on it (VS Code's Ctrl+Enter).
+    pub fn insert_line_after(&mut self) {
+        let changes = self
+            .cursor_lines()
+            .into_iter()
+            .map(|line| {
+                let end = match line + 1 < self.text.len_lines() {
+                    true => self.text.line_to_char(line + 1) - 1,
+                    false => self.text.len_chars(),
+                };
+                Change { start: end, end, text: format!("\n{}", self.indent_of(line)) }
+            })
+            .collect();
+        self.edit(changes, EditKind::Other);
+    }
+
+    /// Opens an empty line above each cursor's line, with that line's
+    /// indentation, and puts the cursor on it (VS Code's Ctrl+Shift+Enter).
+    pub fn insert_line_before(&mut self) {
+        let changes = self
+            .cursor_lines()
+            .into_iter()
+            .map(|line| {
+                let start = self.text.line_to_char(line);
+                Change { start, end: start, text: format!("{}\n", self.indent_of(line)) }
+            })
+            .collect();
+        // Each cursor goes before the "\n" it inserted.
+        self.edit_placing(changes, EditKind::Other, |_, ends| ends.into_iter().map(|end| Selection::cursor(end - 1)).collect());
+    }
+
+    /// The start of two or more spaces or tabs just before `pos`, which a
+    /// word delete removes alone.
+    fn spaces_left(&self, pos: usize) -> Option<usize> {
+        let mut start = pos;
+        while start > 0 && matches!(self.text.char(start - 1), ' ' | '\t') {
+            start -= 1;
+        }
+        (pos - start >= 2).then_some(start)
+    }
+
+    /// The end of two or more spaces or tabs just after `pos`.
+    fn spaces_right(&self, pos: usize) -> Option<usize> {
+        let len = self.text.len_chars();
+        let mut end = pos;
+        while end < len && matches!(self.text.char(end), ' ' | '\t') {
+            end += 1;
+        }
+        (end - pos >= 2).then_some(end)
+    }
+
+    /// The leading spaces and tabs of a line.
+    fn indent_of(&self, line: usize) -> String {
+        self.text.line(line).chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+    }
+
     /// Breaks the line and repeats the leading whitespace before the cursor.
     pub fn newline(&mut self) {
         let changes = self
@@ -808,6 +893,19 @@ impl Buffer {
     }
 }
 
+/// Ascending changes with overlapping ones joined, as deletes of two
+/// cursors in one word give them.
+fn merged(changes: Vec<Change>) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::with_capacity(changes.len());
+    for c in changes {
+        match out.last_mut() {
+            Some(last) if c.start <= last.end => last.end = last.end.max(c.end),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -941,6 +1039,39 @@ pub(crate) mod tests {
     fn delete_forward_removes_next_char() {
         assert_eq!(after("a|bc", |b| b.delete_forward()), "a|c");
         assert_eq!(after("ab|", |b| b.delete_forward()), "ab|");
+    }
+
+    #[test]
+    fn delete_word_left_removes_to_the_word_start() {
+        assert_eq!(after("foo bar|", |b| b.delete_word_left()), "foo |");
+        assert_eq!(after("foo |bar", |b| b.delete_word_left()), "|bar");
+        assert_eq!(after("a.b|c", |b| b.delete_word_left()), "a.|c");
+        assert_eq!(after("ab\n|cd", |b| b.delete_word_left()), "ab|cd");
+        assert_eq!(after("a{bc|d", |b| b.delete_word_left()), "a|d");
+        assert_eq!(after("|ab", |b| b.delete_word_left()), "|ab");
+        assert_eq!(after("x ab| y cd|", |b| b.delete_word_left()), "x | y |");
+        // Two or more spaces go alone, as in VS Code.
+        assert_eq!(after("foo  |bar", |b| b.delete_word_left()), "foo|bar");
+        assert_eq!(after("foo\t |", |b| b.delete_word_left()), "foo|");
+    }
+
+    #[test]
+    fn delete_word_right_removes_to_the_word_end() {
+        assert_eq!(after("|foo bar", |b| b.delete_word_right()), "| bar");
+        assert_eq!(after("foo| bar", |b| b.delete_word_right()), "foo|");
+        assert_eq!(after("ab|\ncd", |b| b.delete_word_right()), "ab|cd");
+        assert_eq!(after("a{bc|d", |b| b.delete_word_right()), "a|d");
+        assert_eq!(after("ab|", |b| b.delete_word_right()), "ab|");
+        assert_eq!(after("|  foo", |b| b.delete_word_right()), "|foo");
+    }
+
+    #[test]
+    fn insert_line_after_and_before_keep_the_indentation() {
+        assert_eq!(after("    fo|o\nbar", |b| b.insert_line_after()), "    foo\n    |\nbar");
+        assert_eq!(after("a\n  b|c", |b| b.insert_line_before()), "a\n  |\n  bc");
+        assert_eq!(after("|x", |b| b.insert_line_before()), "|\nx");
+        // Two cursors on one line get one new line.
+        assert_eq!(after("a|b|c\nd|", |b| b.insert_line_after()), "abc\n|\nd\n|");
     }
 
     #[test]

@@ -7,6 +7,7 @@ import type {
   EditorCommand,
   FindAction,
   FsChangedParams,
+  KeybindingsState,
   RemoteFolder,
   ScmResult,
   ScmStatus,
@@ -20,10 +21,21 @@ import { tmpdir } from "node:os"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AgentsModel, AgentsView, providerName, type AgentsIntent } from "./agents-view"
-import { commandById, commandItems, type Command } from "./commands"
+import {
+  builtinThemes,
+  extensionThemes,
+  fallbackTheme,
+  findTheme,
+  loadTheme,
+  themeItems,
+  themeSettingName,
+  themeSettingValue,
+  type LoadedTheme,
+  type ThemeInfo,
+} from "./color-theme"
+import { COMMANDS, commandById, commandItems, commandSpec, type Action, type Command } from "./commands"
 import { ExtensionsModel, ExtensionsView, type ExtensionsIntent } from "./extensions-view"
 import { processLauncher, type HostLauncher } from "./extensions/client"
-import { formatKeybinding } from "./extensions/keybinding"
 import type { ExtensionInfo } from "./extensions/protocol"
 import { ExtensionsService, type PickRequest, type WorkbenchPort } from "./extensions/service"
 import { extensionsDir } from "./extensions/store"
@@ -31,19 +43,9 @@ import { hostError, remotePathError, type LaunchTarget } from "./cli"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
 import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
-import {
-  chordAction,
-  editorAction,
-  explorerAction,
-  globalAction,
-  terminalKeeps,
-  type EditorAction,
-  type ExplorerAction,
-  type GlobalAction,
-  type KeyInput,
-  type LanguageCommand,
-  type TerminalCommand,
-} from "./keymap"
+import { compileBindings, defaultBindings, KeyResolver, keyLabelOf, type Binding } from "./keybindings"
+import { editorAction, explorerAction, type EditorAction, type ExplorerAction, type GlobalAction, type KeyInput, type LanguageCommand, type TerminalCommand } from "./keymap"
+import { chordLabel, chordOf, sameChord } from "./keys"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
 import { PanelView } from "./panel"
@@ -77,6 +79,8 @@ import {
 } from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
+import { applyTheme, currentTheme } from "./theme"
+import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntries, shortcutItems } from "./workbench-keys"
 import { TerminalUi } from "./terminal-ui"
 import { WorkspaceTrust } from "./trust"
 
@@ -110,6 +114,12 @@ type Asking =
   | { kind: "leave"; done: (go: boolean) => void }
   | { kind: "disconnected" }
   | { kind: "remoteMenu" }
+  /** Preferences: Color Theme; closing without an answer goes back to `previous`. */
+  | { kind: "theme"; previous: LoadedTheme }
+  /** Preferences: Open Keyboard Shortcuts. */
+  | { kind: "shortcuts" }
+  /** The keys for the shortcuts row `row`, as they are pressed. */
+  | { kind: "record"; row: string; recorder: KeyRecorder }
   /** Terminal: Rename; an empty name gives the terminal its own back. */
   | { kind: "renameTerminal" }
 
@@ -149,37 +159,11 @@ export const SCM_DELAY_MS = 300
 /** Typing in the extensions view searches the marketplace after this long. */
 export const EXTENSIONS_SEARCH_DELAY_MS = 400
 
-/** VS Code command ids that extensions may run, by the action they take. */
-const BUILTIN_ACTIONS: Record<string, GlobalAction | EditorAction> = {
-  "workbench.action.files.save": { kind: "save" },
-  "workbench.action.closeActiveEditor": { kind: "closeTab" },
-  "workbench.action.nextEditor": { kind: "nextTab" },
-  "workbench.action.previousEditor": { kind: "prevTab" },
-  "workbench.action.toggleSidebarVisibility": { kind: "toggleSidebar" },
-  "workbench.action.showCommands": { kind: "commandPalette" },
-  "workbench.view.explorer": { kind: "showView", view: "explorer" },
-  "workbench.view.search": { kind: "showView", view: "search" },
-  "workbench.view.scm": { kind: "showView", view: "scm" },
-  "workbench.view.extensions": { kind: "showView", view: "extensions" },
-  "workbench.action.openSettings": { kind: "showView", view: "settings" },
-  "workbench.action.openSettingsJson": { kind: "openSettingsFile", scope: "user" },
-  "workbench.action.openWorkspaceSettingsFile": { kind: "openSettingsFile", scope: "workspace" },
-  "workbench.action.quit": { kind: "quit" },
-  "actions.find": { kind: "find" },
-  "editor.action.startFindReplaceAction": { kind: "replace" },
-  "editor.action.nextMatchFindAction": { kind: "findNext" },
-  "editor.action.previousMatchFindAction": { kind: "findPrevious" },
-  "undo": { kind: "command", command: { type: "undo" } },
-  "redo": { kind: "command", command: { type: "redo" } },
-  "editor.action.selectAll": { kind: "command", command: { type: "selectAll" } },
-  "editor.action.insertCursorAbove": { kind: "command", command: { type: "addCursorAbove" } },
-  "editor.action.insertCursorBelow": { kind: "command", command: { type: "addCursorBelow" } },
-  "editor.action.clipboardCopyAction": { kind: "copy", cut: false },
-  "editor.action.clipboardCutAction": { kind: "copy", cut: true },
-  "editor.action.clipboardPasteAction": { kind: "paste" },
-}
-/** Ids that take arguments or do nothing in vstui. */
-const BUILTIN_OTHERS = ["setContext", "vscode.open", "workbench.action.quickOpen", "workbench.action.files.saveAll", "workbench.extensions.installExtension", "workbench.action.reloadWindow"]
+/** Commands extensions may run that are not in the registry. */
+const SPECIAL_COMMANDS = ["setContext", "vscode.open", "workbench.extensions.installExtension", "workbench.action.reloadWindow"]
+
+/** The theme `workbench.colorTheme` names when it names none that exists. */
+const DEFAULT_THEME = "Dark Modern"
 
 /** A task that runs this long waits on a server that stopped answering:
  * Ctrl+Q then quits without waiting for it. */
@@ -242,8 +226,6 @@ export class Workbench {
   private readonly panel: PanelView
   private panelOpen = false
   private readonly term: TerminalUi
-  /** Ctrl+K was pressed; the next key completes the chord. */
-  private chord = false
   /** Where Go Back and Go Forward go. */
   private back: Location[] = []
   private forward: Location[] = []
@@ -275,9 +257,32 @@ export class Workbench {
   private taskStart = 0
   /** Ctrl+Q was pressed once while a task stalled, with unsaved changes. */
   private stalledQuit = false
+  private readonly defaultKeys = defaultBindings()
+  /** The user's keybindings.json, as the server read it. */
+  private userKeys: KeybindingsState = { path: "", entries: [], errors: [] }
+  /** Default, extension and user bindings; see `compileKeys`. */
+  private bindings: Binding[] = []
+  private readonly resolver = new KeyResolver()
+  /** Errors in keybindings.json already shown in the status bar. */
+  private keyErrors = new Set<string>()
+  /** Context keys extensions set with `setContext`. */
+  private readonly contexts = new Map<string, unknown>()
+  /** The `workbench.colorTheme` value the applied theme came from. */
+  private themeName = ""
+  /** The enabled extensions' keybindings and themes the last time they
+   * changed, as JSON. */
+  private extensionKeys = "[]"
+  private extensionThemes = "[]"
+  /** The extensions' themes are known: the extensions listed theirs, or
+   * there are no extensions. Only then is a theme name unknown. */
+  private extensionsListed = false
+  /** The unknown theme name the status bar told of. */
+  private themeWarned = ""
+  /** Themes read so far, by file: the theme picker previews many. */
+  private readonly loadedThemes = new Map<string, LoadedTheme>()
   private readonly onKeypress = (k: KeyEvent) => {
     // Quit must work when a request never comes back: it does not queue.
-    if (globalAction(k)?.kind === "quit" && this.stalled()) return this.quitStalled()
+    if (this.isQuitKey(k) && this.stalled()) return this.quitStalled()
     this.input((confirm) => this.onKey(k, confirm))
   }
   private readonly onPasteEvent = (e: PasteEvent) => this.input(() => this.onPaste(e))
@@ -288,6 +293,10 @@ export class Workbench {
     private readonly root: string,
     private readonly options: WorkbenchOptions,
   ) {
+    // The default keys work before the server answers: Ctrl+Q quits even
+    // when settings/get or keybindings/get never come back. The user's
+    // keys join them when keybindings/get answers.
+    this.compileKeys()
     this.tree = new FileTree(root, async (path) => (await rpc.call("fs/list", { path })).entries)
     this.remote = options.remote ?? null
     this.local = options.local ?? rpc
@@ -606,6 +615,7 @@ export class Workbench {
         for (const state of params.buffers) this.update(state)
       }),
     )
+    this.rpc.on("keybindings/changed", (state) => this.run(async () => this.applyKeybindings(state)))
     this.rpc.on("agents/event", (params) => this.run(async () => this.onAgentEvent(params)))
     this.rpc.on("scm/changed", (params) =>
       this.run(async () => {
@@ -617,6 +627,7 @@ export class Workbench {
     this.renderer.keyInput.on("paste", this.onPasteEvent)
     this.run(async () => {
       await this.applySettings(await this.rpc.call("settings/get", {}))
+      this.applyKeybindings(await this.rpc.call("keybindings/get", {}))
       // Without an answer the trust stays unknown: extensions see an untrusted folder.
       await this.trust.load().catch((e: unknown) => this.flash(`Workspace Trust: ${errorText(e)}`, true))
       await this.tree.load()
@@ -677,12 +688,29 @@ export class Workbench {
         this.clipboard.write(text)
       },
       executeBuiltin: (command, args) => this.builtin(command, args),
-      builtinCommands: () => [...Object.keys(BUILTIN_ACTIONS), ...BUILTIN_OTHERS],
+      builtinCommands: () => [...COMMANDS.map((c) => c.id), ...SPECIAL_COMMANDS],
       settingsChanged: async (result) => {
         await this.applySettings(result.state)
         for (const state of result.buffers) this.update(state)
       },
-      changed: () => this.run(async () => this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])),
+      changed: () =>
+        this.run(async () => {
+          this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])
+          // Their keys and themes come and go with them. Status and output
+          // updates change neither: a chord waiting for its second key goes on.
+          const keys = JSON.stringify(this.extensions?.keybindings() ?? [])
+          if (keys !== this.extensionKeys) {
+            this.extensionKeys = keys
+            this.compileKeys()
+          }
+          const themes = JSON.stringify(extensionThemes(this.extensions?.extensions() ?? []))
+          const first = !this.extensionsListed
+          this.extensionsListed = true
+          if (themes !== this.extensionThemes || first) {
+            this.extensionThemes = themes
+            this.applyColorTheme(true)
+          }
+        }),
       trusted: () => this.trust.trusted,
     }
   }
@@ -747,20 +775,16 @@ export class Workbench {
 
   /** A VS Code command an extension runs (`commands.executeCommand`). */
   private async builtin(command: string, args: unknown[]): Promise<unknown> {
-    const action = BUILTIN_ACTIONS[command]
-    if (action) {
-      if (action.kind === "command" || action.kind === "copy" || action.kind === "paste") await this.onEditor(action)
-      else await this.onGlobal(action, null)
+    const spec = commandSpec(command)
+    if (spec) {
+      await this.runAction(spec.action, args[0], null)
       return null
     }
     switch (command) {
       case "setContext":
-      case "workbench.action.reloadWindow":
+        if (typeof args[0] === "string") this.contexts.set(args[0], args[1])
         return null
-      case "workbench.action.quickOpen":
-        return this.openPicker(typeof args[0] === "string" ? args[0] : "")
-      case "workbench.action.files.saveAll":
-        await this.saveAll()
+      case "workbench.action.reloadWindow":
         return null
       case "vscode.open": {
         // A Uri, a file:// URI string, or a plain path, which is taken as it is.
@@ -835,36 +859,32 @@ export class Workbench {
   }
 
   private async onKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
-    if (this.chord) {
-      this.chord = false
-      this.message = null
-      const action = chordAction(k)
-      if (action) return this.onGlobal(action, confirm)
-      return this.flash("The key combination (Ctrl+K, …) is not a command.", false)
+    if (this.asking?.kind === "record") return this.onRecordKey(k, this.asking)
+    const picker = this.picker.open
+    const waiting = this.resolver.pending !== null
+    if (!picker && !waiting && this.focus === "editor") {
+      // The rename box takes every key until Enter or Escape; an open
+      // completion list or hover takes its own keys: they come before the
+      // key bindings, so no binding takes them by accident.
+      const renaming = this.lang.rename.open
+      if ((await this.lang.key(k)) || renaming) return
     }
-    // The rename box takes every key until Enter or Escape.
-    if (this.lang.rename.open && this.focus === "editor" && !this.picker.open) {
-      await this.lang.key(k)
-      return
+    if (!picker) this.leaveEmptyTerminal()
+    const chord = chordOf(k)
+    const terminal = !picker && this.terminalFocused()
+    const resolved = chord ? this.resolver.press(chord, bindingFilter(this.contextKeys(), picker, terminal)) : ({ kind: "none" } as const)
+    if (waiting && this.message?.text.endsWith("Waiting for second key of chord...")) this.message = null
+    switch (resolved.kind) {
+      case "chord":
+        return this.flash(`(${chordLabel(resolved.first)}) was pressed. Waiting for second key of chord...`, false)
+      case "noCommand":
+        return this.flash(`The key combination (${resolved.keys.map(chordLabel).join(", ")}) is not a command.`, false)
+      case "run":
+        return this.runCommand(resolved.binding.command, resolved.binding.args, confirm)
     }
-    const global = globalAction(k)
-    if (this.picker.open) {
-      // The picker takes every key but the ones that open it again or quit.
-      if (global?.kind === "quickOpen" || global?.kind === "commandPalette" || global?.kind === "quit") {
-        return this.onGlobal(global, confirm)
-      }
-      const intent = this.picker.key(k)
-      if (intent) await this.onPicker(intent)
-      return
-    }
-    this.leaveEmptyTerminal()
-    // A focused terminal takes every key but the few it keeps.
-    if (this.terminalFocused()) return global && terminalKeeps(global) ? this.onGlobal(global, confirm) : this.term.key(k)
-    if (global) return this.onGlobal(global, confirm)
-    // An open completion list or hover takes its keys before extensions do.
-    if (this.focus === "editor" && (await this.lang.key(k))) return
-    const bound = this.extensionKey(k)
-    if (bound) return this.runExtensionCommand(bound.command, bound.args === undefined ? [] : [bound.args])
+    if (picker) return this.pickerKey(k)
+    // A focused terminal gets every key no binding took.
+    if (terminal) return this.term.key(k)
     if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
     if (this.focus === "panel") return this.onPanelKey(k)
     if (this.focus === "find") {
@@ -874,6 +894,220 @@ export class Workbench {
     }
     const action = editorAction(k)
     if (action) await this.onEditor(action)
+  }
+
+  /** A key for the open picker: the theme picker previews its selection. */
+  private async pickerKey(k: KeyInput): Promise<void> {
+    const intent = this.picker.key(k)
+    if (intent) await this.onPicker(intent)
+    if (this.asking?.kind === "theme") this.previewTheme()
+  }
+
+  /** Whether `k` is a key that quits, by the bindings that apply anywhere. */
+  private isQuitKey(k: KeyEvent): boolean {
+    const chord = chordOf(k)
+    return chord !== null && this.bindings.some((b) => b.command === "workbench.action.quit" && b.keys.length === 1 && sameChord(b.keys[0]!, chord))
+  }
+
+  /** The context keys `when` clauses test, as things are now. */
+  private contextKeys(): (key: string) => unknown {
+    return contextKeys({
+      focus: this.focus,
+      pickerOpen: this.picker.open,
+      sidebarOpen: this.sidebarOpen,
+      sidebarView: this.sidebarView,
+      sidebarTextInput: this.sidebarTextInput(),
+      findOpen: this.findModel.open && this.tabs[this.active] !== undefined,
+      panelOpen: this.panelOpen,
+      panelView: this.panel.active()?.id ?? null,
+      terminalCount: this.term.model.list.length,
+      suggestOpen: this.lang.completion.open,
+      renameOpen: this.lang.rename.open,
+      hoverOpen: this.lang.hover.open,
+      trusted: this.trust.trusted,
+      tab: this.tabs[this.active] ?? null,
+      settings: this.settingsModel.state?.effective ?? {},
+      extra: this.contexts,
+      platform: process.platform,
+    })
+  }
+
+  /** Whether the shown sidebar view's focus is in one of its text fields. */
+  private sidebarTextInput(): boolean {
+    switch (this.sidebarView) {
+      case "search":
+        return this.searchModel.field !== "results"
+      case "settings":
+        return this.settingsModel.field !== "list"
+      case "scm":
+        return this.scmModel.field === "message"
+      case "extensions":
+        return this.extensionsModel.field === "query"
+      case "agents":
+        return true
+      case "explorer":
+      case "remote":
+        return false
+    }
+  }
+
+  /** Runs a command by its id, from a key binding: a built-in command, or
+   * else an extension's. */
+  private async runCommand(command: string, args: unknown, confirm: Confirm | null): Promise<void> {
+    const spec = commandSpec(command)
+    if (spec) return this.runAction(spec.action, args, confirm)
+    if (SPECIAL_COMMANDS.includes(command)) {
+      await this.builtin(command, args === undefined ? [] : [args])
+      return
+    }
+    if (!this.extensions) return this.flash(`command '${command}' not found`, true)
+    this.runExtensionCommand(command, args === undefined ? [] : [args])
+  }
+
+  /** Runs a registry command's action; `args` as keybindings.json gives them. */
+  private async runAction(action: Action, args: unknown, confirm: Confirm | null): Promise<void> {
+    if (action.kind === "command" || action.kind === "copy" || action.kind === "paste") return this.onEditor(action)
+    if (action.kind === "quickOpen" && typeof args === "string") return this.openPicker(args)
+    if (action.kind === "terminalSend") {
+      const text = (args as { text?: unknown } | null | undefined)?.text
+      if (typeof text === "string" && text) await this.term.send(text)
+      return
+    }
+    if (action.kind === "type") {
+      const text = (args as { text?: unknown } | null | undefined)?.text
+      if (typeof text === "string" && text) await this.command({ type: "insert", text })
+      return
+    }
+    return this.onGlobal(action, confirm)
+  }
+
+  /** Takes the server's keybindings.json and compiles the bindings again. */
+  private applyKeybindings(state: KeybindingsState): void {
+    this.userKeys = state
+    this.compileKeys()
+  }
+
+  /** The bindings of the registry, the extensions and keybindings.json.
+   * Each error is flashed once, when it appears. */
+  private compileKeys(): void {
+    const { bindings, errors } = compileBindings(this.defaultKeys, this.extensions?.keybindings() ?? [], this.userKeys.entries)
+    this.bindings = bindings
+    this.resolver.bindings = bindings
+    this.resolver.cancel()
+    const all = keybindingErrors(this.userKeys, errors)
+    const fresh = all.find((e) => !this.keyErrors.has(e))
+    this.keyErrors = new Set(all)
+    if (fresh) this.flash(fresh, true)
+  }
+
+  /** Preferences: Open Keyboard Shortcuts: every binding and command; Enter
+   * records new keys for the selected one. */
+  private openShortcuts(): void {
+    const items = shortcutItems(
+      this.bindings,
+      (this.extensions?.commands() ?? []).map((c) => ({ id: c.command, title: c.title })),
+    )
+    this.ask({ kind: "shortcuts" }, { placeholder: "Type to search keybindings", items, searchDetail: true })
+  }
+
+  /** Asks for the keys of a shortcuts row. */
+  private recordKeys(row: PickerItem): void {
+    const typed = (text: string) => (text ? choice("keys", `${row.label}: ${text}`, "Enter saves, Escape cancels") : null)
+    this.ask(
+      { kind: "record", row: row.id, recorder: new KeyRecorder() },
+      { placeholder: `Press desired key combination and then press Enter (${row.label})`, items: [], typed, typedFirst: true },
+    )
+  }
+
+  /** A key while keys are recorded: Enter keeps them, Escape drops them,
+   * any other key is recorded. */
+  private async onRecordKey(k: KeyEvent, asking: { kind: "record"; row: string; recorder: KeyRecorder }): Promise<void> {
+    const plain = !k.ctrl && !k.meta && !k.option && !k.shift
+    if (plain && k.name === "escape") return this.closePicker()
+    if (plain && (k.name === "return" || k.name === "enter")) {
+      const keys = asking.recorder.keys
+      if (keys.length === 0) return
+      const result = await this.rpc.call("keybindings/add", { entries: recordedEntries(asking.row, keys) })
+      this.closePicker()
+      this.applyKeybindings(result.state)
+      if (result.error) this.flash(result.error, true)
+      return
+    }
+    const chord = chordOf(k)
+    if (!chord) return
+    asking.recorder.press(chord)
+    this.picker.input.set(asking.recorder.label())
+    this.picker.setItems(this.picker.promptItems())
+  }
+
+  private loadTheme(info: ThemeInfo): LoadedTheme {
+    let theme = this.loadedThemes.get(info.path)
+    if (!theme) {
+      theme = loadTheme(info)
+      this.loadedThemes.set(info.path, theme)
+      // A file it could not read, or one outside its extension's folder.
+      const error = theme.errors[0]
+      if (error) this.flash(`Color theme ${info.label}: ${error}`, true)
+    }
+    return theme
+  }
+
+  /** The themes to choose from: the built-in ones, then the extensions'. */
+  private themes(): ThemeInfo[] {
+    return [...builtinThemes(), ...extensionThemes(this.extensions?.extensions() ?? [])]
+  }
+
+  /** Applies the theme `workbench.colorTheme` names, when it changed or
+   * `force`. For a name that is no installed theme, a built-in one of its
+   * family (see `fallbackTheme`), and the status bar says so once. */
+  private applyColorTheme(force = false): void {
+    const value = this.settingsModel.state?.effective["workbench.colorTheme"]
+    const name = typeof value === "string" ? value : DEFAULT_THEME
+    if (name === this.themeName && !force) return
+    if (this.asking?.kind === "theme") return
+    this.themeName = name
+    // An extension may have changed its theme files.
+    if (force) this.loadedThemes.clear()
+    const extensions = extensionThemes(this.extensions?.extensions() ?? [])
+    const found = findTheme(name, extensions)
+    const info = found ?? fallbackTheme(name)
+    const known = this.extensionsListed || this.options.extensions === false
+    if (!found && known && this.themeWarned !== name) {
+      this.themeWarned = name
+      this.flash(`Color theme '${name}' is not installed. Using ${info.label}.`, false)
+    }
+    applyTheme(this.loadTheme(info))
+  }
+
+  /** Preferences: Color Theme: the selection previews its theme. */
+  private selectTheme(): void {
+    const themes = this.themes()
+    const current = findTheme(this.themeName, themes.filter((t) => t.extension)) ?? findTheme(DEFAULT_THEME, [])!
+    this.ask(
+      { kind: "theme", previous: currentTheme() },
+      { placeholder: "Select Color Theme (Up/Down Keys to Preview)", items: themeItems(themes), selected: themeSettingName(current) },
+    )
+  }
+
+  /** Shows the selected theme while the theme picker is open. */
+  private previewTheme(): void {
+    const id = this.picker.current()?.id
+    const info = id ? this.themes().find((t) => themeSettingName(t) === id) : undefined
+    if (info) applyTheme(this.loadTheme(info))
+  }
+
+  /** Writes the chosen theme: to the workspace when it sets one, else for the user. */
+  private async chooseTheme(item: PickerItem): Promise<void> {
+    const state = this.settingsModel.state
+    const inWorkspace = [state?.workspace, state?.workspaceBase].some((l) => l?.values["workbench.colorTheme"] !== undefined)
+    const info = this.themes().find((t) => themeSettingName(t) === item.id)
+    if (!info) return
+    applyTheme(this.loadTheme(info))
+    // `.vscode/settings.json` gets VS Code's id, so VS Code knows it too.
+    const vscodeFile = inWorkspace && (state?.workspace.path.endsWith(join(".vscode", "settings.json")) ?? false)
+    const value = themeSettingValue(info, vscodeFile)
+    this.themeName = value
+    await this.setSetting(inWorkspace ? "workspace" : "user", "workbench.colorTheme", value)
   }
 
   /** A key for the panel's PROBLEMS tab. */
@@ -997,18 +1231,6 @@ export class Workbench {
     if (command === "back" || command === "forward") return this.navigate(command === "back")
     if (this.focus !== "editor" && command !== "restart") this.focus = "editor"
     return this.lang.command(command)
-  }
-
-  /** An extension's key, unless the key does something in vstui. Only the
-   * editor gives keys to extensions: the find widget and the sidebar views
-   * have text fields and keys of their own (the picker comes first). */
-  private extensionKey(k: KeyInput): { command: string; args: unknown } | null {
-    if (this.focus !== "editor") return null
-    const bound = this.extensions?.keybinding(k)
-    if (!bound) return null
-    const action = editorAction(k)
-    if (action && !(action.kind === "command" && action.command.type === "insert")) return null
-    return bound
   }
 
   /** A key for the focused sidebar view. */
@@ -1192,9 +1414,8 @@ export class Workbench {
   /** Contributed commands of enabled extensions, for the palette. */
   private extensionCommands(): Command[] {
     return (this.extensions?.commands() ?? []).map((c) => ({
-      id: `ext:${c.command}`,
+      id: c.command,
       title: c.title,
-      keys: c.keys ? formatKeybinding(c.keys) : undefined,
       action: { kind: "extensionCommand", command: c.command },
     }))
   }
@@ -1238,6 +1459,8 @@ export class Workbench {
     const asking = this.asking
     this.asking = null
     if (asking?.kind === "leave") asking.done(false)
+    // The theme picker closed without a theme: back to the one before.
+    if (asking?.kind === "theme") applyTheme(asking.previous)
   }
 
   /** Remote-SSH: Connect to Host...: a host of the SSH config, a recent
@@ -1397,6 +1620,12 @@ export class Workbench {
           }
         }
         return asking.done(true)
+      case "theme":
+        return this.chooseTheme(item)
+      case "shortcuts":
+        return this.recordKeys(item)
+      case "record":
+        return
       case "renameTerminal":
         return this.term.rename(item.id)
       case "disconnected":
@@ -1662,10 +1891,11 @@ export class Workbench {
     // The status bar is narrow: the file's scope instead of its path.
     const named = (name: string, layer: SettingsLayer | null) =>
       (layer?.errors ?? []).map((e) => `${name} settings: ${e.startsWith(`${layer!.path}: `) ? e.slice(layer!.path.length + 2) : e}`)
-    const errors = [...named("User", state.user), ...named("Workspace", state.workspace)]
+    const errors = [...named("User", state.user), ...named("Workspace", state.workspaceBase), ...named("Workspace", state.workspace)]
     const fresh = errors.find((e) => !this.settingsErrors.has(e))
     this.settingsErrors = new Set(errors)
     if (fresh) this.flash(fresh, true)
+    this.applyColorTheme()
     const exclude = JSON.stringify(value["files.exclude"] ?? [])
     if (exclude !== this.exclude) {
       const first = this.exclude === ""
@@ -1786,9 +2016,26 @@ export class Workbench {
         return this.quit(confirm)
       case "toggleSidebar":
         return this.toggleSidebar()
-      case "toggleFocus":
-        this.focus = this.focus === "editor" ? "sidebar" : "editor"
-        if (this.focus === "sidebar") this.sidebarOpen = true
+      case "focusSideBar":
+        this.sidebarOpen = true
+        this.focus = "sidebar"
+        return
+      case "focusEditor":
+        this.focus = "editor"
+        return
+      case "saveAll":
+        return this.saveAll()
+      case "closeFind":
+        return this.onFind("close")
+      case "openKeybindings":
+        return this.openShortcuts()
+      case "openKeybindingsFile": {
+        const { path } = await this.rpc.call("keybindings/file", {})
+        return this.openFile(path)
+      }
+      case "selectTheme":
+        return this.selectTheme()
+      case "type":
         return
       case "showView":
         return this.showView(action.view)
@@ -1813,15 +2060,17 @@ export class Workbench {
         return this.onTerminal(action.command)
       case "manageTrust":
         return this.trust.manage()
-      case "chord":
-        this.chord = true
-        return this.flash("(Ctrl+K) was pressed. Waiting for second key of chord...", false)
       case "remoteConnect":
         return this.remoteConnect()
       case "remoteReconnect":
         return this.remoteReconnect()
       case "remoteClose":
         return this.remoteClose()
+      case "pickerKey":
+        if (!this.picker.open) return
+        return this.pickerKey({ name: action.key, sequence: "", ctrl: false, shift: false, meta: false, option: false })
+      case "terminalSend":
+        return
       case "nextTab":
         return this.activate(this.active + 1)
       case "prevTab":
@@ -1894,17 +2143,18 @@ export class Workbench {
         return
       case "change":
         if (picker.mode === "prompt") return picker.setItems(picker.promptItems())
-        if (picker.mode === "commands") return picker.setItems(commandItems(picker.query(), this.extensionCommands()))
+        if (picker.mode === "commands") return picker.setItems(commandItems(picker.query(), this.extensionCommands(), (id) => keyLabelOf(this.bindings, id)))
         if (picker.mode === "list") return picker.setItems(picker.filterList())
         if (picker.mode === "symbols") return picker.setItems(filterItems(picker.query(), (await this.editorSymbols()).map(symbolItem)))
         return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
       case "accept": {
         const item = picker.current()
+        // Enter on an empty list answers nothing: as Escape.
+        if (!item) return this.closePicker()
         const mode = picker.mode
         const asking = this.asking
         picker.open = false
         this.asking = null
-        if (!item) return
         if (mode === "prompt") return asking ? this.onAnswer(asking, item) : undefined
         if (mode === "files") return this.openFile(join(this.root, item.id))
         if (mode === "list") return this.pickList?.(Number(item.id))
@@ -1915,10 +2165,8 @@ export class Workbench {
           return
         }
         const command = commandById(item.id, this.extensionCommands())
-        if (!command) return
-        const action = command.action
-        if (action.kind === "command" || action.kind === "copy" || action.kind === "paste") return this.onEditor(action)
-        return this.onGlobal(action, null)
+        if (command) await this.runAction(command.action, undefined, null)
+        return
       }
     }
   }
