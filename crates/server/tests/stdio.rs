@@ -81,3 +81,53 @@ fn edit_and_save_over_stdio() {
     call(6, "shutdown", json!({}));
     assert!(child.wait().unwrap().success());
 }
+
+/// Reads lines until the `agents/event` `done` of `turn`; returns the
+/// turn's text.
+fn agent_text(stdout: &mut BufReader<ChildStdout>, turn: u64) -> String {
+    let mut text = String::new();
+    loop {
+        let mut line = String::new();
+        assert!(stdout.read_line(&mut line).unwrap() > 0, "the server closed its output");
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["method"] != "agents/event" || v["params"]["turn"] != turn {
+            continue;
+        }
+        let event = &v["params"]["event"];
+        match event["type"].as_str() {
+            Some("text") => text.push_str(event["text"].as_str().unwrap()),
+            Some("done") => return text,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_agent_runs_without_the_editors_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let command = ["sh", "-c", "echo x > /dev/tty && echo bad || echo notty"];
+    let settings = json!({"agents.provider": "custom", "agents.customCommand": command});
+    std::fs::write(config.join("settings.json"), settings.to_string()).unwrap();
+    let (mut child, mut stdin, mut stdout) = server(dir.path(), &config);
+    call(&mut stdin, &mut stdout, 1, "initialize", json!({}));
+    let sent = call(&mut stdin, &mut stdout, 2, "agents/send", json!({"prompt": "hi", "bufferId": null}));
+    assert_eq!(agent_text(&mut stdout, sent["turn"].as_u64().unwrap()), "notty\n");
+
+    let update = json!({"scope": "user", "key": "agents.customCommand", "value": ["no-such-agent-program"]});
+    call(&mut stdin, &mut stdout, 3, "settings/update", update);
+    let sent = call(&mut stdin, &mut stdout, 4, "agents/send", json!({"prompt": "hi", "bufferId": null}));
+    let turn = sent["turn"].as_u64().unwrap();
+    let message = loop {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["method"] == "agents/event" && v["params"]["turn"] == turn && v["params"]["event"]["type"] == "error" {
+            break v["params"]["event"]["message"].as_str().unwrap().to_string();
+        }
+    };
+    assert_eq!(message, "no-such-agent-program was not found. Change agents.customCommand.");
+    call(&mut stdin, &mut stdout, 5, "shutdown", json!({}));
+    assert!(child.wait().unwrap().success());
+}

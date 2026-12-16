@@ -6,4 +6,10 @@ export type SettingSchema = {
 /**
  * The key in `settings.json`, such as `editor.tabSize`.
  */
-key: string, title: string, group: string, description: string, kind: SettingKind, default: SettingValue, };
+key: string, title: string, group: string, description: string, kind: SettingKind, default: SettingValue, 
+/**
+ * Only the user's settings may set it, as VS Code's machine and
+ * application settings: a workspace must not choose a program to run
+ * or what it may do.
+ */
+userOnly: boolean, };

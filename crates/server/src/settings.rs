@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
-use vstui_protocol::{SettingKind, SettingSchema, SettingValue, SettingsLayer, SettingsState};
+use vstui_protocol::{SettingKind, SettingSchema, SettingValue, SettingsLayer, SettingsScope, SettingsState};
 
 use crate::globs::PathFilter;
 use crate::jsonc;
@@ -20,7 +20,9 @@ pub fn schema() -> Vec<SettingSchema> {
         description: description.into(),
         kind,
         default,
+        user_only: false,
     };
+    let user_only = |s: SettingSchema| SettingSchema { user_only: true, ..s };
     vec![
         def(
             "editor.tabSize",
@@ -86,46 +88,54 @@ pub fn schema() -> Vec<SettingSchema> {
             int(20, 80),
             SettingValue::Int(28),
         ),
-        def(
+        user_only(def(
             "agents.provider",
             "Provider",
             "Agents",
             "The agent the AGENTS view runs: Claude Code, Codex, or the command in agents.customCommand.",
             options(&["claude", "codex", "custom"]),
             SettingValue::Text("claude".into()),
-        ),
-        def(
+        )),
+        user_only(def(
             "agents.claude.path",
             "Claude Path",
             "Agents",
             "The Claude Code program: a name on PATH or a full path.",
             SettingKind::String,
             SettingValue::Text("claude".into()),
-        ),
-        def(
+        )),
+        user_only(def(
             "agents.claude.permissionMode",
             "Claude Permission Mode",
             "Agents",
             "What Claude Code may do without asking. acceptEdits lets it edit files; default and plan refuse what needs a permission, as nobody can answer here.",
             options(&["default", "acceptEdits", "plan", "bypassPermissions"]),
             SettingValue::Text("acceptEdits".into()),
-        ),
-        def(
+        )),
+        user_only(def(
             "agents.codex.path",
             "Codex Path",
             "Agents",
             "The Codex program: a name on PATH or a full path.",
             SettingKind::String,
             SettingValue::Text("codex".into()),
-        ),
-        def(
+        )),
+        user_only(def(
+            "agents.codex.sandbox",
+            "Codex Sandbox",
+            "Agents",
+            "What commands Codex runs may change: read-only, workspace-write (files in the workspace), or danger-full-access (anything).",
+            options(&["read-only", "workspace-write", "danger-full-access"]),
+            SettingValue::Text("workspace-write".into()),
+        )),
+        user_only(def(
             "agents.customCommand",
             "Custom Command",
             "Agents",
             "The program and its arguments for the custom provider. It gets the prompt on stdin; its output shows as it arrives.",
             SettingKind::StringList,
             SettingValue::List(Vec::new()),
-        ),
+        )),
         def(
             "agents.includeActiveFile",
             "Include Active File",
@@ -182,6 +192,14 @@ pub fn validate(setting: &SettingSchema, value: &Value) -> Result<SettingValue, 
     }
 }
 
+/// Whether settings files of `scope` may set the setting.
+pub fn allowed_in(setting: &SettingSchema, scope: SettingsScope) -> Result<(), String> {
+    match (setting.user_only, scope) {
+        (true, SettingsScope::Workspace) => Err(format!("{}: can only be set in user settings", setting.key)),
+        _ => Ok(()),
+    }
+}
+
 /// `"a"`, `"a" or "b"`, `"a", "b" or "c"`.
 fn one_of(options: &[String]) -> String {
     let quoted: Vec<String> = options.iter().map(|o| format!("\"{o}\"")).collect();
@@ -193,8 +211,9 @@ fn one_of(options: &[String]) -> String {
 
 /// Reads one `settings.json`. A missing file is an empty layer; a file
 /// that does not parse has no values and one error with its path, line and
-/// column. Unknown keys are ignored; the last of a repeated key counts.
-pub fn read_layer(path: &Path) -> SettingsLayer {
+/// column. Unknown keys are ignored; the last of a repeated key counts. A
+/// user-only setting in workspace settings is an error and does not count.
+pub fn read_layer(scope: SettingsScope, path: &Path) -> SettingsLayer {
     let mut layer = SettingsLayer { path: path.display().to_string(), ..SettingsLayer::default() };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -216,6 +235,10 @@ pub fn read_layer(path: &Path) -> SettingsLayer {
         let Some(setting) = schema.iter().find(|s| s.key == member.key) else {
             continue;
         };
+        if let Err(error) = allowed_in(setting, scope) {
+            layer.errors.push(error);
+            continue;
+        }
         match validate(setting, &member.value) {
             Ok(value) => {
                 layer.values.insert(member.key, value);
@@ -245,6 +268,8 @@ pub struct AgentSettings {
     pub claude_path: String,
     pub permission_mode: String,
     pub codex_path: String,
+    /// `--sandbox` of `codex exec`.
+    pub codex_sandbox: String,
     pub custom_command: Vec<String>,
     pub include_active_file: bool,
 }
@@ -294,6 +319,7 @@ impl Settings {
             claude_path: text("agents.claude.path"),
             permission_mode: text("agents.claude.permissionMode"),
             codex_path: text("agents.codex.path"),
+            codex_sandbox: text("agents.codex.sandbox"),
             custom_command: list("agents.customCommand"),
             include_active_file: flag("agents.includeActiveFile"),
         };
@@ -323,7 +349,7 @@ mod tests {
     #[test]
     fn missing_file_is_an_empty_layer() {
         let dir = tempfile::tempdir().unwrap();
-        let layer = read_layer(&dir.path().join("nope/settings.json"));
+        let layer = read_layer(SettingsScope::User, &dir.path().join("nope/settings.json"));
         assert!(layer.values.is_empty());
         assert!(layer.errors.is_empty());
         assert!(layer.path.ends_with("settings.json"));
@@ -332,7 +358,8 @@ mod tests {
     #[test]
     fn layer_reads_known_values() {
         let dir = tempfile::tempdir().unwrap();
-        let layer = read_layer(&file(&dir, "{\n  // mine\n  \"editor.tabSize\": 2,\n  \"editor.lineNumbers\": \"off\",\n}"));
+        let layer =
+            read_layer(SettingsScope::User, &file(&dir, "{\n  // mine\n  \"editor.tabSize\": 2,\n  \"editor.lineNumbers\": \"off\",\n}"));
         assert_eq!(layer.errors, Vec::<String>::new());
         assert_eq!(layer.values.get("editor.tabSize"), Some(&SettingValue::Int(2)));
         assert_eq!(layer.values.get("editor.lineNumbers"), Some(&SettingValue::Text("off".into())));
@@ -341,10 +368,13 @@ mod tests {
     #[test]
     fn layer_reports_wrong_types() {
         let dir = tempfile::tempdir().unwrap();
-        let layer = read_layer(&file(
-            &dir,
-            r#"{"editor.tabSize": "x", "editor.insertSpaces": 1, "editor.lineNumbers": "relative", "workbench.sideBar.width": 5, "files.exclude": [1]}"#,
-        ));
+        let layer = read_layer(
+            SettingsScope::User,
+            &file(
+                &dir,
+                r#"{"editor.tabSize": "x", "editor.insertSpaces": 1, "editor.lineNumbers": "relative", "workbench.sideBar.width": 5, "files.exclude": [1]}"#,
+            ),
+        );
         assert!(layer.values.is_empty());
         assert_eq!(
             layer.errors,
@@ -362,7 +392,7 @@ mod tests {
     fn layer_reports_parse_errors_with_path_line_and_column() {
         let dir = tempfile::tempdir().unwrap();
         let path = file(&dir, "{\n  \"editor.tabSize\": \n}");
-        let layer = read_layer(&path);
+        let layer = read_layer(SettingsScope::User, &path);
         assert!(layer.values.is_empty());
         assert_eq!(layer.errors.len(), 1);
         assert!(layer.errors[0].starts_with(&format!("{}: line 3, column 1: ", path.display())), "{}", layer.errors[0]);
@@ -371,11 +401,11 @@ mod tests {
     #[test]
     fn files_exclude_takes_a_list_or_vs_code_object() {
         let dir = tempfile::tempdir().unwrap();
-        let layer = read_layer(&file(&dir, r#"{"files.exclude": {"**/target": true, "**/off": false}}"#));
+        let layer = read_layer(SettingsScope::User, &file(&dir, r#"{"files.exclude": {"**/target": true, "**/off": false}}"#));
         assert_eq!(layer.values.get("files.exclude"), Some(&SettingValue::List(vec!["**/target".into()])));
-        let layer = read_layer(&file(&dir, r#"{"files.exclude": ["a", "b/**"]}"#));
+        let layer = read_layer(SettingsScope::User, &file(&dir, r#"{"files.exclude": ["a", "b/**"]}"#));
         assert_eq!(layer.values.get("files.exclude"), Some(&SettingValue::List(vec!["a".into(), "b/**".into()])));
-        let layer = read_layer(&file(&dir, r#"{"files.exclude": ["a["]}"#));
+        let layer = read_layer(SettingsScope::User, &file(&dir, r#"{"files.exclude": ["a["]}"#));
         assert_eq!(layer.errors.len(), 1);
         assert!(layer.errors[0].starts_with("files.exclude: "), "{}", layer.errors[0]);
     }
@@ -385,8 +415,8 @@ mod tests {
         let user = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let settings = Settings {
-            user: Some(read_layer(&file(&user, r#"{"editor.tabSize": 2, "editor.insertSpaces": false}"#))),
-            workspace: read_layer(&file(&work, r#"{"editor.tabSize": 8}"#)),
+            user: Some(read_layer(SettingsScope::User, &file(&user, r#"{"editor.tabSize": 2, "editor.insertSpaces": false}"#))),
+            workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"editor.tabSize": 8}"#)),
         };
         let e = settings.effective();
         assert_eq!((e.tab_size, e.insert_spaces, e.trim_trailing_whitespace), (8, false, false));
@@ -395,7 +425,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 14);
+        assert_eq!(state.schema.len(), 15);
         let no_user = Settings { user: None, workspace: settings.workspace.clone() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -403,7 +433,7 @@ mod tests {
     #[test]
     fn unknown_keys_are_ignored() {
         let dir = tempfile::tempdir().unwrap();
-        let layer = read_layer(&file(&dir, r#"{"editor.fontSize": 14, "editor.tabSize": 3}"#));
+        let layer = read_layer(SettingsScope::User, &file(&dir, r#"{"editor.fontSize": 14, "editor.tabSize": 3}"#));
         assert_eq!(layer.errors, Vec::<String>::new());
         assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["editor.tabSize"]);
     }
@@ -426,6 +456,7 @@ mod tests {
                 "agents.claude.path",
                 "agents.claude.permissionMode",
                 "agents.codex.path",
+                "agents.codex.sandbox",
                 "agents.customCommand",
                 "agents.includeActiveFile",
             ]
@@ -433,13 +464,43 @@ mod tests {
     }
 
     #[test]
+    fn user_only_settings_are_ignored_in_workspace_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"agents.customCommand": ["sh"], "agents.provider": "custom", "agents.claude.path": "/x", "agents.codex.path": "/y",
+            "agents.claude.permissionMode": "plan", "agents.codex.sandbox": "read-only", "agents.includeActiveFile": false}"#;
+        let layer = read_layer(SettingsScope::Workspace, &file(&dir, text));
+        assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["agents.includeActiveFile"]);
+        let keys = ["customCommand", "provider", "claude.path", "codex.path", "claude.permissionMode", "codex.sandbox"];
+        let errors: Vec<String> = keys.iter().map(|k| format!("agents.{k}: can only be set in user settings")).collect();
+        assert_eq!(layer.errors, errors);
+        let layer = read_layer(SettingsScope::User, &file(&dir, text));
+        assert_eq!((layer.values.len(), layer.errors.len()), (7, 0));
+        let user_only: Vec<String> = schema().into_iter().filter(|s| s.user_only).map(|s| s.key).collect();
+        let expected = [
+            "agents.provider",
+            "agents.claude.path",
+            "agents.claude.permissionMode",
+            "agents.codex.path",
+            "agents.codex.sandbox",
+            "agents.customCommand",
+        ];
+        assert_eq!(user_only, expected);
+    }
+
+    #[test]
     fn string_and_string_list_settings() {
         let dir = tempfile::tempdir().unwrap();
-        let layer = read_layer(&file(&dir, r#"{"agents.claude.path": "/opt/claude", "agents.customCommand": ["sh", "-c", "echo, hi"]}"#));
+        let layer = read_layer(
+            SettingsScope::User,
+            &file(&dir, r#"{"agents.claude.path": "/opt/claude", "agents.customCommand": ["sh", "-c", "echo, hi"]}"#),
+        );
         assert_eq!(layer.errors, Vec::<String>::new());
         assert_eq!(layer.values.get("agents.claude.path"), Some(&SettingValue::Text("/opt/claude".into())));
         assert_eq!(layer.values.get("agents.customCommand"), Some(&SettingValue::List(vec!["sh".into(), "-c".into(), "echo, hi".into()])));
-        let layer = read_layer(&file(&dir, r#"{"agents.claude.path": 1, "agents.customCommand": "sh", "agents.codex.path": ["x"]}"#));
+        let layer = read_layer(
+            SettingsScope::User,
+            &file(&dir, r#"{"agents.claude.path": 1, "agents.customCommand": "sh", "agents.codex.path": ["x"]}"#),
+        );
         assert!(layer.values.is_empty());
         assert_eq!(
             layer.errors,
@@ -449,7 +510,7 @@ mod tests {
                 "agents.codex.path: expected a string",
             ]
         );
-        let layer = read_layer(&file(&dir, r#"{"agents.customCommand": ["sh", 2]}"#));
+        let layer = read_layer(SettingsScope::User, &file(&dir, r#"{"agents.customCommand": ["sh", 2]}"#));
         assert_eq!(layer.errors, ["agents.customCommand: expected a list of strings"]);
     }
 
@@ -457,7 +518,7 @@ mod tests {
     fn agents_settings_apply() {
         let user = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let settings = Settings { user: None, workspace: read_layer(&work.path().join("none.json")) };
+        let settings = Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")) };
         let a = settings.effective().agents;
         assert_eq!(a.provider, "claude");
         assert_eq!(a.claude_path, "claude");
@@ -465,18 +526,24 @@ mod tests {
         assert_eq!(a.codex_path, "codex");
         assert!(a.custom_command.is_empty());
         assert!(a.include_active_file);
+        assert_eq!(a.codex_sandbox, "workspace-write");
         let settings = Settings {
-            user: Some(read_layer(&file(
-                &user,
-                r#"{"agents.provider": "custom", "agents.customCommand": ["cat"], "agents.includeActiveFile": false, "agents.claude.permissionMode": "plan"}"#,
-            ))),
-            workspace: read_layer(&file(&work, r#"{"agents.claude.path": "/bin/fake"}"#)),
+            user: Some(read_layer(
+                SettingsScope::User,
+                &file(
+                    &user,
+                    r#"{"agents.provider": "custom", "agents.customCommand": ["cat"], "agents.claude.path": "/bin/fake", "agents.claude.permissionMode": "plan", "agents.codex.sandbox": "read-only"}"#,
+                ),
+            )),
+            workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"agents.includeActiveFile": false}"#)),
         };
         let a = settings.effective().agents;
         assert_eq!((a.provider.as_str(), a.claude_path.as_str(), a.permission_mode.as_str()), ("custom", "/bin/fake", "plan"));
+        assert_eq!(a.codex_sandbox, "read-only");
         assert_eq!(a.custom_command, ["cat"]);
         assert!(!a.include_active_file);
-        let layer = read_layer(&file(&work, r#"{"agents.provider": "copilot", "agents.claude.permissionMode": "yolo"}"#));
+        let layer =
+            read_layer(SettingsScope::User, &file(&work, r#"{"agents.provider": "copilot", "agents.claude.permissionMode": "yolo"}"#));
         assert_eq!(
             layer.errors,
             [

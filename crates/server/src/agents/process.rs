@@ -1,14 +1,15 @@
 //! One turn's agent process: started in the workspace with the prompt on
-//! stdin, read on threads, stopped with its whole process group.
+//! stdin, in a session of its own, read on threads, stopped with its whole
+//! process group.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -43,7 +44,7 @@ pub struct Launch {
 
 /// A running agent process.
 pub struct Handle {
-    pid: u32,
+    group: Arc<Group>,
     stopped: Arc<AtomicBool>,
 }
 
@@ -54,12 +55,36 @@ impl Handle {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
-        let pid = self.pid;
-        signal_group(pid, Signal::Term);
+        self.group.signal(Signal::Term);
+        let group = Arc::clone(&self.group);
         thread::spawn(move || {
             thread::sleep(GRACE);
-            signal_group(pid, Signal::Kill);
+            group.signal(Signal::Kill);
         });
+    }
+}
+
+/// The agent's process group, whose id is the agent's pid.
+struct Group {
+    pid: u32,
+    /// The agent was reaped: its pid, and so the group id, may now belong
+    /// to another process, which must not get the signals.
+    reaped: Mutex<bool>,
+}
+
+impl Group {
+    fn signal(&self, signal: Signal) {
+        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if !*reaped {
+            signal_group(self.pid, signal);
+        }
+    }
+
+    /// Waits until the agent exits, then reaps it.
+    fn wait(&self, child: &mut Child) -> io::Result<ExitStatus> {
+        wait_without_reaping(self.pid);
+        *self.reaped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        child.wait()
     }
 }
 
@@ -75,8 +100,12 @@ fn signal_group(pid: u32, signal: Signal) {
         Signal::Kill => libc::SIGKILL,
     };
     // SAFETY: kill only sends a signal; a group that is gone gives ESRCH.
+    // Right after the start the launcher may not have made its group yet:
+    // then it gets the signal itself.
     unsafe {
-        libc::kill(-(pid as libc::pid_t), signal);
+        if libc::kill(-(pid as libc::pid_t), signal) != 0 {
+            libc::kill(pid as libc::pid_t, signal);
+        }
     }
 }
 
@@ -85,31 +114,112 @@ fn signal_group(pid: u32, _signal: Signal) {
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
 }
 
+/// Returns once the process exited, leaving it a zombie, so its pid is
+/// not reused yet.
+#[cfg(unix)]
+fn wait_without_reaping(pid: u32) {
+    loop {
+        // SAFETY: waitid writes only into `info`, which lives on this stack.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let done = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if done == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_without_reaping(_pid: u32) {}
+
+/// The first argument that makes the server binary a launcher: it starts
+/// a new session, then runs the rest of its arguments; see
+/// `exec_in_new_session`.
+pub const NEW_SESSION_FLAG: &str = "--exec-in-new-session";
+
+/// Runs `args` (a program and its arguments) in a new session of its own,
+/// in place of this process: it leads its own process group, so stopping
+/// reaches its children, and has no controlling terminal, so a tool that
+/// opens /dev/tty fails at once instead of writing over the editor. Done
+/// in a fresh process: `setsid` after a fork of the server, which has
+/// threads, is not safe (macOS kills such children now and then).
+#[cfg(unix)]
+pub fn exec_in_new_session(args: &[std::ffi::OsString]) -> ! {
+    use std::os::unix::process::CommandExt;
+    let Some((program, rest)) = args.split_first() else { std::process::exit(2) };
+    // SAFETY: setsid changes only this process's session.
+    unsafe {
+        libc::setsid();
+    }
+    let error = Command::new(program).args(rest).exec();
+    eprintln!("{}: {error}", program.to_string_lossy());
+    std::process::exit(126)
+}
+
+/// The program's path: as given when it has a `/`, else the first match
+/// on PATH. `None` when there is no such file. Looked up here because the
+/// launcher would only find out after it started.
+#[cfg(unix)]
+fn find_program(program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        let path = PathBuf::from(program);
+        return path.is_file().then_some(path);
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
+}
+
+/// Left to the start: Windows also tries the PATHEXT extensions.
+#[cfg(not(unix))]
+fn find_program(program: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(program))
+}
+
 /// Starts `launch` in `root` and sends its output as `Event::Agent` for
 /// `turn`, ending with `done`. A program that cannot start sends an error
-/// and `done` at once.
-pub fn start(launch: Launch, root: &Path, prompt: String, turn: u32, tx: Sender<Event>) -> Option<Handle> {
+/// and `done` at once. With a `launcher` (the server binary), the agent
+/// runs in a new session; without one (tests), in a new process group.
+pub fn start(launch: Launch, root: &Path, prompt: String, turn: u32, tx: Sender<Event>, launcher: Option<&Path>) -> Option<Handle> {
     let send = {
         let tx = tx.clone();
         move |parsed: Parsed| {
             let _ = tx.send(Event::Agent(Output { turn, parsed }));
         }
     };
-    let mut command = Command::new(&launch.program);
+    let fail = |message: String| {
+        send(Parsed::Event(AgentEvent::Error { message }));
+        send(Parsed::Event(AgentEvent::Done { ok: false, stopped: false }));
+    };
+    let Some(program) = find_program(&launch.program) else {
+        fail(launch.missing);
+        return None;
+    };
+    let mut command = match launcher {
+        Some(launcher) => {
+            let mut command = Command::new(launcher);
+            command.arg(NEW_SESSION_FLAG).arg(&program);
+            command
+        }
+        None => {
+            let mut command = Command::new(&program);
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            command
+        }
+    };
     command.args(&launch.args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = match command.spawn() {
         Ok(child) => child,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fail(launch.missing);
+            return None;
+        }
         Err(e) => {
-            let message = if e.kind() == io::ErrorKind::NotFound { launch.missing } else { format!("{}: {e}", launch.program) };
-            send(Parsed::Event(AgentEvent::Error { message }));
-            send(Parsed::Event(AgentEvent::Done { ok: false, stopped: false }));
+            fail(format!("{}: {e}", launch.program));
             return None;
         }
     };
     let stopped = Arc::new(AtomicBool::new(false));
-    let handle = Handle { pid: child.id(), stopped: Arc::clone(&stopped) };
+    let group = Arc::new(Group { pid: child.id(), reaped: Mutex::new(false) });
+    let handle = Handle { group: Arc::clone(&group), stopped: Arc::clone(&stopped) };
     if let Some(mut stdin) = child.stdin.take() {
         // A program that does not read its stdin must not block the server.
         thread::spawn(move || {
@@ -118,13 +228,13 @@ pub fn start(launch: Launch, root: &Path, prompt: String, turn: u32, tx: Sender<
     }
     let name = Path::new(&launch.program).file_name().map_or(launch.program.clone(), |n| n.to_string_lossy().into_owned());
     let root = root.to_path_buf();
-    thread::spawn(move || read_turn(child, launch.format, &root, &name, &stopped, send));
+    thread::spawn(move || read_turn(child, &group, launch.format, &root, &name, &stopped, send));
     Some(handle)
 }
 
 /// Reads the agent's output until it exits, then sends what the exit says
 /// and `done`. Once stopped, its output is no longer shown.
-fn read_turn(mut child: Child, format: Format, root: &Path, name: &str, stopped: &AtomicBool, send: impl Fn(Parsed)) {
+fn read_turn(mut child: Child, group: &Group, format: Format, root: &Path, name: &str, stopped: &AtomicBool, send: impl Fn(Parsed)) {
     let stderr = child.stderr.take().map(|e| thread::spawn(move || tail(e)));
     let failed = Cell::new(false);
     let mut forward = |parsed: Parsed| {
@@ -150,7 +260,7 @@ fn read_turn(mut child: Child, format: Format, root: &Path, name: &str, stopped:
             }
         }
     }
-    let status = child.wait();
+    let status = group.wait(&mut child);
     let tail = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
     if stopped.load(Ordering::SeqCst) {
         return send(Parsed::Event(AgentEvent::Done { ok: false, stopped: true }));

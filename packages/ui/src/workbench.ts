@@ -437,7 +437,7 @@ export class Workbench {
   }
 
   private onAgentEvent(params: AgentsEventParams): void {
-    this.agentsModel.apply(params.turn, params.event, Date.now())
+    this.agentsModel.apply(params.turn, params.event)
     if (!this.agentsModel.running) this.stopAgentsTimer()
   }
 

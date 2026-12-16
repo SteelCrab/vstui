@@ -343,6 +343,10 @@ pub struct SettingSchema {
     pub description: String,
     pub kind: SettingKind,
     pub default: SettingValue,
+    /// Only the user's settings may set it, as VS Code's machine and
+    /// application settings: a workspace must not choose a program to run
+    /// or what it may do.
+    pub user_only: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
