@@ -20,6 +20,9 @@ struct Harness {
     /// Each terminal's rows, as a client that applies the screens has them.
     screens: HashMap<u32, Vec<Vec<TerminalRun>>>,
     exits: Vec<TerminalExitParams>,
+    /// Each tapped terminal's output, and the order of outputs and exits.
+    outputs: HashMap<u32, String>,
+    order: Vec<String>,
     /// Screen notifications seen.
     updates: usize,
 }
@@ -38,7 +41,17 @@ fn harness() -> Harness {
         env: env.iter().map(|(k, v)| (k.to_string(), v.map(String::from))).collect(),
         scrollback: 100,
     };
-    Harness { dir, terminals, rx, settings, screens: HashMap::new(), exits: Vec::new(), updates: 0 }
+    Harness {
+        dir,
+        terminals,
+        rx,
+        settings,
+        screens: HashMap::new(),
+        exits: Vec::new(),
+        outputs: HashMap::new(),
+        order: Vec::new(),
+        updates: 0,
+    }
 }
 
 fn params(command: Option<&[&str]>) -> TerminalCreateParams {
@@ -49,6 +62,7 @@ fn params(command: Option<&[&str]>) -> TerminalCreateParams {
         name: None,
         command: command.map(|c| c.iter().map(|s| s.to_string()).collect()),
         env: None,
+        tap: None,
     }
 }
 
@@ -82,7 +96,14 @@ impl Harness {
                         rows[line.row as usize] = line.runs;
                     }
                 }
-                Notification::TerminalExit(exit) => self.exits.push(exit),
+                Notification::TerminalExit(exit) => {
+                    self.order.push(format!("exit {}", exit.id));
+                    self.exits.push(exit);
+                }
+                Notification::TerminalOutput(output) => {
+                    self.order.push(format!("output {}", output.id));
+                    self.outputs.entry(output.id).or_default().push_str(&output.data);
+                }
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -285,7 +306,7 @@ fn the_environment_names_the_terminal() {
     h.settings.env.push(("FOO".into(), Some("bar".into())));
     let script = r#"echo "[$TERM $COLORTERM $TERM_PROGRAM $FOO ${ENV-unset}]""#;
     let mut p = params(Some(&["/bin/sh", "-c", script]));
-    p.env = Some([("EXTRA".to_string(), "x".to_string())].into());
+    p.env = Some([("EXTRA".to_string(), Some("x".to_string()))].into());
     let id = h.create(p);
     h.until(|h| h.text(id).contains(']'), "the echo");
     assert!(h.text(id).contains("[xterm-256color truecolor vstui bar unset]"), "{}", h.text(id));
@@ -297,13 +318,14 @@ fn environment_drops_the_outer_terminals_variables() {
         [("PATH", "/bin"), ("TMUX", "/tmp/t,1,0"), ("LINES", "40"), ("COLUMNS", "100"), ("KITTY_WINDOW_ID", "1"), ("TERM", "screen")];
     let base = base.iter().map(|(k, v)| (k.into(), v.into()));
     let settings = [("A".to_string(), Some("1".to_string())), ("PATH".to_string(), None)];
-    let extra = [("B".to_string(), "2".to_string())].into();
+    let extra = [("B".to_string(), Some("2".to_string())), ("TERM_PROGRAM_VERSION".to_string(), None)].into();
     let env: Vec<(String, String)> = pty::environment(base, &settings, Some(&extra))
         .into_iter()
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .collect();
     let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(names, ["A", "B", "COLORTERM", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"]);
+    // The request's null removes a variable.
+    assert_eq!(names, ["A", "B", "COLORTERM", "TERM", "TERM_PROGRAM"]);
     assert!(env.contains(&("TERM".into(), "xterm-256color".into())));
 }
 
@@ -377,4 +399,102 @@ fn unknown_terminals_are_errors() {
     assert!(h.terminals.input(TerminalInputParams { id: 9, data: "x".into() }).is_err());
     assert!(h.terminals.resize(TerminalResizeParams { id: 9, cols: 1, rows: 1 }).is_err());
     assert!(h.terminals.clear(9).is_err());
+}
+
+/// Writes an executable script.
+fn script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_command_with_a_slash_is_found_from_the_terminals_folder() {
+    let mut h = harness();
+    script(&h.dir.path().join("sub/run.sh"), "echo from-sub");
+    let mut p = params(Some(&["./run.sh"]));
+    p.cwd = Some("sub".into());
+    let id = h.create(p);
+    h.until(|h| h.exit_of(id).is_some(), "the exit");
+    assert_eq!(h.exit_of(id), Some(Some(0)));
+    assert!(h.has_row(id, "from-sub"), "{}", h.text(id));
+}
+
+#[test]
+fn a_bare_command_is_found_on_the_terminals_path() {
+    let mut h = harness();
+    let bin = h.dir.path().join("bin");
+    script(&bin.join("mytool"), "echo from-mytool");
+    let mut p = params(Some(&["mytool"]));
+    p.env = Some([("PATH".to_string(), Some(format!("{}:/usr/bin:/bin", bin.display())))].into());
+    let id = h.create(p);
+    h.until(|h| h.exit_of(id).is_some(), "the exit");
+    assert_eq!(h.exit_of(id), Some(Some(0)));
+    assert!(h.has_row(id, "from-mytool"), "{}", h.text(id));
+    // The setting's PATH counts too.
+    h.settings.env.push(("PATH".into(), Some(bin.display().to_string())));
+    let id = h.create(params(Some(&["mytool"])));
+    h.until(|h| h.exit_of(id).is_some(), "the second exit");
+    assert!(h.has_row(id, "from-mytool"), "{}", h.text(id));
+}
+
+#[test]
+fn a_command_only_the_server_finds_is_not_found() {
+    let mut h = harness();
+    let root = h.dir.path().to_path_buf();
+    // `sh` is on the server's PATH, but not on the terminal's.
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut p = params(Some(&["sh", "-c", "exit 0"]));
+    p.env = Some([("PATH".to_string(), Some(empty.display().to_string()))].into());
+    let error = h.terminals.create(p, &root, &h.settings).expect_err("an error");
+    assert_eq!(error, "sh was not found.");
+    // `run.sh` is in the workspace folder, not in the terminal's.
+    script(&root.join("run.sh"), "exit 0");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let mut p = params(Some(&["./run.sh"]));
+    p.cwd = Some("sub".into());
+    let error = h.terminals.create(p, &root, &h.settings).expect_err("an error");
+    assert_eq!(error, "./run.sh was not found.");
+}
+
+#[test]
+fn a_tapped_terminal_sends_all_its_output_before_its_exit() {
+    let mut h = harness();
+    let mut p = params(Some(&["/bin/sh", "-c", "seq 1 5000 | sed 's/$/ 가나/'"]));
+    p.tap = Some(true);
+    let id = h.create(p);
+    let quiet = h.create(params(Some(&["/bin/sh", "-c", "echo untapped"])));
+    h.until(|h| h.exit_of(id).is_some() && h.exit_of(quiet).is_some(), "the exits");
+    // Lines end in \r\n (the terminal's ONLCR). macOS sometimes sends the \r
+    // twice when its output queue is full, so the \r are left out.
+    let want: String = (1..=5000).map(|n| format!("{n} 가나\n")).collect();
+    let got = h.outputs.get(&id).cloned().unwrap_or_default().replace('\r', "");
+    let at = got.char_indices().zip(want.chars()).find(|((_, a), b)| a != b).map_or(want.len().min(got.len()), |((i, _), _)| i);
+    let near = &got[got.floor_char_boundary(at.saturating_sub(20))..got.floor_char_boundary(at + 40)];
+    assert!(got == want, "{} bytes of {}; differs at {at}: {near:?}", got.len(), want.len());
+    assert!(!h.outputs.contains_key(&quiet), "an untapped terminal sends no output");
+    let last_output = h.order.iter().rposition(|e| *e == format!("output {id}")).unwrap();
+    let exit = h.order.iter().position(|e| *e == format!("exit {id}")).unwrap();
+    assert!(last_output < exit, "{:?}", h.order);
+}
+
+#[test]
+fn a_command_terminal_reads_on_after_its_command_exits() {
+    let mut h = harness();
+    // The job ignores SIGHUP and writes more than the pty holds; it ends only
+    // if somebody reads.
+    // The trap comes before the fork: the job ignores the hangup from the
+    // start, which comes as its parent exits.
+    let job = "trap '' HUP; (i=0; while [ $i -lt 3000 ]; do echo spam-$i; i=$((i+1)); done; echo done > marker) & exit 0";
+    let id = h.create(params(Some(&["/bin/sh", "-c", job])));
+    h.until(|h| h.exit_of(id).is_some(), "the exit");
+    let marker = h.dir.path().join("marker");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !marker.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(marker.exists(), "the job never finished");
+    assert!(h.text(id).contains("press any key to close it"), "{}", h.text(id));
 }

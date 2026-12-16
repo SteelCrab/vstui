@@ -121,6 +121,7 @@ export * from "./TerminalExitParams";
 export * from "./TerminalInputParams";
 export * from "./TerminalLine";
 export * from "./TerminalModes";
+export * from "./TerminalOutputParams";
 export * from "./TerminalRef";
 export * from "./TerminalResizeParams";
 export * from "./TerminalRun";

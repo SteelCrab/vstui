@@ -151,6 +151,7 @@ pub fn generate() -> Vec<(String, String)> {
         TerminalInputParams,
         TerminalLine,
         TerminalModes,
+        TerminalOutputParams,
         TerminalRef,
         TerminalResizeParams,
         TerminalRun,

@@ -40,6 +40,8 @@ pub struct Reader {
     pub process: Arc<Process>,
     /// For a command terminal: its command line, for the closing message.
     pub command: Option<String>,
+    /// Send all output as `Output::Data` too.
+    pub tap: bool,
 }
 
 /// What `poll` saw.
@@ -89,6 +91,15 @@ pub fn read(mut r: Reader) {
         drop(exit_note);
     });
     let mut buf = vec![0u8; 64 * 1024];
+    // Tapped output not sent yet.
+    let mut tapped: Vec<u8> = Vec::new();
+    let flush = |tapped: &mut Vec<u8>, all: bool| {
+        if !tapped.is_empty() {
+            send(Output::Data { id: r.id, data: take_text(tapped, all) });
+        }
+    };
+    // The master still reads: some process still has the terminal open.
+    let mut open = true;
     let mut dirty = false;
     let mut last: Option<Instant> = None;
     let mut closed = false;
@@ -112,8 +123,14 @@ pub fn read(mut r: Reader) {
         }
         if ready.output {
             match (&r.master).read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => {
+                    open = false;
+                    break;
+                }
                 Ok(n) => {
+                    if r.tap {
+                        tapped.extend_from_slice(&buf[..n]);
+                    }
                     let replies = lock(&r.emulator).process(&buf[..n]);
                     if !replies.is_empty() {
                         let _ = r.input.send(replies);
@@ -122,10 +139,14 @@ pub fn read(mut r: Reader) {
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 // EIO: every slave fd is closed.
-                Err(_) => break,
+                Err(_) => {
+                    open = false;
+                    break;
+                }
             }
         }
         if dirty && last.is_none_or(|t| t.elapsed() >= FRAME) {
+            flush(&mut tapped, false);
             send(Output::Changed(r.id));
             last = Some(Instant::now());
             dirty = false;
@@ -138,9 +159,6 @@ pub fn read(mut r: Reader) {
             break;
         }
     }
-    // The pty stays open while the writer and the `Terminal` hold their
-    // copies of the master; it closes when the terminal is removed.
-    drop(r.master);
     // The watcher ends when the program exits; a closed terminal's program
     // was hung up, and is killed if it does not end.
     let _ = watcher.join();
@@ -148,11 +166,71 @@ pub fn read(mut r: Reader) {
     if closed {
         return;
     }
+    flush(&mut tapped, true);
     if let Some(command) = &r.command {
         lock(&r.emulator).process(closing_message(command, code).as_bytes());
     }
     send(Output::Changed(r.id));
     send(Output::Exited { id: r.id, code });
+    if open {
+        // A job the program left still writes to the terminal: its output
+        // is read and dropped until the terminal closes, so it does not
+        // block on a full terminal.
+        read_on(&r.master, &r.waker, &mut buf);
+    }
+    // The pty stays open while the writer and the `Terminal` hold their
+    // copies of the master; it closes when the terminal is removed.
+}
+
+/// Reads and drops output until the terminal is closed or nothing has it
+/// open.
+fn read_on(master: &File, waker: &UnixStream, buf: &mut [u8]) {
+    loop {
+        let ready = match wait(master, waker, None, None) {
+            Ok(ready) => ready,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        if ready.closed {
+            return;
+        }
+        if ready.output {
+            match (&*master).read(buf) {
+                Ok(0) => return,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// Takes the bytes as text; a char cut at the end waits for the rest,
+/// unless `all`. Bytes that are not UTF-8 become U+FFFD.
+fn take_text(bytes: &mut Vec<u8>, all: bool) -> String {
+    let cut = if all { bytes.len() } else { whole_chars(bytes) };
+    let text = String::from_utf8_lossy(&bytes[..cut]).into_owned();
+    bytes.drain(..cut);
+    text
+}
+
+/// The length of `bytes` without a UTF-8 char that is cut at the end.
+fn whole_chars(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    for back in 1..=len.min(3) {
+        let byte = bytes[len - back];
+        if byte & 0xC0 == 0x80 {
+            continue;
+        }
+        let needs = match byte {
+            0xF0.. => 4,
+            0xE0.. => 3,
+            0xC0.. => 2,
+            _ => 1,
+        };
+        return if needs > back { len - back } else { len };
+    }
+    len
 }
 
 /// The lines VS Code shows after a task's command ends.
@@ -190,6 +268,17 @@ mod tests {
     /// as a shell's background job does: the master reads no end of file
     /// (on Linux it never does), so the exit is noticed by itself.
     #[test]
+    fn text_waits_for_the_rest_of_a_cut_char() {
+        let mut bytes = "a가".as_bytes()[..3].to_vec();
+        assert_eq!(take_text(&mut bytes, false), "a");
+        assert_eq!(bytes, "가".as_bytes()[..2]);
+        bytes.extend_from_slice(&"가".as_bytes()[2..]);
+        assert_eq!(take_text(&mut bytes, false), "가");
+        let mut bad = vec![b'x', 0xE0];
+        assert_eq!(take_text(&mut bad, true), "x\u{FFFD}");
+    }
+
+    #[test]
     fn an_exit_is_noticed_while_the_terminal_stays_open() {
         let (master, slave) = super::super::pty::open(24, 80).unwrap();
         let child = Command::new("/bin/sh").args(["-c", "exit 3"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
@@ -206,6 +295,7 @@ mod tests {
             process: Arc::new(Process::new(child.id())),
             child,
             command: None,
+            tap: false,
         };
         std::thread::spawn(move || read(reader));
         let deadline = Instant::now() + Duration::from_secs(3);

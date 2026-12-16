@@ -133,6 +133,7 @@ notifications! {
     "language/edited" => LanguageEdited(LanguageEditedParams);
     "terminal/screen" => TerminalScreen(TerminalScreenParams);
     "terminal/exit" => TerminalExit(TerminalExitParams);
+    "terminal/output" => TerminalOutput(TerminalOutputParams);
     "workspace/trustRequired" => WorkspaceTrustRequired(TrustState);
     "workspace/trustChanged" => WorkspaceTrustChanged(TrustState);
 }
