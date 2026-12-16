@@ -21,6 +21,7 @@ export const COMMANDS: Command[] = [
   { title: "View: Toggle Sidebar Focus", keys: "Ctrl+E", action: { kind: "toggleFocus" } },
   { title: "View: Show Explorer", keys: "Ctrl+Shift+E", action: { kind: "showView", view: "explorer" } },
   { title: "View: Show Search", keys: "Ctrl+Shift+F", action: { kind: "showView", view: "search" } },
+  { title: "View: Show Source Control", keys: "Ctrl+Shift+G", action: { kind: "showView", view: "scm" } },
   { title: "Search: Find in Files", keys: "Ctrl+Shift+F", action: { kind: "showView", view: "search" } },
   { title: "Find", keys: "Ctrl+F", action: { kind: "find" } },
   { title: "Replace", keys: "Ctrl+H", action: { kind: "replace" } },

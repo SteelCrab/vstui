@@ -31,6 +31,12 @@ methods! {
     "files/search" => FilesSearch(FilesSearchParams) -> FilesSearchResult;
     "workspace/search" => WorkspaceSearch(WorkspaceSearchParams) -> WorkspaceSearchResult;
     "workspace/replace" => WorkspaceReplace(WorkspaceReplaceParams) -> WorkspaceReplaceResult;
+    "scm/status" => ScmStatus(Empty) -> ScmStatus;
+    "scm/stage" => ScmStage(ScmPaths) -> ScmResult;
+    "scm/unstage" => ScmUnstage(ScmPaths) -> ScmResult;
+    "scm/discard" => ScmDiscard(ScmPaths) -> ScmResult;
+    "scm/commit" => ScmCommit(ScmCommitParams) -> ScmResult;
+    "scm/init" => ScmInit(Empty) -> ScmResult;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
     "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
@@ -60,6 +66,15 @@ macro_rules! notifications {
 
 notifications! {
     "fs/changed" => FsChanged(FsChangedParams);
+    "scm/changed" => ScmChanged(ScmChangedParams);
+}
+
+/// Something in the git folder changed: the index, a branch, HEAD.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmChangedParams {
+    /// Open buffers whose gutter marks changed.
+    pub buffers: Vec<BufferState>,
 }
 
 /// Files or folders under the workspace changed on disk.
@@ -69,6 +84,100 @@ pub struct FsChangedParams {
     /// Changed paths, absolute. A folder may stand for anything inside it.
     pub paths: Vec<String>,
     /// Open buffers that had no unsaved changes and were reloaded.
+    pub buffers: Vec<BufferState>,
+    /// Open buffers with unsaved changes whose file changed.
+    pub conflicts: Vec<u32>,
+}
+
+/// How a file differs, with VS Code's letter.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeKind {
+    /// `M`
+    Modified,
+    /// `A`
+    Added,
+    /// `D`
+    Deleted,
+    /// `R`
+    Renamed,
+    /// `C`
+    Copied,
+    /// `T`
+    TypeChanged,
+    /// `U`: not tracked by git.
+    Untracked,
+    /// `!`: unmerged.
+    Conflict,
+}
+
+/// One file in a source control group.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmChange {
+    /// Relative to the repository's top folder, with `/` between parts.
+    pub path: String,
+    pub kind: ChangeKind,
+    /// The old path of a renamed or copied file.
+    pub orig_path: Option<String>,
+}
+
+/// The repository the workspace is in, and its changes.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmRepo {
+    /// Absolute path of the repository's top folder.
+    pub root: String,
+    /// The branch, or a short commit id when no branch is checked out.
+    pub branch: String,
+    pub upstream: Option<String>,
+    /// Commits on the branch that its upstream does not have.
+    pub ahead: u32,
+    /// Commits on the upstream that the branch does not have.
+    pub behind: u32,
+    /// Unmerged files.
+    pub merge: Vec<ScmChange>,
+    /// Changes in the index.
+    pub staged: Vec<ScmChange>,
+    /// Changes in the working tree, and untracked files.
+    pub changes: Vec<ScmChange>,
+    /// The groups hold only the first entries git listed.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmStatus {
+    /// `None` when the workspace is not in a git repository.
+    pub repo: Option<ScmRepo>,
+    /// The `git` command was not found.
+    pub git_missing: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmPaths {
+    /// Relative to the repository's top folder, as `ScmChange` has them.
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmCommitParams {
+    pub message: String,
+    /// Stage every entry of the Changes group first.
+    pub all: bool,
+}
+
+/// What a source control action did.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmResult {
+    /// The status after the action.
+    pub status: ScmStatus,
+    /// Why the action failed, as git says it.
+    pub error: Option<String>,
+    /// Open buffers that changed: reloaded, or new gutter marks.
     pub buffers: Vec<BufferState>,
     /// Open buffers with unsaved changes whose file changed.
     pub conflicts: Vec<u32>,
@@ -420,6 +529,20 @@ pub struct RenderLine {
     pub selections: Vec<CellRange>,
     /// Find matches.
     pub matches: Vec<CellRange>,
+    /// How the line differs from the staged file.
+    pub change: Option<LineChange>,
+}
+
+/// A gutter mark.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LineChange {
+    Added,
+    Modified,
+    /// Lines after this one were removed.
+    RemovedBelow,
+    /// Lines before the first line were removed.
+    RemovedAbove,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]

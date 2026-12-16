@@ -20,13 +20,29 @@ const FILES = {
 type Env = { root: string; t: TestRendererSetup; wb: Workbench; server: ServerProcess; quits: number; copied: string[] }
 let env: Env | null = null
 
-type Options = { size?: { width: number; height: number }; renderBeforeOpen?: boolean; kitty?: boolean }
+type Options = { size?: { width: number; height: number }; renderBeforeOpen?: boolean; kitty?: boolean; git?: boolean }
+
+/** Runs git in `dir`; returns its stdout. */
+function gitIn(dir: string, ...args: string[]): string {
+  const r = Bun.spawnSync(["git", ...args], { cwd: dir })
+  if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`)
+  return r.stdout.toString()
+}
 
 async function setup(open?: string, options: Options = {}): Promise<Env> {
   const dir = mkdtempSync(join(tmpdir(), "vstui-wb-"))
   for (const [name, content] of Object.entries(FILES)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true })
     writeFileSync(join(dir, name), content)
+  }
+  if (options.git) {
+    gitIn(dir, "init", "-q", "-b", "main")
+    for (const [key, value] of [["user.name", "test"], ["user.email", "test@example.com"], ["commit.gpgsign", "false"]]) {
+      gitIn(dir, "config", key!, value!)
+    }
+    writeFileSync(join(dir, ".git/info/exclude"), "server.log\n")
+    gitIn(dir, "add", "-A")
+    gitIn(dir, "commit", "-q", "-m", "init")
   }
   const server = spawnServer(SERVER, dir, join(dir, "server.log"))
   const { root } = await server.client.call("initialize", {})
@@ -360,8 +376,8 @@ describe("workbench", () => {
   test("a view of a later stage says so", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
     await shows(t, "EXPLORER")
-    await t.mockMouse.click(2, 7)
-    await shows(t, "SOURCE CONTROL")
+    await t.mockMouse.click(2, 10)
+    await shows(t, "AGENTS")
     await shows(t, "later stage")
   })
 
@@ -464,5 +480,130 @@ describe("workbench", () => {
     await shows(t, "EXPLORER")
     t.mockInput.pressKey("b", { ctrl: true })
     await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
+  })
+})
+
+describe("source control", () => {
+  const SCM_ICON = { x: 2, y: 7 }
+  const tall = { width: 90, height: 24 }
+  /** The last line with text: the status bar. */
+  const statusLine = (frame: string) => frame.split("\n").findLast((r) => r.trim()) ?? ""
+  /** Clicks the source control icon once the first frame has laid it out. */
+  async function openScm(t: TestRendererSetup): Promise<void> {
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(SCM_ICON.x, SCM_ICON.y)
+    await shows(t, "SOURCE CONTROL")
+  }
+
+  test("lists changes and stages with Space", async () => {
+    const { t, root } = await setup(undefined, { git: true, size: tall })
+    writeFileSync(join(root, "notes.txt"), "hello\nworld\n")
+    writeFileSync(join(root, "new.txt"), "n\n")
+    await openScm(t)
+    await until(t, (f) => f.includes("new.txt") && f.includes("notes.txt"), "both changes")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressKey(" ")
+    const frame = await shows(t, "Staged Changes")
+    const rows = frame.split("\n")
+    const staged = rows.findIndex((r) => r.includes("Staged Changes"))
+    expect(rows[staged + 1]).toContain("notes.txt")
+  })
+
+  test("commit with Enter in the message", async () => {
+    const { t, root } = await setup(undefined, { git: true, size: tall })
+    writeFileSync(join(root, "notes.txt"), "bye\n")
+    await openScm(t)
+    await shows(t, "notes.txt")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressKey(" ")
+    await shows(t, "Staged Changes")
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("first change")
+    t.mockInput.pressEnter()
+    await shows(t, "Committed to main.")
+    await shows(t, "No changes")
+    expect(gitIn(root, "log", "-1", "--format=%s").trim()).toBe("first change")
+  })
+
+  test("commit with nothing staged asks to commit all", async () => {
+    const { t, root } = await setup(undefined, { git: true, size: tall })
+    writeFileSync(join(root, "notes.txt"), "bye\n")
+    await openScm(t)
+    await shows(t, "notes.txt")
+    await t.mockInput.typeText("all of it")
+    t.mockInput.pressEnter()
+    await shows(t, "No staged changes. Press Enter again to commit all 1 change.")
+    t.mockInput.pressEnter()
+    await shows(t, "Committed to main.")
+    expect(gitIn(root, "log", "-1", "--format=%s").trim()).toBe("all of it")
+  })
+
+  test("an empty message is refused", async () => {
+    const { t, root } = await setup(undefined, { git: true, size: tall })
+    writeFileSync(join(root, "notes.txt"), "bye\n")
+    await openScm(t)
+    await shows(t, "notes.txt")
+    t.mockInput.pressEnter()
+    await shows(t, "Type a commit message first.")
+  })
+
+  test("discard asks first and restores the file and its buffer", async () => {
+    // 80 columns: the question pushes the branch and the cursor position away.
+    const { t, root } = await setup("notes.txt", { git: true, size: { width: 80, height: 24 } })
+    writeFileSync(join(root, "notes.txt"), "bye\n")
+    await shows(t, "bye")
+    await openScm(t)
+    await until(t, (f) => f.includes("Changes"), "the change")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressBackspace()
+    await shows(t, "Press Delete again to discard changes in notes.txt.")
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("bye\n")
+    t.mockInput.pressBackspace()
+    await shows(t, "No changes")
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("hello\n")
+    await until(t, (f) => f.includes("hello") && !f.includes("bye"), "the buffer reloaded")
+  })
+
+  test("a click on discard asks, Delete confirms", async () => {
+    const { t, root } = await setup(undefined, { git: true, size: tall })
+    writeFileSync(join(root, "notes.txt"), "bye\n")
+    await openScm(t)
+    const frame = await shows(t, "notes.txt")
+    // The file row: discard and stage sit before the letter at the right edge.
+    const row = locate(frame, "notes.txt").y
+    await t.mockMouse.click(5 + 21, row)
+    await shows(t, "Press Delete again to discard changes in notes.txt.")
+    t.mockInput.pressBackspace()
+    await shows(t, "No changes")
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("hello\n")
+  })
+
+  test("the gutter marks a changed line", async () => {
+    const { t, root } = await setup("notes.txt", { git: true })
+    writeFileSync(join(root, "notes.txt"), "hello\nworld\n")
+    await shows(t, "2▎world")
+  })
+
+  test("the status bar shows the branch, the badge counts changes, the explorer marks files", async () => {
+    const { t, root } = await setup(undefined, { git: true, size: tall })
+    await until(t, (f) => statusLine(f).includes("main"), "the branch")
+    writeFileSync(join(root, "notes.txt"), "bye\n")
+    writeFileSync(join(root, "new.txt"), "n\n")
+    const frame = await until(t, (f) => /notes\.txt +M/.test(f) && /new\.txt +U/.test(f), "explorer letters")
+    // The source control tile is rows 6 to 8; its badge sits in the bottom row.
+    expect(frame.split("\n")[8]!.slice(0, 5)).toContain("2")
+  })
+
+  test("a folder without a repository offers to initialize one", async () => {
+    const { t } = await setup(undefined, { size: tall })
+    await openScm(t)
+    const frame = await shows(t, "Initialize Repository")
+    expect(frame).toContain("No git repository.")
+    const button = locate(frame, "Initialize Repository")
+    await t.mockMouse.click(button.x, button.y)
+    await until(t, (f) => f.includes("Changes") && /a\.rs +U/.test(f), "untracked files")
   })
 })

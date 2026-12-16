@@ -1,0 +1,429 @@
+// The source control view in the sidebar: changes, staging and commit.
+
+import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
+import type { ChangeKind, ScmChange, ScmRepo, ScmStatus } from "@vstui/protocol"
+import { fill, text, width } from "./draw"
+import type { KeyInput } from "./keymap"
+import { LineInput } from "./line-input"
+import { plural } from "./search-view"
+import { color, theme } from "./theme"
+
+export type ScmGroup = "merge" | "staged" | "changes"
+
+export type ScmRow =
+  | { kind: "group"; group: ScmGroup; count: number; collapsed: boolean }
+  | { kind: "file"; group: ScmGroup; change: ScmChange }
+
+/** What a key in the view asks the workbench to do. */
+export type ScmIntent = "commit" | "open" | "toggleStage" | "discard" | "init" | "close"
+
+export type ScmAction = "stage" | "unstage" | "discard"
+
+const GROUPS: ScmGroup[] = ["merge", "staged", "changes"]
+const GROUP_TITLES: Record<ScmGroup, string> = { merge: "Merge Changes", staged: "Staged Changes", changes: "Changes" }
+/** Row actions left to right, as drawn. */
+const GROUP_ACTIONS: Record<ScmGroup, ScmAction[]> = { merge: ["stage"], staged: ["unstage"], changes: ["discard", "stage"] }
+const ACTION_ICONS: Record<ScmAction, string> = { discard: "↶", stage: "+", unstage: "-" }
+const PAGE = 10
+
+/** Identifies a row across status changes. */
+const rowKey = (row: ScmRow) => (row.kind === "group" ? `${row.group}:` : `${row.group}:${row.change.path}`)
+
+export class ScmModel {
+  readonly message = new LineInput()
+  status: ScmStatus | null = null
+  field: "message" | "list" = "message"
+  /** Index into `rows()`. */
+  selected = 0
+  private readonly collapsed = new Set<ScmGroup>()
+
+  /** Shows a new status. The selection stays on its row; when that file
+   * left its group (staged, discarded) it goes to the next file of the
+   * group, else the one before, else the group. */
+  setStatus(status: ScmStatus): void {
+    const rows = this.rows()
+    const old = rows[this.selected]
+    const wanted: string[] = []
+    if (old) {
+      wanted.push(rowKey(old))
+      if (old.kind === "file") {
+        const siblings = rows.filter((r) => r.kind === "file" && r.group === old.group).map(rowKey)
+        const i = siblings.indexOf(rowKey(old))
+        wanted.push(...siblings.slice(i + 1), ...siblings.slice(0, i).reverse(), `${old.group}:`)
+      }
+    }
+    this.status = status
+    const next = this.rows().map(rowKey)
+    const found = wanted.map((k) => next.indexOf(k)).find((i) => i >= 0)
+    this.selected = found ?? Math.max(0, Math.min(this.selected, next.length - 1))
+    if (next.length === 0) this.field = "message"
+  }
+
+  /** Each non-empty group, then its files unless it is folded. */
+  rows(): ScmRow[] {
+    const repo = this.status?.repo
+    if (!repo) return []
+    const rows: ScmRow[] = []
+    for (const group of GROUPS) {
+      const changes = repo[group]
+      if (changes.length === 0) continue
+      const collapsed = this.collapsed.has(group)
+      rows.push({ kind: "group", group, count: changes.length, collapsed })
+      if (!collapsed) for (const change of changes) rows.push({ kind: "file", group, change })
+    }
+    return rows
+  }
+
+  current(): ScmRow | undefined {
+    return this.rows()[this.selected]
+  }
+
+  /** The changes the selected row stands for: a group's all, or one file. */
+  targets(): { group: ScmGroup; changes: ScmChange[] } | null {
+    const row = this.current()
+    if (!row) return null
+    if (row.kind === "file") return { group: row.group, changes: [row.change] }
+    return { group: row.group, changes: this.status?.repo?.[row.group] ?? [] }
+  }
+
+  actions(row: ScmRow): ScmAction[] {
+    return GROUP_ACTIONS[row.group]
+  }
+
+  key(k: KeyInput): ScmIntent | null {
+    if (k.name === "escape") return "close"
+    const status = this.status
+    if (status && !status.repo) return isEnter(k) && !status.gitMissing ? "init" : null
+    if (k.name === "tab") {
+      this.field = this.field === "message" && this.rows().length > 0 ? "list" : "message"
+      return null
+    }
+    if (this.field === "list") return this.listKey(k)
+    if (isEnter(k)) return "commit"
+    if (k.name === "down") {
+      if (this.rows().length > 0) this.field = "list"
+      return null
+    }
+    this.message.key(k)
+    return null
+  }
+
+  /** Enter on the selected row: a group folds or unfolds, a file opens. */
+  activate(): ScmIntent | null {
+    const row = this.current()
+    if (row?.kind === "file") return "open"
+    if (row) this.fold(row.group, !row.collapsed)
+    return null
+  }
+
+  private listKey(k: KeyInput): ScmIntent | null {
+    const last = this.rows().length - 1
+    const row = this.current()
+    switch (k.name) {
+      case "up":
+        if (this.selected <= 0) this.field = "message"
+        else this.selected--
+        return null
+      case "down":
+        this.selected = Math.max(0, Math.min(last, this.selected + 1))
+        return null
+      case "pageup":
+        this.selected = Math.max(0, this.selected - PAGE)
+        return null
+      case "pagedown":
+        this.selected = Math.max(0, Math.min(last, this.selected + PAGE))
+        return null
+      case "home":
+        this.selected = 0
+        return null
+      case "end":
+        this.selected = Math.max(0, last)
+        return null
+      case "return":
+      case "enter":
+        return this.activate()
+      case "space":
+        return row ? "toggleStage" : null
+      case "delete":
+      case "backspace":
+        return row?.group === "changes" ? "discard" : null
+      case "left":
+        if (row?.kind === "file") this.selected = this.rows().findIndex((r) => r.kind === "group" && r.group === row.group)
+        else if (row) this.fold(row.group, true)
+        return null
+      case "right":
+        if (row?.kind === "group") this.fold(row.group, false)
+        return null
+    }
+    return null
+  }
+
+  private fold(group: ScmGroup, collapsed: boolean): void {
+    if (collapsed) this.collapsed.add(group)
+    else this.collapsed.delete(group)
+  }
+}
+
+function isEnter(k: KeyInput): boolean {
+  return k.name === "return" || k.name === "enter"
+}
+
+const LETTERS: Record<ChangeKind, string> = {
+  modified: "M",
+  added: "A",
+  deleted: "D",
+  renamed: "R",
+  copied: "C",
+  typeChanged: "T",
+  untracked: "U",
+  conflict: "!",
+}
+
+/** VS Code's letter for a kind of change. */
+export function changeLetter(kind: ChangeKind): string {
+  return LETTERS[kind]
+}
+
+/** VS Code's color for a kind of change, as a hex string. */
+export function changeColor(kind: ChangeKind): string {
+  switch (kind) {
+    case "modified":
+    case "typeChanged":
+      return theme.modified
+    case "added":
+    case "renamed":
+    case "copied":
+      return theme.added
+    case "untracked":
+      return theme.untracked
+    case "deleted":
+      return theme.deleted
+    case "conflict":
+      return theme.conflict
+  }
+}
+
+const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1)
+
+/** The question before a discard. Untracked files are deleted, so the
+ * question says so. */
+export function discardQuestion(changes: ScmChange[]): string {
+  const untracked = changes.filter((c) => c.kind === "untracked").length
+  const tracked = changes.length - untracked
+  if (changes.length === 1) {
+    const name = fileName(changes[0]!.path)
+    return untracked
+      ? `Press Delete again to delete untracked file ${name}.`
+      : `Press Delete again to discard changes in ${name}.`
+  }
+  const parts = [
+    ...(tracked > 0 ? [`discard ${plural(tracked, "change")}`] : []),
+    ...(untracked > 0 ? [`delete ${plural(untracked, "untracked file")}`] : []),
+  ]
+  return `Press Delete again to ${parts.join(" and ")}.`
+}
+
+/** The branch for the status bar; behind and ahead when either is not 0. */
+export function branchLabel(repo: ScmRepo, icon: string): string {
+  const sync = repo.ahead || repo.behind ? ` ↓${repo.behind} ↑${repo.ahead}` : ""
+  return `${icon} ${repo.branch}${sync}`
+}
+
+/** Entries over all groups; a file in two groups counts twice (VS Code). */
+export function badgeCount(status: ScmStatus | null): number {
+  const repo = status?.repo
+  return repo ? repo.merge.length + repo.staged.length + repo.changes.length : 0
+}
+
+/**
+ * The kind of every changed file and of every folder above one, up to the
+ * repository's top, by absolute NFC path. A file in several groups takes
+ * Merge, then Changes, then Staged. A folder is a conflict when one is
+ * inside, else modified.
+ */
+export function decorations(status: ScmStatus | null): Map<string, ChangeKind> {
+  const map = new Map<string, ChangeKind>()
+  const repo = status?.repo
+  if (!repo) return map
+  const root = repo.root.normalize("NFC")
+  for (const group of ["staged", "changes", "merge"] as const) {
+    for (const change of repo[group]) map.set(`${root}/${change.path}`.normalize("NFC"), change.kind)
+  }
+  const folders = new Map<string, ChangeKind>()
+  for (const [path, kind] of map) {
+    for (let dir = path.slice(0, path.lastIndexOf("/")); dir.length > root.length; dir = dir.slice(0, dir.lastIndexOf("/"))) {
+      if (kind === "conflict") folders.set(dir, "conflict")
+      else if (!folders.has(dir)) folders.set(dir, "modified")
+    }
+  }
+  for (const [dir, kind] of folders) map.set(dir, kind)
+  return map
+}
+
+/** Rows above the list: title, message, commit button. */
+const LIST_TOP = 3
+const PLACEHOLDER = "Message (Enter to commit)"
+
+export type ScmEvents = {
+  focus: () => void
+  commit: () => void
+  init: () => void
+  /** A click on an action of row `index`. */
+  action: (index: number, action: ScmAction) => void
+  /** A click elsewhere on row `index`. */
+  row: (index: number) => void
+}
+
+export class ScmView extends Renderable {
+  hasFocus = false
+  private scrollTop = 0
+  /** Row under the mouse, or -1. */
+  private hovered = -1
+  /** The selection and status the scroll last followed. The wheel scrolls
+   * freely until either changes. */
+  private followed: { selected: number; status: ScmStatus | null } = { selected: -1, status: null }
+
+  constructor(
+    ctx: RenderContext,
+    private readonly model: ScmModel,
+    private readonly events: ScmEvents,
+  ) {
+    super(ctx, { width: 28, height: "100%", visible: false })
+    this.onMouseDown = (e) => {
+      if (e.button !== 0) return
+      this.click(e.y - this.y, e.x - this.x)
+    }
+    this.onMouseMove = (e) => {
+      const row = e.y - this.y
+      const hovered = row >= LIST_TOP ? this.scrollTop + row - LIST_TOP : -1
+      if (hovered !== this.hovered) {
+        this.hovered = hovered
+        this.requestRender()
+      }
+    }
+    this.onMouseOut = () => {
+      this.hovered = -1
+      this.requestRender()
+    }
+    this.onMouseScroll = (e) => {
+      const rows = this.model.rows().length
+      const step = e.scroll?.direction === "up" ? -3 : 3
+      this.scrollTop = Math.max(0, Math.min(Math.max(0, rows - 1), this.scrollTop + step))
+      this.requestRender()
+    }
+  }
+
+  private click(row: number, x: number): void {
+    const status = this.model.status
+    if (!status) return
+    if (!status.repo) {
+      if (row === LIST_TOP && !status.gitMissing) this.events.init()
+      return
+    }
+    if (row === 1) return this.events.focus()
+    if (row === 2) return this.events.commit()
+    if (row < LIST_TOP) return
+    const index = this.scrollTop + row - LIST_TOP
+    const target = this.model.rows()[index]
+    if (!target) return
+    const hit = this.actionCells(target).find((a) => a.x === x)
+    if (hit) this.events.action(index, hit.action)
+    else this.events.row(index)
+  }
+
+  /** Where a row's actions are, in cells from the view's left edge: right-
+   * aligned before the count or letter. Clickable on every row. */
+  private actionCells(row: ScmRow): { action: ScmAction; x: number }[] {
+    const actions = this.model.actions(row)
+    const tailX = this.width - 2 - width(this.tail(row))
+    return actions.map((action, i) => ({ action, x: tailX - (actions.length - i) * 2 }))
+  }
+
+  /** The count of a group row, the letter of a file row. */
+  private tail(row: ScmRow): string {
+    if (row.kind === "file") return changeLetter(row.change.kind)
+    return `${row.count}${this.model.status?.repo?.truncated ? "+" : ""}`
+  }
+
+  protected override renderSelf(buf: OptimizedBuffer): void {
+    const bg = color(theme.panel)
+    const w = this.width - 1
+    fill(buf, this.x, this.y, this.width, this.height, bg)
+    fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
+    text(buf, this.x + 1, this.y, "SOURCE CONTROL", w - 1, color(theme.fg), bg, true)
+    const status = this.model.status
+    if (!status) return
+    if (!status.repo) {
+      const line = status.gitMissing ? "Git was not found." : "No git repository."
+      text(buf, this.x + 1, this.y + 1, line, w - 1, color(theme.dim), bg)
+      if (!status.gitMissing) this.drawButton(buf, LIST_TOP, "Initialize Repository", w)
+      return
+    }
+    this.drawMessage(buf, w)
+    this.drawButton(buf, 2, "✓ Commit", w)
+    const rows = this.model.rows()
+    if (rows.length === 0) text(buf, this.x + 1, this.y + LIST_TOP, "No changes", w - 1, color(theme.dim), bg)
+    else this.drawRows(buf, rows, w)
+  }
+
+  private drawMessage(buf: OptimizedBuffer, w: number): void {
+    const y = this.y + 1
+    const focused = this.hasFocus && this.model.field === "message"
+    const fieldBg = color(focused ? theme.inputFocused : theme.input)
+    fill(buf, this.x + 1, y, w - 2, 1, fieldBg)
+    const view = this.model.message.view(w - 3)
+    if (view.text) buf.drawText(view.text, this.x + 1, y, color(theme.bright), fieldBg)
+    else text(buf, this.x + 1, y, PLACEHOLDER, w - 2, color(theme.faint), fieldBg)
+    if (focused) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
+  }
+
+  private drawButton(buf: OptimizedBuffer, row: number, label: string, w: number): void {
+    const y = this.y + row
+    const buttonBg = color(theme.button)
+    fill(buf, this.x + 1, y, w - 2, 1, buttonBg)
+    const x = this.x + 1 + Math.max(0, Math.floor((w - 2 - width(label)) / 2))
+    text(buf, x, y, label, w - 2, color(theme.bright), buttonBg)
+  }
+
+  private drawRows(buf: OptimizedBuffer, rows: ScmRow[], w: number): void {
+    const visible = Math.max(0, this.height - LIST_TOP)
+    const selected = this.model.selected
+    if (selected !== this.followed.selected || this.model.status !== this.followed.status) {
+      this.followed = { selected, status: this.model.status }
+      if (selected < this.scrollTop) this.scrollTop = selected
+      if (selected >= this.scrollTop + visible) this.scrollTop = selected - visible + 1
+    }
+    this.scrollTop = Math.max(0, Math.min(this.scrollTop, Math.max(0, rows.length - visible)))
+    const focused = this.hasFocus && this.model.field === "list"
+    for (let i = 0; i < visible; i++) {
+      const index = this.scrollTop + i
+      const row = rows[index]
+      if (!row) break
+      const y = this.y + LIST_TOP + i
+      const isSelected = index === selected
+      const rowBg = isSelected ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : color(theme.panel)
+      fill(buf, this.x, y, w, 1, rowBg)
+      this.drawRow(buf, y, w, row, rowBg, isSelected || index === this.hovered)
+    }
+  }
+
+  private drawRow(buf: OptimizedBuffer, y: number, w: number, row: ScmRow, bg: RGBA, showActions: boolean): void {
+    const tail = this.tail(row)
+    const cells = this.actionCells(row)
+    // The name may use the cells up to the actions, or up to the tail.
+    const room = (showActions && cells[0] ? cells[0].x : w - 1 - width(tail)) - 1
+    if (row.kind === "group") {
+      text(buf, this.x + 1, y, `${row.collapsed ? "▸" : "▾"} ${GROUP_TITLES[row.group]}`, room - 1, color(theme.fg), bg, true)
+      buf.drawText(tail, this.x + w - 1 - width(tail), y, color(theme.fg), bg)
+    } else {
+      const path = row.change.path.normalize("NFC")
+      const slash = path.lastIndexOf("/")
+      const fg = color(changeColor(row.change.kind))
+      let x = this.x + 3
+      x += text(buf, x, y, path.slice(slash + 1), room - 3, fg, bg)
+      if (slash >= 0 && x - this.x + 1 < room) text(buf, x + 1, y, path.slice(0, slash), room - (x - this.x) - 1, color(theme.dim), bg)
+      buf.drawText(tail, this.x + w - 1 - width(tail), y, fg, bg)
+    }
+    if (showActions) for (const { action, x } of cells) buf.drawText(ACTION_ICONS[action], this.x + x, y, color(theme.bright), bg)
+  }
+}

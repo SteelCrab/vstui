@@ -26,6 +26,15 @@ export const theme = {
   input: "#313131",
   inputFocused: "#3c3c3c",
   toggleOn: "#1f4f73",
+  added: "#81b88b",
+  untracked: "#73c991",
+  deleted: "#c74e39",
+  conflict: "#e4676b",
+  badge: "#0078d4",
+  button: "#0e639c",
+  gutterAdded: "#2ea043",
+  gutterModified: "#0078d4",
+  gutterRemoved: "#f85149",
 } as const
 
 const syntax: Record<string, string> = {

@@ -14,6 +14,11 @@ import type { FsListResult } from "./FsListResult";
 import type { InitializeParams } from "./InitializeParams";
 import type { InitializeResult } from "./InitializeResult";
 import type { OpenParams } from "./OpenParams";
+import type { ScmChangedParams } from "./ScmChangedParams";
+import type { ScmCommitParams } from "./ScmCommitParams";
+import type { ScmPaths } from "./ScmPaths";
+import type { ScmResult } from "./ScmResult";
+import type { ScmStatus } from "./ScmStatus";
 import type { WorkspaceReplaceParams } from "./WorkspaceReplaceParams";
 import type { WorkspaceReplaceResult } from "./WorkspaceReplaceResult";
 import type { WorkspaceSearchParams } from "./WorkspaceSearchParams";
@@ -26,6 +31,12 @@ export interface Methods {
   "files/search": { params: FilesSearchParams; result: FilesSearchResult };
   "workspace/search": { params: WorkspaceSearchParams; result: WorkspaceSearchResult };
   "workspace/replace": { params: WorkspaceReplaceParams; result: WorkspaceReplaceResult };
+  "scm/status": { params: Empty; result: ScmStatus };
+  "scm/stage": { params: ScmPaths; result: ScmResult };
+  "scm/unstage": { params: ScmPaths; result: ScmResult };
+  "scm/discard": { params: ScmPaths; result: ScmResult };
+  "scm/commit": { params: ScmCommitParams; result: ScmResult };
+  "scm/init": { params: Empty; result: ScmResult };
   "buffer/open": { params: OpenParams; result: BufferState };
   "buffer/command": { params: CommandParams; result: BufferState };
   "buffer/copy": { params: CopyParams; result: CopyResult };
@@ -38,4 +49,5 @@ export interface Methods {
 /** Params of every notification the server sends. */
 export interface Notifications {
   "fs/changed": FsChangedParams;
+  "scm/changed": ScmChangedParams;
 }

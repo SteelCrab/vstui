@@ -1,7 +1,7 @@
 // The whole window: layout, open tabs, focus and key routing.
 
 import { BoxRenderable, type CliRenderer, type KeyEvent, type PasteEvent } from "@opentui/core"
-import type { BufferState, EditorCommand, FindAction, FsChangedParams } from "@vstui/protocol"
+import type { BufferState, EditorCommand, FindAction, FsChangedParams, ScmResult, ScmStatus } from "@vstui/protocol"
 import { basename, join } from "node:path"
 import { commandByTitle, commandItems } from "./commands"
 import { EditorView } from "./editor-view"
@@ -22,6 +22,16 @@ import {
 } from "./panels"
 import { fileItem, PICKER_WIDTH, PickerModel, PickerView, type PickerIntent } from "./picker"
 import type { RpcClient } from "./rpc"
+import {
+  badgeCount,
+  branchLabel,
+  decorations,
+  discardQuestion,
+  ScmModel,
+  ScmView,
+  type ScmAction,
+  type ScmIntent,
+} from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 
 export type Clipboard = { write: (text: string) => void }
@@ -35,10 +45,18 @@ export type WorkbenchOptions = {
 }
 
 type Focus = "editor" | "sidebar" | "find"
-type Confirm = { kind: "close"; bufferId: number } | { kind: "quit" } | { kind: "replaceAll" }
+type Confirm =
+  | { kind: "close"; bufferId: number }
+  | { kind: "quit" }
+  | { kind: "replaceAll" }
+  | { kind: "discard"; paths: string[] }
+  | { kind: "commitAll" }
 
 /** Typing in the search view searches after this long without a key. */
 export const SEARCH_DELAY_MS = 250
+/** The source control status is read again this long after the last file
+ * or git change. */
+export const SCM_DELAY_MS = 300
 
 export class Workbench {
   private tabs: BufferState[] = []
@@ -63,6 +81,12 @@ export class Workbench {
   private readonly searchModel = new SearchModel()
   private readonly searchView: SearchView
   private searchTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly scmModel = new ScmModel()
+  private readonly scmView: ScmView
+  private scmTimer: ReturnType<typeof setTimeout> | null = null
+  /** The status the explorer's decorations come from. */
+  private decorated: ScmStatus | null = null
+  private readonly icons: Record<ActivityItem, string>
   private readonly tabBar: TabBar
   private readonly editor: EditorView
   private readonly status: StatusBar
@@ -86,7 +110,8 @@ export class Workbench {
         this.picker.open = false
         await task(confirm)
       })
-    this.activity = new ActivityBar(renderer, options.icons ?? iconSet(undefined), (item) =>
+    this.icons = options.icons ?? iconSet(undefined)
+    this.activity = new ActivityBar(renderer, this.icons, (item) =>
       click(async () => this.onActivity(item)),
     )
     this.explorer = new ExplorerView(renderer, (row) => click(() => this.clickTreeRow(row)))
@@ -116,6 +141,37 @@ export class Workbench {
           this.searchModel.selected = index
           const intent = this.searchModel.activate()
           if (intent) await this.onSearch(intent, null)
+        }),
+    })
+    this.scmView = new ScmView(renderer, this.scmModel, {
+      focus: () =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.scmModel.field = "message"
+        }),
+      // The questions say "press Enter", so Enter must reach the message.
+      commit: () =>
+        click(async (confirm) => {
+          this.focus = "sidebar"
+          this.scmModel.field = "message"
+          await this.commit(confirm)
+        }),
+      init: () => click(() => this.scmInit()),
+      // Delete must reach the list for a discard question.
+      action: (index, action) =>
+        click(async (confirm) => {
+          this.focus = "sidebar"
+          this.scmModel.field = "list"
+          this.scmModel.selected = index
+          await this.scmAction(action, confirm)
+        }),
+      row: (index) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.scmModel.field = "list"
+          this.scmModel.selected = index
+          const intent = this.scmModel.activate()
+          if (intent) await this.onScm(intent, null)
         }),
     })
     this.tabBar = new TabBar(renderer, {
@@ -170,6 +226,7 @@ export class Workbench {
     main.add(this.explorer)
     main.add(this.placeholder)
     main.add(this.searchView)
+    main.add(this.scmView)
     main.add(editorColumn)
     const window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
     window.add(main)
@@ -180,10 +237,17 @@ export class Workbench {
 
   async start(openPath?: string): Promise<void> {
     this.rpc.on("fs/changed", (params) => this.run(() => this.onFsChanged(params)))
+    this.rpc.on("scm/changed", (params) =>
+      this.run(async () => {
+        for (const state of params.buffers) this.update(state)
+        this.scheduleScm()
+      }),
+    )
     this.renderer.keyInput.on("keypress", (k: KeyEvent) => this.input((confirm) => this.onKey(k, confirm)))
     this.renderer.keyInput.on("paste", (e: PasteEvent) => this.input(() => this.onPaste(e)))
     this.run(async () => {
       await this.tree.load()
+      await this.refreshScm()
       if (openPath) await this.openFile(openPath)
     })
     await this.queue
@@ -247,6 +311,11 @@ export class Workbench {
     if (this.sidebarView === "search") {
       const intent = this.searchModel.key(k)
       if (intent) await this.onSearch(intent, confirm)
+      return
+    }
+    if (this.sidebarView === "scm") {
+      const intent = this.scmModel.key(k)
+      if (intent) await this.onScm(intent, confirm)
       return
     }
     if (k.name === "escape") this.focus = "editor"
@@ -314,6 +383,104 @@ export class Workbench {
     await this.searchNow()
   }
 
+  private async onScm(intent: ScmIntent, confirm: Confirm | null): Promise<void> {
+    switch (intent) {
+      case "close":
+        this.focus = "editor"
+        return
+      case "commit":
+        return this.commit(confirm)
+      case "open":
+        return this.openChange()
+      case "toggleStage":
+        return this.scmAction(this.scmModel.targets()?.group === "staged" ? "unstage" : "stage", confirm)
+      case "discard":
+        return this.scmAction("discard", confirm)
+      case "init":
+        return this.scmInit()
+    }
+  }
+
+  /** Reads the status after files or git's folder stop changing. */
+  private scheduleScm(): void {
+    if (this.scmTimer) clearTimeout(this.scmTimer)
+    this.scmTimer = setTimeout(() => {
+      this.scmTimer = null
+      this.run(() => this.refreshScm())
+    }, SCM_DELAY_MS)
+  }
+
+  private async refreshScm(): Promise<void> {
+    if (this.scmTimer) clearTimeout(this.scmTimer)
+    this.scmTimer = null
+    this.scmModel.setStatus(await this.rpc.call("scm/status", {}))
+  }
+
+  /** Shows what a source control action did. */
+  private applyScm(result: ScmResult): void {
+    this.scmModel.setStatus(result.status)
+    for (const state of result.buffers) this.update(state)
+    this.reportConflicts(result.conflicts)
+    if (result.error) this.flash(result.error, true)
+  }
+
+  /** Stages, unstages or discards the selected row's changes. A discard
+   * asks first; the same discard again confirms. */
+  private async scmAction(action: ScmAction, confirm: Confirm | null): Promise<void> {
+    const targets = this.scmModel.targets()
+    if (!targets || targets.changes.length === 0) return
+    // A renamed file's old path comes back to the index with it.
+    const paths = targets.changes.flatMap((c) => (action === "unstage" && c.origPath ? [c.path, c.origPath] : [c.path]))
+    if (action !== "discard") {
+      return this.applyScm(await this.rpc.call(action === "stage" ? "scm/stage" : "scm/unstage", { paths }))
+    }
+    if (targets.group !== "changes") return
+    if (confirm?.kind !== "discard" || confirm.paths.join("\0") !== paths.join("\0")) {
+      this.confirm = { kind: "discard", paths }
+      return this.flash(discardQuestion(targets.changes), false)
+    }
+    this.applyScm(await this.rpc.call("scm/discard", { paths }))
+  }
+
+  /** Commits the message (VS Code): with nothing staged it asks to commit
+   * every change. */
+  private async commit(confirm: Confirm | null): Promise<void> {
+    const repo = this.scmModel.status?.repo
+    if (!repo) return
+    const message = this.scmModel.message.text.trim()
+    if (!message) {
+      this.scmModel.field = "message"
+      return this.flash("Type a commit message first.", true)
+    }
+    let all = false
+    if (repo.staged.length === 0) {
+      if (repo.changes.length === 0) return this.flash("There are no changes to commit.", false)
+      if (confirm?.kind !== "commitAll") {
+        this.confirm = { kind: "commitAll" }
+        return this.flash(`No staged changes. Press Enter again to commit all ${plural(repo.changes.length, "change")}.`, false)
+      }
+      all = true
+    }
+    const result = await this.rpc.call("scm/commit", { message, all })
+    this.applyScm(result)
+    if (result.error) return
+    this.scmModel.message.set("")
+    this.flash(`Committed to ${result.status.repo?.branch ?? repo.branch}.`, false)
+  }
+
+  /** Opens the selected change's file. A deleted file has nothing to open. */
+  private async openChange(): Promise<void> {
+    const row = this.scmModel.current()
+    const repo = this.scmModel.status?.repo
+    if (row?.kind !== "file" || !repo) return
+    if (row.change.kind === "deleted") return this.flash(`${basename(row.change.path)} is deleted.`, true)
+    await this.openFile(join(repo.root, row.change.path))
+  }
+
+  private async scmInit(): Promise<void> {
+    this.applyScm(await this.rpc.call("scm/init", {}))
+  }
+
   /** A click on the activity bar (VS Code): the showing view's icon hides
    * the sidebar, another view's icon shows that view, the gear opens the
    * command palette until a settings editor exists. */
@@ -329,6 +496,10 @@ export class Workbench {
     this.sidebarView = view
     this.focus = "sidebar"
     if (view === "search") this.searchModel.field = "query"
+    if (view === "scm") {
+      this.scmModel.field = "message"
+      await this.refreshScm()
+    }
   }
 
   private async onEditor(action: EditorAction): Promise<void> {
@@ -365,6 +536,10 @@ export class Workbench {
       const field = this.findModel.field
       ;(field === "find" ? this.findModel.find : this.findModel.replace).insert(text)
       if (field === "find") await this.onFind("search")
+      return
+    }
+    if (this.focus === "sidebar" && this.sidebarView === "scm") {
+      if (this.scmModel.field === "message") this.scmModel.message.insert(text)
       return
     }
     if (this.focus === "sidebar" && this.sidebarView === "search") {
@@ -504,7 +679,13 @@ export class Workbench {
   private async onFsChanged(params: FsChangedParams): Promise<void> {
     await this.tree.refresh(params.paths)
     for (const state of params.buffers) this.update(state)
-    const names = params.conflicts.flatMap((id) => {
+    this.reportConflicts(params.conflicts)
+    this.scheduleScm()
+  }
+
+  /** Names open buffers whose file changed while they had unsaved changes. */
+  private reportConflicts(ids: number[]): void {
+    const names = ids.flatMap((id) => {
       const tab = this.tabs.find((t) => t.bufferId === id)
       return tab ? [basename(tab.path)] : []
     })
@@ -618,9 +799,19 @@ export class Workbench {
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
     this.explorer.visible = this.sidebarOpen && this.sidebarView === "explorer"
     this.explorer.hasFocus = this.focus === "sidebar"
-    this.placeholder.visible = this.sidebarOpen && this.sidebarView !== "explorer" && this.sidebarView !== "search"
+    const built = this.sidebarView === "explorer" || this.sidebarView === "search" || this.sidebarView === "scm"
+    this.placeholder.visible = this.sidebarOpen && !built
     this.searchView.visible = this.sidebarOpen && this.sidebarView === "search"
     this.searchView.hasFocus = this.focus === "sidebar" && !this.picker.open
+    this.scmView.visible = this.sidebarOpen && this.sidebarView === "scm"
+    this.scmView.hasFocus = this.focus === "sidebar" && !this.picker.open
+    const scm = this.scmModel.status
+    if (this.decorated !== scm) {
+      this.decorated = scm
+      this.explorer.decorations = decorations(scm)
+    }
+    this.activity.badges = { scm: badgeCount(scm) }
+    this.status.branch = scm?.repo ? branchLabel(scm.repo, this.icons.scm) : ""
     this.placeholder.title = VIEW_TITLES[this.sidebarView]
     this.activity.active = this.sidebarOpen ? this.sidebarView : null
     this.tabBar.tabs = this.tabs.map((t) => ({ title: basename(t.path), dirty: t.dirty }))
