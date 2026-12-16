@@ -16,3 +16,10 @@ test("the agents commands open the chat, start a new one and stop the agent", ()
   expect(commandByTitle("Agents: New Chat")?.action).toEqual({ kind: "agentsNew" })
   expect(commandByTitle("Agents: Stop")?.action).toEqual({ kind: "agentsStop" })
 })
+
+test("the remote commands connect, reconnect, close the connection and show the view", () => {
+  expect(commandByTitle("Remote-SSH: Connect to Host...")?.action).toEqual({ kind: "remoteConnect" })
+  expect(commandByTitle("Remote-SSH: Reconnect")?.action).toEqual({ kind: "remoteReconnect" })
+  expect(commandByTitle("Remote: Close Remote Connection")?.action).toEqual({ kind: "remoteClose" })
+  expect(commandByTitle("View: Show Remote Explorer")?.action).toEqual({ kind: "showView", view: "remote" })
+})

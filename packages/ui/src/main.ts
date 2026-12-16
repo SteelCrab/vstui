@@ -1,18 +1,26 @@
 #!/usr/bin/env bun
-// vstui entry point: `vstui [folder | file]`.
+// vstui entry point: `vstui [folder | file]`, or a folder on a remote host.
 
 import { createCliRenderer } from "@opentui/core"
-import { existsSync, statSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
+import { App } from "./app"
+import { parseArgs } from "./cli"
 import { iconSet } from "./panels"
-import { spawnServer } from "./rpc"
-import { Workbench } from "./workbench"
 
 const USAGE = `Usage: vstui [folder | file]
+       vstui --remote ssh-remote+<host> [remote folder]
+       vstui --folder-uri vscode-remote://ssh-remote+<host>/<remote folder>
 
 Opens the folder, or the file and its folder. A file that does not exist
 yet is created when you save it.
+
+With --remote or --folder-uri, opens a folder on another machine over SSH
+(Remote-SSH). <host> is what ssh takes: user@host or a Host of the SSH config.
+vstui-server is installed on the host when it is missing. Without a remote
+folder, the remote home folder opens. The current folder shows while it
+connects, and stays open if the connection fails.
 
 Environment:
   VSTUI_SERVER      path of the vstui-server binary
@@ -33,38 +41,37 @@ function serverBinary(): string {
   return found
 }
 
-/** The workspace folder and the file to open, from the command line. */
-function target(arg: string | undefined): { root: string; file?: string } {
-  const path = resolve(arg ?? ".")
-  if (existsSync(path) && statSync(path).isDirectory()) return { root: path }
-  return { root: dirname(path), file: path }
-}
-
 async function main(): Promise<void> {
-  const arg = process.argv[2]
-  if (arg === "-h" || arg === "--help") {
+  const args = parseArgs(process.argv.slice(2))
+  if (args.kind === "help") {
     console.log(USAGE)
     return
   }
-  const { root, file } = target(arg)
-  const logPath = join(tmpdir(), `vstui-server-${process.pid}.log`)
-  const server = spawnServer(serverBinary(), root, logPath)
-  const init = await server.client.call("initialize", { root })
+  if (args.kind === "error") throw new Error(args.message)
+  const target = args.target
+  const bin = serverBinary()
+  // A remote start shows the current folder while it connects, and Close
+  // Remote Connection returns to it. (The home folder would be watched and
+  // indexed whole.)
+  const localFolder = process.cwd()
 
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 60 })
-  let quitting = false
-  const quit = async () => {
-    if (quitting) return
-    quitting = true
-    renderer.destroy()
-    await server.stop()
-    process.exit(0)
-  }
-  const workbench = new Workbench(renderer, server.client, init.root, {
-    onQuit: () => void quit(),
+  const app = new App(renderer, {
+    serverBinary: bin,
+    localFolder,
+    logDir: tmpdir(),
     icons: iconSet(process.env.VSTUI_ICONS),
+    onQuit: () => {
+      renderer.destroy()
+      process.exit(0)
+    },
   })
-  await workbench.start(file)
+  try {
+    await app.start(target)
+  } catch (e) {
+    renderer.destroy()
+    throw e
+  }
 }
 
 main().catch((e: unknown) => {

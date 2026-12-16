@@ -31,6 +31,9 @@ export type GlobalAction =
   | { kind: "openSettingsFile"; scope: SettingsScope }
   | { kind: "agentsNew" }
   | { kind: "agentsStop" }
+  | { kind: "remoteConnect" }
+  | { kind: "remoteReconnect" }
+  | { kind: "remoteClose" }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }
