@@ -6,9 +6,11 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
-import { App } from "../src/app"
+import { App, type AppOptions } from "../src/app"
+import { processLauncher, type HostConnection } from "../src/extensions/client"
 import { STALL_MS } from "../src/workbench"
 import type { LaunchTarget } from "../src/cli"
+import { writeExtension } from "./extension-harness"
 import { fakeSsh, removeFakes, type FakeSsh, type FakeSshOptions } from "./fake-ssh"
 
 // Each connection copies the debug server binary to the fake remote home.
@@ -28,7 +30,11 @@ afterEach(async () => {
   removeFakes()
 })
 
-async function setup(target: LaunchTarget = { kind: "local" }, sshOptions: FakeSshOptions = {}): Promise<Env> {
+async function setup(
+  target: LaunchTarget = { kind: "local" },
+  sshOptions: FakeSshOptions = {},
+  extensions: AppOptions["extensions"] = false,
+): Promise<Env> {
   const ssh = fakeSsh(sshOptions)
   const local = realpathSync(mkdtempSync(join(tmpdir(), "vstui-app-local-")))
   writeFileSync(join(local, "local.txt"), "on this machine\n")
@@ -48,6 +54,7 @@ async function setup(target: LaunchTarget = { kind: "local" }, sshOptions: FakeS
     env: { VSTUI_CONFIG_DIR: config, HOME: mkdtempSync(join(tmpdir(), "vstui-app-home-")) },
     onQuit: () => void e.quits++,
     clipboard: { write: () => {} },
+    extensions,
   })
   env = e
   await e.app.start(target)
@@ -265,5 +272,83 @@ describe("app", () => {
     e.t.mockInput.pressKey("q", { ctrl: true })
     await until(e.t, () => e.quits === 1, "a quit")
     expect(e.app.current).toBeNull()
+  })
+
+  describe("extensions", () => {
+    /** An installed extension whose command reads hello.txt through `workspace.fs`;
+     * its `deactivate` writes a line to a file on this machine. */
+    function probe(): { dir: string; log: string; hosts: HostConnection[]; options: AppOptions["extensions"] } {
+      const dir = mkdtempSync(join(tmpdir(), "vstui-app-extensions-"))
+      const log = join(dir, "deactivated.log")
+      writeExtension(dir, {
+        name: "probe",
+        manifest: { activationEvents: ["*"], contributes: { commands: [{ command: "probe.run", title: "Run", category: "Probe" }] } },
+        main: `const vscode = require("vscode")
+exports.activate = () => {
+  vscode.window.showInformationMessage("probe ready")
+  vscode.commands.registerCommand("probe.run", async () => {
+    const root = vscode.workspace.workspaceFolders[0].uri
+    const text = new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(root, "hello.txt")))
+    vscode.window.showInformationMessage("probe got " + root.path.split("/").pop() + ": " + text.trim())
+  })
+}
+exports.deactivate = () => require("fs").appendFileSync(${JSON.stringify(log)}, "bye\\n")`,
+      })
+      const hosts: HostConnection[] = []
+      const launch = processLauncher(join(dir, "host.log"))
+      const launcher = () => {
+        const host = launch()
+        hosts.push(host)
+        return host
+      }
+      return { dir, log, hosts, options: { dir, launcher } }
+    }
+
+    const ended = (host: HostConnection, ms = 8000) => Promise.race([host.exited.then(() => true), Bun.sleep(ms).then(() => false)])
+
+    test("a remote window runs its own host, whose calls go to the remote server; switching and quitting stop the hosts", async () => {
+      const p = probe()
+      const e = await setup({ kind: "local" }, {}, p.options)
+      await shows(e.t, "probe ready")
+      expect(p.hosts.length).toBe(1)
+      await connect(e.t, "~/proj")
+      await shows(e.t, "SSH: box")
+      await shows(e.t, "hello.txt")
+      expect(await ended(p.hosts[0]!)).toBe(true)
+      expect(readFileSync(p.log, "utf8")).toBe("bye\n")
+      await until(e.t, () => p.hosts.length === 2, "a host for the remote window")
+      // The new window's host has loaded the extension.
+      await shows(e.t, "probe ready")
+      await palette(e.t, "Probe: Run")
+      await shows(e.t, "probe got proj: hi there")
+      e.t.mockInput.pressKey("q", { ctrl: true })
+      await until(e.t, () => e.quits === 1, "a quit")
+      expect(await ended(p.hosts[1]!)).toBe(true)
+      expect(readFileSync(p.log, "utf8")).toBe("bye\nbye\n")
+    })
+
+    test("Ctrl+Q while the remote server hangs also stops the extension host", async () => {
+      const p = probe()
+      const e = await setup({ kind: "remote", host: "box", path: "~/proj" }, {}, p.options)
+      await shows(e.t, "hello.txt")
+      await until(e.t, () => p.hosts.length === 2, "the remote window's host")
+      await shows(e.t, "probe ready")
+      const pid = e.app.current!.server.pid
+      process.kill(pid, "SIGSTOP")
+      try {
+        e.t.mockInput.pressKey("p", { ctrl: true })
+        await e.t.mockInput.typeText("hello")
+        await Bun.sleep(STALL_MS + 200)
+        e.t.mockInput.pressKey("q", { ctrl: true })
+        await until(e.t, () => e.quits === 1, "a quit", 15_000)
+        for (const host of p.hosts) expect(await ended(host)).toBe(true)
+      } finally {
+        try {
+          process.kill(pid, "SIGKILL")
+        } catch {
+          // Already gone.
+        }
+      }
+    })
   })
 })

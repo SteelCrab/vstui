@@ -82,6 +82,38 @@ describe("fileItem", () => {
   })
 })
 
+describe("PickerModel for extensions", () => {
+  test("a list of choices filters by its whole query and gives back the original index", () => {
+    const p = new PickerModel()
+    p.showChoices({ title: "Pick one", placeholder: null, items: [{ label: "apple" }, { label: "", separator: true }, { label: "banana", description: "yellow" }], canPickMany: false })
+    expect(p.mode).toBe("custom")
+    expect(p.items.map((i) => i.label)).toEqual(["apple", "banana"])
+    p.key(key("b"))
+    p.filterChoices()
+    expect(p.items.map((i) => i.id)).toEqual(["2"])
+    expect(p.answer()).toEqual([2])
+  })
+
+  test("many: Space checks items and Enter gives the checked ones", () => {
+    const p = new PickerModel()
+    p.showChoices({ title: null, placeholder: null, items: [{ label: "a" }, { label: "b", picked: true }, { label: "c" }], canPickMany: true })
+    expect(p.items.map((i) => i.label)).toEqual(["☐ a", "☑ b", "☐ c"])
+    expect(p.key(key("space", { sequence: " " }))).toBe("change")
+    expect(p.items[0]!.label).toBe("☑ a")
+    expect(p.answer()).toEqual([0, 1])
+  })
+
+  test("an input box gives its text; a password shows dots", () => {
+    const p = new PickerModel()
+    p.showInput({ title: null, prompt: "Name", placeholder: null, value: "ab", password: true, message: "too short" })
+    expect(p.mode).toBe("custom")
+    expect(p.items.map((i) => i.label)).toEqual(["too short"])
+    p.key(key("c"))
+    expect(p.answer()).toBe("abc")
+    expect(p.shownText()).toBe("•••")
+  })
+})
+
 describe("PickerModel prompts", () => {
   const hosts: PickerItem[] = ["alpha", "beta", "gamma"].map((h) => ({ id: h, label: h, labelMatches: [] }))
   const typedHost = (text: string): PickerItem | null => (text ? { id: text, label: text, labelMatches: [], detail: "new host" } : null)

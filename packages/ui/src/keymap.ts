@@ -31,6 +31,11 @@ export type GlobalAction =
   | { kind: "openSettingsFile"; scope: SettingsScope }
   | { kind: "agentsNew" }
   | { kind: "agentsStop" }
+  | { kind: "extensionsInstallVsix" }
+  | { kind: "extensionsShowInstalled" }
+  | { kind: "extensionsPick"; action: "enable" | "disable" | "uninstall" }
+  | { kind: "showOutput" }
+  | { kind: "extensionCommand"; command: string }
   | { kind: "remoteConnect" }
   | { kind: "remoteReconnect" }
   | { kind: "remoteClose" }
@@ -73,6 +78,8 @@ export function globalAction(k: KeyInput): GlobalAction | null {
       return { kind: k.shift ? "commandPalette" : "quickOpen" }
     case "g": // Ctrl+Shift+G needs the Kitty keyboard protocol.
       return k.shift ? { kind: "showView", view: "scm" } : null
+    case "x": // Ctrl+Shift+X needs the Kitty keyboard protocol; Ctrl+X is cut.
+      return k.shift ? { kind: "showView", view: "extensions" } : null
     case "h": // Needs the Kitty keyboard protocol; elsewhere Ctrl+H arrives as Backspace.
       return { kind: "replace" }
     case ",": // Needs the Kitty keyboard protocol.

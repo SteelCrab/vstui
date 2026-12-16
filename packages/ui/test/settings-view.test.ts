@@ -450,3 +450,31 @@ describe("SettingsView", () => {
     expect(calls).toEqual(["scope workspace", "scope user", "focus query", "row 2", "value 1"])
   })
 })
+
+describe("settings that extensions add", () => {
+  const schema = (kind: SettingSchema["kind"]): SettingSchema => ({
+    key: "ext.value",
+    title: "Value",
+    group: "Ext",
+    description: "",
+    kind,
+    default: 0,
+    userOnly: false,
+  })
+
+  test("an integer without bounds says only that it must be an integer", () => {
+    const any = schema({ type: "integer", min: -9007199254740991, max: 9007199254740991 })
+    expect(parseValue(any, "-12")).toEqual({ value: -12 })
+    expect(parseValue(any, "x")).toEqual({ error: "Value must be an integer." })
+    const low = schema({ type: "integer", min: 1, max: 9007199254740991 })
+    expect(parseValue(low, "0")).toEqual({ error: "Value must be an integer of at least 1." })
+  })
+
+  test("a number takes decimals within its bounds", () => {
+    const n = schema({ type: "number", min: 0, max: null })
+    expect(parseValue(n, " 1.5 ")).toEqual({ value: 1.5 })
+    expect(parseValue(n, "-1")).toEqual({ error: "Value must be a number of at least 0." })
+    expect(parseValue(n, "abc")).toEqual({ error: "Value must be a number of at least 0." })
+    expect(parseValue(schema({ type: "number", min: null, max: null }), "1e3")).toEqual({ value: 1000 })
+  })
+})

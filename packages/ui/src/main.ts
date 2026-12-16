@@ -27,7 +27,10 @@ Environment:
   VSTUI_ICONS       "nerd" draws one-cell Nerd Font icons, "unicode" plain
                     symbols; by default the activity bar shows icon images
                     where the terminal has Kitty graphics or Sixel
-  VSTUI_CONFIG_DIR  folder of the user settings.json (default ~/.config/vstui)`
+  VSTUI_CONFIG_DIR  folder of the user settings.json (default ~/.config/vstui)
+  VSTUI_EXTENSIONS_DIR
+                    folder of the installed extensions
+                    (default ~/.vstui/extensions)`
 
 function serverBinary(): string {
   const candidates = [

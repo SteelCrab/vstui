@@ -323,6 +323,9 @@ export function statusParts(
   return { branch: false, right: fits(false, true) }
 }
 
+/** An item an extension put in the status bar; a click runs `id`'s command. */
+export type StatusItem = { id: string | null; text: string }
+
 export class StatusBar extends Renderable {
   /** The remote indicator at the left: `SSH: <host>` in a remote window,
    * the remote icon in a local one. */
@@ -334,23 +337,34 @@ export class StatusBar extends Renderable {
   branch = ""
   message: StatusMessage | null = null
   rightItems: string[] = []
+  /** Extension items after the branch, and before the right items. */
+  extensionLeft: StatusItem[] = []
+  extensionRight: StatusItem[] = []
+  /** Where each clickable item was drawn. */
+  private hits: { start: number; end: number; id: string }[] = []
 
-  constructor(ctx: RenderContext, onRemote?: () => void) {
+  constructor(ctx: RenderContext, events: { click?: (id: string) => void; remote?: () => void } = {}) {
     super(ctx, { height: 1, width: "100%" })
     this.onMouseDown = (e) => {
       const x = e.x - this.x
-      if (e.button === 0 && this.remote && x < width(` ${this.remote} `)) onRemote?.()
+      if (e.button === 0 && this.remote && x < width(` ${this.remote} `)) return events.remote?.()
+      const hit = this.hits.find((h) => h.start <= x && x < h.end)
+      if (hit) events.click?.(hit.id)
     }
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     const bg = color(theme.panel)
     fill(buf, this.x, this.y, this.width, 1, bg)
+    this.hits = []
     const remote = this.remote ? ` ${this.remote} ` : ""
     const workspace = ` ${this.workspace} `
-    const allRight = this.rightItems.map((s) => ` ${s} `).join("")
+    const extLeft = this.extensionLeft.map((i) => ` ${i.text} `).join("")
+    const extRight = this.extensionRight.map((i) => ` ${i.text} `).join("")
+    const allRight = extRight + this.rightItems.map((s) => ` ${s} `).join("")
+    const branch = this.branch + extLeft
     const left = width(remote) + width(workspace)
-    const show = statusParts(this.width, left, width(this.branch), this.message ? width(this.message.text) : 0, width(allRight))
+    const show = statusParts(this.width, left, width(branch), this.message ? width(this.message.text) : 0, width(allRight))
     const rightText = show.right ? allRight : ""
     const rightWidth = width(rightText)
     let x = this.x
@@ -359,11 +373,27 @@ export class StatusBar extends Renderable {
       x += text(buf, x, this.y, remote, this.width - rightWidth, color(fg), color(back), this.remoteActive)
     }
     x += text(buf, x, this.y, workspace, this.width - rightWidth - (x - this.x), color(theme.bright), color(theme.treeSelectedFocused))
-    if (show.branch) x += 1 + text(buf, x + 1, this.y, this.branch, this.width - rightWidth - (x - this.x) - 2, color(theme.fg), bg)
+    if (show.branch) {
+      const room = () => this.width - rightWidth - (x - this.x) - 1
+      if (this.branch) x += 1 + text(buf, x + 1, this.y, this.branch, room() - 1, color(theme.fg), bg)
+      for (const item of this.extensionLeft) {
+        const start = x - this.x
+        x += text(buf, x, this.y, ` ${item.text} `, room(), color(theme.fg), bg)
+        if (item.id) this.hits.push({ start, end: x - this.x, id: item.id })
+      }
+    }
     if (this.message) {
       const fg = color(this.message.error ? theme.error : theme.fg)
       text(buf, x + 1, this.y, this.message.text, this.width - rightWidth - (x - this.x) - 2, fg, bg)
     }
-    if (rightWidth < this.width) buf.drawText(rightText, this.x + this.width - rightWidth, this.y, color(theme.fg), bg)
+    if (rightWidth >= this.width) return
+    let rx = this.width - rightWidth
+    buf.drawText(rightText, this.x + rx, this.y, color(theme.fg), bg)
+    if (!show.right) return
+    for (const item of this.extensionRight) {
+      const w = width(` ${item.text} `)
+      if (item.id) this.hits.push({ start: rx, end: rx + w, id: item.id })
+      rx += w
+    }
   }
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { commandByTitle } from "../src/commands"
+import { commandById, commandByTitle, commandItems } from "../src/commands"
 
 test("the preferences commands open the settings view and the settings files", () => {
   expect(commandByTitle("Preferences: Open Settings")).toEqual({
@@ -15,6 +15,24 @@ test("the agents commands open the chat, start a new one and stop the agent", ()
   expect(commandByTitle("Agents: Open Chat")).toEqual({ title: "Agents: Open Chat", keys: "Ctrl+Alt+I", action: { kind: "showView", view: "agents" } })
   expect(commandByTitle("Agents: New Chat")?.action).toEqual({ kind: "agentsNew" })
   expect(commandByTitle("Agents: Stop")?.action).toEqual({ kind: "agentsStop" })
+})
+
+test("the extensions commands", () => {
+  expect(commandByTitle("View: Show Extensions")).toEqual({ title: "View: Show Extensions", keys: "Ctrl+Shift+X", action: { kind: "showView", view: "extensions" } })
+  expect(commandByTitle("Extensions: Install from VSIX...")?.action).toEqual({ kind: "extensionsInstallVsix" })
+  expect(commandByTitle("Extensions: Show Installed Extensions")?.action).toEqual({ kind: "extensionsShowInstalled" })
+  expect(commandByTitle("Extensions: Enable Extension")?.action).toEqual({ kind: "extensionsPick", action: "enable" })
+  expect(commandByTitle("Extensions: Disable Extension")?.action).toEqual({ kind: "extensionsPick", action: "disable" })
+  expect(commandByTitle("Extensions: Uninstall Extension")?.action).toEqual({ kind: "extensionsPick", action: "uninstall" })
+  expect(commandByTitle("Output: Show Output Channel...")?.action).toEqual({ kind: "showOutput" })
+})
+
+test("extension commands join the palette by their own ids", () => {
+  const extra = [{ id: "ext:hello.say", title: "Hello: Say Hello", action: { kind: "extensionCommand" as const, command: "hello.say" } }]
+  const items = commandItems("say hello", extra)
+  expect(items[0]).toMatchObject({ id: "ext:hello.say", label: "Hello: Say Hello" })
+  expect(commandById("ext:hello.say", extra)?.action).toEqual({ kind: "extensionCommand", command: "hello.say" })
+  expect(commandById("File: Save", extra)?.action).toEqual({ kind: "save" })
 })
 
 test("the remote commands connect, reconnect, close the connection and show the view", () => {

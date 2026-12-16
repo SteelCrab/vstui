@@ -6,6 +6,8 @@ import type { CliRenderer } from "@opentui/core"
 import { existsSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import type { LaunchTarget } from "./cli"
+import { processLauncher, type HostLauncher } from "./extensions/client"
+import { extensionsDir } from "./extensions/store"
 import type { Icons } from "./panels"
 import { spawnServer, type ServerProcess } from "./rpc"
 import { connectRemote, RemoteError } from "./ssh"
@@ -25,6 +27,11 @@ export type AppOptions = {
   onQuit: () => void
   icons?: Icons
   clipboard?: Clipboard
+  /** Where extensions live and how each window starts its extension host;
+   * `false` runs none. By default `VSTUI_EXTENSIONS_DIR` or
+   * ~/.vstui/extensions, and a host process per window, on this machine
+   * also for a remote folder. */
+  extensions?: { dir: string; launcher?: HostLauncher } | false
 }
 
 /** The folder shown and the server behind it. */
@@ -159,15 +166,22 @@ export class App {
     return { target: { kind: "remote", host, path: root }, server, root, closing: false }
   }
 
-  /** Takes down the window and stops its server. */
+  /** Takes down the window, then stops its extension host and its server. */
   private async close(): Promise<void> {
     const session = this.session
-    this.workbench?.destroy()
+    const workbench = this.workbench
+    workbench?.destroy()
     this.workbench = null
     this.session = null
-    if (!session) return
-    session.closing = true
-    await session.server.stop()
+    if (session) session.closing = true
+    await Promise.all([workbench?.dispose(), session?.server.stop()])
+  }
+
+  /** The extensions of a new window. */
+  private extensions(): { dir: string; launcher: HostLauncher } | false {
+    const options = this.options.extensions
+    if (options === false) return false
+    return { dir: options?.dir ?? extensionsDir(), launcher: options?.launcher ?? processLauncher(this.logPath("extensions")) }
   }
 
   /** Builds the window of `session`. */
@@ -182,6 +196,7 @@ export class App {
       local: this.helper!.client,
       icons: this.options.icons,
       clipboard: this.options.clipboard,
+      extensions: this.extensions(),
     })
     this.workbench = workbench
     if (remote) {
