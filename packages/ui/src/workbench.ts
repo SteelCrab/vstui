@@ -77,7 +77,7 @@ import {
 } from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
-import { TerminalUi, type CommandSpec } from "./terminal-ui"
+import { TerminalUi } from "./terminal-ui"
 import { WorkspaceTrust } from "./trust"
 
 export type Clipboard = { write: (text: string) => void }
@@ -117,6 +117,20 @@ type Asking =
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
 
 type Focus = "editor" | "sidebar" | "find" | "panel"
+
+/** A command for `Workbench.runInTerminal`, as tasks run them. */
+export type TaskTerminalSpec = {
+  command: string[]
+  name: string
+  cwd?: string
+  /** Over `terminal.integrated.env`; null removes a variable. */
+  env?: Record<string, string | null>
+  reveal?: "always" | "silent" | "never"
+  focus?: boolean
+  reuse?: boolean
+  /** Gets every piece of the command's output, in order, before `exited`. */
+  onOutput?: (data: string) => void
+}
 /** A place to go back to: a line and char of a file. */
 type Location = { path: string; line: number; col: number }
 type Confirm =
@@ -433,7 +447,8 @@ export class Workbench {
       pick,
       flash: (text, error) => this.flash(text, error),
       trustChanged: (trusted) => this.extensions?.trustChanged(trusted),
-      busy: () => this.picker.open,
+      // A focused terminal has the keys: the question would take them.
+      busy: () => this.picker.open || this.terminalFocused(),
     })
     this.term = new TerminalUi(rpc, {
       run: (task) => this.run(task),
@@ -546,6 +561,7 @@ export class Workbench {
    * The app calls it before it builds the window of another folder. */
   destroy(): void {
     this.destroyed = true
+    this.term.dispose()
     this.closePicker()
     this.lang.closeAll()
     // The queue runs nothing more: what waits on it ends now.
@@ -1268,27 +1284,59 @@ export class Workbench {
     )
   }
 
-  /** Asks about unsaved changes right before the app closes this window:
-   * edits may have come in while the next folder was opening. Resolves
-   * true to close (after Save All or Don't Save), false to stay. */
-  /** Runs a command in a new terminal of the panel, as tasks do (VS Code's
-   * task terminal): it shows the panel, and the terminal stays after the
-   * command ends until a key closes it. `exited` resolves with the exit
-   * code; with none when the command is killed or ends by a signal. */
-  async runInTerminal(spec: CommandSpec): Promise<{ id: number; exited: Promise<number | null> }> {
-    this.showPanel("terminal")
+  /** Runs a command in a new terminal, as tasks do (VS Code's task
+   * terminal); the terminal stays after the command ends until a key closes
+   * it. `reveal` "always" (the default) shows it in the panel, and moves
+   * the focus there only with `focus`; "silent" and "never" do not show it
+   * (see `revealTerminal`). With `reuse`, an ended terminal of the same
+   * name is replaced in its place; a running one is an error. `exited`
+   * resolves with the exit code; with none when the terminal is killed,
+   * the command ends by a signal, or the server or the window goes away.
+   * Call it from an event handler or a task of the window's queue. */
+  async runInTerminal(spec: TaskTerminalSpec): Promise<{ id: number; exited: Promise<number | null> }> {
+    const old = spec.reuse ? this.term.model.list.find((t) => t.command && t.name === spec.name) : undefined
+    if (old && !old.exited) throw new Error(`Task ${spec.name} is already running`)
+    const reveal = spec.reveal ?? "always"
     this.term.guessWidth(this.editor.width)
-    const entry = await this.term.create(spec)
+    const entry = await this.term.create({
+      command: spec.command,
+      name: spec.name,
+      cwd: spec.cwd,
+      env: spec.env,
+      onOutput: spec.onOutput,
+      activate: reveal === "always" || old?.id === this.term.model.current()?.id,
+      replace: old?.id,
+    })
+    if (reveal === "always") this.revealTerminal(entry.id, spec.focus ?? false)
     this.sync()
     return { id: entry.id, exited: this.term.exited(entry.id) }
   }
 
-  /** How a terminal's program ended, as `runInTerminal`'s `exited`; it
-   * resolves at once when the program ended already. */
+  /** Shows a terminal in the panel; with `focus`, it gets the keys. */
+  revealTerminal(id: number, focus: boolean): void {
+    if (!this.term.model.find(id)) return
+    this.term.select(id)
+    this.panelOpen = true
+    this.panel.activeId = "terminal"
+    if (focus) this.focus = "panel"
+    this.sync()
+  }
+
+  /** Closes a terminal, active or not; its `exited` resolves with none. */
+  async killTerminal(id: number): Promise<void> {
+    await this.term.close(id)
+    this.sync()
+  }
+
+  /** How a terminal's program ended, as `runInTerminal`'s `exited`; at
+   * once when it ended already. */
   terminalExited(id: number): Promise<number | null> {
     return this.term.exited(id)
   }
 
+  /** Asks about unsaved changes right before the app closes this window:
+   * edits may have come in while the next folder was opening. Resolves
+   * true to close (after Save All or Don't Save), false to stay. */
   confirmLeave(): Promise<boolean> {
     if (this.destroyed) return Promise.resolve(false)
     return new Promise((resolve) =>

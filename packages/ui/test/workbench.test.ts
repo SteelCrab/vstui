@@ -1084,6 +1084,19 @@ describe("workspace trust", () => {
     frame = await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running")
   })
 
+  test("while a terminal has the keys, the question waits for the status item", async () => {
+    const shell = { "terminal.integrated.shell": "/bin/sh", "terminal.integrated.env": { PS1: "$ ", ENV: null } }
+    const settings = JSON.stringify({ ...JSON.parse(userSettings), ...shell })
+    const { t, server, root } = await setup(undefined, { files, userSettings: settings, trusted: false, size, kitty: true })
+    t.mockInput.pressKey("`", { ctrl: true })
+    await shows(t, "TERMINAL")
+    await until(t, (f) => f.includes("$"), "the prompt")
+    // The server asks for trust as a language server would start.
+    await server.client.call("buffer/open", { path: join(root, "b.rs"), width: 80, height: 20 })
+    const frame = await shows(t, "click Restricted Mode in the status bar")
+    expect(frame).not.toContain(QUESTION)
+  })
+
   test("Workspaces: Manage Workspace Trust takes trust away and gives it back", async () => {
     const { t, config, root } = await setup("b.rs", { files, userSettings, size })
     await shows(t, "⊗ 1")
@@ -1773,7 +1786,7 @@ describe("terminal", () => {
 
   test("a task's command runs in a terminal that reports its exit and stays until a key", async () => {
     const { t, wb } = await setup(undefined, { userSettings, size })
-    const task = await wb.runInTerminal({ command: ["sh", "-c", "echo task-out; exit 2"], name: "build" })
+    const task = await wb.runInTerminal({ command: ["sh", "-c", "echo task-out; exit 2"], name: "build", focus: true })
     expect(await task.exited).toBe(2)
     await row(t, "task-out")
     await shows(t, "press any key to close it.")
@@ -1781,6 +1794,93 @@ describe("terminal", () => {
     expect(await wb.terminalExited(task.id)).toBe(2)
     t.mockInput.pressKey("x")
     await shows(t, "Ctrl+Shift+` opens a terminal.")
+  })
+
+  test("a task's terminal shows without taking the focus: typing goes to the editor", async () => {
+    const { t, wb } = await setup("notes.txt", { userSettings, size })
+    const task = await wb.runInTerminal({ command: ["sh", "-c", "echo task-out"], name: "build" })
+    expect(await task.exited).toBe(0)
+    await shows(t, "press any key to close it.")
+    await t.mockInput.typeText("Z")
+    await shows(t, "Zhello")
+    expect(t.captureCharFrame()).toContain("press any key to close it.")
+  })
+
+  test("a task's output comes to onOutput whole and in order, before its exit", async () => {
+    const { wb } = await setup(undefined, { userSettings, size })
+    let out = ""
+    let atExit = ""
+    const task = await wb.runInTerminal({ command: ["seq", "1", "5000"], name: "count", onOutput: (data) => void (out += data) })
+    expect(await task.exited).toBe(0)
+    atExit = out
+    // macOS may send the \r of a line end twice; the lines are what count.
+    const want = Array.from({ length: 5000 }, (_, i) => `${i + 1}\n`).join("")
+    expect(atExit.replaceAll("\r", "")).toBe(want)
+  })
+
+  test("reuse replaces a task's ended terminal in place and refuses a running one", async () => {
+    const { t, wb } = await setup(undefined, { userSettings, size })
+    const other = await wb.runInTerminal({ command: ["sleep", "30"], name: "other" })
+    const first = await wb.runInTerminal({ command: ["sh", "-c", "echo first-run"], name: "build", reuse: true })
+    expect(await first.exited).toBe(0)
+    await until(t, (f) => f.includes("1: other") && f.includes("2: build"), "two terminals")
+    const second = await wb.runInTerminal({ command: ["sh", "-c", "echo second-run"], name: "build", reuse: true })
+    expect(second.id).not.toBe(first.id)
+    expect(await second.exited).toBe(0)
+    const frame = await row(t, "second-run")
+    expect(frame).not.toContain("first-run")
+    expect(frame).not.toContain("3: build")
+    expect(frame).toContain("2: build")
+    const running = await wb.runInTerminal({ command: ["sleep", "30"], name: "watch", reuse: true })
+    const again = await wb.runInTerminal({ command: ["sleep", "30"], name: "watch", reuse: true }).catch((e: Error) => e.message)
+    expect(again).toBe("Task watch is already running")
+    await wb.killTerminal(running.id)
+    await wb.killTerminal(other.id)
+  })
+
+  test("killTerminal ends a terminal that is not the active one", async () => {
+    const { t, wb } = await setup(undefined, { userSettings, size })
+    const first = await wb.runInTerminal({ command: ["sleep", "30"], name: "first" })
+    const second = await wb.runInTerminal({ command: ["sh", "-c", "echo second-out; sleep 30"], name: "second" })
+    await row(t, "second-out")
+    await wb.killTerminal(first.id)
+    expect(await first.exited).toBeNull()
+    await until(t, (f) => !f.includes("1: first"), "the list gone")
+    expect(rows(t.captureCharFrame())).toContain("second-out")
+    await wb.killTerminal(second.id)
+    expect(await second.exited).toBeNull()
+  })
+
+  test("silent and never keep the panel closed until revealTerminal", async () => {
+    const { t, wb } = await setup(undefined, { userSettings, size })
+    const task = await wb.runInTerminal({ command: ["sh", "-c", "echo hidden-out"], name: "quiet", reveal: "silent" })
+    expect(await task.exited).toBe(0)
+    await t.renderOnce()
+    expect(t.captureCharFrame()).not.toContain("TERMINAL")
+    wb.revealTerminal(task.id, false)
+    await row(t, "hidden-out")
+  })
+
+  test("a task that cannot start leaves no panel open", async () => {
+    const { t, wb } = await setup(undefined, { userSettings, size })
+    const error = await wb.runInTerminal({ command: ["no-such-program-vstui"], name: "bad" }).catch((e: Error) => e.message)
+    expect(error).toBe("no-such-program-vstui was not found.")
+    await t.renderOnce()
+    expect(t.captureCharFrame()).not.toContain("TERMINAL")
+  })
+
+  test("exited settles with no code when the connection to the server closes", async () => {
+    const { wb, server } = await setup(undefined, { userSettings, size })
+    const task = await wb.runInTerminal({ command: ["sleep", "3"], name: "slow" })
+    server.client.close(new Error("gone"))
+    expect(await task.exited).toBeNull()
+  })
+
+  test("exited settles with no code when the window goes away", async () => {
+    const { wb } = await setup(undefined, { userSettings, size })
+    const task = await wb.runInTerminal({ command: ["sleep", "3"], name: "slow" })
+    wb.destroy()
+    expect(await task.exited).toBeNull()
   })
 
   test("after the last terminal exits, keys work as before", async () => {

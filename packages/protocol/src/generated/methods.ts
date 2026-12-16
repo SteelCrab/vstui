@@ -77,6 +77,7 @@ import type { TerminalCreateParams } from "./TerminalCreateParams";
 import type { TerminalCreateResult } from "./TerminalCreateResult";
 import type { TerminalExitParams } from "./TerminalExitParams";
 import type { TerminalInputParams } from "./TerminalInputParams";
+import type { TerminalOutputParams } from "./TerminalOutputParams";
 import type { TerminalRef } from "./TerminalRef";
 import type { TerminalResizeParams } from "./TerminalResizeParams";
 import type { TerminalScreenParams } from "./TerminalScreenParams";
@@ -168,6 +169,7 @@ export interface Notifications {
   "language/edited": LanguageEditedParams;
   "terminal/screen": TerminalScreenParams;
   "terminal/exit": TerminalExitParams;
+  "terminal/output": TerminalOutputParams;
   "workspace/trustRequired": TrustState;
   "workspace/trustChanged": TrustState;
 }

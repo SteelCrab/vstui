@@ -78,6 +78,9 @@ export type TerminalEntry = {
   command: boolean
   /** The command ended; any key closes the terminal. */
   exited: boolean
+  /** How it ended: none when killed, ended by a signal, or the server is
+   * gone. */
+  code: number | null
 }
 
 /** The open terminals and the one the panel shows. */
@@ -85,11 +88,14 @@ export class TerminalModel {
   list: TerminalEntry[] = []
   active = 0
 
-  /** Adds a terminal and makes it active. */
-  add(id: number, name: string, command: boolean): TerminalEntry {
-    const entry: TerminalEntry = { id, name, ownName: name, screen: new TerminalScreen(), command, exited: false }
-    this.list.push(entry)
-    this.active = this.list.length - 1
+  /** Adds a terminal, active unless `activate` is false. With `replace`,
+   * it takes that terminal's place in the list instead. */
+  add(id: number, name: string, command: boolean, activate = true, replace?: number): TerminalEntry {
+    const entry: TerminalEntry = { id, name, ownName: name, screen: new TerminalScreen(), command, exited: false, code: null }
+    const at = replace === undefined ? -1 : this.list.findIndex((t) => t.id === replace)
+    if (at >= 0) this.list[at] = entry
+    else this.list.push(entry)
+    if (activate || this.list.length === 1) this.active = at >= 0 ? at : this.list.length - 1
     return entry
   }
 

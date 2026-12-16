@@ -88,10 +88,17 @@ export function encodeKey(k: KeyInput, modes: TerminalModes): string | null {
 
 /** Pasted text: line breaks as Enter sends them, and inside bracketed
  * paste marks when the program asked for them. Marks in the text itself
- * are removed, so a paste cannot end the bracket early and run the rest. */
+ * are removed, so a paste cannot end the bracket early and run the rest;
+ * inside the brackets no ESC is left at all, so no mark can be rebuilt
+ * from pieces. */
 export function encodePaste(text: string, modes: TerminalModes): string {
-  const body = text.replace(/\x1b\[20[01]~/g, "").replace(/\r?\n/g, "\r")
-  return modes.bracketedPaste ? `${ESC}[200~${body}${ESC}[201~` : body
+  let body = text.replace(/\r?\n/g, "\r")
+  for (let last = ""; last !== body; ) {
+    last = body
+    body = body.replace(/\x1b\[20[01]~/g, "")
+  }
+  if (!modes.bracketedPaste) return body
+  return `${ESC}[200~${body.replaceAll(ESC, "")}${ESC}[201~`
 }
 
 /** The last cell, from 0, that X10 mouse codes can name here. */
