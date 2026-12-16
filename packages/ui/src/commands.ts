@@ -3,6 +3,8 @@
 import { fuzzyMatch } from "./fuzzy"
 import type { EditorAction, GlobalAction, LanguageCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
+import { SNIPPET_COMMANDS } from "./snippets-ui"
+import { TASK_COMMANDS } from "./tasks-ui"
 
 /** `id` tells apart commands with one title (extensions'); else the title is the id. */
 export type Command = { id?: string; title: string; keys?: string; action: GlobalAction | EditorAction }
@@ -79,7 +81,17 @@ export const COMMANDS: Command[] = [
   { title: "Terminal: Clear", action: terminal("clear") },
   { title: "Terminal: Rename", action: terminal("rename") },
   { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },
+  ...TASK_COMMANDS.map((c) => ({ title: c.title, keys: c.keys?.map(displayKey).join(" "), action: { kind: "tasks" as const, command: c.command } })),
+  ...SNIPPET_COMMANDS.flatMap((c) => (c.title ? [{ title: c.title, action: { kind: "snippets" as const, command: c.command } }] : [])),
 ]
+
+/** `ctrl+shift+b` as the palette shows keys: `Ctrl+Shift+B`. */
+function displayKey(key: string): string {
+  return key
+    .split("+")
+    .map((part) => (part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1)))
+    .join("+")
+}
 
 /** Commands that match the query, best first; `extra` are the extensions'. */
 export function commandItems(query: string, extra: Command[] = []): PickerItem[] {

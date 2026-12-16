@@ -50,6 +50,11 @@ const NAMES: Record<string, string> = {
   yaml: "YAML",
 }
 
+/** The language ids vstui has names for, by id. */
+export function knownLanguages(): string[] {
+  return Object.keys(NAMES).sort()
+}
+
 /** The name of a language id; an id vstui does not know shows as it is. */
 export function languageName(id: string | undefined): string {
   if (!id) return "Plain Text"

@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use ropey::Rope;
 use serde_json::{Value, json};
-use vstui_core::buffer::{Buffer, Selection};
+use vstui_core::buffer::Buffer;
 use vstui_core::document::Document;
 use vstui_protocol::*;
 
@@ -36,6 +36,7 @@ use crate::{Event, real_path, state};
 use client::{Asked, Client, Pending, Synced};
 use position::{Encoding, range_from_lsp, to_lsp};
 use transport::Transport;
+pub use snippet::plain as plain_snippet;
 pub use transport::{Incoming, Processes, Spawner};
 
 /// A server that stops by itself more than `CRASHES` times in
@@ -1195,7 +1196,8 @@ impl Languages {
         let head = doc.buffer().primary().head;
         let typed = head.saturating_sub(c.anchor);
         let raw = convert::raw_insert_text(item);
-        let new_text = if convert::is_snippet(item) { snippet::plain(&raw) } else { raw };
+        let is_snippet = convert::is_snippet(item);
+        let new_text = if is_snippet { String::new() } else { raw.clone() };
         let edit_range = item.get("textEdit").and_then(|e| e.get("range").or_else(|| e.get("insert")));
         let main: Range<usize> = match edit_range.and_then(|r| range_from_lsp(text, r, c.encoding)) {
             Some(r) if r.end >= c.anchor => r.start..r.end + typed,
@@ -1208,6 +1210,13 @@ impl Languages {
         let at = changes.partition_point(|(r, _)| r.start < main.start);
         changes.insert(at, (main, new_text));
         doc.edit(|b| b.apply_edits(changes, Some(at)));
+        if is_snippet {
+            // The main edit removed the word; the snippet goes where it was,
+            // in snippet mode.
+            let head = doc.buffer().primary().head;
+            let env = crate::snippets::env(Some(&self.root), None, doc.language_id());
+            doc.insert_snippet(head..head, &raw, &env);
+        }
         json_ok(state(p.buffer_id, doc))
     }
 }
@@ -1329,20 +1338,15 @@ pub fn position_for_extensions(doc: &Document, at: Option<CellPosition>) -> Lang
 }
 
 /// Puts an extension's completion item in place of the word before the
-/// cursor, as one undo step; the cursor goes to the snippet's `$0` or the end.
-pub fn insert_completion(doc: &mut Document, p: &InsertCompletionParams) {
+/// cursor, as one undo step; a snippet starts snippet mode.
+pub fn insert_completion(doc: &mut Document, p: &InsertCompletionParams, root: &Path) {
     let head = doc.buffer().primary().head;
     let word = convert::word_start(doc.buffer().text(), head);
-    let (text, cursor) = match p.snippet {
-        true => snippet::with_cursor(&p.text),
-        false => (p.text.clone(), None),
-    };
-    doc.edit(|b| {
-        b.apply_edits(vec![(word..head, text)], Some(0));
-        if let Some(cursor) = cursor {
-            b.set_selections(vec![Selection::cursor(word + cursor)], 0);
-        }
-    });
+    if p.snippet {
+        let env = crate::snippets::env(Some(root), None, doc.language_id());
+        return doc.insert_snippet(word..head, &p.text, &env);
+    }
+    doc.edit(|b| b.apply_edits(vec![(word..head, p.text.clone())], Some(0)));
 }
 
 /// Extensions' locations as the UI lists them.

@@ -167,6 +167,11 @@ impl Buffer {
         self.line_ending
     }
 
+    /// Whether Tab inserts spaces.
+    pub fn insert_spaces(&self) -> bool {
+        self.insert_spaces
+    }
+
     pub fn tab_width(&self) -> usize {
         self.tab_width
     }

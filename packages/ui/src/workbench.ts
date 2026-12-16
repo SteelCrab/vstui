@@ -78,6 +78,9 @@ import {
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
 import { TerminalUi, type CommandSpec } from "./terminal-ui"
+import { SnippetsUi } from "./snippets-ui"
+import type { TaskTerminal } from "./task-runner"
+import { TASK_COMMANDS, TasksUi } from "./tasks-ui"
 import { WorkspaceTrust } from "./trust"
 
 export type Clipboard = { write: (text: string) => void }
@@ -100,6 +103,8 @@ export type WorkbenchOptions = {
   /** The server on this machine: SSH hosts, recent remote folders. By
    * default the window's own server. */
   local?: RpcClient
+  /** Runs tasks' programs. By default each runs in a terminal of the panel. */
+  taskTerminal?: TaskTerminal
 }
 
 /** A question the picker asks, and what its answer is for. */
@@ -163,6 +168,12 @@ const BUILTIN_ACTIONS: Record<string, GlobalAction | EditorAction> = {
   "editor.action.clipboardCopyAction": { kind: "copy", cut: false },
   "editor.action.clipboardCutAction": { kind: "copy", cut: true },
   "editor.action.clipboardPasteAction": { kind: "paste" },
+  ...Object.fromEntries(TASK_COMMANDS.map((c) => [c.id, { kind: "tasks", command: c.command } as GlobalAction])),
+  "editor.action.insertSnippet": { kind: "snippets", command: "insert" },
+  "workbench.action.openSnippets": { kind: "snippets", command: "configure" },
+  jumpToNextSnippetPlaceholder: { kind: "snippets", command: "next" },
+  jumpToPrevSnippetPlaceholder: { kind: "snippets", command: "prev" },
+  leaveSnippet: { kind: "snippets", command: "leave" },
 }
 /** Ids that take arguments or do nothing in vstui. */
 const BUILTIN_OTHERS = ["setContext", "vscode.open", "workbench.action.quickOpen", "workbench.action.files.saveAll", "workbench.extensions.installExtension", "workbench.action.reloadWindow"]
@@ -228,6 +239,8 @@ export class Workbench {
   private readonly panel: PanelView
   private panelOpen = false
   private readonly term: TerminalUi
+  private readonly tasks: TasksUi
+  private readonly snippets: SnippetsUi
   /** Ctrl+K was pressed; the next key completes the chord. */
   private chord = false
   /** Where Go Back and Go Forward go. */
@@ -440,6 +453,41 @@ export class Workbench {
       flash: (text, error) => this.flash(text, error),
       empty: () => this.leaveEmptyTerminal(),
     })
+    // Tasks wait for the picker and for their programs: they run outside
+    // the input queue and change the window through it.
+    // The panel's terminals do not give a task its output yet (the
+    // terminal's `tap`); until they do, only `taskTerminal` feeds the
+    // problem matchers.
+    const taskTerminal: TaskTerminal =
+      options.taskTerminal ?? ((spec) => this.queued(() => this.runInTerminal({ command: spec.command, name: spec.name, cwd: spec.cwd, env: spec.env })))
+    this.tasks = new TasksUi(rpc, {
+      root,
+      pick: (request) => this.pick(request),
+      flash: (text, error) => this.run(async () => this.flash(text, error)),
+      terminal: taskTerminal,
+      showTerminal: (id) =>
+        this.run(async () => {
+          this.showPanel("terminal")
+          this.term.select(id)
+        }),
+      activeBufferId: () => this.tabs[this.active]?.bufferId ?? null,
+      openAt: (path, line) => this.queued(() => this.openAt(path, line, 0, 0)),
+      manageTrust: () => this.queued(async () => this.trust.manage()),
+      changed: () => this.run(async () => {}),
+    })
+    this.snippets = new SnippetsUi(rpc, {
+      queued: (task) => this.queued(task),
+      tab: () => this.tabs[this.active] ?? null,
+      update: (state) => this.update(state),
+      pick: (request) => this.pick(request),
+      flash: (text, error) => this.flash(text, error),
+      clipboard: () => this.clip?.text ?? "",
+      openFile: (path) => this.openFile(path),
+      folderName: () => basename(this.root),
+      showCompletion: (bufferId, result, provider) => this.lang.showItems(bufferId, result, provider),
+    })
+    this.lang.providers.add(this.snippets.provider)
+    this.lang.alsoServes = (tab) => this.snippets.serves(tab)
     this.panel = new PanelView(renderer, {
       click: (row) =>
         click(async () => {
@@ -666,7 +714,12 @@ export class Workbench {
         await this.applySettings(result.state)
         for (const state of result.buffers) this.update(state)
       },
-      changed: () => this.run(async () => this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])),
+      changed: () =>
+        this.run(async () => {
+          this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])
+          // Extensions may bring snippets.
+          this.snippets.forget()
+        }),
       trusted: () => this.trust.trusted,
     }
   }
@@ -731,6 +784,15 @@ export class Workbench {
 
   /** A VS Code command an extension runs (`commands.executeCommand`). */
   private async builtin(command: string, args: unknown[]): Promise<unknown> {
+    // Commands with arguments: a task's label, a snippet or its name.
+    if (command === "workbench.action.tasks.runTask" && typeof args[0] === "string") {
+      void this.tasks.command("runTask", args[0]).catch((e: unknown) => this.run(async () => this.flash(messageOf(e), true)))
+      return null
+    }
+    if (command === "editor.action.insertSnippet" && args[0]) {
+      void this.snippets.command("insert", args[0])
+      return null
+    }
     const action = BUILTIN_ACTIONS[command]
     if (action) {
       if (action.kind === "command" || action.kind === "copy" || action.kind === "paste") await this.onEditor(action)
@@ -847,6 +909,8 @@ export class Workbench {
     if (global) return this.onGlobal(global, confirm)
     // An open completion list or hover takes its keys before extensions do.
     if (this.focus === "editor" && (await this.lang.key(k))) return
+    // Snippet mode takes Tab, Shift+Tab and Escape.
+    if (this.focus === "editor" && (await this.snippets.key(k))) return
     const bound = this.extensionKey(k)
     if (bound) return this.runExtensionCommand(bound.command, bound.args === undefined ? [] : [bound.args])
     if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
@@ -1283,6 +1347,13 @@ export class Workbench {
     return { id: entry.id, exited: this.term.exited(entry.id) }
   }
 
+  /** Runs a task by its label, for a debug configuration's
+   * `preLaunchTask`: true when it succeeded, or a watcher got ready. Call
+   * it outside the input queue: it waits for the task. */
+  runTaskByLabel(label: string): Promise<boolean> {
+    return this.tasks.runTaskByLabel(label)
+  }
+
   /** How a terminal's program ended, as `runInTerminal`'s `exited`; it
    * resolves at once when the program ended already. */
   terminalExited(id: number): Promise<number | null> {
@@ -1606,6 +1677,7 @@ export class Workbench {
     this.extensions?.settingsChanged(state)
     const value = state.effective
     this.editor.lineNumbers = value["editor.lineNumbers"] !== "off"
+    this.snippets.tabCompletion = String(value["editor.tabCompletion"] ?? "off")
     this.editor.changeMarks = value["scm.diffDecorations"] !== false
     const width = value["workbench.sideBar.width"]
     this.sidebarWidth = typeof width === "number" ? width : SIDEBAR_WIDTH
@@ -1765,6 +1837,14 @@ export class Workbench {
         return this.onTerminal(action.command)
       case "manageTrust":
         return this.trust.manage()
+      case "tasks":
+        // Not awaited: tasks wait for the picker and their programs.
+        void this.tasks.command(action.command).catch((e: unknown) => this.run(async () => this.flash(messageOf(e), true)))
+        return
+      case "snippets":
+        if (action.command === "insert" || action.command === "configure") return void this.snippets.command(action.command)
+        if (this.focus !== "editor") this.focus = "editor"
+        return this.snippets.command(action.command)
       case "chord":
         this.chord = true
         return this.flash("(Ctrl+K) was pressed. Waiting for second key of chord...", false)
@@ -2012,6 +2092,7 @@ export class Workbench {
     if (!tab) return
     this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
     this.extensions?.saved(tab)
+    if (SnippetsUi.isSnippetFile(tab.path)) this.snippets.forget()
     this.flash(`Saved ${basename(tab.path)}`, false)
   }
 
@@ -2021,6 +2102,7 @@ export class Workbench {
     for (const tab of this.tabs.filter((t) => t.dirty && !t.isVirtual && !t.readOnly)) {
       this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
       this.extensions?.saved(tab)
+      if (SnippetsUi.isSnippetFile(tab.path)) this.snippets.forget()
     }
   }
 
@@ -2153,5 +2235,9 @@ export class Workbench {
 }
 
 function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }

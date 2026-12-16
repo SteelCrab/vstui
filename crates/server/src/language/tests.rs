@@ -475,7 +475,12 @@ fn completion_applies_text_edit_and_additional_edits() {
     h.command(id, json!({"type": "insert", "text": "o"}));
     let state = h.call("language/completionApply", json!({"bufferId": id, "resultId": list["resultId"], "index": 0}));
     assert_eq!(texts(&state)[..3], ["use b;", "use a;", "fn f() { foo() }"]);
-    assert_eq!((state["cursorLine"].as_u64(), state["cursorCol"].as_u64()), (Some(3), Some(15)));
+    // Snippet mode: the cursor is on `$1`, Tab goes to `$0`.
+    assert_eq!((state["cursorLine"].as_u64(), state["cursorCol"].as_u64()), (Some(3), Some(14)));
+    assert_eq!(state["snippet"]["stop"], 0);
+    let state = h.command(id, json!({"type": "nextTabstop"}));
+    assert_eq!(state["cursorCol"].as_u64(), Some(15));
+    assert!(state.get("snippet").is_none());
     let other = h.call("language/completion", json!({"bufferId": id, "triggerCharacter": "("}));
     assert_eq!(other["items"], json!([]));
     assert_eq!(h.count("textDocument/completion"), 1, "( is not a trigger character");
@@ -1029,7 +1034,9 @@ fn an_extension_snippet_takes_the_place_of_the_word_before_the_cursor() {
     h.select(id, 0, 4);
     let state = h.call("language/insertCompletion", json!({"bufferId": id, "text": "log(${1:msg}, $0)", "snippet": true}));
     assert_eq!(h.call("buffer/text", json!({"bufferId": id, "includeText": true}))["text"], "x log(msg, )\n");
-    assert_eq!((state["cursorLine"].as_u64(), state["cursorCol"].as_u64()), (Some(1), Some(12)));
+    // Snippet mode: the placeholder is selected, the cursor after it.
+    assert_eq!((state["cursorLine"].as_u64(), state["cursorCol"].as_u64()), (Some(1), Some(10)));
+    assert_eq!(state["snippet"]["stop"], 0);
     // Plain text goes in as it is; the cursor ends after it.
     h.select(id, 0, 1);
     let state = h.call("language/insertCompletion", json!({"bufferId": id, "text": "y$0", "snippet": false}));

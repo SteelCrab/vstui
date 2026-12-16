@@ -10,6 +10,7 @@ import type { RemoteFolder } from "@vstui/protocol"
 import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { ACTIVITY_WIDTH } from "../src/panels"
+import type { TaskTerminal, TaskTerminalSpec } from "../src/task-runner"
 import { STALL_MS, Workbench } from "../src/workbench"
 import { inProcess, writeExtension } from "./extension-harness"
 import { sampleExtension, vsix } from "./zip-writer"
@@ -56,6 +57,8 @@ type Options = {
   remote?: RemoteFolder
   /** The recent remote folders file. */
   recentRemotes?: RemoteFolder[]
+  /** Runs tasks' programs instead of the panel's terminals. */
+  taskTerminal?: TaskTerminal
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -114,6 +117,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     onSwitch: (target) => void e.switches.push(target),
     remote: options.remote ? { ...options.remote, path: root } : null,
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
+    taskTerminal: options.taskTerminal,
   })
   await e.wb.start(open ? join(root, open) : undefined)
   env = e
@@ -1852,5 +1856,142 @@ describe("terminal", () => {
     await t.mockInput.typeText("build")
     t.mockInput.pressEnter()
     await shows(t, "2: build")
+  })
+})
+
+describe("tasks", () => {
+  const size = { width: 110, height: 24 }
+  const tasksJson = JSON.stringify({
+    version: "2.0.0",
+    tasks: [
+      { label: "lint", type: "shell", command: "eslint ." },
+      { label: "build", type: "shell", command: "tsc", args: ["-p", "."], group: { kind: "build", isDefault: true }, problemMatcher: "$tsc" },
+    ],
+  })
+
+  /** A terminal that prints `output` for each program and ends it with `code`. */
+  function fakeTerminal(output: string, code: number, started: TaskTerminalSpec[]): TaskTerminal {
+    return async (spec) => {
+      started.push(spec)
+      const exited = (async () => {
+        await Bun.sleep(1)
+        spec.onOutput(output)
+        return code
+      })()
+      return { id: started.length, exited }
+    }
+  }
+
+  test("Ctrl+Shift+B runs the default build task; $tsc problems show in PROBLEMS and the editor", async () => {
+    const started: TaskTerminalSpec[] = []
+    const output = "src/a.ts(1,5): error TS2322: Type 'string' is not assignable to type 'number'.\r\nFound 1 error.\r\n"
+    const files = { ".vscode/tasks.json": tasksJson, "src/a.ts": "let x: number = 'a'\n" }
+    const { t, root } = await setup("src/a.ts", { files, size, kitty: true, taskTerminal: fakeTerminal(output, 2, started) })
+    await shows(t, "let x: number")
+    t.mockInput.pressKey("b", { ctrl: true, shift: true })
+    await shows(t, 'The task "build" ended with exit code 2.')
+    expect(started.map((s) => s.name)).toEqual(["Task - build"])
+    expect(started[0]!.command.at(-1)).toBe("tsc -p .")
+    expect(started[0]!.cwd).toBe(root)
+    t.mockInput.pressKey("m", { ctrl: true, shift: true })
+    const frame = await shows(t, "Type 'string' is not assignable to type 'number'.")
+    expect(frame).toContain("a.ts")
+  })
+
+  test("Run Task lists the tasks; the picked one runs; Rerun Last Task runs it again", async () => {
+    const started: TaskTerminalSpec[] = []
+    const { t } = await setup(undefined, { files: { ".vscode/tasks.json": tasksJson }, size, taskTerminal: fakeTerminal("", 0, started) })
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText("Tasks: Run Task")
+    await shows(t, "Tasks: Run Task")
+    t.mockInput.pressEnter()
+    await shows(t, "Select the task to run")
+    await t.mockInput.typeText("lint")
+    t.mockInput.pressEnter()
+    await shows(t, 'The task "lint" finished.')
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText("Tasks: Rerun Last Task")
+    await shows(t, "Tasks: Rerun Last Task")
+    t.mockInput.pressEnter()
+    await until(t, () => started.length === 2, "the second run")
+    expect(started.map((s) => s.name)).toEqual(["Task - lint", "Task - lint"])
+  })
+
+  test("in Restricted Mode a task does not run", async () => {
+    const started: TaskTerminalSpec[] = []
+    const userSettings = JSON.stringify({ "security.workspace.trust.enabled": true })
+    const files = { ".vscode/tasks.json": tasksJson }
+    const { t } = await setup(undefined, { files, size, kitty: true, trusted: false, userSettings, taskTerminal: fakeTerminal("", 0, started) })
+    // The trust question comes first; Escape leaves the folder untrusted.
+    t.mockInput.pressEscape()
+    t.mockInput.pressKey("b", { ctrl: true, shift: true })
+    await shows(t, "Tasks are disabled in Restricted Mode.")
+    expect(started).toEqual([])
+  })
+})
+
+describe("snippets", () => {
+  const size = { width: 100, height: 20 }
+  const snippets = JSON.stringify({ Log: { prefix: "log", body: "console.log(${1:msg}, ${2:value});$0", description: "Log to the console" } })
+
+  test("a user snippet: Tab inserts it, then moves from tab stop to tab stop", async () => {
+    const { t, config } = await setup("app.js", { files: { "app.js": "\n" }, size, kitty: true })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/javascript.json"), snippets)
+    await shows(t, "JavaScript")
+    await t.mockInput.typeText("log")
+    t.mockInput.pressKey(" ", { ctrl: true })
+    await shows(t, "Log to the console")
+    t.mockInput.pressTab()
+    await shows(t, "console.log(msg, value);")
+    await t.mockInput.typeText("hello")
+    await shows(t, "console.log(hello, value);")
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("42")
+    await shows(t, "console.log(hello, 42);")
+    // The last Tab goes to the end and leaves snippet mode.
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("!")
+    await shows(t, "console.log(hello, 42);!")
+  })
+
+  test("editor.tabCompletion: Tab after a prefix inserts the snippet; a choice shows its options", async () => {
+    const userSettings = JSON.stringify({ "security.workspace.trust.enabled": false, "editor.tabCompletion": "onlySnippets" })
+    const { t, config } = await setup("app.js", { files: { "app.js": "\n" }, size, kitty: true, userSettings })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/all.code-snippets"), JSON.stringify({ Pick: { prefix: "pk", body: "mode=${1|fast,slow|}" } }))
+    await shows(t, "JavaScript")
+    await t.mockInput.typeText("pk")
+    t.mockInput.pressTab()
+    await shows(t, "mode=fast")
+    await shows(t, "slow")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "mode=slow")
+  })
+
+  test("Insert Snippet picks a snippet; Shift+Tab goes back; Escape leaves snippet mode", async () => {
+    const { t, config } = await setup("app.js", { files: { "app.js": "\n" }, size, kitty: true })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/javascript.json"), snippets)
+    await shows(t, "JavaScript")
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText("Snippets: Insert Snippet")
+    await shows(t, "Snippets: Insert Snippet")
+    t.mockInput.pressEnter()
+    await shows(t, "Select a snippet")
+    t.mockInput.pressEnter()
+    await shows(t, "console.log(msg, value);")
+    t.mockInput.pressTab()
+    t.mockInput.pressTab({ shift: true })
+    await t.mockInput.typeText("a")
+    await shows(t, "console.log(a, value);")
+    t.mockInput.pressEscape()
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("b")
+    await until(t, (f) => /console\.log\(a\s+b, value\);/.test(f), "a tab inserted, not a jump")
   })
 })

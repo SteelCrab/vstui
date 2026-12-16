@@ -2,6 +2,8 @@
 
 import type { EditorCommand, MotionKind, SettingsScope } from "@vstui/protocol"
 import type { SidebarView } from "./panels"
+import type { SnippetCommand } from "./snippets-ui"
+import type { TaskCommand } from "./tasks-ui"
 
 /** The fields of OpenTUI's KeyEvent that the bindings read. */
 export type KeyInput = {
@@ -67,6 +69,8 @@ export type GlobalAction =
   | { kind: "remoteClose" }
   /** Ctrl+K: the next key completes a chord; see `chordAction`. */
   | { kind: "chord" }
+  | { kind: "tasks"; command: TaskCommand }
+  | { kind: "snippets"; command: SnippetCommand }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }
@@ -118,8 +122,8 @@ export function globalAction(k: KeyInput): GlobalAction | null {
       return { kind: "closeTab" }
     case "q":
       return { kind: "quit" }
-    case "b":
-      return { kind: "toggleSidebar" }
+    case "b": // Ctrl+Shift+B needs the Kitty keyboard protocol; elsewhere it is Ctrl+B.
+      return k.shift ? { kind: "tasks", command: "build" } : { kind: "toggleSidebar" }
     case "e": // Ctrl+Shift+E needs the Kitty keyboard protocol, as Ctrl+Shift+P does.
       return k.shift ? { kind: "showView", view: "explorer" } : { kind: "toggleFocus" }
     case "pagedown":
