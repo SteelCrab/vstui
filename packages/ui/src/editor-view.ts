@@ -1,0 +1,157 @@
+// Draws one buffer: line numbers, highlighted text, selections and cursors.
+
+import { Renderable, type MouseEvent, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
+import type { BufferState, RenderLine } from "@vstui/protocol"
+import { fill, text, width } from "./draw"
+import { color, styleColor, theme } from "./theme"
+
+export type EditorEvents = {
+  click: (row: number, col: number, extend: boolean) => void
+  scroll: (lines: number) => void
+  /** The text area changed size, in cells. */
+  resize: (width: number, height: number) => void
+}
+
+const WELCOME = [
+  "vstui",
+  "",
+  "Ctrl+E   Explorer / editor",
+  "Ctrl+B   Show or hide sidebar",
+  "Ctrl+S   Save",
+  "Ctrl+W   Close tab",
+  "Ctrl+Q   Quit",
+]
+
+export class EditorView extends Renderable {
+  state: BufferState | null = null
+  hasFocus = true
+  private reported = { width: -1, height: -1 }
+
+  constructor(
+    ctx: RenderContext,
+    private readonly events: EditorEvents,
+  ) {
+    super(ctx, { flexGrow: 1, width: "100%" })
+    this.onMouseDown = (e) => this.mouse(e, e.modifiers.shift)
+    this.onMouseDrag = (e) => this.mouse(e, true)
+    this.onMouseScroll = (e) => {
+      const dir = e.scroll?.direction
+      if (dir === "up" || dir === "down") this.events.scroll(dir === "up" ? -3 : 3)
+    }
+  }
+
+  /** Width of the line number column. */
+  gutter(): number {
+    const digits = String(this.state?.frame.lineCount ?? 1).length
+    return Math.max(3, digits) + 2
+  }
+
+  textArea(): { width: number; height: number } {
+    return { width: Math.max(1, this.width - this.gutter()), height: Math.max(1, this.height) }
+  }
+
+  private mouse(e: MouseEvent, extend: boolean): void {
+    if (e.button !== 0 || !this.state) return
+    const col = e.x - this.x - this.gutter()
+    const row = e.y - this.y
+    this.events.click(row, Math.max(0, col), extend)
+  }
+
+  protected override renderSelf(buf: OptimizedBuffer): void {
+    const area = this.textArea()
+    if (area.width !== this.reported.width || area.height !== this.reported.height) {
+      this.reported = area
+      queueMicrotask(() => this.events.resize(area.width, area.height))
+    }
+
+    fill(buf, this.x, this.y, this.width, this.height, color(theme.bg))
+    const state = this.state
+    if (!state) {
+      this.drawWelcome(buf)
+      this._ctx.setCursorPosition(0, 0, false)
+      return
+    }
+
+    const g = this.gutter()
+    const primary = state.frame.cursors.find((c) => c.primary)
+    state.frame.lines.forEach((line, row) => {
+      if (row >= this.height) return
+      const y = this.y + row
+      const current = primary?.row === row
+      const rowBg = color(current ? theme.currentLine : theme.bg)
+      fill(buf, this.x, y, this.width, 1, rowBg)
+      const number = String(line.number).padStart(g - 2)
+      buf.drawText(number, this.x + 1, y, color(current ? theme.bright : theme.lineNumber), rowBg)
+      this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
+    })
+
+    for (const c of state.frame.cursors) {
+      if (c.primary || c.row >= this.height || c.col >= area.width) continue
+      const ch = charAt(state.frame.lines[c.row], c.col)
+      buf.drawText(ch, this.x + g + c.col, this.y + c.row, color(theme.bg), color(theme.cursor))
+    }
+
+    if (primary && this.hasFocus && primary.col < area.width) {
+      this._ctx.setCursorPosition(this.x + g + primary.col + 1, this.y + primary.row + 1, true)
+    } else {
+      this._ctx.setCursorPosition(0, 0, false)
+    }
+  }
+
+  /** Draws text in runs of equal colors. */
+  private drawLine(buf: OptimizedBuffer, x: number, y: number, line: RenderLine, rowBg: RGBA, maxCells: number): void {
+    const selected = color(theme.selection)
+    for (const s of line.selections) {
+      fill(buf, x + s.start, y, Math.min(s.end, maxCells) - s.start, 1, selected)
+    }
+    const fgAt = (col: number) => {
+      const span = line.spans.find((s) => s.start <= col && col < s.end)
+      return span ? styleColor(span.style) : color(theme.fg)
+    }
+    const bgAt = (col: number) => (line.selections.some((s) => s.start <= col && col < s.end) ? selected : rowBg)
+
+    let run = ""
+    let runCol = 0
+    let runFg: RGBA | null = null
+    let runBg: RGBA | null = null
+    const flush = () => {
+      if (run && runFg && runBg) buf.drawText(run, x + runCol, y, runFg, runBg)
+      run = ""
+    }
+    let col = 0
+    for (const ch of line.text) {
+      if (col >= maxCells) break
+      const fg = fgAt(col)
+      const bg = bgAt(col)
+      if (fg !== runFg || bg !== runBg) {
+        flush()
+        runCol = col
+        runFg = fg
+        runBg = bg
+      }
+      run += ch
+      col += width(ch)
+    }
+    flush()
+  }
+
+  private drawWelcome(buf: OptimizedBuffer): void {
+    const top = this.y + Math.max(0, Math.floor((this.height - WELCOME.length) / 2))
+    WELCOME.forEach((line, i) => {
+      const x = this.x + Math.max(0, Math.floor((this.width - 30) / 2))
+      const fg = color(i === 0 ? theme.accent : theme.dim)
+      text(buf, x, top + i, line, this.width, fg, color(theme.bg), i === 0)
+    })
+  }
+}
+
+/** The char drawn at a cell, or a space past the end of the line. */
+function charAt(line: RenderLine | undefined, cell: number): string {
+  let col = 0
+  for (const ch of line?.text ?? "") {
+    if (col === cell) return ch
+    col += width(ch)
+    if (col > cell) return " "
+  }
+  return " "
+}

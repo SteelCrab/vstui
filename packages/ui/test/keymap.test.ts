@@ -1,0 +1,74 @@
+import { describe, expect, test } from "bun:test"
+import { editorAction, explorerAction, globalAction, type KeyInput } from "../src/keymap"
+
+function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
+  return { name, sequence: name.length === 1 ? name : "", ctrl: false, shift: false, meta: false, option: false, ...mods }
+}
+
+describe("editor keys", () => {
+  const cases: [string, KeyInput, unknown][] = [
+    ["letter", key("a"), { kind: "command", command: { type: "insert", text: "a" } }],
+    ["shifted letter", key("a", { shift: true, sequence: "A" }), { kind: "command", command: { type: "insert", text: "A" } }],
+    ["hangul", key("한", { sequence: "한" }), { kind: "command", command: { type: "insert", text: "한" } }],
+    ["space", key("space", { sequence: " " }), { kind: "command", command: { type: "insert", text: " " } }],
+    ["enter", key("return", { sequence: "\r" }), { kind: "command", command: { type: "newline" } }],
+    ["backspace", key("backspace", { sequence: "\b" }), { kind: "command", command: { type: "backspace" } }],
+    ["delete", key("delete"), { kind: "command", command: { type: "deleteForward" } }],
+    ["tab", key("tab", { sequence: "\t" }), { kind: "command", command: { type: "tab" } }],
+    ["left", key("left"), { kind: "command", command: { type: "move", motion: "left", extend: false } }],
+    ["shift right", key("right", { shift: true }), { kind: "command", command: { type: "move", motion: "right", extend: true } }],
+    ["option left", key("left", { option: true }), { kind: "command", command: { type: "move", motion: "wordLeft", extend: false } }],
+    ["meta right", key("right", { meta: true }), { kind: "command", command: { type: "move", motion: "wordRight", extend: false } }],
+    ["ctrl left", key("left", { ctrl: true }), { kind: "command", command: { type: "move", motion: "wordLeft", extend: false } }],
+    ["esc b (macOS option+left)", key("b", { meta: true }), { kind: "command", command: { type: "move", motion: "wordLeft", extend: false } }],
+    ["home", key("home"), { kind: "command", command: { type: "move", motion: "lineStart", extend: false } }],
+    ["shift end", key("end", { shift: true }), { kind: "command", command: { type: "move", motion: "lineEnd", extend: true } }],
+    ["ctrl home", key("home", { ctrl: true }), { kind: "command", command: { type: "move", motion: "docStart", extend: false } }],
+    ["page down", key("pagedown"), { kind: "command", command: { type: "move", motion: "pageDown", extend: false } }],
+    ["undo", key("z", { ctrl: true }), { kind: "command", command: { type: "undo" } }],
+    ["redo", key("y", { ctrl: true }), { kind: "command", command: { type: "redo" } }],
+    ["redo with shift", key("z", { ctrl: true, shift: true }), { kind: "command", command: { type: "redo" } }],
+    ["select all", key("a", { ctrl: true }), { kind: "command", command: { type: "selectAll" } }],
+    ["escape", key("escape"), { kind: "command", command: { type: "collapseCursors" } }],
+    ["add cursor below", key("down", { ctrl: true, option: true }), { kind: "command", command: { type: "addCursorBelow" } }],
+    ["add cursor above", key("up", { ctrl: true, meta: true }), { kind: "command", command: { type: "addCursorAbove" } }],
+    ["unbound ctrl key", key("x", { ctrl: true }), null],
+    ["function key", key("f5", { sequence: "\u001b[15~" }), null],
+  ]
+  for (const [name, input, want] of cases) {
+    test(name, () => expect(editorAction(input)).toEqual(want as never))
+  }
+})
+
+describe("global keys", () => {
+  const cases: [string, KeyInput, unknown][] = [
+    ["save", key("s", { ctrl: true }), { kind: "save" }],
+    ["close tab", key("w", { ctrl: true }), { kind: "closeTab" }],
+    ["quit", key("q", { ctrl: true }), { kind: "quit" }],
+    ["ctrl+c quits until copy exists", key("c", { ctrl: true }), { kind: "quit" }],
+    ["toggle sidebar", key("b", { ctrl: true }), { kind: "toggleSidebar" }],
+    ["focus explorer", key("e", { ctrl: true }), { kind: "toggleFocus" }],
+    ["next tab", key("pagedown", { ctrl: true }), { kind: "nextTab" }],
+    ["previous tab", key("pageup", { ctrl: true }), { kind: "prevTab" }],
+    ["plain letter is not global", key("s"), null],
+  ]
+  for (const [name, input, want] of cases) {
+    test(name, () => expect(globalAction(input)).toEqual(want as never))
+  }
+})
+
+describe("explorer keys", () => {
+  const cases: [string, KeyInput, unknown][] = [
+    ["down", key("down"), { kind: "move", delta: 1 }],
+    ["up", key("up"), { kind: "move", delta: -1 }],
+    ["page down", key("pagedown"), { kind: "move", delta: 10 }],
+    ["enter opens", key("return"), { kind: "activate" }],
+    ["right opens", key("right"), { kind: "activate" }],
+    ["left collapses", key("left"), { kind: "collapse" }],
+    ["escape returns to editor", key("escape"), { kind: "toggleFocus" }],
+    ["letters do nothing", key("a"), null],
+  ]
+  for (const [name, input, want] of cases) {
+    test(name, () => expect(explorerAction(input)).toEqual(want as never))
+  }
+})

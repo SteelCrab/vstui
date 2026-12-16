@@ -1,0 +1,69 @@
+// Colors of the dark theme and of syntax highlight names.
+
+import { RGBA } from "@opentui/core"
+
+export const theme = {
+  bg: "#1e1e1e",
+  fg: "#cccccc",
+  panel: "#181818",
+  border: "#2b2b2b",
+  dim: "#858585",
+  faint: "#6e6e6e",
+  bright: "#ffffff",
+  accent: "#4fc1ff",
+  lineNumber: "#6e7681",
+  currentLine: "#282828",
+  selection: "#264f78",
+  cursor: "#aeafad",
+  treeSelected: "#37373d",
+  treeSelectedFocused: "#04395e",
+  tabInactive: "#8b8b8b",
+  modified: "#e2c08d",
+  error: "#f14c4c",
+  ok: "#73c991",
+} as const
+
+const syntax: Record<string, string> = {
+  attribute: "#dcdcaa",
+  comment: "#6a9955",
+  constant: "#4fc1ff",
+  "constant.builtin": "#569cd6",
+  constructor: "#4ec9b0",
+  escape: "#d7ba7d",
+  function: "#dcdcaa",
+  "function.macro": "#4ec9b0",
+  keyword: "#569cd6",
+  label: "#c8c8c8",
+  module: "#4ec9b0",
+  number: "#b5cea8",
+  operator: "#d4d4d4",
+  property: "#9cdcfe",
+  punctuation: "#d4d4d4",
+  string: "#ce9178",
+  "string.special": "#d16969",
+  tag: "#569cd6",
+  type: "#4ec9b0",
+  variable: "#9cdcfe",
+  "variable.builtin": "#569cd6",
+  "variable.parameter": "#9cdcfe",
+}
+
+const cache = new Map<string, RGBA>()
+
+export function color(hex: string): RGBA {
+  let c = cache.get(hex)
+  if (!c) {
+    c = RGBA.fromHex(hex)
+    cache.set(hex, c)
+  }
+  return c
+}
+
+/** Color of a highlight name; `function.method` falls back to `function`. */
+export function styleColor(style: string): RGBA {
+  for (let name = style; name; name = name.slice(0, Math.max(0, name.lastIndexOf(".")))) {
+    const hex = syntax[name]
+    if (hex) return color(hex)
+  }
+  return color(theme.fg)
+}
