@@ -153,3 +153,30 @@ fn snippet_files_are_read_again_only_when_they_change() {
     assert_eq!(snippets.completion(Some(config.path()), root.path(), &d).items[0].insert_text, "bb");
     assert_eq!(snippets.parses(), 2);
 }
+
+#[test]
+fn snippets_with_hostile_transforms_keep_completion_fast() {
+    let config = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let body = format!("${{1:abc}}{}", r"${1/\w{200}\w{200}/x/}".repeat(20));
+    let wide = format!("${{1:{}}}${{1/(.*)/{}/}}", "x".repeat(20_000), "$1".repeat(20_000));
+    let mut file = serde_json::Map::new();
+    for i in 0..1_000 {
+        file.insert(format!("e{i}"), serde_json::json!({"prefix": "a", "scope": "", "body": body}));
+    }
+    file.insert("wide".into(), serde_json::json!({"prefix": "a", "scope": "", "body": wide}));
+    write(&root.path().join(".vscode/evil.code-snippets"), &serde_json::Value::Object(file).to_string());
+    let snippets = Snippets::default();
+    let d = doc("a|", "javascript");
+    let start = std::time::Instant::now();
+    let first = snippets.completion(Some(config.path()), root.path(), &d);
+    let loaded = start.elapsed();
+    assert_eq!(first.items.len(), 1_001);
+    assert!(first.items.iter().all(|i| i.insert_text.len() <= 1 << 16), "previews have a limit");
+    let start = std::time::Instant::now();
+    snippets.completion(Some(config.path()), root.path(), &d);
+    let again = start.elapsed();
+    assert!(loaded < std::time::Duration::from_secs(2), "{loaded:?} to read the file");
+    assert!(again < std::time::Duration::from_millis(300), "{again:?} for a request");
+}
+

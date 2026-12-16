@@ -62,6 +62,27 @@ describe("context keys", () => {
     expect(tabCommand({ tab: inSnippet, suggestOpen: true })).toBe("tab")
   })
 
+  test("editor.tabCompletion: Tab runs insertBestCompletion only at the end of a word with it on", () => {
+    const at = (text: string, col: number) =>
+      ({ ...tab, frame: { top: 0, left: 0, lineCount: 1, lines: [{ number: 1, text, selections: [] }], cursors: [{ row: 0, col, primary: true }] } }) as unknown as BufferState
+    const { bindings } = compileBindings(defaultBindings(), [], [])
+    const tabCommand = (over: Partial<ContextSource>) => {
+      const filter = bindingFilter(contextKeys(source(over)), false)
+      return bindings.filter((b) => keysString(b.keys) === "tab" && filter(b)).at(-1)?.command
+    }
+    const on = { "editor.tabCompletion": "on" }
+    expect(contextKeys(source({ tab: at("x log", 5) }))("atEndOfWord")).toBe(true)
+    expect(contextKeys(source({ tab: at("x log", 2) }))("atEndOfWord")).toBe(false)
+    expect(contextKeys(source({ tab: at("x lo g", 4) }))("atEndOfWord")).toBe(true)
+    expect(contextKeys(source({ tab: at("x log", 3) }))("atEndOfWord")).toBe(false)
+    expect(tabCommand({ tab: at("x log", 5), settings: on })).toBe("insertBestCompletion")
+    expect(tabCommand({ tab: at("x log", 5), settings: { "editor.tabCompletion": "onlySnippets" } })).toBe("insertBestCompletion")
+    // Off, or not after a word: the plain Tab, with no request.
+    expect(tabCommand({ tab: at("x log", 5), settings: { "editor.tabCompletion": "off" } })).toBe("tab")
+    expect(tabCommand({ tab: at("x log", 2), settings: on })).toBe("tab")
+    expect(tabCommand({ tab: at("x log", 5), settings: on, suggestOpen: true })).toBe("tab")
+  })
+
   test("no editor has focus on the welcome page", () => {
     const get = contextKeys(source({ tab: null }))
     expect([get("editorTextFocus"), get("editorFocus"), get("textInputFocus"), get("editorLangId")]).toEqual([false, false, false, undefined])

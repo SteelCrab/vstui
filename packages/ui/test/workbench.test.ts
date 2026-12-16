@@ -2345,6 +2345,58 @@ describe("tasks", () => {
     expect(frame).toContain("a.ts")
   })
 
+  test("Terminate Task ends a task in the real terminal; it runs again; Restart Running Task runs it anew", async () => {
+    const tasks = JSON.stringify({ version: "2.0.0", tasks: [{ label: "slow", type: "shell", command: "echo started-$$; sleep 300" }] })
+    const { t } = await setup(undefined, { files: { ".vscode/tasks.json": tasks }, size, kitty: true })
+    const palette = async (title: string) => {
+      t.mockInput.pressKey("F1")
+      await shows(t, ">")
+      await t.mockInput.typeText(title)
+      await shows(t, title)
+      t.mockInput.pressEnter()
+    }
+    const runSlow = async () => {
+      await palette("Tasks: Run Task")
+      await shows(t, "Select the task to run")
+      await t.mockInput.typeText("slow")
+      t.mockInput.pressEnter()
+    }
+    // Each run prints its own process id.
+    const pid = (f: string) => /started-(\d+)/.exec(f)?.[1]
+    await runSlow()
+    const first = pid(await until(t, (f) => pid(f) !== undefined, "the first run"))
+    await palette("Tasks: Terminate Task")
+    await shows(t, 'The task "slow" was terminated.')
+    // It is no longer active: it runs again.
+    await runSlow()
+    const second = pid(await until(t, (f) => pid(f) !== undefined && pid(f) !== first, "the second run"))
+    expect(t.captureCharFrame()).not.toContain("already active")
+    await palette("Tasks: Restart Running Task")
+    await until(t, (f) => pid(f) !== undefined && pid(f) !== second, "the restarted run")
+    await palette("Tasks: Terminate Task")
+    await shows(t, 'The task "slow" was terminated.')
+  })
+
+  test("runTaskByLabel (preLaunchTask): a running watcher counts; a running task counts when it ends", async () => {
+    const tasks = JSON.stringify({
+      version: "2.0.0",
+      tasks: [
+        { label: "watch", type: "shell", command: "sleep 300", isBackground: true },
+        { label: "build", type: "shell", command: "sleep 0.5" },
+      ],
+    })
+    const { t, wb } = await setup(undefined, { files: { ".vscode/tasks.json": tasks }, size, kitty: true })
+    await shows(t, "EXPLORER")
+    // The first run starts the watcher; asked again while it runs, it counts.
+    expect(await wb.runTaskByLabel("watch")).toBe(true)
+    expect(await wb.runTaskByLabel("watch")).toBe(true)
+    const build = wb.runTaskByLabel("build")
+    await Bun.sleep(100)
+    expect(await wb.runTaskByLabel("build")).toBe(true)
+    expect(await build).toBe(true)
+    expect(t.captureCharFrame()).not.toContain("already active")
+  })
+
   test("Run Task lists the tasks; the picked one runs; Rerun Last Task runs it again", async () => {
     const started: TaskTerminalSpec[] = []
     const { t } = await setup(undefined, { files: { ".vscode/tasks.json": tasksJson }, size, taskTerminal: fakeTerminal("", 0, started) })
@@ -2409,6 +2461,52 @@ describe("snippets", () => {
     t.mockInput.pressTab()
     await t.mockInput.typeText("!")
     await shows(t, "console.log(hello, 42);!")
+  })
+
+  test("typing a snippet's prefix lists it, from the first word on, and after a word that matches nothing", async () => {
+    const { t, config } = await setup("a.ts", { files: { "a.ts": "\n" }, size, kitty: true })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/typescript.json"), JSON.stringify({ Fx: { prefix: "fnx", body: "function ${1:name}() {}", description: "Function X" } }))
+    await shows(t, "TypeScript")
+    await t.mockInput.typeText("fnx")
+    await shows(t, "Function X")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("Function X"), "the list closed")
+    await t.mockInput.typeText(" qqq")
+    await Bun.sleep(300)
+    await t.mockInput.typeText(" fnx")
+    await shows(t, "Function X")
+  })
+
+  test("keybindings.json can move tab completion off Tab", async () => {
+    const userSettings = JSON.stringify({ "security.workspace.trust.enabled": false, "editor.tabCompletion": "on" })
+    const keybindings = JSON.stringify([
+      { key: "f8", command: "insertBestCompletion" },
+      { key: "tab", command: "-insertBestCompletion" },
+    ])
+    const { t, config } = await setup("app.js", { files: { "app.js": "\n" }, size, kitty: true, userSettings, keybindings })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/all.code-snippets"), JSON.stringify({ Hi: { prefix: "hi", body: "hello(${1:who})" } }))
+    await shows(t, "JavaScript")
+    // The completion list shows the snippet; Escape closes it.
+    const typeHi = async () => {
+      await t.mockInput.typeText("hi")
+      await shows(t, "hello(who)")
+      t.mockInput.pressEscape()
+      await until(t, (f) => !f.includes("hello(who)"), "the list closed")
+    }
+    await typeHi()
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("|")
+    // Tab indented; F8 completes.
+    await until(t, (f) => /1 hi\s+\|/.test(f), "the indent")
+    await Bun.sleep(200)
+    t.mockInput.pressEscape()
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes(" 2 "), "the second line")
+    await typeHi()
+    t.mockInput.pressKey("F8")
+    await shows(t, "hello(who)")
   })
 
   test("editor.tabCompletion: Tab after a prefix inserts the snippet; a choice shows its options", async () => {

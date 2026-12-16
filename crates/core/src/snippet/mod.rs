@@ -9,7 +9,7 @@ pub mod parse;
 mod session;
 mod variables;
 
-pub use expand::{Expanded, Layout, Occurrence, Resolver, Stop, expand};
+pub use expand::{Expanded, Layout, MAX_TEXT, Occurrence, Resolver, Stop, expand, expand_limited};
 pub use parse::{FormatItem, GroupFormat, Node, Transform, parse};
 pub use session::Session;
 pub use variables::{DocumentVariables, is_known};

@@ -1,37 +1,114 @@
 //! Transforms: a regex replaced by a format string, as in VS Code.
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 
 use super::parse::{FormatItem, GroupFormat, Transform};
 
-/// The regex of a transform, with its JavaScript flags.
-pub fn compile(transform: &Transform) -> Result<Regex, regex::Error> {
-    let flags: String = transform.options.chars().filter(|c| matches!(c, 'i' | 'm' | 's')).collect();
-    let pattern = if flags.is_empty() { transform.regex.clone() } else { format!("(?{flags}){}", transform.regex) };
-    Regex::new(&pattern)
+/// A transform's regex, compiled once, when the snippet is read.
+#[derive(Debug, Clone)]
+pub struct Pattern(pub Regex);
+
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+
+impl Eq for Pattern {}
+
+/// The most memory a transform's regex may take, compiled and matching: a
+/// short pattern can grow huge (`\w{200}` is thousands of states).
+const REGEX_LIMIT: usize = 1 << 18;
+
+/// The regex of a transform, with its JavaScript flags. One that is not
+/// valid, or too big, is an error: its transform stays text, as VS Code
+/// drops a transform whose regex is not valid.
+/// Patterns are kept by their source, compiled or refused: a snippet file
+/// may repeat one many times.
+pub fn compile(regex: &str, options: &str) -> Option<Pattern> {
+    let flags: String = options.chars().filter(|c| matches!(c, 'i' | 'm' | 's')).collect();
+    let pattern = if flags.is_empty() { regex.to_string() } else { format!("(?{flags}){regex}") };
+    COMPILED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(known) = cache.get(&pattern) {
+            return known.clone();
+        }
+        let compiled = RegexBuilder::new(&pattern).size_limit(REGEX_LIMIT).dfa_size_limit(REGEX_LIMIT).build().ok().map(Pattern);
+        if cache.len() >= CACHED_PATTERNS {
+            cache.clear();
+        }
+        cache.insert(pattern, compiled.clone());
+        compiled
+    })
+}
+
+/// How many patterns `compile` keeps.
+const CACHED_PATTERNS: usize = 256;
+
+thread_local! {
+    static COMPILED: std::cell::RefCell<std::collections::HashMap<String, Option<Pattern>>> = Default::default();
 }
 
 /// `value` with the first match of the regex (every match with `g`)
-/// replaced by the format. A regex that does not compile changes nothing.
-pub fn apply(transform: &Transform, value: &str) -> String {
-    let Ok(regex) = compile(transform) else { return value.to_string() };
-    let limit = if transform.options.contains('g') { 0 } else { 1 };
-    regex.replacen(value, limit, |caps: &regex::Captures| expand(&transform.format, caps)).into_owned()
+/// replaced by the format, at most `limit` chars of it.
+pub fn apply(transform: &Transform, value: &str, limit: usize) -> String {
+    let mut out = Bounded { text: String::new(), len: 0, limit };
+    let mut last = 0;
+    for caps in transform.pattern.0.captures_iter(value) {
+        let Some(found) = caps.get(0) else { continue };
+        out.push(&value[last..found.start()]);
+        expand(&transform.format, &caps, &mut out);
+        last = found.end();
+        if !transform.options.contains('g') || out.full() {
+            break;
+        }
+    }
+    out.push(&value[last..]);
+    out.text
 }
 
-/// The format string for one match.
-fn expand(format: &[FormatItem], caps: &regex::Captures) -> String {
-    let mut out = String::new();
-    for item in format {
-        match item {
-            FormatItem::Text(text) => out.push_str(text),
-            FormatItem::Group { index, format } => {
-                let group = caps.get(*index).map_or("", |m| m.as_str());
-                out.push_str(&group_text(group, format));
+/// Text that stops growing at `limit` chars.
+struct Bounded {
+    text: String,
+    len: usize,
+    limit: usize,
+}
+
+impl Bounded {
+    fn push(&mut self, text: &str) {
+        let room = self.limit.saturating_sub(self.len);
+        match text.char_indices().nth(room) {
+            // All of it fits.
+            None => {
+                self.len += text.chars().count();
+                self.text.push_str(text);
+            }
+            Some((cut, _)) => {
+                self.text.push_str(&text[..cut]);
+                self.len = self.limit;
             }
         }
     }
-    out
+
+    fn full(&self) -> bool {
+        self.len >= self.limit
+    }
+}
+
+/// The format string for one match.
+fn expand(format: &[FormatItem], caps: &regex::Captures, out: &mut Bounded) {
+    for item in format {
+        if out.full() {
+            return;
+        }
+        match item {
+            FormatItem::Text(text) => out.push(text),
+            FormatItem::Group { index, format } => {
+                let group = caps.get(*index).map_or("", |m| m.as_str());
+                out.push(&group_text(group, format));
+            }
+        }
+    }
 }
 
 fn group_text(group: &str, format: &GroupFormat) -> String {
@@ -77,7 +154,7 @@ mod tests {
     }
 
     fn run(snippet: &str, value: &str) -> String {
-        apply(&transform(snippet), value)
+        apply(&transform(snippet), value, usize::MAX)
     }
 
     #[test]

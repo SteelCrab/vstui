@@ -9,7 +9,7 @@ import type { LanguageProvider } from "./language-providers"
 import { knownLanguages, languageName } from "./languages"
 import type { RpcClient } from "./rpc"
 
-export type SnippetCommand = "insert" | "configure" | "next" | "prev" | "leave"
+export type SnippetCommand = "insert" | "configure" | "next" | "prev" | "leave" | "tabComplete"
 
 /** LSP's `CompletionItemKind.Value`, for a choice's options. */
 const VALUE_KIND = 12
@@ -32,9 +32,7 @@ export interface SnippetsHost {
 }
 
 export class SnippetsUi {
-  /** `editor.tabCompletion`: `off`, `on`, `onlySnippets`. */
-  tabCompletion = "off"
-  /** Whether a language has snippets, as last asked; typing asks for
+  /** Whether a language has any snippets, as last asked; typing asks for
    * completions in a language with snippets even without a server. */
   private hasSnippets = new Map<string, boolean>()
   /** The last completion list, to insert an item of it. */
@@ -53,7 +51,6 @@ export class SnippetsUi {
       const resultId = this.nextList++
       this.lists.clear()
       this.lists.set(resultId, result.items)
-      this.hasSnippets.set(tab.language ?? "", result.items.length > 0)
       return { ...result, resultId }
     },
     applyCompletion: async (bufferId, resultId, index) => {
@@ -64,18 +61,19 @@ export class SnippetsUi {
   }
 
   /** Whether typing in a tab should ask for completions: its language has
-   * snippets. The first time it is asked in the background. */
+   * any snippets. Not known yet, it asks in the background and says yes,
+   * so the first word typed gets its snippets too. */
   serves(tab: BufferState | null): boolean {
     if (!tab) return false
     const language = tab.language ?? ""
     const known = this.hasSnippets.get(language)
     if (known !== undefined) return known
-    this.hasSnippets.set(language, false)
+    this.hasSnippets.set(language, true)
     void this.rpc
-      .call("snippets/completion", { bufferId: tab.bufferId })
-      .then((r) => this.hasSnippets.set(language, r.items.length > 0))
+      .call("snippets/list", { bufferId: tab.bufferId })
+      .then((r) => this.hasSnippets.set(language, r.snippets.length > 0))
       .catch(() => this.hasSnippets.delete(language))
-    return false
+    return true
   }
 
   /** Snippet files changed (a save, an extension): ask again. */
@@ -114,17 +112,6 @@ export class SnippetsUi {
     this.host.showCompletion(state.bufferId, { resultId, items, isIncomplete: false, prefix: "" }, provider)
   }
 
-  /** Tab after a snippet's prefix, with `editor.tabCompletion` on and out
-   * of snippet mode (whose Tab is `jumpToNextSnippetPlaceholder`): inserts
-   * the snippet. It comes before the key bindings, after the completion
-   * list. */
-  async tabKey(k: KeyInput): Promise<boolean> {
-    if (k.name !== "tab" || k.shift || k.ctrl || k.meta || k.option || this.tabCompletion === "off") return false
-    const tab = this.host.tab()
-    if (!tab || tab.readOnly || tab.snippet) return false
-    return this.tabComplete(tab)
-  }
-
   private async move(tab: BufferState, type: "nextTabstop" | "prevTabstop" | "leaveSnippet"): Promise<void> {
     const command: EditorCommand = { type }
     const state = await this.rpc.call("buffer/command", { bufferId: tab.bufferId, command })
@@ -132,8 +119,11 @@ export class SnippetsUi {
     if (type !== "leaveSnippet") this.afterMove(state)
   }
 
-  /** Tab after a word that is a snippet's prefix inserts the snippet. */
-  private async tabComplete(tab: BufferState): Promise<boolean> {
+  /** Tab after a word that is a snippet's prefix inserts the snippet
+   * (`insertBestCompletion`); false when no snippet has that prefix. */
+  async tabComplete(): Promise<boolean> {
+    const tab = this.host.tab()
+    if (!tab || tab.readOnly || tab.snippet) return false
     const result = await this.rpc.call("snippets/completion", { bufferId: tab.bufferId }).catch(() => null)
     if (!result || result.prefix === "") return false
     const item = result.items.find((i) => i.label === result.prefix)
@@ -157,6 +147,9 @@ export class SnippetsUi {
         if (tab?.snippet) await this.move(tab, command === "next" ? "nextTabstop" : command === "prev" ? "prevTabstop" : "leaveSnippet")
         return
       }
+      case "tabComplete":
+        await this.tabComplete()
+        return
     }
   }
 

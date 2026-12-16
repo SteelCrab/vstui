@@ -280,4 +280,54 @@ describe("TaskRunner", () => {
       { reveal: "always", focus: false, reuse: true },
     ])
   })
+
+  test("a task asked for by a debug launch that runs already counts: a ready watcher at once, a task when it ends", async () => {
+    const host = new FakeHost()
+    host.tasks = [task("watch", { isBackground: true }), task("build")]
+    const runner = new TaskRunner(host)
+    void runner.run("watch")
+    void runner.run("build")
+    await tick()
+    // The watcher has no begin and end patterns: it is ready at once.
+    expect(await runner.ensure("watch")).toEqual({ ok: true })
+    const build = runner.ensure("build")
+    host.programs[1]!.exit(0)
+    expect((await build).ok).toBe(true)
+    expect(host.started()).toEqual(["watch", "build"])
+    expect(host.messages.filter((m) => m.includes("already active"))).toEqual([])
+  })
+
+  test("Terminate while the terminal is still starting kills the program once it has one", async () => {
+    const host = new FakeHost()
+    host.tasks = [task("slow")]
+    let open!: () => void
+    const opened = new Promise<void>((resolve) => (open = resolve))
+    const terminal = host.terminal
+    host.terminal = async (spec) => {
+      await opened
+      return terminal(spec)
+    }
+    const runner = new TaskRunner(host)
+    const outcome = runner.run("slow")
+    await tick()
+    expect(runner.running.has("slow")).toBe(true)
+    await runner.terminate("slow")
+    expect(host.killed).toEqual([])
+    open()
+    expect(await outcome).toEqual({ ok: false, code: null, message: "terminated" })
+    expect(host.killed).toEqual([1])
+    expect(host.messages).toEqual(['The task "slow" was terminated.'])
+  })
+
+  test("a task whose terminal was closed counts as terminated", async () => {
+    const host = new FakeHost()
+    host.tasks = [task("serve")]
+    const runner = new TaskRunner(host)
+    const outcome = runner.run("serve")
+    await tick()
+    host.programs[0]!.exit(null)
+    expect(await outcome).toEqual({ ok: false, code: null, message: "terminated" })
+    expect(host.messages).toEqual(['The task "serve" was terminated.'])
+  })
 })
+

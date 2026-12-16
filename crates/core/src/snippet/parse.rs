@@ -30,6 +30,8 @@ pub enum Node {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transform {
     pub regex: String,
+    /// `regex` compiled, with the flags of `options`.
+    pub pattern: super::format::Pattern,
     pub format: Vec<FormatItem>,
     /// JavaScript flags: `g` replaces every match, `i`, `m` and `s` as usual.
     pub options: String,
@@ -361,9 +363,8 @@ impl Parser {
             }
         }
         self.pos += 1;
-        let transform = Transform { regex, format, options };
-        crate::snippet::format::compile(&transform).ok()?;
-        Some(transform)
+        let pattern = crate::snippet::format::compile(&regex, &options)?;
+        Some(Transform { regex, pattern, format, options })
     }
 
     /// `$1`, `${1}`, `${1:/upcase}`, `${1:+if}`, `${1:?if:else}`,

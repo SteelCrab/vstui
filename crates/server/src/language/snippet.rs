@@ -1,7 +1,11 @@
 //! The plain text of an LSP snippet (`${1:name}`), as the completion list
 //! shows it. Inserting one starts snippet mode (`Document::insert_snippet`).
 
-use vstui_core::snippet::{Layout, Resolver, expand, parse};
+use vstui_core::snippet::{Layout, Resolver, expand_limited, parse};
+
+/// The most chars of a snippet's plain text: the completion list shows no
+/// more, and a hostile snippet costs no more.
+pub const PREVIEW_CHARS: usize = 10_000;
 
 /// No variable has a value: a variable shows its default text.
 struct NoValues;
@@ -15,7 +19,7 @@ impl Resolver for NoValues {
 /// The text a snippet inserts with its tab stops and placeholders left as
 /// their default text, choices as their first option and variables empty.
 pub fn plain(snippet: &str) -> String {
-    expand(&parse(snippet), &NoValues, &Layout::default()).text
+    expand_limited(&parse(snippet), &NoValues, &Layout::default(), PREVIEW_CHARS).text
 }
 
 #[cfg(test)]

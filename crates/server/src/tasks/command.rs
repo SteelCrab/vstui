@@ -10,10 +10,12 @@ use vstui_protocol::TaskCommand;
 use super::detect::package_manager;
 use crate::variables::{self, VarContext};
 
-/// Shells quote differently.
+/// Shells quote differently. fish has its own rules: `\'` and `\\`
+/// are escapes inside single quotes, `(…)` substitutes a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
     Posix,
+    Fish,
     PowerShell,
     Cmd,
 }
@@ -23,6 +25,7 @@ fn family(shell: &str) -> Family {
     match name.as_str() {
         "pwsh" | "powershell" => Family::PowerShell,
         "cmd" => Family::Cmd,
+        "fish" => Family::Fish,
         _ => Family::Posix,
     }
 }
@@ -43,10 +46,14 @@ fn quote(value: &str, quoting: Option<Quoting>, family: Family) -> String {
         None if value.chars().any(char::is_whitespace) && !quoted(value) => Quoting::Strong,
         None => return value.to_string(),
     };
+    // A line break or another control char cannot be escaped: it is quoted.
+    let quoting = if quoting == Quoting::Escape && value.chars().any(char::is_control) { Quoting::Strong } else { quoting };
     match (family, quoting) {
         (Family::Posix, Quoting::Strong) => format!("'{}'", value.replace('\'', r"'\''")),
+        (Family::Fish, Quoting::Strong) => format!("'{}'", escape_with(value, "\\'", '\\')),
         (Family::Posix, Quoting::Weak) => format!("\"{}\"", escape_with(value, "\"\\", '\\')),
-        (Family::Posix, Quoting::Escape) => escape_with(value, " \t\"'$`\\|&;<>()*?[]#~!{}", '\\'),
+        (Family::Fish, Quoting::Weak) => format!("\"{}\"", escape_with(value, "\"\\$", '\\')),
+        (Family::Posix | Family::Fish, Quoting::Escape) => escape_with(value, " \t\"'$`\\|&;<>()*?[]#~!{}", '\\'),
         (Family::PowerShell, Quoting::Strong) => format!("'{}'", value.replace('\'', "''")),
         (Family::PowerShell, Quoting::Weak) => format!("\"{}\"", escape_with(value, "\"`", '`')),
         (Family::PowerShell, Quoting::Escape) => escape_with(value, " \t\"'$`|&;<>(){},", '`'),
@@ -123,14 +130,10 @@ fn pieces(template: &str, ctx: &VarContext) -> Result<Vec<(String, bool)>, Strin
     Ok(out)
 }
 
-fn joined(pieces: &[(String, bool)]) -> String {
-    pieces.iter().map(|(t, _)| t.as_str()).collect()
-}
-
 /// Chars a word may have and mean only itself to the shell.
 fn plain_word(value: &str, family: Family) -> bool {
     let extra: &[char] = match family {
-        Family::Posix => &['_', '-', '.', '/', ':', '@', '%', '+', '=', ','],
+        Family::Posix | Family::Fish => &['_', '-', '.', '/', ':', '@', '%', '+', '=', ','],
         Family::PowerShell => &['_', '-', '.', '/', ':', '\\'],
         Family::Cmd => &['_', '-', '.', '/', ':', '\\'],
     };
@@ -143,92 +146,301 @@ fn literal_word(value: &str, family: Family) -> String {
     if plain_word(value, family) { value.to_string() } else { quote(value, Some(Quoting::Strong), family) }
 }
 
-/// Where the person's own text is: outside quotes, or inside single or
-/// double ones.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InQuotes {
-    No,
+/// Where a char of the person's command line is, as the shell reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ctx {
+    /// Outside quotes: at the top, or inside `$(…)`, backticks or `${…}`
+    /// (`Closer`), with the parentheses opened in it.
+    Plain(Closer, u32),
     Single,
     Double,
+    /// `$'…'`, ANSI-C quotes.
+    AnsiC,
 }
 
-/// A value escaped so that, where it goes, the shell reads it as text.
-fn escaped(value: &str, at: InQuotes, family: Family) -> String {
-    match (family, at) {
-        (_, InQuotes::No) => literal_word(value, family),
-        (Family::Posix, InQuotes::Single) => value.replace('\'', r"'\''"),
-        (Family::Posix, InQuotes::Double) => escape_with(value, "\"\\$`", '\\'),
-        (Family::PowerShell, InQuotes::Single) => value.replace('\'', "''"),
-        (Family::PowerShell, InQuotes::Double) => escape_with(value, "\"`$", '`'),
-        // cmd: best effort; `%` still expands.
-        (Family::Cmd, _) => value.replace('"', "\"\""),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closer {
+    Top,
+    Paren,
+    Backtick,
+    Brace,
+}
+
+/// The prefix of the environment variables that carry values.
+const VALUE_VAR: &str = "VSTUI_TASK_VALUE_";
+
+/// Builds a shell command line from the person's text and the values of
+/// variables. For sh and fish a value that is not a plain word never goes
+/// into the text: it goes into the task's environment, and the line names
+/// it in the form its quotes need (`"$V"`, `${V}`, `'"$V"'`). The shell
+/// expands a variable without reading its value as code, so a file named
+/// `$(rm -rf ~).js` stays a name in `$(…)`, backticks and `$'…'` alike;
+/// a wrong guess of the quotes could change text, never run it. What the
+/// quote tracker cannot follow (here-documents, `case` in `$(…)`, quotes
+/// left open, cmd.exe) is refused rather than guessed.
+struct Line {
+    family: Family,
+    env: BTreeMap<String, String>,
+}
+
+impl Line {
+    fn new(family: Family) -> Self {
+        Line { family, env: BTreeMap::new() }
     }
-}
 
-/// The person's command text as written, with each variable's value
-/// escaped for the quotes it stands in.
-fn command_line(pieces: &[(String, bool)], family: Family) -> String {
-    let mut out = String::new();
-    let mut at = InQuotes::No;
-    for (text, from_variable) in pieces {
-        if *from_variable {
-            out.push_str(&escaped(text, at, family));
-            continue;
+    /// A value where `ctx` says.
+    fn value(&mut self, value: &str, ctx: Ctx, unsure: Option<&str>) -> Result<String, String> {
+        if plain_word(value, self.family) {
+            return Ok(value.to_string());
         }
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
-            out.push(c);
-            let escape = match family {
-                Family::Posix => Some('\\'),
-                Family::PowerShell => Some('`'),
-                Family::Cmd => None,
-            };
-            match (at, c) {
-                (InQuotes::No | InQuotes::Double, c) if Some(c) == escape => {
-                    if let Some(next) = chars.next() {
-                        out.push(next);
-                    }
-                }
-                (InQuotes::No, '\'') if family != Family::Cmd => at = InQuotes::Single,
-                (InQuotes::No, '"') => at = InQuotes::Double,
-                (InQuotes::Single, '\'') | (InQuotes::Double, '"') => at = InQuotes::No,
-                _ => {}
-            }
+        if value.contains('\0') {
+            return Err("A variable's value has a NUL char: it cannot be passed to the shell.".into());
         }
+        if let Some(why) = unsure {
+            return Err(why.to_string());
+        }
+        let family = self.family;
+        if family == Family::Cmd {
+            return Err(format!("vstui puts only plain values (letters, digits and -._/:) in a cmd.exe command line; this one is {value:?}."));
+        }
+        if family == Family::PowerShell {
+            return Ok(match ctx {
+                Ctx::Single => value.replace('\'', "''"),
+                Ctx::Double => escape_with(value, "\"`$", '`'),
+                _ => quote(value, Some(Quoting::Strong), family),
+            });
+        }
+        let name = format!("{VALUE_VAR}{}", self.env.len() + 1);
+        self.env.insert(name.clone(), value.to_string());
+        Ok(match (family, ctx) {
+            (_, Ctx::Plain(..)) => format!("\"${name}\""),
+            (Family::Fish, Ctx::Double) => format!("\"\"${name}\"\""),
+            (_, Ctx::Double) => format!("${{{name}}}"),
+            (_, Ctx::Single) => format!("'\"${name}\"'"),
+            (_, Ctx::AnsiC) => format!("'\"${name}\"$'"),
+        })
     }
-    out
-}
 
-/// A command or an argument of a shell task as one shell word, or for a
-/// command without arguments, the person's whole command line.
-fn shell_word(pieces: &[(String, bool)], quoting: Option<Quoting>, family: Family) -> String {
-    let value = joined(pieces);
-    match quoting {
-        Some(Quoting::Weak) => {
-            let inner: String = pieces
-                .iter()
-                .map(|(t, var)| if *var { escaped(t, InQuotes::Double, family) } else { weak_text(t, family) })
-                .collect();
-            format!("\"{inner}\"")
-        }
-        Some(q) => quote(&value, Some(q), family),
-        None => {
-            let own: String = pieces.iter().filter(|(_, var)| !var).map(|(t, _)| t.as_str()).collect();
-            if own.chars().any(char::is_whitespace) && !quoted(&own) {
-                quote(&value, Some(Quoting::Strong), family)
+    /// The person's whole command line, with the values in it.
+    fn command_line(&mut self, pieces: &[(String, bool)]) -> Result<String, String> {
+        let mut tracker = Tracker::new(self.family);
+        let mut out = String::new();
+        let mut placed = false;
+        for (text, from_variable) in pieces {
+            if *from_variable {
+                // PowerShell: a value is escaped, which `$(…)` may undo.
+                let nested = self.family == Family::PowerShell && tracker.nested();
+                let value = self.value(text, tracker.at(), if nested { Some(CANNOT_TELL) } else { tracker.unsure() })?;
+                placed |= value != *text || !plain_word(text, self.family);
+                out.push_str(&value);
             } else {
-                command_line(pieces, family)
+                tracker.read(text);
+                out.push_str(text);
             }
         }
+        if placed && !tracker.balanced() {
+            return Err(CANNOT_TELL.into());
+        }
+        Ok(out)
+    }
+
+    /// A command or an argument of a shell task as one word, quoted as
+    /// `quoting` says; without, the person's text as written.
+    fn word(&mut self, pieces: &[(String, bool)], quoting: Option<Quoting>) -> Result<String, String> {
+        let family = self.family;
+        let own: String = pieces.iter().filter(|(_, var)| !var).map(|(t, _)| t.as_str()).collect();
+        let quoting = match quoting {
+            None if own.chars().any(char::is_whitespace) && !quoted(&own) => Some(Quoting::Strong),
+            None => return self.command_line(pieces),
+            q => q,
+        };
+        // cmd.exe has only double quotes.
+        let quoting = if family == Family::Cmd && quoting == Some(Quoting::Strong) { Some(Quoting::Weak) } else { quoting };
+        let (open, ctx, close) = match quoting {
+            Some(Quoting::Strong) => ("'", Ctx::Single, "'"),
+            Some(Quoting::Weak) => ("\"", Ctx::Double, "\""),
+            _ => ("", Ctx::Plain(Closer::Top, 0), ""),
+        };
+        let mut out = open.to_string();
+        for (text, from_variable) in pieces {
+            if *from_variable {
+                out.push_str(&self.value(text, ctx, None)?);
+                continue;
+            }
+            out.push_str(&match (quoting, family) {
+                (Some(Quoting::Strong), Family::Posix) => text.replace('\'', r"'\''"),
+                (Some(Quoting::Strong), Family::Fish) => escape_with(text, "\\'", '\\'),
+                (Some(Quoting::Strong), Family::PowerShell) => text.replace('\'', "''"),
+                (Some(Quoting::Weak), Family::Posix) => escape_with(text, "\"\\", '\\'),
+                (Some(Quoting::Weak), Family::Fish) => escape_with(text, "\"\\", '\\'),
+                (Some(Quoting::Weak), Family::PowerShell) => escape_with(text, "\"`", '`'),
+                (Some(Quoting::Weak), Family::Cmd) => text.replace('"', "\"\""),
+                _ => quote(text, Some(Quoting::Escape), family),
+            });
+        }
+        out.push_str(close);
+        Ok(out)
     }
 }
 
-/// The person's text inside weak (double) quotes.
-fn weak_text(text: &str, family: Family) -> String {
-    match family {
-        Family::Posix => escape_with(text, "\"\\", '\\'),
-        Family::PowerShell => escape_with(text, "\"`", '`'),
-        Family::Cmd => text.replace('"', "\"\""),
+const CANNOT_TELL: &str = "vstui cannot tell how the shell quotes a variable's value in this command (an open quote or `$(`, or `case` inside `$(…)`); use the variable in a simpler place, or pass it in `args`.";
+const HEREDOC: &str = "vstui cannot put a variable's value in a here-document safely; pass it in `args` or through `options.env`.";
+
+/// Follows the quotes of the person's text, one char after another.
+struct Tracker {
+    family: Family,
+    stack: Vec<Ctx>,
+    /// Why a value cannot be placed from here on.
+    unsure: Option<&'static str>,
+    /// The char before, and the word read so far, for `<<` and `case`.
+    last: char,
+    word: String,
+    /// A `\` to skip the next char.
+    escaped: bool,
+}
+
+impl Tracker {
+    fn new(family: Family) -> Self {
+        Tracker { family, stack: vec![Ctx::Plain(Closer::Top, 0)], unsure: None, last: ' ', word: String::new(), escaped: false }
+    }
+
+    fn at(&self) -> Ctx {
+        *self.stack.last().unwrap_or(&Ctx::Plain(Closer::Top, 0))
+    }
+
+    fn unsure(&self) -> Option<&'static str> {
+        self.unsure
+    }
+
+    /// Inside `$(…)`, backticks or `${…}`.
+    fn nested(&self) -> bool {
+        self.stack.iter().any(|c| matches!(c, Ctx::Plain(closer, _) if *closer != Closer::Top))
+    }
+
+    fn balanced(&self) -> bool {
+        self.stack == [Ctx::Plain(Closer::Top, 0)] && !self.escaped
+    }
+
+    fn read(&mut self, text: &str) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            let next = chars.get(i + 1).copied();
+            i += 1;
+            if self.escaped {
+                self.escaped = false;
+                self.last = c;
+                continue;
+            }
+            i += self.step(c, next);
+            self.last = c;
+        }
+    }
+
+    /// One char; how many more it took.
+    fn step(&mut self, c: char, next: Option<char>) -> usize {
+        let family = self.family;
+        let escape = match family {
+            Family::PowerShell => '`',
+            Family::Cmd => '\0',
+            _ => '\\',
+        };
+        match self.at() {
+            Ctx::Single => {
+                // fish: `\'` and `\\` are escapes in single quotes.
+                if family == Family::Fish && c == '\\' && matches!(next, Some('\'' | '\\')) {
+                    return 1;
+                }
+                if c == '\'' {
+                    self.stack.pop();
+                }
+            }
+            Ctx::AnsiC => match c {
+                '\\' => self.escaped = true,
+                '\'' => {
+                    self.stack.pop();
+                }
+                _ => {}
+            },
+            Ctx::Double => match c {
+                _ if c == escape && family != Family::Cmd => self.escaped = true,
+                '"' => {
+                    self.stack.pop();
+                }
+                '$' if next == Some('(') && family != Family::Cmd => {
+                    self.stack.push(Ctx::Plain(Closer::Paren, 0));
+                    return 1;
+                }
+                '$' if next == Some('{') && family == Family::Posix => {
+                    self.stack.push(Ctx::Plain(Closer::Brace, 0));
+                    return 1;
+                }
+                '`' if family == Family::Posix => self.stack.push(Ctx::Plain(Closer::Backtick, 0)),
+                _ => {}
+            },
+            Ctx::Plain(closer, parens) => {
+                self.word_char(c, closer);
+                match c {
+                    _ if c == escape && family != Family::Cmd => self.escaped = true,
+                    '\'' if family != Family::Cmd => self.stack.push(Ctx::Single),
+                    '"' => self.stack.push(Ctx::Double),
+                    '$' if next == Some('\'') && family == Family::Posix => {
+                        self.stack.push(Ctx::AnsiC);
+                        return 1;
+                    }
+                    '$' if next == Some('(') && family != Family::Cmd => {
+                        self.stack.push(Ctx::Plain(Closer::Paren, 0));
+                        return 1;
+                    }
+                    '$' if next == Some('{') && family == Family::Posix => {
+                        self.stack.push(Ctx::Plain(Closer::Brace, 0));
+                        return 1;
+                    }
+                    // fish substitutes a command in bare parentheses.
+                    '(' if family == Family::Fish => self.stack.push(Ctx::Plain(Closer::Paren, 0)),
+                    '(' => self.set_top(Ctx::Plain(closer, parens + 1)),
+                    ')' if parens > 0 => self.set_top(Ctx::Plain(closer, parens - 1)),
+                    ')' if closer == Closer::Paren => {
+                        self.stack.pop();
+                    }
+                    '`' if family == Family::Posix && closer == Closer::Backtick => {
+                        self.stack.pop();
+                    }
+                    '`' if family == Family::Posix => self.stack.push(Ctx::Plain(Closer::Backtick, 0)),
+                    '}' if closer == Closer::Brace => {
+                        self.stack.pop();
+                    }
+                    '<' if next == Some('<') && family == Family::Posix => {
+                        self.unsure = Some(HEREDOC);
+                        return 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        0
+    }
+
+    fn set_top(&mut self, ctx: Ctx) {
+        if let Some(top) = self.stack.last_mut() {
+            *top = ctx;
+        }
+    }
+
+    /// `case` inside `$(…)`: its patterns end in `)` that closes nothing.
+    fn word_char(&mut self, c: char, closer: Closer) {
+        if c.is_alphanumeric() || c == '_' {
+            if !(self.last.is_alphanumeric() || self.last == '_') {
+                self.word.clear();
+            }
+            self.word.push(c);
+        } else {
+            if self.word == "case" && closer != Closer::Top {
+                self.unsure = Some(CANNOT_TELL);
+            }
+            self.word.clear();
+        }
     }
 }
 
@@ -245,7 +457,7 @@ pub fn build(def: &Map<String, Value>, root: &Path, shell: &str, ctx: &VarContex
         Some(dir) => root.join(dir),
         None => root.to_path_buf(),
     };
-    let env: BTreeMap<String, String> = option("env")
+    let mut env: BTreeMap<String, String> = option("env")
         .and_then(Value::as_object)
         .map(|env| env.iter().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), String::from))).collect())
         .unwrap_or_default();
@@ -259,7 +471,7 @@ pub fn build(def: &Map<String, Value>, root: &Path, shell: &str, ctx: &VarContex
     let through_shell = |line: String| {
         let mut argv = vec![shell_exe.clone()];
         argv.extend(shell_args.clone().unwrap_or_else(|| match family {
-            Family::Posix => vec!["-c".into()],
+            Family::Posix | Family::Fish => vec!["-c".into()],
             Family::PowerShell => vec!["-Command".into()],
             Family::Cmd => vec!["/d".into(), "/c".into()],
         }));
@@ -278,18 +490,20 @@ pub fn build(def: &Map<String, Value>, root: &Path, shell: &str, ctx: &VarContex
                 return if compound { Ok(None) } else { Err("The task has no command.".into()) };
             };
             let command = pieces(&command, ctx)?;
-            let line = match args.is_empty() {
+            let mut line = Line::new(family);
+            let text = match args.is_empty() {
                 // Without args the command is a whole command line.
-                true if quoting.is_none() => command_line(&command, family),
+                true if quoting.is_none() => line.command_line(&command)?,
                 _ => {
-                    let mut words = vec![shell_word(&command, quoting, family)];
+                    let mut words = vec![line.word(&command, quoting)?];
                     for (arg, quoting) in &args {
-                        words.push(shell_word(&pieces(arg, ctx)?, *quoting, family));
+                        words.push(line.word(&pieces(arg, ctx)?, *quoting)?);
                     }
                     words.join(" ")
                 }
             };
-            let (argv, display) = through_shell(line);
+            env.extend(line.env);
+            let (argv, display) = through_shell(text);
             (argv, display, cwd)
         }
         Some("process") | None => {
@@ -422,31 +636,84 @@ mod tests {
         build(&def(value), Path::new("/w"), shell, &hostile()).unwrap().unwrap().argv.last().unwrap().clone()
     }
 
+    /// Runs a built command, with its environment, in `dir`: its output.
+    fn run_in(dir: &Path, c: &TaskCommand) -> String {
+        let out = std::process::Command::new(&c.argv[0]).args(&c.argv[1..]).envs(&c.env).current_dir(dir).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string()
+    }
+
     #[test]
-    fn variable_values_are_one_literal_word_for_the_shell() {
-        assert_eq!(line(json!({"type": "shell", "command": "echo building ${relativeFile}"}), "/bin/sh"), "echo building '$(touch${IFS}pwned).js'");
-        assert_eq!(line(json!({"type": "shell", "command": "echo", "args": ["${selectedText}"]}), "/bin/sh"), "echo 'x;rm${IFS}-rf${IFS}~'");
-        assert_eq!(line(json!({"type": "shell", "command": "echo", "args": ["--at=${lineNumber}"]}), "/bin/sh"), "echo --at=1", "a plain value stays as it is");
-        // Inside the person's own quotes a value is escaped for those quotes.
-        assert_eq!(line(json!({"type": "shell", "command": "echo \"${selectedText}\""}), "/bin/sh"), r#"echo "x;rm\${IFS}-rf\${IFS}~""#);
-        assert_eq!(line(json!({"type": "shell", "command": "echo '${relativeFile}'"}), "/bin/sh"), "echo '$(touch${IFS}pwned).js'");
-        assert_eq!(line(json!({"type": "shell", "command": "echo", "args": [{"value": "${selectedText}", "quoting": "weak"}]}), "/bin/sh"), r#"echo "x;rm\${IFS}-rf\${IFS}~""#);
+    fn variable_values_are_kept_out_of_the_command_text() {
+        // A plain value stays in the line; another comes from the task's
+        // environment, as one word, whatever quotes it stands in.
+        assert_eq!(line(json!({"type": "shell", "command": "echo", "args": ["--at=${lineNumber}"]}), "/bin/sh"), "echo --at=1");
+        let c = build(&def(json!({"type": "shell", "command": "echo building ${relativeFile}"})), Path::new("/w"), "/bin/sh", &hostile()).unwrap().unwrap();
+        assert_eq!(c.argv[2], r#"echo building "$VSTUI_TASK_VALUE_1""#);
+        assert_eq!(c.env["VSTUI_TASK_VALUE_1"], "$(touch${IFS}pwned).js");
+        assert_eq!(line(json!({"type": "shell", "command": "echo \"a ${selectedText} b\""}), "/bin/sh"), r#"echo "a ${VSTUI_TASK_VALUE_1} b""#);
+        assert_eq!(line(json!({"type": "shell", "command": "echo 'a ${selectedText}'"}), "/bin/sh"), r#"echo 'a '"$VSTUI_TASK_VALUE_1"''"#);
         // The person's own text stays as written.
         assert_eq!(line(json!({"type": "shell", "command": "echo $HOME && ls *.js"}), "/bin/sh"), "echo $HOME && ls *.js");
-        // PowerShell.
+        // PowerShell escapes the value for its quotes.
         assert_eq!(line(json!({"type": "shell", "command": "echo ${selectedText}"}), "pwsh"), "echo 'x;rm${IFS}-rf${IFS}~'");
     }
 
     #[test]
     fn the_shell_sees_the_value_and_runs_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = VarContext { workspace_folder: dir.path().into(), selected_text: Some("it's $(touch pwned); `touch pwned2` \"q\" \\ ~".into()), ..hostile() };
-        for command in ["printf %s ${selectedText}", "printf %s \"${selectedText}\"", "printf %s '${selectedText}'"] {
-            let c = build(&def(json!({"type": "shell", "command": command})), dir.path(), "/bin/sh", &ctx).unwrap().unwrap();
-            let out = std::process::Command::new(&c.argv[0]).args(&c.argv[1..]).current_dir(dir.path()).output().unwrap();
-            assert_eq!(String::from_utf8_lossy(&out.stdout), ctx.selected_text.as_deref().unwrap(), "{command}");
+        let file = dir.path().join("$(touch PWNED).ts");
+        let selected = "it's \\' ; touch PWNED3 ; echo \\' $(touch PWNED2) `touch PWNED4` \"q\" ~";
+        let ctx = VarContext { workspace_folder: dir.path().into(), file: Some(file.clone()), selected_text: Some(selected.into()), ..VarContext::default() };
+        let name = "$(touch PWNED).ts";
+        let cases: &[(Value, &str)] = &[
+            (json!({"type": "shell", "command": "echo \"$(basename \"${file}\")\""}), name),
+            (json!({"type": "shell", "command": "echo `basename ${file}`"}), name),
+            (json!({"type": "shell", "command": "echo \"`basename \"${file}\"`\""}), name),
+            (json!({"type": "shell", "command": "echo \"$(echo \"$(basename '${file}')\")\""}), name),
+            (json!({"type": "shell", "command": "printf %s ${selectedText}"}), selected),
+            (json!({"type": "shell", "command": "printf %s \"${selectedText}\""}), selected),
+            (json!({"type": "shell", "command": "printf %s '${selectedText}'"}), selected),
+            (json!({"type": "shell", "command": "printf %s $'${selectedText}'"}), selected),
+            (json!({"type": "shell", "command": "printf %s \"$(printf %s ${selectedText})\""}), selected),
+            (json!({"type": "shell", "command": "printf", "args": ["%s", {"value": "${selectedText}", "quoting": "escape"}]}), selected),
+            (json!({"type": "shell", "command": "printf", "args": ["%s", {"value": "${selectedText}", "quoting": "weak"}]}), selected),
+            (json!({"type": "shell", "command": "printf", "args": ["%s", {"value": "${selectedText}", "quoting": "strong"}]}), selected),
+        ];
+        for (value, expected) in cases {
+            let c = build(&def(value.clone()), dir.path(), "/bin/sh", &ctx).unwrap().unwrap();
+            assert_eq!(run_in(dir.path(), &c), *expected, "{value}");
         }
-        assert!(!dir.path().join("pwned").exists() && !dir.path().join("pwned2").exists());
+        // A newline in a value with escape quoting is no line break.
+        let lines = VarContext { selected_text: Some("a\ntouch PWNED5".into()), ..ctx.clone() };
+        let c = build(&def(json!({"type": "shell", "command": "printf", "args": ["%s", {"value": "${selectedText}", "quoting": "escape"}]})), dir.path(), "/bin/sh", &lines).unwrap().unwrap();
+        assert_eq!(run_in(dir.path(), &c), "a\ntouch PWNED5");
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        assert!(names.iter().all(|n| !n.starts_with("PWNED")), "{names:?}");
+    }
+
+    #[test]
+    fn what_the_quote_tracker_cannot_follow_is_refused() {
+        let refused = |command: &str, shell: &str| build(&def(json!({"type": "shell", "command": command})), Path::new("/w"), shell, &hostile()).unwrap_err();
+        assert!(refused("cat <<EOF\n${file}\nEOF", "/bin/sh").contains("here-document"));
+        assert!(refused("echo \"$(case ${file} in *) echo x;; esac)\"", "/bin/sh").contains("cannot tell"));
+        assert!(refused("echo \"$(echo ${file}", "/bin/sh").contains("cannot tell"));
+        assert!(refused("echo ${file}", "cmd.exe").contains("cmd"));
+        assert!(refused("echo \"$(echo ${file})\"", "pwsh").contains("cannot tell"));
+        // A plain value is fine anywhere.
+        let ok = build(&def(json!({"type": "shell", "command": "cat <<EOF\n${lineNumber}\nEOF"})), Path::new("/w"), "/bin/sh", &hostile());
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn fish_quotes_by_its_own_rules() {
+        assert_eq!(quote(r"it's \ x", Some(Quoting::Strong), Family::Fish), r"'it\'s \\ x'");
+        assert_eq!(line(json!({"type": "shell", "command": "echo '${selectedText}'"}), "/usr/local/bin/fish"), r#"echo ''"$VSTUI_TASK_VALUE_1"''"#);
+        assert_eq!(line(json!({"type": "shell", "command": "echo \"a ${selectedText}\""}), "fish"), r#"echo "a ""$VSTUI_TASK_VALUE_1""""#);
+        assert_eq!(line(json!({"type": "shell", "command": "echo (basename ${file})"}), "fish"), r#"echo (basename "$VSTUI_TASK_VALUE_1")"#);
+        // In fish `\'` does not end a quoted string.
+        assert_eq!(line(json!({"type": "shell", "command": r"echo 'it\'s ${selectedText}'"}), "fish"), r#"echo 'it\'s '"$VSTUI_TASK_VALUE_1"''"#);
+        let c = build(&def(json!({"type": "npm", "script": "it's"})), Path::new("/w"), "fish", &VarContext::default()).unwrap().unwrap();
+        assert!(c.argv[2].ends_with(r"run 'it\'s'"), "{}", c.argv[2]);
     }
 
     #[test]

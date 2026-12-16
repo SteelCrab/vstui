@@ -895,8 +895,6 @@ export class Workbench {
       // key bindings, so no binding takes them by accident.
       const renaming = this.lang.rename.open
       if ((await this.lang.key(k)) || renaming) return
-      // editor.tabCompletion: Tab after a snippet's prefix, out of snippet mode.
-      if (await this.snippets.tabKey(k)) return
     }
     if (!picker) this.leaveEmptyTerminal()
     const chord = chordOf(k)
@@ -1576,8 +1574,10 @@ export class Workbench {
   }
 
   /** Runs a task by its label, for a debug configuration's
-   * `preLaunchTask`: true when it succeeded, or a watcher got ready. Call
-   * it outside the input queue: it waits for the task. */
+   * `preLaunchTask`: true when it succeeded, or a watcher got ready; a
+   * task that runs already counts. Never await it inside the input queue
+   * (a key's or a command's task): the trust question, the input boxes and
+   * `runInTerminal` all wait for the queue, so it would never end. */
   runTaskByLabel(label: string): Promise<boolean> {
     return this.tasks.runTaskByLabel(label)
   }
@@ -1930,7 +1930,6 @@ export class Workbench {
     this.extensions?.settingsChanged(state)
     const value = state.effective
     this.editor.lineNumbers = value["editor.lineNumbers"] !== "off"
-    this.snippets.tabCompletion = String(value["editor.tabCompletion"] ?? "off")
     this.editor.changeMarks = value["scm.diffDecorations"] !== false
     const width = value["workbench.sideBar.width"]
     this.sidebarWidth = typeof width === "number" ? width : SIDEBAR_WIDTH
@@ -2114,6 +2113,11 @@ export class Workbench {
         return
       case "snippets":
         if (action.command === "insert" || action.command === "configure") return void this.snippets.command(action.command)
+        // No snippet has the word as its prefix: Tab indents.
+        if (action.command === "tabComplete") {
+          if (!(await this.snippets.tabComplete())) await this.onEditor({ kind: "command", command: { type: "tab" } })
+          return
+        }
         if (this.focus !== "editor") this.focus = "editor"
         return this.snippets.command(action.command)
       case "remoteConnect":

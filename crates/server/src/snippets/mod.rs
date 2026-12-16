@@ -127,10 +127,10 @@ impl Snippets {
                 label: prefix.clone(),
                 kind: SNIPPET_KIND,
                 detail: Some(if d.description.is_empty() { d.name.clone() } else { d.description.clone() }),
-                documentation: Some(crate::language::plain_snippet(&d.body)),
+                documentation: Some(d.preview.clone()),
                 filter_text: prefix.clone(),
                 sort_text: prefix.clone(),
-                insert_text: crate::language::plain_snippet(&d.body),
+                insert_text: d.preview.clone(),
                 snippet: Some(d.body.clone()),
                 preselect: false,
             })

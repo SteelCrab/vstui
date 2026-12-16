@@ -107,13 +107,15 @@ export class TasksUi {
   }
 
   /** Runs a task by its label and tells whether it succeeded (a watcher:
-   * got ready), as a debug configuration's `preLaunchTask` needs. */
+   * got ready), as a debug configuration's `preLaunchTask` needs. A task
+   * that is active already counts (`TaskRunner.ensure`). It waits for the
+   * picker and for the input queue: never await it inside the queue. */
   async runTaskByLabel(label: string): Promise<boolean> {
-    return this.runChecked(label)
+    return this.runChecked(label, (l) => this.runner.ensure(l))
   }
 
   /** Runs a task when the folder is trusted; asks to trust it first. */
-  private async runChecked(label: string): Promise<boolean> {
+  private async runChecked(label: string, start = (l: string) => this.runner.run(l)): Promise<boolean> {
     const trust = await this.rpc.call("workspace/trust", {}).catch(() => null)
     if (trust && !trust.trusted) {
       const answer = await this.host.pick(
@@ -126,7 +128,7 @@ export class TasksUi {
       const state = await this.rpc.call("workspace/setTrust", { trusted: true })
       if (!state.trusted) return false
     }
-    const outcome = await this.runner.run(label)
+    const outcome = await start(label)
     return outcome.ok
   }
 

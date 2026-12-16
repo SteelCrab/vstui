@@ -236,6 +236,17 @@ fn kill_ends_the_shell_and_forgets_the_terminal() {
 }
 
 #[test]
+fn a_killed_terminal_reports_its_exit_without_a_code() {
+    let mut h = harness();
+    let id = h.create(params(Some(&["/bin/sh", "-c", "sleep 300"])));
+    h.terminals.kill(id).unwrap();
+    h.drain();
+    // Who waits for the program learns that it ended, with no code.
+    assert_eq!(h.exit_of(id), Some(None));
+    assert_eq!(h.exits.iter().filter(|e| e.id == id).count(), 1, "one exit");
+}
+
+#[test]
 fn shutdown_ends_every_shell() {
     let mut h = harness();
     let ids = [h.shell(), h.shell()];

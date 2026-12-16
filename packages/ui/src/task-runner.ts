@@ -115,6 +115,15 @@ export class TaskRunner {
     return outcome
   }
 
+  /** Runs a task for a debug launch's `preLaunchTask`: one that is
+   * active already counts, as in VS Code. A watcher counts once it is
+   * ready, another task when it ends. */
+  ensure(label: string): Promise<TaskOutcome> {
+    const running = this.running.get(label)
+    if (running) return running.readied
+    return this.starting.get(label) ?? this.run(label)
+  }
+
   private async execute(label: string): Promise<TaskOutcome> {
     let list: TasksListResult
     try {
@@ -229,6 +238,8 @@ export class TaskRunner {
       return this.fail(`Task "${task.label}" could not start: ${messageOf(e)}`)
     }
     run.terminalId = started.id
+    // Terminate came while the terminal was starting.
+    if (run.terminated) void this.host.kill(started.id)
     this.host.changed()
     // A watcher without begin and end patterns cannot tell when it is
     // ready: it counts as ready at once, so what depends on it runs.
@@ -237,10 +248,16 @@ export class TaskRunner {
       read(lines.end())
       this.running.delete(task.label)
       this.starting.delete(task.label)
-      const outcome: TaskOutcome = run.terminated ? { ok: false, code: null, message: "terminated" } : { ok: code === 0, code }
-      if (run.terminated) this.host.message(`The task "${task.label}" was terminated.`, false)
-      else if (code === null) this.host.message(`Task ${task.label} finished without an exit code.`, true)
-      else this.host.message(`Task ${task.label} finished with exit code ${code}.`, code !== 0)
+      // No code: Terminate, or its terminal was closed; VS Code calls both
+      // terminated.
+      if (run.terminated || code === null) {
+        this.host.message(`The task "${task.label}" was terminated.`, false)
+        run.end({ ok: false, code: null, message: "terminated" })
+        this.host.changed()
+        return
+      }
+      const outcome: TaskOutcome = { ok: code === 0, code }
+      this.host.message(`Task ${task.label} finished with exit code ${code}.`, code !== 0)
       run.end(outcome)
       this.host.changed()
     })
@@ -268,12 +285,13 @@ export class TaskRunner {
     this.reported.delete(label)
   }
 
-  /** Stops a running task's program. */
+  /** Stops a running task's program; one whose terminal is still
+   * starting is stopped as soon as it has one. */
   async terminate(label: string): Promise<void> {
     const run = this.running.get(label)
-    if (!run) return
+    if (!run || run.terminated) return
     run.terminated = true
-    await this.host.kill(run.terminalId)
+    if (run.terminalId >= 0) await this.host.kill(run.terminalId)
   }
 
   /** Stops a running task and runs it again. */

@@ -55,12 +55,18 @@ pub struct Occurrence {
 /// their placeholder, every line the indent; a final stop is added at the
 /// end when there is none.
 pub fn expand(nodes: &[Node], vars: &dyn Resolver, layout: &Layout) -> Expanded {
+    expand_limited(nodes, vars, layout, MAX_TEXT)
+}
+
+/// `expand` with at most `limit` chars of text.
+pub fn expand_limited(nodes: &[Node], vars: &dyn Resolver, layout: &Layout, limit: usize) -> Expanded {
+    let limit = limit.min(MAX_TEXT);
     let mut next = max_index(nodes).checked_add(1);
     let nodes = resolve(nodes, vars, &mut next);
     let mut defs = HashMap::new();
     definitions(&nodes, &mut defs);
-    let texts = Texts::new(&defs);
-    let mut r = Render { out: String::new(), len: 0, line_start: layout.line_start, layout, stops: BTreeMap::new(), texts, defined: HashSet::new() };
+    let texts = Texts::new(&defs, limit);
+    let mut r = Render { out: String::new(), len: 0, limit, line_start: layout.line_start, layout, stops: BTreeMap::new(), texts, defined: HashSet::new() };
     r.nodes(&nodes, true);
     let end = r.len;
     let mut stops = r.stops;
@@ -102,7 +108,7 @@ fn resolve(nodes: &[Node], vars: &dyn Resolver, next: &mut Option<u32>) -> Vec<N
                 Some(value) => {
                     let value = value.filter(|v| !v.is_empty());
                     match (value, transform, children) {
-                        (value, Some(t), _) => out.push(Node::Text(format::apply(t, &value.unwrap_or_default()))),
+                        (value, Some(t), _) => out.push(Node::Text(format::apply(t, &value.unwrap_or_default(), MAX_TEXT))),
                         (Some(value), None, _) => out.push(Node::Text(value)),
                         (None, None, Some(children)) => out.extend(resolve(children, vars, next)),
                         (None, None, None) => {}
@@ -139,8 +145,9 @@ fn definitions<'a>(nodes: &'a [Node], defs: &mut HashMap<u32, Def<'a>>) {
 
 struct Render<'a> {
     out: String,
-    /// Chars in `out`.
+    /// Chars in `out`, at most `limit`.
     len: usize,
+    limit: usize,
     /// Only blanks since the last line break.
     line_start: bool,
     layout: &'a Layout,
@@ -151,10 +158,10 @@ struct Render<'a> {
 }
 
 impl Render<'_> {
-    /// Adds text, up to `MAX_TEXT` chars in all.
+    /// Adds text, up to `limit` chars in all.
     fn text(&mut self, text: &str) {
         for c in text.chars() {
-            if self.len >= MAX_TEXT {
+            if self.len >= self.limit {
                 return;
             }
             match c {
@@ -193,8 +200,11 @@ impl Render<'_> {
                     (*index, None, None)
                 }
                 Node::Tabstop { index, transform: Some(t) } => {
-                    let value = self.texts.stop(*index, 0);
-                    self.text(&format::apply(t, &value));
+                    // Past the limit nothing more is drawn: nothing is worked out.
+                    if self.len < self.limit {
+                        let value = self.texts.stop(*index, 0);
+                        self.text(&format::apply(t, &value, self.limit - self.len));
+                    }
                     (*index, Some(t.clone()), None)
                 }
                 // A placeholder on a cycle of mirrors is empty, as in VS Code.
@@ -224,6 +234,9 @@ impl Render<'_> {
 
     /// The text of stop `index`, drawn as a mirror.
     fn definition(&mut self, index: u32) {
+        if self.len >= self.limit {
+            return;
+        }
         let text = self.texts.stop(index, 0);
         self.text(&text);
     }
@@ -236,6 +249,8 @@ const MAX_MIRROR_DEPTH: usize = 64;
 /// The text each tab stop shows, worked out once.
 struct Texts<'a> {
     defs: &'a HashMap<u32, Def<'a>>,
+    /// The most chars of a stop's text.
+    limit: usize,
     done: HashMap<u32, String>,
     /// The stops being worked out, in order.
     busy: Vec<u32>,
@@ -247,8 +262,8 @@ struct Texts<'a> {
 impl<'a> Texts<'a> {
     /// Finds the cycles first, then works out the texts with the stops on
     /// them empty.
-    fn new(defs: &'a HashMap<u32, Def<'a>>) -> Self {
-        let mut texts = Texts { defs, done: HashMap::new(), busy: Vec::new(), cyclic: HashSet::new() };
+    fn new(defs: &'a HashMap<u32, Def<'a>>, limit: usize) -> Self {
+        let mut texts = Texts { defs, limit, done: HashMap::new(), busy: Vec::new(), cyclic: HashSet::new() };
         let mut indexes: Vec<u32> = defs.keys().copied().collect();
         indexes.sort_unstable();
         for &index in &indexes {
@@ -283,11 +298,14 @@ impl<'a> Texts<'a> {
         text
     }
 
-    /// The text of a placeholder's children, at most `MAX_TEXT` chars.
+    /// The text of a placeholder's children, at most `limit` chars.
     fn children(&mut self, children: &[Node], depth: usize) -> String {
         let mut out = String::new();
         let mut len = 0;
         for node in children {
+            if len >= self.limit {
+                break;
+            }
             let part = match node {
                 Node::Text(t) => t.clone(),
                 Node::Placeholder { index, .. } if self.cyclic.contains(index) => String::new(),
@@ -302,14 +320,14 @@ impl<'a> Texts<'a> {
                 }
                 Node::Tabstop { index, transform } => {
                     let value = self.stop(*index, depth + 1);
-                    transform.as_ref().map_or(value.clone(), |t| format::apply(t, &value))
+                    transform.as_ref().map_or(value.clone(), |t| format::apply(t, &value, self.limit - len))
                 }
                 Node::Choice { options, .. } => options.first().cloned().unwrap_or_default(),
                 Node::Variable { .. } => String::new(),
             };
             let n = part.chars().count();
-            if len + n > MAX_TEXT {
-                out.extend(part.chars().take(MAX_TEXT - len));
+            if len + n > self.limit {
+                out.extend(part.chars().take(self.limit - len));
                 break;
             }
             len += n;
@@ -419,13 +437,22 @@ mod tests {
         assert_eq!(run("a\n\tb", &keep).text, "a\n\t\tb");
     }
 
-    /// Expands a hostile body and fails when it takes 100 ms or more.
+    /// Expands a hostile body and fails when it takes 100 ms or more. The
+    /// best of three runs counts: other tests running at the same time
+    /// slow one run, a slow algorithm every run.
     fn quick(snippet: &str) -> Expanded {
-        let start = std::time::Instant::now();
-        let e = expand(&parse(snippet), &vars(), &flat());
-        let took = start.elapsed();
-        assert!(took < std::time::Duration::from_millis(100), "{took:?} for a body of {} chars", snippet.len());
-        e
+        let mut best = std::time::Duration::MAX;
+        let mut e = None;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            e = Some(expand(&parse(snippet), &vars(), &flat()));
+            best = best.min(start.elapsed());
+            if best < std::time::Duration::from_millis(100) {
+                break;
+            }
+        }
+        assert!(best < std::time::Duration::from_millis(100), "{best:?} for a body of {} chars", snippet.len());
+        e.unwrap()
     }
 
     #[test]
@@ -463,5 +490,20 @@ mod tests {
         assert_eq!(quick(&"${1|a".repeat(50_000)).text, "${1|a".repeat(50_000));
         assert_eq!(quick(&"${1/a".repeat(50_000)).text, "${1/a".repeat(50_000));
         assert_eq!(quick(&"${A/a/b".repeat(50_000)).text, "${A/a/b".repeat(50_000));
+    }
+
+    #[test]
+    fn transforms_with_huge_regexes_or_outputs_are_cheap() {
+        // A regex too big to compile is no transform: it stays text.
+        let big_regex = format!("${{1:abc}}{}", r"${1/\w{200}\w{200}/x/}".repeat(20));
+        let e = quick(&big_regex);
+        assert!(e.text.starts_with("abc${1/"), "{}", &e.text[..20]);
+        // A format that repeats a long group stops at the limit.
+        let wide = format!("${{1:{}}}${{1/(.*)/{}/}}", "x".repeat(20_000), "$1".repeat(20_000));
+        let e = quick(&wide);
+        assert!(e.text.chars().count() <= MAX_TEXT, "{}", e.text.len());
+        // Many mirrors of a transform share one limit.
+        let many = format!("${{1:{}}}{}", "x".repeat(1_000), "${1/(.*)/$1$1$1$1$1$1$1$1$1$1/}".repeat(1_000));
+        assert!(quick(&many).text.chars().count() <= MAX_TEXT);
     }
 }

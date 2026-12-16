@@ -222,7 +222,9 @@ fn resolve_keeps_variable_values_from_the_shell() {
     };
     let command = resolve(dir.path(), "show", &ctx, "/bin/sh").unwrap().command.unwrap();
     let file = dir.path().join("$(touch${IFS}pwned).js").display().to_string();
-    assert_eq!(command.argv[2], format!("cat '{file}' && echo 'x;rm${{IFS}}-rf${{IFS}}~'"));
+    // The values come from the task's environment, not the command text.
+    assert_eq!(command.argv[2], r#"cat "$VSTUI_TASK_VALUE_1" && echo "$VSTUI_TASK_VALUE_2""#);
+    assert_eq!((command.env["VSTUI_TASK_VALUE_1"].as_str(), command.env["VSTUI_TASK_VALUE_2"].as_str()), (file.as_str(), "x;rm${IFS}-rf${IFS}~"));
 }
 
 

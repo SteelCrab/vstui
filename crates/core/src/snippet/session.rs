@@ -83,7 +83,7 @@ impl Session {
             .occurrences
             .iter()
             .enumerate()
-            .filter_map(|(i, o)| Some((i, o.range.clone(), format::apply(o.transform.as_ref()?, &value))))
+            .filter_map(|(i, o)| Some((i, o.range.clone(), format::apply(o.transform.as_ref()?, &value, super::expand::MAX_TEXT))))
             .collect();
         out.sort_by_key(|(_, r, _)| std::cmp::Reverse(r.start));
         out

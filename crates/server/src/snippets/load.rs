@@ -17,6 +17,9 @@ pub struct Definition {
     /// The language ids it is for; none for every language.
     pub languages: Option<Vec<String>>,
     pub source: String,
+    /// The text the completion list shows, worked out once, when the file
+    /// is read; empty for a snippet with no prefix.
+    pub preview: String,
 }
 
 impl Definition {
@@ -47,9 +50,12 @@ pub fn parse(text: &str, language: Option<&str>, source: &str) -> Result<Vec<Def
             Some(language) => Some(vec![language.to_string()]),
             None => member.value.get("scope").and_then(Value::as_str).and_then(scope),
         };
+        let prefixes: Vec<String> = prefixes.into_iter().filter(|p| !p.is_empty()).collect();
+        let preview = if prefixes.is_empty() { String::new() } else { crate::language::plain_snippet(&body) };
         out.push(Definition {
             name: member.key,
-            prefixes: prefixes.into_iter().filter(|p| !p.is_empty()).collect(),
+            prefixes,
+            preview,
             body,
             description: lines(member.value.get("description")).unwrap_or_default(),
             languages,

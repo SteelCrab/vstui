@@ -232,6 +232,14 @@ export const COMMANDS: CommandSpec[] = [
   { id: "jumpToNextSnippetPlaceholder", keys: ["tab"], when: `${SNIPPET_MODE} && hasNextTabstop`, action: snippets("next") },
   { id: "jumpToPrevSnippetPlaceholder", keys: ["shift+tab"], when: `${SNIPPET_MODE} && hasPrevTabstop`, action: snippets("prev") },
   { id: "leaveSnippet", keys: ["escape", "shift+escape"], when: SNIPPET_MODE, action: snippets("leave") },
+  // editor.tabCompletion: Tab after a snippet's prefix inserts it; where
+  // the `when` does not hold, `tab` indents and nothing is asked.
+  {
+    id: "insertBestCompletion",
+    keys: ["tab"],
+    when: "config.editor.tabCompletion != 'off' && editorTextFocus && !editorReadonly && !inSnippetMode && !suggestWidgetVisible && atEndOfWord",
+    action: snippets("tabComplete"),
+  },
   // The picker's commands, for keybindings.json: VS Code has no default
   // keys for them on Linux.
   { id: "workbench.action.quickOpenSelectNext", when: "inQuickOpen", action: { kind: "pickerKey", key: "down" } },
