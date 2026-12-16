@@ -51,8 +51,14 @@ export class EditorView extends Renderable {
     }
   }
 
-  /** Width of the line number column. */
+  /** Draw line numbers (`editor.lineNumbers`). */
+  lineNumbers = true
+  /** Draw gutter change marks (`scm.diffDecorations`). */
+  changeMarks = true
+
+  /** Width of the gutter: a margin, the line numbers, the change mark. */
   gutter(): number {
+    if (!this.lineNumbers) return 2
     const digits = String(this.state?.frame.lineCount ?? 1).length
     return Math.max(3, digits) + 2
   }
@@ -91,9 +97,11 @@ export class EditorView extends Renderable {
       const current = primary?.row === row
       const rowBg = color(current ? theme.currentLine : theme.bg)
       fill(buf, this.x, y, this.width, 1, rowBg)
-      const number = String(line.number).padStart(g - 2)
-      buf.drawText(number, this.x + 1, y, color(current ? theme.bright : theme.lineNumber), rowBg)
-      const mark = line.change ? CHANGE_MARKS[line.change] : null
+      if (this.lineNumbers) {
+        const number = String(line.number).padStart(g - 2)
+        buf.drawText(number, this.x + 1, y, color(current ? theme.bright : theme.lineNumber), rowBg)
+      }
+      const mark = line.change && this.changeMarks ? CHANGE_MARKS[line.change] : null
       if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(mark.color), rowBg)
       this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
     })

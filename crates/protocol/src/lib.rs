@@ -37,6 +37,9 @@ methods! {
     "scm/discard" => ScmDiscard(ScmPaths) -> ScmResult;
     "scm/commit" => ScmCommit(ScmCommitParams) -> ScmResult;
     "scm/init" => ScmInit(Empty) -> ScmResult;
+    "settings/get" => SettingsGet(Empty) -> SettingsState;
+    "settings/update" => SettingsUpdate(SettingsUpdateParams) -> SettingsResult;
+    "settings/file" => SettingsFile(SettingsFileParams) -> SettingsFileResult;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
     "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
@@ -67,6 +70,16 @@ macro_rules! notifications {
 notifications! {
     "fs/changed" => FsChanged(FsChangedParams);
     "scm/changed" => ScmChanged(ScmChangedParams);
+    "settings/changed" => SettingsChanged(SettingsChangedParams);
+}
+
+/// A settings file changed on disk and the settings that apply changed.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChangedParams {
+    pub state: SettingsState,
+    /// Open buffers drawn again for new settings.
+    pub buffers: Vec<BufferState>,
 }
 
 /// Something in the git folder changed: the index, a branch, HEAD.
@@ -234,6 +247,106 @@ pub struct InitializeResult {
     /// Absolute path of the workspace folder.
     pub root: String,
     pub server_version: String,
+}
+
+/// The value of a setting.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum SettingValue {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    List(Vec<String>),
+}
+
+/// What values a setting takes.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SettingKind {
+    Boolean,
+    Integer {
+        min: i64,
+        max: i64,
+    },
+    Enum {
+        options: Vec<String>,
+    },
+    /// A list of glob patterns.
+    Globs,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingSchema {
+    /// The key in `settings.json`, such as `editor.tabSize`.
+    pub key: String,
+    pub title: String,
+    pub group: String,
+    pub description: String,
+    pub kind: SettingKind,
+    pub default: SettingValue,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsScope {
+    User,
+    Workspace,
+}
+
+/// One `settings.json` file.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsLayer {
+    pub path: String,
+    /// The valid values of known settings in the file.
+    pub values: std::collections::BTreeMap<String, SettingValue>,
+    /// One line each: a parse error, or a known setting with a wrong value.
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsState {
+    pub schema: Vec<SettingSchema>,
+    /// `None` when the server has no user settings folder.
+    pub user: Option<SettingsLayer>,
+    pub workspace: SettingsLayer,
+    /// The value that applies to every setting: workspace, else user, else
+    /// the default.
+    pub effective: std::collections::BTreeMap<String, SettingValue>,
+}
+
+/// Sets a setting in one `settings.json`; `value: null` removes it there.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsUpdateParams {
+    pub scope: SettingsScope,
+    pub key: String,
+    pub value: Option<SettingValue>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsResult {
+    pub state: SettingsState,
+    /// Why nothing was written.
+    pub error: Option<String>,
+    /// Open buffers drawn again for new settings.
+    pub buffers: Vec<BufferState>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsFileParams {
+    pub scope: SettingsScope,
+}
+
+/// The path of a settings file, created when it was missing.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsFileResult {
+    pub path: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]

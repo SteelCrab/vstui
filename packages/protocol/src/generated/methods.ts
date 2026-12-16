@@ -19,6 +19,12 @@ import type { ScmCommitParams } from "./ScmCommitParams";
 import type { ScmPaths } from "./ScmPaths";
 import type { ScmResult } from "./ScmResult";
 import type { ScmStatus } from "./ScmStatus";
+import type { SettingsChangedParams } from "./SettingsChangedParams";
+import type { SettingsFileParams } from "./SettingsFileParams";
+import type { SettingsFileResult } from "./SettingsFileResult";
+import type { SettingsResult } from "./SettingsResult";
+import type { SettingsState } from "./SettingsState";
+import type { SettingsUpdateParams } from "./SettingsUpdateParams";
 import type { WorkspaceReplaceParams } from "./WorkspaceReplaceParams";
 import type { WorkspaceReplaceResult } from "./WorkspaceReplaceResult";
 import type { WorkspaceSearchParams } from "./WorkspaceSearchParams";
@@ -37,6 +43,9 @@ export interface Methods {
   "scm/discard": { params: ScmPaths; result: ScmResult };
   "scm/commit": { params: ScmCommitParams; result: ScmResult };
   "scm/init": { params: Empty; result: ScmResult };
+  "settings/get": { params: Empty; result: SettingsState };
+  "settings/update": { params: SettingsUpdateParams; result: SettingsResult };
+  "settings/file": { params: SettingsFileParams; result: SettingsFileResult };
   "buffer/open": { params: OpenParams; result: BufferState };
   "buffer/command": { params: CommandParams; result: BufferState };
   "buffer/copy": { params: CopyParams; result: CopyResult };
@@ -50,4 +59,5 @@ export interface Methods {
 export interface Notifications {
   "fs/changed": FsChangedParams;
   "scm/changed": ScmChangedParams;
+  "settings/changed": SettingsChangedParams;
 }

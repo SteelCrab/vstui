@@ -15,10 +15,11 @@ Opens the folder, or the file and its folder. A file that does not exist
 yet is created when you save it.
 
 Environment:
-  VSTUI_SERVER   path of the vstui-server binary
-  VSTUI_ICONS    "nerd" draws one-cell Nerd Font icons, "unicode" plain
-                 symbols; by default the activity bar shows icon images
-                 where the terminal has Kitty graphics or Sixel`
+  VSTUI_SERVER      path of the vstui-server binary
+  VSTUI_ICONS       "nerd" draws one-cell Nerd Font icons, "unicode" plain
+                    symbols; by default the activity bar shows icon images
+                    where the terminal has Kitty graphics or Sixel
+  VSTUI_CONFIG_DIR  folder of the user settings.json (default ~/.config/vstui)`
 
 function serverBinary(): string {
   const candidates = [

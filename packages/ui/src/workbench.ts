@@ -1,7 +1,18 @@
 // The whole window: layout, open tabs, focus and key routing.
 
 import { BoxRenderable, type CliRenderer, type KeyEvent, type PasteEvent } from "@opentui/core"
-import type { BufferState, EditorCommand, FindAction, FsChangedParams, ScmResult, ScmStatus } from "@vstui/protocol"
+import type {
+  BufferState,
+  EditorCommand,
+  FindAction,
+  FsChangedParams,
+  ScmResult,
+  ScmStatus,
+  SettingsLayer,
+  SettingsScope,
+  SettingsState,
+  SettingValue,
+} from "@vstui/protocol"
 import { basename, join } from "node:path"
 import { commandByTitle, commandItems } from "./commands"
 import { EditorView } from "./editor-view"
@@ -13,6 +24,7 @@ import {
   ExplorerView,
   iconSet,
   PlaceholderView,
+  SIDEBAR_WIDTH,
   StatusBar,
   TabBar,
   VIEW_TITLES,
@@ -34,6 +46,7 @@ import {
   type ScmIntent,
 } from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
+import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
 
 export type Clipboard = { write: (text: string) => void }
 
@@ -87,6 +100,14 @@ export class Workbench {
   private scmTimer: ReturnType<typeof setTimeout> | null = null
   /** The status the explorer's decorations come from. */
   private decorated: ScmStatus | null = null
+  private readonly settingsModel = new SettingsModel()
+  private readonly settingsView: SettingsView
+  /** Errors in the settings files already shown in the status bar. */
+  private settingsErrors = new Set<string>()
+  /** `workbench.sideBar.width`. */
+  private sidebarWidth = SIDEBAR_WIDTH
+  /** `files.exclude`, to see when the explorer must list again. */
+  private exclude = ""
   private readonly icons: Icons
   private readonly tabBar: TabBar
   private readonly editor: EditorView
@@ -175,6 +196,32 @@ export class Workbench {
           if (intent) await this.onScm(intent, null)
         }),
     })
+    this.settingsView = new SettingsView(renderer, this.settingsModel, {
+      focus: (field) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.settingsModel.field = field
+        }),
+      scope: (scope) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.settingsModel.showScope(scope)
+        }),
+      row: (index) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.settingsModel.field = "list"
+          if (this.settingsModel.rows()[index]?.kind !== "group") this.settingsModel.selected = index
+        }),
+      value: (index) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.settingsModel.field = "list"
+          this.settingsModel.selected = index
+          const intent = this.settingsModel.activate()
+          if (intent) await this.onSettings(intent)
+        }),
+    })
     this.tabBar = new TabBar(renderer, {
       select: (i) => click(() => this.activate(i)),
       close: (i) =>
@@ -228,6 +275,7 @@ export class Workbench {
     main.add(this.placeholder)
     main.add(this.searchView)
     main.add(this.scmView)
+    main.add(this.settingsView)
     main.add(editorColumn)
     const window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
     window.add(main)
@@ -238,6 +286,12 @@ export class Workbench {
 
   async start(openPath?: string): Promise<void> {
     this.rpc.on("fs/changed", (params) => this.run(() => this.onFsChanged(params)))
+    this.rpc.on("settings/changed", (params) =>
+      this.run(async () => {
+        await this.applySettings(params.state)
+        for (const state of params.buffers) this.update(state)
+      }),
+    )
     this.rpc.on("scm/changed", (params) =>
       this.run(async () => {
         for (const state of params.buffers) this.update(state)
@@ -247,6 +301,7 @@ export class Workbench {
     this.renderer.keyInput.on("keypress", (k: KeyEvent) => this.input((confirm) => this.onKey(k, confirm)))
     this.renderer.keyInput.on("paste", (e: PasteEvent) => this.input(() => this.onPaste(e)))
     this.run(async () => {
+      await this.applySettings(await this.rpc.call("settings/get", {}))
       await this.tree.load()
       await this.refreshScm()
       if (openPath) await this.openFile(openPath)
@@ -317,6 +372,11 @@ export class Workbench {
     if (this.sidebarView === "scm") {
       const intent = this.scmModel.key(k)
       if (intent) await this.onScm(intent, confirm)
+      return
+    }
+    if (this.sidebarView === "settings") {
+      const intent = this.settingsModel.key(k)
+      if (intent) await this.onSettings(intent)
       return
     }
     if (k.name === "escape") this.focus = "editor"
@@ -482,11 +542,65 @@ export class Workbench {
     this.applyScm(await this.rpc.call("scm/init", {}))
   }
 
+  /** What a key or click in the settings view asks for. */
+  private async onSettings(intent: SettingsIntent): Promise<void> {
+    switch (intent.kind) {
+      case "close":
+        this.focus = "editor"
+        return
+      case "set":
+        return this.setSetting(intent.scope, intent.key, intent.value)
+      case "openFile":
+        return this.openSettingsFile(intent.scope)
+      case "notSet":
+        return this.flash(intent.message, false)
+      case "invalid":
+        return this.flash(intent.message, true)
+    }
+  }
+
+  /** Writes one setting to a settings file; `null` removes it there. */
+  private async setSetting(scope: SettingsScope, key: string, value: SettingValue | null): Promise<void> {
+    const result = await this.rpc.call("settings/update", { scope, key, value })
+    await this.applySettings(result.state)
+    for (const state of result.buffers) this.update(state)
+    if (result.error) this.flash(result.error, true)
+  }
+
+  /** Opens a settings.json in a tab; the server creates a missing one. */
+  private async openSettingsFile(scope: SettingsScope): Promise<void> {
+    const { path } = await this.rpc.call("settings/file", { scope })
+    await this.openFile(path)
+  }
+
+  /** Shows new settings and applies what the UI owns: line numbers,
+   * change marks, the sidebar width, and `files.exclude` in the explorer.
+   * Each error in a settings file is flashed once, when it appears. */
+  private async applySettings(state: SettingsState): Promise<void> {
+    this.settingsModel.setState(state)
+    const value = state.effective
+    this.editor.lineNumbers = value["editor.lineNumbers"] !== "off"
+    this.editor.changeMarks = value["scm.diffDecorations"] !== false
+    const width = value["workbench.sideBar.width"]
+    this.sidebarWidth = typeof width === "number" ? width : SIDEBAR_WIDTH
+    // The status bar is narrow: the file's scope instead of its path.
+    const named = (name: string, layer: SettingsLayer | null) =>
+      (layer?.errors ?? []).map((e) => `${name} settings: ${e.startsWith(`${layer!.path}: `) ? e.slice(layer!.path.length + 2) : e}`)
+    const errors = [...named("User", state.user), ...named("Workspace", state.workspace)]
+    const fresh = errors.find((e) => !this.settingsErrors.has(e))
+    this.settingsErrors = new Set(errors)
+    if (fresh) this.flash(fresh, true)
+    const exclude = JSON.stringify(value["files.exclude"] ?? [])
+    if (exclude !== this.exclude) {
+      const first = this.exclude === ""
+      this.exclude = exclude
+      if (!first) await this.tree.refresh([this.root])
+    }
+  }
+
   /** A click on the activity bar (VS Code): the showing view's icon hides
-   * the sidebar, another view's icon shows that view, the gear opens the
-   * command palette until a settings editor exists. */
+   * the sidebar, another icon, the gear too, shows its view. */
   private async onActivity(item: ActivityItem): Promise<void> {
-    if (item === "settings") return this.openPicker(">")
     if (this.sidebarOpen && this.sidebarView === item) return this.toggleSidebar()
     return this.showView(item)
   }
@@ -497,6 +611,7 @@ export class Workbench {
     this.sidebarView = view
     this.focus = "sidebar"
     if (view === "search") this.searchModel.field = "query"
+    if (view === "settings") this.settingsModel.field = "query"
     if (view === "scm") {
       this.scmModel.field = "message"
       await this.refreshScm()
@@ -543,6 +658,11 @@ export class Workbench {
       if (this.scmModel.field === "message") this.scmModel.message.insert(text)
       return
     }
+    if (this.focus === "sidebar" && this.sidebarView === "settings") {
+      const field = this.settingsModel.field
+      if (field !== "list") (field === "query" ? this.settingsModel.query : this.settingsModel.edit).insert(text)
+      return
+    }
     if (this.focus === "sidebar" && this.sidebarView === "search") {
       const input = this.searchModel.input()
       input?.insert(text)
@@ -569,6 +689,8 @@ export class Workbench {
         return
       case "showView":
         return this.showView(action.view)
+      case "openSettingsFile":
+        return this.openSettingsFile(action.scope)
       case "nextTab":
         return this.activate(this.active + 1)
       case "prevTab":
@@ -800,8 +922,12 @@ export class Workbench {
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
     this.explorer.visible = this.sidebarOpen && this.sidebarView === "explorer"
     this.explorer.hasFocus = this.focus === "sidebar"
-    const built = this.sidebarView === "explorer" || this.sidebarView === "search" || this.sidebarView === "scm"
+    const built = ["explorer", "search", "scm", "settings"].includes(this.sidebarView)
     this.placeholder.visible = this.sidebarOpen && !built
+    this.settingsView.visible = this.sidebarOpen && this.sidebarView === "settings"
+    this.settingsView.hasFocus = this.focus === "sidebar" && !this.picker.open
+    // Read back, `width` is the last layout's value, so keep the new one here.
+    for (const view of [this.explorer, this.placeholder, this.searchView, this.scmView, this.settingsView]) view.width = this.sidebarWidth
     this.searchView.visible = this.sidebarOpen && this.sidebarView === "search"
     this.searchView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.scmView.visible = this.sidebarOpen && this.sidebarView === "scm"

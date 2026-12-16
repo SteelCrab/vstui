@@ -19,10 +19,19 @@ const FILES = {
   "src/lib.rs": "pub fn f() {}\n",
 }
 
-type Env = { root: string; t: TestRendererSetup; wb: Workbench; server: ServerProcess; quits: number; copied: string[] }
+type Env = { root: string; config: string; t: TestRendererSetup; wb: Workbench; server: ServerProcess; quits: number; copied: string[] }
 let env: Env | null = null
 
-type Options = { size?: { width: number; height: number }; renderBeforeOpen?: boolean; kitty?: boolean; git?: boolean }
+type Options = {
+  size?: { width: number; height: number }
+  renderBeforeOpen?: boolean
+  kitty?: boolean
+  git?: boolean
+  /** More files in the workspace. */
+  files?: Record<string, string>
+  /** The text of the user settings.json. */
+  userSettings?: string
+}
 
 /** Runs git in `dir`; returns its stdout. */
 function gitIn(dir: string, ...args: string[]): string {
@@ -33,7 +42,7 @@ function gitIn(dir: string, ...args: string[]): string {
 
 async function setup(open?: string, options: Options = {}): Promise<Env> {
   const dir = mkdtempSync(join(tmpdir(), "vstui-wb-"))
-  for (const [name, content] of Object.entries(FILES)) {
+  for (const [name, content] of Object.entries({ ...FILES, ...options.files })) {
     mkdirSync(dirname(join(dir, name)), { recursive: true })
     writeFileSync(join(dir, name), content)
   }
@@ -46,7 +55,10 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     gitIn(dir, "add", "-A")
     gitIn(dir, "commit", "-q", "-m", "init")
   }
-  const server = spawnServer(SERVER, dir, join(dir, "server.log"))
+  // Never the real user settings: every server gets its own folder.
+  const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
+  if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
+  const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config })
   const { root } = await server.client.call("initialize", {})
   // Same as main.ts: Ctrl+C is copy, not exit.
   const t = await createTestRenderer({
@@ -63,7 +75,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
       return call(method as never, params)
     }) as typeof server.client.call
   }
-  const e: Env = { root, t, server, quits: 0, copied: [], wb: undefined as never }
+  const e: Env = { root, config, t, server, quits: 0, copied: [], wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
     clipboard: { write: (text) => void e.copied.push(text) },
@@ -435,11 +447,13 @@ describe("workbench", () => {
     await shows(t, "later stage")
   })
 
-  test("the gear opens the command palette", async () => {
+  test("the gear shows the settings view", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
     await shows(t, "EXPLORER")
     await t.mockMouse.click(2, 21)
-    await shows(t, "File: Save")
+    const frame = await shows(t, "SETTINGS")
+    expect(frame).toContain("Tab Size")
+    expect(frame).not.toContain("EXPLORER")
   })
 
   test("Ctrl+Shift+F searches the workspace and opens a match", async () => {
@@ -659,5 +673,113 @@ describe("source control", () => {
     const button = locate(frame, "Initialize Repository")
     await t.mockMouse.click(button.x, button.y)
     await until(t, (f) => f.includes("Changes") && /a\.rs +U/.test(f), "untracked files")
+  })
+})
+
+describe("settings", () => {
+  const tall = { width: 90, height: 24 }
+  const GEAR = { x: 2, y: 21 }
+
+  async function openSettings(t: TestRendererSetup): Promise<void> {
+    await t.mockMouse.click(GEAR.x, GEAR.y)
+    await shows(t, "Search settings")
+  }
+
+  /** Types `query` in the settings search and selects the first setting. */
+  async function pick(t: TestRendererSetup, query: string): Promise<void> {
+    await t.mockInput.typeText(query)
+    await t.renderOnce()
+    t.mockInput.pressArrow("down")
+  }
+
+  test("toggling a boolean writes the user file", async () => {
+    const { t, config } = await setup("a.rs", { size: tall })
+    await shows(t, "fn main")
+    await openSettings(t)
+    await pick(t, "insert spaces")
+    t.mockInput.pressKey(" ")
+    await shows(t, "✗")
+    expect(readFileSync(join(config, "settings.json"), "utf8")).toBe('{\n  "editor.insertSpaces": false\n}\n')
+  })
+
+  test("a workspace tab size re-renders the editor", async () => {
+    const { t, root } = await setup("tabs.txt", { size: tall, files: { "tabs.txt": "\tx\n" } })
+    await until(t, (f) => /1 {5}x/.test(f), "x after a tab of 4")
+    await openSettings(t)
+    t.mockInput.pressTab()
+    await pick(t, "tab size")
+    t.mockInput.pressEnter()
+    await shows(t, "Value: 4")
+    t.mockInput.pressBackspace()
+    await t.mockInput.typeText("8")
+    t.mockInput.pressEnter()
+    await until(t, (f) => /1 {9}x/.test(f), "x after a tab of 8")
+    expect(readFileSync(join(root, ".vstui/settings.json"), "utf8")).toBe('{\n  "editor.tabSize": 8\n}\n')
+  })
+
+  test("line numbers off hides the numbers", async () => {
+    const { t } = await setup("a.rs", { size: tall })
+    await until(t, (f) => /1 fn main/.test(f), "numbered lines")
+    await openSettings(t)
+    await pick(t, "line numbers")
+    t.mockInput.pressArrow("right")
+    await until(t, (f) => f.includes("fn main() {}") && !/1 fn main/.test(f) && !/2 let x/.test(f), "lines without numbers")
+  })
+
+  test("diff decorations off hides change marks", async () => {
+    const { t, root } = await setup("notes.txt", { git: true, size: tall })
+    writeFileSync(join(root, "notes.txt"), "hello\nworld\n")
+    await shows(t, "2▎world")
+    await openSettings(t)
+    await pick(t, "diff")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("2 world") && !f.includes("▎world"), "no change mark")
+  })
+
+  test("side bar width widens the sidebar", async () => {
+    const { t } = await setup("a.rs", { size: tall })
+    await openSettings(t)
+    const before = locate(await shows(t, "a.rs"), "a.rs").x
+    await pick(t, "side bar")
+    t.mockInput.pressEnter()
+    await shows(t, "Value: 28")
+    t.mockInput.pressBackspace()
+    t.mockInput.pressBackspace()
+    await t.mockInput.typeText("40")
+    t.mockInput.pressEnter()
+    await until(t, (f) => locate(f, "a.rs").x === before + 12, "a sidebar 12 columns wider")
+  })
+
+  test("a broken settings file shows its errors", async () => {
+    const { t } = await setup("a.rs", { size: tall, userSettings: '{ "editor.tabSize": }' })
+    await until(t, (f) => (f.split("\n").findLast((r) => r.trim()) ?? "").includes("line 1"), "the error in the status bar")
+    await openSettings(t)
+    await shows(t, "⚠ 1 error in settings.json")
+  })
+
+  test("a settings file saved in the editor applies", async () => {
+    const { t, root } = await setup("tabs.txt", { size: tall, files: { "tabs.txt": "\tx\n" } })
+    await until(t, (f) => /1 {5}x/.test(f), "x after a tab of 4")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("workspace settings json")
+    await shows(t, "Preferences: Open Workspace Settings (JSON)")
+    t.mockInput.pressEnter()
+    await shows(t, "settings.json")
+    t.mockInput.pressKey("END")
+    t.mockInput.pressEnter()
+    await t.mockInput.typeText('"editor.tabSize": 2')
+    t.mockInput.pressKey("s", { ctrl: true })
+    await shows(t, "Saved settings.json")
+    expect(readFileSync(join(root, ".vstui/settings.json"), "utf8")).toBe('{\n"editor.tabSize": 2\n}\n')
+    const tab = locate(await shows(t, "tabs.txt"), "tabs.txt")
+    await t.mockMouse.click(tab.x, tab.y)
+    await until(t, (f) => /1 {3}x/.test(f), "x after a tab of 2")
+  })
+
+  test("Ctrl+, opens settings", async () => {
+    const { t } = await setup("a.rs", { kitty: true, size: tall })
+    await shows(t, "EXPLORER")
+    t.mockInput.pressKey(",", { ctrl: true })
+    await shows(t, "SETTINGS")
   })
 })

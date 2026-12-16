@@ -76,9 +76,18 @@ export type ServerProcess = {
   stop: () => Promise<void>
 }
 
-/** Starts the server binary with `cwd` as its working folder. Its stderr goes to `logPath`. */
-export function spawnServer(bin: string, cwd: string, logPath: string): ServerProcess {
-  const proc = Bun.spawn([bin], { cwd, stdin: "pipe", stdout: "pipe", stderr: Bun.file(logPath) })
+/** Starts the server binary with `cwd` as its working folder. Its stderr goes
+ * to `logPath`; `env` adds to this process's environment. */
+export function spawnServer(bin: string, cwd: string, logPath: string, env?: Record<string, string>): ServerProcess {
+  const proc = Bun.spawn([bin], {
+    cwd,
+    // Bun.spawn would pass the environment the process started with, not
+    // later changes to process.env (the test preload makes one).
+    env: { ...process.env, ...env },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: Bun.file(logPath),
+  })
   const client = new RpcClient((line) => {
     proc.stdin.write(line)
     proc.stdin.flush()

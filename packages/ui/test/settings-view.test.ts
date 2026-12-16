@@ -1,0 +1,339 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import type { SettingSchema, SettingsLayer, SettingsState, SettingValue } from "@vstui/protocol"
+import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import type { KeyInput } from "../src/keymap"
+import { formatValue, parseValue, SettingsModel, SettingsView, wrap, type SettingsEvents } from "../src/settings-view"
+
+function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
+  return { name, sequence: name.length === 1 ? name : "", ctrl: false, shift: false, meta: false, option: false, ...mods }
+}
+
+const SCHEMA: SettingSchema[] = [
+  {
+    key: "editor.tabSize",
+    title: "Tab Size",
+    group: "Editor",
+    description: "The columns a tab character takes.",
+    kind: { type: "integer", min: 1, max: 16 },
+    default: 4,
+  },
+  { key: "editor.insertSpaces", title: "Insert Spaces", group: "Editor", description: "Spaces instead of tabs.", kind: { type: "boolean" }, default: true },
+  {
+    key: "editor.lineNumbers",
+    title: "Line Numbers",
+    group: "Editor",
+    description: "Show line numbers.",
+    kind: { type: "enum", options: ["on", "off"] },
+    default: "on",
+  },
+  { key: "files.exclude", title: "Exclude", group: "Files", description: "Glob patterns to hide.", kind: { type: "globs" }, default: ["**/.git"] },
+  {
+    key: "workbench.sideBar.width",
+    title: "Side Bar Width",
+    group: "Workbench",
+    description: "The width of the sidebar in columns.",
+    kind: { type: "integer", min: 20, max: 80 },
+    default: 28,
+  },
+]
+
+type Values = Record<string, SettingValue>
+
+function layer(path: string, values: Values = {}, errors: string[] = []): SettingsLayer {
+  return { path, values, errors }
+}
+
+function state(user: Values | null = {}, workspace: Values = {}, errors: { user?: string[]; workspace?: string[] } = {}): SettingsState {
+  const effective: Values = {}
+  for (const s of SCHEMA) effective[s.key] = workspace[s.key] ?? user?.[s.key] ?? s.default
+  return {
+    schema: SCHEMA,
+    user: user ? layer("/home/u/.config/vstui/settings.json", user, errors.user) : null,
+    workspace: layer("/w/.vstui/settings.json", workspace, errors.workspace),
+    effective,
+  }
+}
+
+function model(s: SettingsState = state()): SettingsModel {
+  const m = new SettingsModel()
+  m.setState(s)
+  m.field = "list"
+  return m
+}
+
+/** Selects the row of `title`. */
+function select(m: SettingsModel, title: string): void {
+  m.selected = m.rows().findIndex((r) => r.kind === "setting" && r.schema.title === title)
+  if (m.selected < 0) throw new Error(`${title} is not a row`)
+}
+
+function labels(m: SettingsModel): string[] {
+  return m.rows().map((r) => (r.kind === "group" ? `# ${r.title}` : r.kind === "errors" ? `! ${r.count}` : r.schema.title))
+}
+
+describe("SettingsModel rows", () => {
+  test("settings come grouped in schema order", () => {
+    expect(labels(model())).toEqual(["# Editor", "Tab Size", "Insert Spaces", "Line Numbers", "# Files", "Exclude", "# Workbench", "Side Bar Width"])
+  })
+
+  test("the errors of the shown file come first", () => {
+    const m = model(state({}, {}, { user: ["a", "b"], workspace: ["c"] }))
+    expect(labels(m)[0]).toBe("! 2")
+    m.key(key("tab"))
+    expect(labels(m)[0]).toBe("! 1")
+    expect(labels(model(state({}, {}, { workspace: ["c"] })))[0]).toBe("# Editor")
+  })
+
+  test("the query filters by title, key and description, ignoring case", () => {
+    const m = model()
+    m.query.set("TAB")
+    expect(labels(m)).toEqual(["# Editor", "Tab Size", "Insert Spaces"])
+    m.query.set("sidebar")
+    expect(labels(m)).toEqual(["# Workbench", "Side Bar Width"])
+    m.query.set("glob pat")
+    expect(labels(m)).toEqual(["# Files", "Exclude"])
+  })
+
+  test("a row is modified only when the shown file sets it", () => {
+    const m = model(state({ "editor.tabSize": 2 }))
+    const row = () => m.rows().find((r) => r.kind === "setting" && r.schema.key === "editor.tabSize")!
+    expect(row()).toMatchObject({ value: 2, modified: true })
+    m.key(key("tab"))
+    expect(m.scope).toBe("workspace")
+    expect(row()).toMatchObject({ value: 2, modified: false })
+  })
+
+  test("a new state keeps the selection on the same setting", () => {
+    const m = model()
+    select(m, "Exclude")
+    m.setState(state({}, {}, { user: ["x"] }))
+    expect(m.rows()[m.selected]).toMatchObject({ kind: "setting", schema: { title: "Exclude" } })
+  })
+})
+
+describe("SettingsModel keys", () => {
+  test("enter on a boolean sets the other value in the shown file", () => {
+    const m = model(state({ "editor.insertSpaces": false }))
+    select(m, "Insert Spaces")
+    expect(m.key(key("return"))).toEqual({ kind: "set", scope: "user", key: "editor.insertSpaces", value: true })
+    m.key(key("tab"))
+    select(m, "Insert Spaces")
+    expect(m.key(key("space"))).toEqual({ kind: "set", scope: "workspace", key: "editor.insertSpaces", value: true })
+  })
+
+  test("left and right cycle an enum", () => {
+    const m = model()
+    select(m, "Line Numbers")
+    expect(m.key(key("right"))).toEqual({ kind: "set", scope: "user", key: "editor.lineNumbers", value: "off" })
+    expect(m.key(key("left"))).toEqual({ kind: "set", scope: "user", key: "editor.lineNumbers", value: "off" })
+    expect(m.key(key("return"))).toEqual({ kind: "set", scope: "user", key: "editor.lineNumbers", value: "off" })
+  })
+
+  test("enter on an integer edits it; enter applies a valid number", () => {
+    const m = model()
+    select(m, "Tab Size")
+    expect(m.key(key("return"))).toBeNull()
+    expect(m.field).toBe("edit")
+    expect(m.edit.text).toBe("4")
+    m.key(key("backspace"))
+    m.key(key("9"))
+    m.key(key("9"))
+    expect(m.key(key("return"))).toEqual({ kind: "invalid", message: "Tab Size must be an integer from 1 to 16." })
+    expect(m.field).toBe("edit")
+    m.edit.set("8")
+    expect(m.key(key("return"))).toEqual({ kind: "set", scope: "user", key: "editor.tabSize", value: 8 })
+    expect(m.field).toBe("list")
+  })
+
+  test("globs are edited as comma-separated text", () => {
+    const m = model()
+    select(m, "Exclude")
+    m.key(key("return"))
+    expect(m.edit.text).toBe("**/.git")
+    m.edit.set(" out, *.log ,")
+    expect(m.key(key("return"))).toEqual({ kind: "set", scope: "user", key: "files.exclude", value: ["out", "*.log"] })
+  })
+
+  test("escape leaves the edit without a change", () => {
+    const m = model()
+    select(m, "Tab Size")
+    m.key(key("return"))
+    expect(m.key(key("escape"))).toBeNull()
+    expect(m.field).toBe("list")
+  })
+
+  test("backspace resets a set setting and says when it is not set", () => {
+    const m = model(state({ "editor.tabSize": 2 }))
+    select(m, "Tab Size")
+    expect(m.key(key("backspace"))).toEqual({ kind: "set", scope: "user", key: "editor.tabSize", value: null })
+    m.key(key("tab"))
+    select(m, "Tab Size")
+    expect(m.key(key("delete"))).toEqual({ kind: "notSet", message: "Tab Size is not set in Workspace settings." })
+  })
+
+  test("enter on the errors row opens the file", () => {
+    const m = model(state({}, {}, { user: ["x"] }))
+    m.selected = 0
+    expect(m.key(key("return"))).toEqual({ kind: "openFile", scope: "user" })
+  })
+
+  test("without user settings the scope stays on the workspace", () => {
+    const m = model(state(null))
+    expect(m.scope).toBe("workspace")
+    m.key(key("tab"))
+    expect(m.scope).toBe("workspace")
+  })
+
+  test("up and down move between settings, the query and back", () => {
+    const m = new SettingsModel()
+    m.setState(state())
+    expect(m.field).toBe("query")
+    m.key(key("down"))
+    expect(m.field).toBe("list")
+    expect(m.rows()[m.selected]).toMatchObject({ schema: { title: "Tab Size" } })
+    m.key(key("down"))
+    m.key(key("down"))
+    m.key(key("down"))
+    expect(m.rows()[m.selected]).toMatchObject({ schema: { title: "Exclude" } })
+    for (let i = 0; i < 5; i++) m.key(key("up"))
+    expect(m.field).toBe("query")
+  })
+
+  test("escape in the query closes; typing in the list searches", () => {
+    const m = new SettingsModel()
+    m.setState(state())
+    expect(m.key(key("escape"))).toEqual({ kind: "close" })
+    m.field = "list"
+    m.key(key("w"))
+    expect(m.field as string).toBe("query")
+    expect(m.query.text).toBe("w")
+  })
+})
+
+describe("values", () => {
+  const [tabSize, insertSpaces, , exclude] = SCHEMA as [SettingSchema, SettingSchema, SettingSchema, SettingSchema]
+
+  test("formatValue", () => {
+    expect(formatValue(tabSize, 4)).toBe("4")
+    expect(formatValue(insertSpaces, true)).toBe("✓")
+    expect(formatValue(insertSpaces, false)).toBe("✗")
+    expect(formatValue(exclude, ["a"])).toBe("1 glob")
+    expect(formatValue(exclude, ["a", "b"])).toBe("2 globs")
+  })
+
+  test("parseValue", () => {
+    expect(parseValue(tabSize, " 8 ")).toBe(8)
+    expect(parseValue(tabSize, "8.5")).toBe("Tab Size must be an integer from 1 to 16.")
+    expect(parseValue(tabSize, "")).toBe("Tab Size must be an integer from 1 to 16.")
+    expect(parseValue(exclude, "a,,b")).toEqual(["a", "b"])
+    expect(parseValue(exclude, "")).toEqual([])
+  })
+
+  test("wrap breaks at spaces and cuts long words", () => {
+    expect(wrap("one two three", 7)).toEqual(["one two", "three"])
+    expect(wrap("abcdefghij", 4)).toEqual(["abcd", "efgh", "ij"])
+    expect(wrap("", 4)).toEqual([])
+  })
+})
+
+describe("SettingsView", () => {
+  let t: TestRendererSetup | null = null
+  afterEach(async () => {
+    await t?.dispose()
+    t = null
+  })
+
+  async function view(s: SettingsState, height = 20): Promise<{ t: TestRendererSetup; m: SettingsModel; calls: string[] }> {
+    t = await createTestRenderer({ width: 40, height })
+    const m = new SettingsModel()
+    m.setState(s)
+    const calls: string[] = []
+    const events: SettingsEvents = {
+      focus: (field) => calls.push(`focus ${field}`),
+      scope: (scope) => calls.push(`scope ${scope}`),
+      row: (index) => calls.push(`row ${index}`),
+      value: (index) => calls.push(`value ${index}`),
+    }
+    const v = new SettingsView(t.renderer, m, events)
+    v.width = 32
+    v.visible = true
+    v.hasFocus = true
+    t.renderer.root.add(v)
+    await t.renderOnce()
+    return { t, m, calls }
+  }
+
+  test("draws the title, the search field, the scopes and the settings", async () => {
+    const { t } = await view(state({ "editor.tabSize": 2 }))
+    const rows = t.captureCharFrame().split("\n")
+    expect(rows[0]).toContain("SETTINGS")
+    expect(rows[1]).toContain("Search settings")
+    expect(rows[2]).toContain("User")
+    expect(rows[2]).toContain("Workspace")
+    expect(rows[3]).toContain("▾ Editor")
+    expect(rows[4]).toMatch(/^▎ Tab Size\s+2 /)
+    expect(rows[5]).toMatch(/^ {2}Insert Spaces\s+✓ /)
+    expect(rows[8]).toMatch(/Exclude\s+1 glob /)
+  })
+
+  test("the bottom shows the key and description of the selected setting", async () => {
+    const { t, m } = await view(state())
+    m.field = "list"
+    select(m, "Side Bar Width")
+    await t.renderOnce()
+    const rows = t.captureCharFrame().split("\n")
+    expect(rows[15]).toContain("─")
+    expect(rows[16]).toContain("workbench.sideBar.width")
+    expect(rows[17]).toContain("The width of the sidebar in")
+    expect(rows[18]).toContain("columns.")
+  })
+
+  test("a description longer than three lines ends with an ellipsis", async () => {
+    const long = { ...state(), schema: SCHEMA.map((s) => (s.key === "editor.tabSize" ? { ...s, description: "word ".repeat(40) } : s)) }
+    const { t, m } = await view(long)
+    m.field = "list"
+    select(m, "Tab Size")
+    await t.renderOnce()
+    const rows = t.captureCharFrame().split("\n")
+    expect(rows[19]!.trimEnd()).toEndWith("…")
+  })
+
+  test("the edit field shows in the bottom while editing", async () => {
+    const { t, m } = await view(state())
+    m.field = "list"
+    select(m, "Tab Size")
+    m.key(key("return"))
+    await t.renderOnce()
+    expect(t.captureCharFrame().split("\n")[17]).toContain("Value: 4")
+  })
+
+  test("a file with errors shows them first, and the selected errors row shows them without the path", async () => {
+    const { t, m } = await view(state({}, {}, { user: ["/home/u/.config/vstui/settings.json: line 1, column 2: bad"] }), 20)
+    expect(t.captureCharFrame().split("\n")[3]).toContain("⚠ 1 error in settings.json")
+    m.field = "list"
+    m.selected = 0
+    await t.renderOnce()
+    const rows = t.captureCharFrame().split("\n")
+    expect(rows[16]).toContain("line 1, column 2: bad")
+    expect(rows.join("\n")).not.toContain("/home/u")
+  })
+
+  test("the errors row fits a sidebar of 28 columns", async () => {
+    const { t } = await view(state({}, {}, { user: ["x"] }))
+    const v = t.renderer.root.getChildren()[0] as SettingsView
+    v.width = 28
+    await t.renderOnce()
+    expect(t.captureCharFrame().split("\n")[3]).toContain("⚠ 1 error in settings.json")
+  })
+
+  test("clicks pick the scope, the search field, a row and a value", async () => {
+    const { t, calls } = await view(state())
+    const rows = t.captureCharFrame().split("\n")
+    await t.mockMouse.click(rows[2]!.indexOf("Workspace"), 2)
+    await t.mockMouse.click(rows[2]!.indexOf("User"), 2)
+    await t.mockMouse.click(5, 1)
+    await t.mockMouse.click(4, 5)
+    await t.mockMouse.click(rows[4]!.lastIndexOf("4"), 4)
+    expect(calls).toEqual(["scope workspace", "scope user", "focus query", "row 2", "value 1"])
+  })
+})

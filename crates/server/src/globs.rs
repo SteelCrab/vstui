@@ -4,6 +4,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use unicode_normalization::UnicodeNormalization;
 
 /// Which workspace files a search looks at.
+#[derive(Default)]
 pub struct PathFilter {
     /// `None` means every file.
     include: Option<GlobSet>,
@@ -16,7 +17,13 @@ impl PathFilter {
     /// (`src/**/*.ts`). A pattern also matches everything inside a folder it
     /// matches. `*` does not cross `/`. The error is one line.
     pub fn new(include: &str, exclude: &str) -> Result<Self, String> {
-        Ok(Self { include: glob_set(include)?, exclude: glob_set(exclude)? })
+        Ok(Self { include: glob_set(include.split(','))?, exclude: glob_set(exclude.split(','))? })
+    }
+
+    /// A filter that leaves out what any of `patterns` matches; the
+    /// patterns work as in [`PathFilter::new`] and may hold commas.
+    pub fn excluding(patterns: &[String]) -> Result<Self, String> {
+        Ok(Self { include: None, exclude: glob_set(patterns.iter().map(String::as_str))? })
     }
 
     /// Whether to search `rel`, a path relative to the root with `/`
@@ -31,12 +38,15 @@ impl PathFilter {
     }
 }
 
-/// The globs of comma-separated `patterns`; `None` when there are none.
-fn glob_set(patterns: &str) -> Result<Option<GlobSet>, String> {
+/// The globs of `patterns`; `None` when there are none.
+fn glob_set<'a>(patterns: impl Iterator<Item = &'a str>) -> Result<Option<GlobSet>, String> {
     let mut builder = GlobSetBuilder::new();
     let mut any = false;
-    let patterns: String = patterns.nfc().collect();
-    for pattern in patterns.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+    for pattern in patterns.map(|p| p.nfc().collect::<String>()) {
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            continue;
+        }
         let rooted = pattern.starts_with('/') || pattern.starts_with("./") || pattern.trim_end_matches('/').contains('/');
         let pattern = pattern.trim_start_matches("./").trim_start_matches('/').trim_end_matches('/');
         if pattern.is_empty() {
