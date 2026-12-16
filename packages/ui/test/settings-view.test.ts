@@ -54,6 +54,7 @@ function state(user: Values | null = {}, workspace: Values = {}, errors: { user?
     schema: SCHEMA,
     user: user ? layer("/home/u/.config/vstui/settings.json", user, errors.user) : null,
     workspace: layer("/w/.vstui/settings.json", workspace, errors.workspace),
+    workspaceBase: null,
     effective,
   }
 }
@@ -72,7 +73,7 @@ function select(m: SettingsModel, title: string): void {
 }
 
 function labels(m: SettingsModel): string[] {
-  return m.rows().map((r) => (r.kind === "group" ? `# ${r.title}` : r.kind === "errors" ? `! ${r.count}` : r.schema.title))
+  return m.rows().map((r) => (r.kind === "group" ? `# ${r.title}` : r.kind === "errors" ? `! ${r.count}` : r.kind === "note" ? `i ${r.text}` : r.schema.title))
 }
 
 describe("SettingsModel rows", () => {
@@ -105,6 +106,29 @@ describe("SettingsModel rows", () => {
     m.key(key("tab"))
     expect(m.scope).toBe("workspace")
     expect(row()).toMatchObject({ value: 2, modified: false })
+  })
+
+  test("the Workspace tab says which file it writes; .vscode/settings.json values are inherited", () => {
+    const s = { ...state({ "editor.tabSize": 8, "editor.insertSpaces": false }), workspaceBase: layer("/w/.vscode/settings.json", { "editor.tabSize": 2 }) }
+    const m = model(s)
+    expect(labels(m)[0]).toBe("# Editor")
+    m.key(key("tab"))
+    expect(labels(m).slice(0, 2)).toEqual(["i Writes to .vstui/settings.json", "# Editor"])
+    const row = (k: string) => m.rows().find((r) => r.kind === "setting" && r.schema.key === k)
+    expect(row("editor.tabSize")).toMatchObject({ value: 2, modified: false })
+    expect(row("editor.insertSpaces")).toMatchObject({ value: false, modified: false })
+    m.selected = 0
+    expect(m.key(key("return"))).toEqual({ kind: "openFile", scope: "workspace" })
+    // A search lists settings only.
+    m.query.set("tab")
+    expect(labels(m)[0]).toBe("# Editor")
+    m.query.set("")
+    const vscode = model({ ...state(), workspace: layer("/w/.vscode/settings.json") })
+    vscode.key(key("tab"))
+    expect(labels(vscode)[0]).toBe("i Writes to .vscode/settings.json")
+    const broken = model({ ...state({}, {}, { workspace: ["x"] }) })
+    broken.key(key("tab"))
+    expect(labels(broken).slice(0, 2)).toEqual(["! 1", "i Writes to .vstui/settings.json"])
   })
 
   test("a new state keeps the selection on the same setting", () => {
@@ -272,7 +296,7 @@ describe("string settings", () => {
   function stringModel(user: Values = {}): SettingsModel {
     const m = new SettingsModel()
     const effective = { "agents.claude.path": "claude", "agents.customCommand": [], "agents.provider": "claude", ...user }
-    m.setState({ schema: [path, command, provider], user: layer("/u/settings.json", user), workspace: layer("/w/settings.json"), effective })
+    m.setState({ schema: [path, command, provider], user: layer("/u/settings.json", user), workspace: layer("/w/settings.json"), workspaceBase: null, effective })
     m.field = "list"
     return m
   }
@@ -414,6 +438,17 @@ describe("SettingsView", () => {
     expect(rows.join("\n")).not.toContain("/home/u")
   })
 
+  test("the selected note of the Workspace tab explains which file gets changes", async () => {
+    const { t, m } = await view(state())
+    m.field = "list"
+    m.key(key("tab"))
+    m.selected = 0
+    await t.renderOnce()
+    const frame = t.captureCharFrame()
+    expect(frame.split("\n")[3]).toContain("Writes to .vstui/settings")
+    expect(frame).toContain("is no .vstui one.")
+  })
+
   test("the errors row fits a sidebar of 28 columns", async () => {
     const { t } = await view(state({}, {}, { user: ["x"] }))
     const v = t.renderer.root.getChildren()[0] as SettingsView
@@ -465,7 +500,7 @@ describe("object settings", () => {
   test("show a link to settings.json, which Enter opens", () => {
     expect(formatValue(servers, { rust: { command: ["ra"] } })).toBe("Edit in settings.json")
     const m = new SettingsModel()
-    m.setState({ schema: [servers], user: layer("/u/settings.json"), workspace: layer("/w/.vstui/settings.json"), effective: { [servers.key]: {} } })
+    m.setState({ schema: [servers], user: layer("/u/settings.json"), workspace: layer("/w/.vstui/settings.json"), workspaceBase: null, effective: { [servers.key]: {} } })
     m.field = "list"
     m.selected = 1
     expect(m.activate()).toEqual({ kind: "openFile", scope: "user" })

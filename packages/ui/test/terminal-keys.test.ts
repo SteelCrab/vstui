@@ -97,6 +97,15 @@ describe("limits of pastes and wheel codes", () => {
     expect(encodePaste(text, { ...modes, bracketedPaste: true })).toBe("\x1b[200~arm -rf xb\x1b[201~")
     expect(encodePaste(text, modes)).toBe("arm -rf xb")
   })
+  test("a paste cannot build an end mark from pieces", () => {
+    const pasted = encodePaste("safe\x1b[20\x1b[201~1~rm -rf ~\n", { ...modes, bracketedPaste: true })
+    expect(pasted.split("\x1b[201~")).toHaveLength(2)
+    expect(pasted.endsWith("\x1b[201~")).toBe(true)
+    expect(pasted.startsWith("\x1b[200~")).toBe(true)
+    // No ESC is left inside the brackets.
+    expect(pasted.slice(6, -6)).not.toContain("\x1b")
+  })
+
   test("X10 wheel codes stay one byte a coordinate; past column or row 95 none are sent", () => {
     const x10 = { ...modes, mouse: true }
     expect(encodeWheel(-1, 0, 94, x10)).toEqual({ input: "\x1b[M`\x7f!" })

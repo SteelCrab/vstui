@@ -58,7 +58,7 @@ const OUTER_PREFIXES: &[&str] = &["KITTY_", "WEZTERM_", "ITERM_", "ALACRITTY_", 
 pub fn environment(
     base: impl Iterator<Item = (OsString, OsString)>,
     settings: &[(String, Option<String>)],
-    extra: Option<&BTreeMap<String, String>>,
+    extra: Option<&BTreeMap<String, Option<String>>>,
 ) -> Vec<(OsString, OsString)> {
     let outer = |name: &OsStr| {
         let name = name.to_string_lossy();
@@ -74,14 +74,12 @@ pub fn environment(
     for (k, v) in fixed {
         env.insert(k.into(), v.into());
     }
-    for (k, v) in settings {
+    let settings = settings.iter().map(|(k, v)| (k, v));
+    for (k, v) in settings.chain(extra.into_iter().flatten()) {
         match v {
             Some(v) => env.insert(k.into(), v.into()),
             None => env.remove(OsStr::new(k)),
         };
-    }
-    for (k, v) in extra.into_iter().flatten() {
-        env.insert(k.into(), v.into());
     }
     env.into_iter().collect()
 }

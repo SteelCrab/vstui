@@ -131,7 +131,11 @@ pub fn edits_text(command: &EditorCommand) -> bool {
             | EditorCommand::Paste { .. }
             | EditorCommand::Backspace
             | EditorCommand::DeleteForward
+            | EditorCommand::DeleteWordLeft
+            | EditorCommand::DeleteWordRight
             | EditorCommand::Newline
+            | EditorCommand::InsertLineAfter
+            | EditorCommand::InsertLineBefore
             | EditorCommand::Tab
             | EditorCommand::Undo
             | EditorCommand::Redo
@@ -327,6 +331,42 @@ mod tests {
     }
 
     #[test]
+    fn word_deletes_and_new_lines_edit_the_text() {
+        let (_dir, mut server, id) = setup("  foo bar\n");
+        let run = |server: &mut Server, command: EditorCommand| {
+            ok(server, Request::BufferCommand(CommandParams { buffer_id: id, command }));
+        };
+        run(&mut server, EditorCommand::Move { motion: MotionKind::LineEnd, extend: false });
+        run(&mut server, EditorCommand::DeleteWordLeft);
+        assert_eq!(text(&mut server, id).text.as_deref(), Some("  foo \n"));
+        run(&mut server, EditorCommand::InsertLineAfter);
+        run(&mut server, EditorCommand::Insert { text: "x".into() });
+        assert_eq!(text(&mut server, id).text.as_deref(), Some("  foo \n  x\n"));
+        run(&mut server, EditorCommand::InsertLineBefore);
+        run(&mut server, EditorCommand::Insert { text: "y".into() });
+        assert_eq!(text(&mut server, id).text.as_deref(), Some("  foo \n  y\n  x\n"));
+        run(&mut server, EditorCommand::Move { motion: MotionKind::DocStart, extend: false });
+        run(&mut server, EditorCommand::DeleteWordRight);
+        assert_eq!(text(&mut server, id).text.as_deref(), Some("foo \n  y\n  x\n"));
+    }
+
+    #[test]
+    fn states_name_vs_codes_language_ids() {
+        let (dir, mut server, id) = setup("plain\n");
+        let value: SettingValue = serde_json::from_value(serde_json::json!({"*.mine": "rust"})).unwrap();
+        let update = SettingsUpdateParams { scope: SettingsScope::Workspace, key: "files.associations".into(), value: Some(value) };
+        assert_eq!(ok(&mut server, Request::SettingsUpdate(update))["error"], Value::Null);
+        let cases = [("a.tsx", Some("typescriptreact")), ("a.md", Some("markdown")), ("a.py", Some("python")), ("b.mine", Some("rust"))];
+        for (name, want) in cases {
+            std::fs::write(dir.path().join(name), "x\n").unwrap();
+            assert_eq!(open(&mut server, &dir.path().join(name)).language.as_deref(), want, "{name}");
+        }
+        // Plain text has none: the UI calls it plaintext.
+        let state: BufferState = serde_json::from_value(ok(&mut server, Request::BufferCommand(CommandParams { buffer_id: id, command: EditorCommand::SelectAll }))).unwrap();
+        assert_eq!(state.language, None);
+    }
+
+    #[test]
     fn text_gives_the_language_id_of_files_associations() {
         let (dir, mut server, id) = setup("plain\n");
         assert_eq!(text(&mut server, id).language_id, None);
@@ -381,6 +421,10 @@ mod tests {
         let refused = "This editor is read-only.";
         let insert = EditorCommand::Insert { text: "x".into() };
         assert_eq!(err(&mut server, Request::BufferCommand(CommandParams { buffer_id: id, command: insert })), refused);
+        let word_and_line = [EditorCommand::DeleteWordLeft, EditorCommand::DeleteWordRight, EditorCommand::InsertLineAfter, EditorCommand::InsertLineBefore];
+        for command in word_and_line {
+            assert_eq!(err(&mut server, Request::BufferCommand(CommandParams { buffer_id: id, command })), refused);
+        }
         assert_eq!(err(&mut server, Request::BufferCopy(CopyParams { buffer_id: id, cut: true })), refused);
         let replace = FindAction::ReplaceAll { replacement: "z".into() };
         assert_eq!(err(&mut server, Request::BufferFind(FindParams { buffer_id: id, action: replace })), refused);

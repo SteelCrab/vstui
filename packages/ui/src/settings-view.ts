@@ -7,7 +7,7 @@ import { fill, fit, text, width, wrap } from "./draw"
 import { isPrintable, type KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
 import { plural } from "./search-view"
-import { color, theme } from "./theme"
+import { color, rowFg, theme } from "./theme"
 
 export type SettingsField = "query" | "list" | "edit"
 
@@ -22,10 +22,16 @@ export type SettingsIntent =
 
 export type SettingsRow =
   | { kind: "errors"; count: number }
+  /** Which file the Workspace tab changes; see `WORKSPACE_RULE`. */
+  | { kind: "note"; text: string }
   | { kind: "group"; title: string }
   | { kind: "setting"; schema: SettingSchema; value: SettingValue; modified: boolean }
 
 const SCOPE_NAMES: Record<SettingsScope, string> = { user: "User", workspace: "Workspace" }
+
+/** Where workspace settings go, as the server decides (`SettingsState`). */
+const WORKSPACE_RULE =
+  ".vstui/settings.json wins over .vscode/settings.json, which gets changes only when there is no .vstui one."
 const PAGE = 10
 
 /** The value as the list shows it. */
@@ -118,6 +124,11 @@ export class SettingsModel {
     const layer = this.layer()
     if (layer && layer.errors.length > 0) rows.push({ kind: "errors", count: layer.errors.length })
     const query = this.query.text.trim().toLowerCase()
+    // A search lists settings only.
+    if (this.scope === "workspace" && layer && !query) {
+      const file = layer.path.split("/").slice(-2).join("/")
+      rows.push({ kind: "note", text: `Writes to ${file}` })
+    }
     let group = ""
     for (const schema of state.schema) {
       const haystack = `${schema.title}\n${schema.key}\n${schema.description}`.toLowerCase()
@@ -127,7 +138,9 @@ export class SettingsModel {
         rows.push({ kind: "group", title: group })
       }
       const own = layer?.values[schema.key]
-      const inherited = this.scope === "workspace" ? state.user?.values[schema.key] : undefined
+      // The Workspace tab shows what applies without its file: a value of
+      // .vscode/settings.json under .vstui/settings.json, else the user's.
+      const inherited = this.scope === "workspace" ? (state.workspaceBase?.values[schema.key] ?? state.user?.values[schema.key]) : undefined
       rows.push({ kind: "setting", schema, value: own ?? inherited ?? schema.default, modified: own !== undefined })
     }
     return rows
@@ -152,7 +165,7 @@ export class SettingsModel {
    * settings start editing, the errors row opens the file. */
   activate(): SettingsIntent | null {
     const row = this.current()
-    if (row?.kind === "errors") return { kind: "openFile", scope: this.scope }
+    if (row?.kind === "errors" || row?.kind === "note") return { kind: "openFile", scope: this.scope }
     if (row?.kind !== "setting") return null
     const refused = this.refusal(row.schema)
     if (refused) return refused
@@ -302,7 +315,10 @@ export class SettingsModel {
   private reselect(before: SettingsRow | undefined): void {
     const rows = this.rows()
     const same = rows.findIndex(
-      (r) => (r.kind === "setting" && before?.kind === "setting" && r.schema.key === before.schema.key) || (r.kind === "errors" && before?.kind === "errors"),
+      (r) =>
+        (r.kind === "setting" && before?.kind === "setting" && r.schema.key === before.schema.key) ||
+        (r.kind === "errors" && before?.kind === "errors") ||
+        (r.kind === "note" && before?.kind === "note"),
     )
     const selectable = this.selectable()
     this.selected = same >= 0 ? same : (selectable.find((i) => i >= this.selected) ?? selectable[0] ?? 0)
@@ -417,19 +433,22 @@ export class SettingsView extends Renderable {
       const y = this.y + HEADER + i
       const isSelected = index === selected && row.kind !== "group"
       const bg = isSelected ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : color(theme.panel)
+      const ink = (hex: string) => rowFg(focused && isSelected, hex)
       fill(buf, this.x, y, w, 1, bg)
       if (row.kind === "group") {
         text(buf, this.x + 1, y, `▾ ${row.title}`, w - 2, color(theme.fg), bg, true)
       } else if (row.kind === "errors") {
         const name = this.model.layer()?.path.split("/").pop() ?? "settings.json"
-        text(buf, this.x + 1, y, `⚠ ${plural(row.count, "error")} in ${name}`, w - 1, color(theme.error), bg)
+        text(buf, this.x + 1, y, `⚠ ${plural(row.count, "error")} in ${name}`, w - 1, ink(theme.error), bg)
+      } else if (row.kind === "note") {
+        text(buf, this.x + 1, y, row.text, w - 1, ink(theme.dim), bg)
       } else {
-        if (row.modified) buf.drawText("▎", this.x, y, color(theme.accent), bg)
+        if (row.modified) buf.drawText("▎", this.x, y, ink(theme.accent), bg)
         // A long text takes at most half the row; the title keeps the rest.
         const value = fit(formatValue(row.schema, row.value), Math.max(1, Math.floor((w - 3) / 2)))
         const valueStart = w - 1 - width(value)
-        text(buf, this.x + 2, y, row.schema.title, Math.max(0, valueStart - 3), color(theme.fg), bg)
-        buf.drawText(value, this.x + valueStart, y, color(row.modified ? theme.bright : theme.dim), bg)
+        text(buf, this.x + 2, y, row.schema.title, Math.max(0, valueStart - 3), ink(theme.fg), bg)
+        buf.drawText(value, this.x + valueStart, y, ink(row.modified ? theme.bright : theme.dim), bg)
         this.values.set(index, valueStart)
       }
     }
@@ -446,6 +465,12 @@ export class SettingsView extends Renderable {
       const errors = (layer?.errors ?? []).map((e) => (layer && e.startsWith(`${layer.path}: `) ? e.slice(layer.path.length + 2) : e))
       const lines = errors.flatMap((e) => wrap(e, w - 2))
       lines.slice(0, FOOTER - 1).forEach((line, i) => text(buf, this.x + 1, top + 1 + i, line, w - 2, color(theme.error), bg))
+      return
+    }
+    if (row?.kind === "note") {
+      wrap(WORKSPACE_RULE, w - 2)
+        .slice(0, FOOTER - 1)
+        .forEach((line, i) => text(buf, this.x + 1, top + 1 + i, line, w - 2, color(theme.fg), bg))
       return
     }
     if (row?.kind !== "setting") return

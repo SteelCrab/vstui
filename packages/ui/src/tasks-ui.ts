@@ -20,21 +20,6 @@ export type TaskCommand =
   | "configureDefaultBuild"
   | "configureDefaultTest"
 
-/** The task commands as VS Code names them: id, palette title, default
- * keys and `when` clause. */
-export const TASK_COMMANDS: { id: string; title: string; command: TaskCommand; keys?: string[]; when?: string }[] = [
-  { id: "workbench.action.tasks.runTask", title: "Tasks: Run Task", command: "runTask" },
-  { id: "workbench.action.tasks.build", title: "Tasks: Run Build Task", command: "build", keys: ["ctrl+shift+b"], when: "taskCommandsRegistered" },
-  { id: "workbench.action.tasks.test", title: "Tasks: Run Test Task", command: "test" },
-  { id: "workbench.action.tasks.terminate", title: "Tasks: Terminate Task", command: "terminate", when: "taskRunning" },
-  { id: "workbench.action.tasks.restartTask", title: "Tasks: Restart Running Task", command: "restart", when: "taskRunning" },
-  { id: "workbench.action.tasks.reRunTask", title: "Tasks: Rerun Last Task", command: "rerun" },
-  { id: "workbench.action.tasks.showTasks", title: "Tasks: Show Running Tasks", command: "showRunning" },
-  { id: "workbench.action.tasks.configureTaskRunner", title: "Tasks: Configure Task", command: "configure" },
-  { id: "workbench.action.tasks.configureDefaultBuildTask", title: "Tasks: Configure Default Build Task", command: "configureDefaultBuild" },
-  { id: "workbench.action.tasks.configureDefaultTestTask", title: "Tasks: Configure Default Test Task", command: "configureDefaultTest" },
-]
-
 /** What the tasks need from the workbench. */
 export interface TasksHost {
   readonly root: string

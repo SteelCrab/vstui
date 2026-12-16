@@ -20,6 +20,7 @@ mod fs;
 mod git;
 mod globs;
 mod jsonc;
+mod keybindings;
 mod language;
 mod remote;
 mod settings;
@@ -77,6 +78,8 @@ pub struct Server {
     /// settings (tests).
     config_dir: Option<PathBuf>,
     settings: Settings,
+    /// `keybindings.json` as the UI last heard of it.
+    keybindings: KeybindingsState,
     /// The settings the server applied last.
     applied: Option<Effective>,
     /// What `files.exclude` hides.
@@ -130,6 +133,7 @@ impl Server {
             git_missing: false,
             config_dir: None,
             settings: Settings::default(),
+            keybindings: KeybindingsState::default(),
             applied: None,
             exclude: Arc::new(PathFilter::default()),
             agents: agents::Agents::default(),
@@ -251,6 +255,9 @@ impl Server {
             Request::SettingsUpdate(p) => json(self.settings_update(&p)),
             Request::SettingsFile(p) => self.settings_file(p.scope).and_then(json),
             Request::SettingsContribute(p) => json(self.settings_contribute(p.settings)),
+            Request::KeybindingsGet(_) => json(self.read_keybindings()),
+            Request::KeybindingsFile(_) => self.keybindings_file().and_then(json),
+            Request::KeybindingsAdd(p) => json(self.keybindings_add(&p.entries)),
             Request::AgentsSend(p) => self.agents_send(p).and_then(json),
             Request::AgentsStop(_) => {
                 self.agents.stop();
@@ -624,8 +631,73 @@ impl Server {
     fn settings_path(&self, scope: SettingsScope) -> Option<PathBuf> {
         match scope {
             SettingsScope::User => self.config_dir.as_ref().map(|d| d.join("settings.json")),
-            SettingsScope::Workspace => Some(self.root.join(".vstui").join("settings.json")),
+            SettingsScope::Workspace => Some(self.workspace_files().0),
         }
+    }
+
+    /// The workspace settings file that workspace changes go to, and the
+    /// `.vscode/settings.json` under it when both files exist. Changes go
+    /// to `.vscode/settings.json` when it exists and `.vstui/settings.json`
+    /// does not; else to `.vstui/settings.json`.
+    fn workspace_files(&self) -> (PathBuf, Option<PathBuf>) {
+        let vstui = self.root.join(".vstui").join("settings.json");
+        let vscode = self.root.join(".vscode").join("settings.json");
+        match (vstui.is_file(), vscode.is_file()) {
+            (false, true) => (vscode, None),
+            (true, true) => (vstui, Some(vscode)),
+            _ => (vstui, None),
+        }
+    }
+
+    /// The path of `keybindings.json`, next to the user `settings.json`.
+    fn keybindings_path(&self) -> Option<PathBuf> {
+        self.config_dir.as_ref().map(|d| d.join("keybindings.json"))
+    }
+
+    /// Reads `keybindings.json`; nothing without a user settings folder.
+    fn read_keybindings(&mut self) -> KeybindingsState {
+        self.keybindings = self.keybindings_path().map(|p| keybindings::read(&p)).unwrap_or_default();
+        self.keybindings.clone()
+    }
+
+    /// The path of `keybindings.json`, which is created when missing.
+    fn keybindings_file(&self) -> Result<SettingsFileResult, RpcError> {
+        let bad = |message: String| RpcError { code: RpcError::SERVER, message };
+        let path = self.keybindings_path().ok_or_else(|| bad("There is no user settings folder.".into()))?;
+        if !path.exists() {
+            write_file(&path, keybindings::TEMPLATE).map_err(bad)?;
+        }
+        Ok(SettingsFileResult { path: real_path(&path).display().to_string() })
+    }
+
+    /// Adds entries at the end of `keybindings.json`, then reads it again.
+    /// A file that does not parse is not written.
+    fn keybindings_add(&mut self, entries: &[KeybindingEntry]) -> KeybindingsResult {
+        let error = self.write_keybindings(entries).err();
+        KeybindingsResult { state: self.read_keybindings(), error }
+    }
+
+    fn write_keybindings(&self, entries: &[KeybindingEntry]) -> Result<(), String> {
+        let path = self.keybindings_path().ok_or("There is no user settings folder.")?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let edited = keybindings::add(&text, entries).map_err(|_| format!("Fix the errors in {} first.", real_path(&path).display()))?;
+        write_file(&path, &edited)
+    }
+
+    /// Reads `keybindings.json` again when one of `paths` is it or a folder
+    /// above it. `None` when it did not change.
+    pub fn keybindings_changed(&mut self, paths: &[PathBuf]) -> Option<KeybindingsState> {
+        let file = nfc(&real_path(&self.keybindings_path()?));
+        if !paths.iter().map(|p| nfc(&real_path(p))).any(|p| file.starts_with(&p)) {
+            return None;
+        }
+        let before = self.keybindings.clone();
+        let state = self.read_keybindings();
+        (state != before).then_some(state)
     }
 
     /// Reads both settings files and applies what changed: indentation
@@ -633,7 +705,9 @@ impl Server {
     /// Returns the buffers drawn again.
     fn reload_settings(&mut self) -> Vec<BufferState> {
         self.settings.user = self.settings_path(SettingsScope::User).map(|p| self.settings.read(SettingsScope::User, &p));
-        self.settings.workspace = self.settings.read(SettingsScope::Workspace, &self.root.join(".vstui").join("settings.json"));
+        let (workspace, base) = self.workspace_files();
+        self.settings.workspace = self.settings.read(SettingsScope::Workspace, &workspace);
+        self.settings.workspace_base = base.map(|p| self.settings.read(SettingsScope::Workspace, &p));
         let effective = self.settings.effective();
         let mut states = Vec::new();
         if self.applied.as_ref().is_none_or(|a| a.exclude != effective.exclude) {
@@ -780,11 +854,9 @@ impl Server {
     /// Reads the settings again when one of `paths` is a settings file or
     /// a folder above one. `None` when nothing that applies changed.
     pub fn settings_changed(&mut self, paths: &[PathBuf]) -> Option<SettingsChangedParams> {
-        let files: Vec<PathBuf> = [SettingsScope::User, SettingsScope::Workspace]
-            .into_iter()
-            .filter_map(|scope| self.settings_path(scope))
-            .map(|p| nfc(&real_path(&p)))
-            .collect();
+        let workspace = [".vstui", ".vscode"].map(|dir| self.root.join(dir).join("settings.json"));
+        let files: Vec<PathBuf> =
+            self.settings_path(SettingsScope::User).into_iter().chain(workspace).map(|p| nfc(&real_path(&p))).collect();
         if !paths.iter().map(|p| nfc(&real_path(p))).any(|p| files.iter().any(|f| f.starts_with(&p))) {
             return None;
         }
@@ -1027,6 +1099,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
         Event::FsChanged(paths) => {
             let mut lines = Vec::new();
             let settings = server.settings_changed(&paths);
+            let keybindings = server.keybindings_changed(&paths);
             // Every path is checked against the open buffers (the user
             // settings file may be open in a tab), but the client hears only
             // of paths in the workspace.
@@ -1039,6 +1112,9 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             }
             if let Some(settings) = settings {
                 lines.push(notification(Notification::SettingsChanged(settings)));
+            }
+            if let Some(keybindings) = keybindings {
+                lines.push(notification(Notification::KeybindingsChanged(keybindings)));
             }
             (lines, Flow::Continue)
         }
@@ -2316,6 +2392,124 @@ mod tests {
         let mut out = Vec::new();
         step(&mut server, Event::FsChanged(vec![settings]), &mut out).unwrap();
         assert!(!String::from_utf8(out).unwrap().contains("settings/changed"), "no change, no notification");
+    }
+
+    fn keybindings(server: &mut Server, request: Request) -> KeybindingsState {
+        serde_json::from_value(ok(server, request)).unwrap()
+    }
+
+    fn bind(key: &str, command: &str) -> KeybindingEntry {
+        KeybindingEntry { key: key.into(), command: command.into(), when: None, args: None }
+    }
+
+    #[test]
+    fn keybindings_file_is_created_and_entries_are_added() {
+        let (_root, config, mut server) = with_settings();
+        let state = keybindings(&mut server, Request::KeybindingsGet(Empty {}));
+        assert!(state.entries.is_empty() && state.errors.is_empty());
+        let file: SettingsFileResult = serde_json::from_value(ok(&mut server, Request::KeybindingsFile(Empty {}))).unwrap();
+        let path = config.path().join("keybindings.json");
+        assert_eq!(file.path, real_path(&path).display().to_string());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), keybindings::TEMPLATE);
+        let v =
+            ok(&mut server, Request::KeybindingsAdd(KeybindingsAddParams { entries: vec![bind("ctrl+e", "workbench.action.quickOpen")] }));
+        let result: KeybindingsResult = serde_json::from_value(v).unwrap();
+        assert_eq!(result.error, None);
+        assert_eq!(result.state.entries, [bind("ctrl+e", "workbench.action.quickOpen")]);
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with("// Place your key bindings"));
+    }
+
+    #[test]
+    fn a_broken_keybindings_file_is_never_overwritten() {
+        let (_root, config, mut server) = with_settings();
+        let path = config.path().join("keybindings.json");
+        write(&path, "[ {\"key\": ");
+        let v = ok(&mut server, Request::KeybindingsAdd(KeybindingsAddParams { entries: vec![bind("ctrl+e", "x")] }));
+        let result: KeybindingsResult = serde_json::from_value(v).unwrap();
+        assert_eq!(result.error, Some(format!("Fix the errors in {} first.", real_path(&path).display())));
+        assert_eq!(result.state.errors.len(), 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[ {\"key\": ");
+    }
+
+    #[test]
+    fn without_a_config_folder_there_are_no_keybindings() {
+        let (_dir, mut server) = setup();
+        assert_eq!(keybindings(&mut server, Request::KeybindingsGet(Empty {})), KeybindingsState::default());
+        assert!(server.handle(Request::KeybindingsFile(Empty {})).0.is_err());
+    }
+
+    #[test]
+    fn a_keybindings_change_on_disk_sends_keybindings_changed() {
+        let (_root, config, mut server) = with_settings();
+        let path = config.path().join("keybindings.json");
+        write(&path, r#"[{"key": "ctrl+e", "command": "workbench.action.quickOpen"}]"#);
+        let lines = notifications(&mut server, vec![path.clone()]);
+        let methods: Vec<&str> = lines.iter().map(|l| l["method"].as_str().unwrap()).collect();
+        assert_eq!(methods, ["keybindings/changed"]);
+        let state: KeybindingsState = serde_json::from_value(lines[0]["params"].clone()).unwrap();
+        assert_eq!(state.entries, [bind("ctrl+e", "workbench.action.quickOpen")]);
+        let lines = notifications(&mut server, vec![config.path().join("other.json")]);
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[test]
+    fn vscode_settings_apply_under_vstui_settings() {
+        let (root, config, mut server) = with_settings();
+        write(&config.path().join("settings.json"), r#"{"editor.tabSize": 2, "editor.insertSpaces": false}"#);
+        let vscode = root.path().join(".vscode/settings.json");
+        write(
+            &vscode,
+            "{\n  // VS Code's own keys are kept and ignored\n  \"editor.fontSize\": 14,\n  \"editor.tabSize\": 3,\n  \"files.trimTrailingWhitespace\": true\n}",
+        );
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        let state = settings_get(&mut server);
+        assert!(state.workspace.path.ends_with(".vscode/settings.json"), "{}", state.workspace.path);
+        assert_eq!(state.workspace.errors, Vec::<String>::new());
+        assert_eq!(state.workspace_base, None);
+        assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(3)));
+        assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
+
+        write(&workspace_settings(&root), r#"{"editor.tabSize": 8}"#);
+        let lines = notifications(&mut server, vec![workspace_settings(&root)]);
+        assert!(lines.iter().any(|l| l["method"] == "settings/changed"));
+        let state = settings_get(&mut server);
+        assert!(state.workspace.path.ends_with(".vstui/settings.json"), "{}", state.workspace.path);
+        assert!(state.workspace_base.as_ref().unwrap().path.ends_with(".vscode/settings.json"));
+        assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
+        assert_eq!(state.effective.get("files.trimTrailingWhitespace"), Some(&SettingValue::Bool(true)));
+        assert_eq!(server.settings.effective().tab_size, 8);
+    }
+
+    #[test]
+    fn workspace_changes_go_to_vscode_settings_only_when_vstui_settings_do_not_exist() {
+        let (root, _config, mut server) = with_settings();
+        let vscode = root.path().join(".vscode/settings.json");
+        write(&vscode, "{\n  \"editor.fontSize\": 14\n}\n");
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        let result = update(&mut server, SettingsScope::Workspace, "editor.tabSize", Some(SettingValue::Int(2)));
+        assert_eq!(result.error, None);
+        assert_eq!(std::fs::read_to_string(&vscode).unwrap(), "{\n  \"editor.fontSize\": 14,\n  \"editor.tabSize\": 2\n}\n");
+        assert!(!workspace_settings(&root).exists());
+        let file: SettingsFileResult =
+            serde_json::from_value(ok(&mut server, Request::SettingsFile(SettingsFileParams { scope: SettingsScope::Workspace }))).unwrap();
+        assert_eq!(file.path, real_path(&vscode).display().to_string());
+
+        write(&workspace_settings(&root), "{}");
+        let result = update(&mut server, SettingsScope::Workspace, "editor.tabSize", Some(SettingValue::Int(6)));
+        assert_eq!(result.error, None);
+        assert_eq!(std::fs::read_to_string(workspace_settings(&root)).unwrap(), "{\n  \"editor.tabSize\": 6\n}");
+        assert!(std::fs::read_to_string(&vscode).unwrap().contains("\"editor.tabSize\": 2"));
+    }
+
+    #[test]
+    fn a_vscode_settings_change_on_disk_sends_settings_changed() {
+        let (root, _config, mut server) = with_settings();
+        let vscode = root.path().join(".vscode/settings.json");
+        write(&vscode, r#"{"editor.tabSize": 5}"#);
+        let lines = notifications(&mut server, vec![vscode]);
+        let changed = lines.iter().find(|l| l["method"] == "settings/changed").expect("a settings/changed notification");
+        let params: SettingsChangedParams = serde_json::from_value(changed["params"].clone()).unwrap();
+        assert_eq!(params.state.effective.get("editor.tabSize"), Some(&SettingValue::Int(5)));
     }
 
     #[test]

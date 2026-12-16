@@ -67,9 +67,10 @@ export class PanelView extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.panel)
+    // As in VS Code the title row is on the panel's background; there is
+    // no row for panel.border's line.
+    const bg = color(theme.panelBg)
     fill(buf, this.x, this.y, this.width, this.height, bg)
-    fill(buf, this.x, this.y, this.width, 1, color(theme.border))
     const active = this.active()
     this.hits = []
     let x = 1
@@ -77,12 +78,12 @@ export class PanelView extends Renderable {
       const badge = tab.badge()
       const label = `${tab.title}${badge > 0 ? ` ${badge}` : ""}`
       const on = tab === active
-      text(buf, this.x + x, this.y, label, this.width - x - 4, color(on ? theme.bright : theme.dim), color(theme.border), on)
+      text(buf, this.x + x, this.y, label, this.width - x - 4, color(on ? theme.panelTitleActive : theme.panelTitleInactive), bg, on)
       this.hits.push({ start: x, end: x + width(label), id: tab.id })
       x += width(label) + 3
     }
     this.drawActions(buf, active?.actions?.() ?? [], x)
-    buf.drawText("×", this.x + this.width - 2, this.y, color(theme.dim), color(theme.border))
+    buf.drawText("×", this.x + this.width - 2, this.y, color(theme.panelTitleInactive), bg)
     const cursor = active?.draw(buf, this.x, this.y + 1, this.width, this.height - 1, this.hasFocus) ?? null
     if (!this.hasFocus) return
     if (cursor) this._ctx.setCursorPosition(cursor.x + 1, cursor.y + 1, true)
@@ -96,8 +97,8 @@ export class PanelView extends Renderable {
     let x = this.width - 4 - total
     if (actions.length === 0 || x < tabsEnd) return
     for (const action of actions) {
-      const fg = color(action.active ? theme.bright : theme.dim)
-      buf.drawText(action.label, this.x + x, this.y, fg, color(theme.border), action.active ? 1 : 0)
+      const fg = color(action.active ? theme.panelTitleActive : theme.panelTitleInactive)
+      buf.drawText(action.label, this.x + x, this.y, fg, color(theme.panelBg), action.active ? 1 : 0)
       this.actionHits.push({ start: x, end: x + width(action.label), id: action.id })
       x += width(action.label) + 2
     }

@@ -175,8 +175,8 @@ export class HoverWidget extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.widget)
-    const border = color(this.model.focused ? theme.accent : theme.border)
+    const bg = color(theme.hoverBg)
+    const border = color(this.model.focused ? theme.accent : theme.hoverBorder)
     fill(buf, this.x, this.y, this.width, this.height, bg)
     const inner = this.width - 2
     buf.drawText(`╭${"─".repeat(inner)}╮`, this.x, this.y, border, bg)
@@ -188,7 +188,7 @@ export class HoverWidget extends Renderable {
       buf.drawText("│", this.x + this.width - 1, y, border, bg)
       const line = lines[this.model.scroll + row]
       if (!line) continue
-      const fg = color(line.kind === "code" ? theme.accent : line.kind === "rule" ? theme.border : theme.fg)
+      const fg = color(line.kind === "code" ? theme.accent : line.kind === "rule" ? theme.hoverBorder : theme.hoverFg)
       text(buf, this.x + 1, y, line.kind === "rule" ? "─".repeat(inner) : line.text, inner, fg, bg)
     }
     if (lines.length > this.height - 2) {

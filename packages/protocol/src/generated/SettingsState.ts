@@ -7,9 +7,20 @@ export type SettingsState = { schema: Array<SettingSchema>,
 /**
  * `None` when the server has no user settings folder.
  */
-user: SettingsLayer | null, workspace: SettingsLayer, 
+user: SettingsLayer | null, 
 /**
- * The value that applies to every setting: workspace, else user, else
- * the default.
+ * The workspace file that workspace changes go to: `.vscode/settings.json`
+ * when it exists and `.vstui/settings.json` does not, else
+ * `.vstui/settings.json`.
+ */
+workspace: SettingsLayer, 
+/**
+ * `.vscode/settings.json` when `.vstui/settings.json` exists too: it
+ * applies under `workspace`.
+ */
+workspaceBase: SettingsLayer | null, 
+/**
+ * The value that applies to every setting: workspace, else the
+ * workspace base, else user, else the default.
  */
 effective: { [key in string]: SettingValue }, };

@@ -20,6 +20,12 @@ name?: string,
  */
 command?: Array<string>, 
 /**
- * More environment variables, over `terminal.integrated.env`.
+ * More environment variables, over `terminal.integrated.env`; null
+ * removes one.
  */
-env?: { [key in string]: string }, };
+env?: { [key in string]: string | null }, 
+/**
+ * Also send all the program's output as `terminal/output`, as tasks
+ * read it.
+ */
+tap?: boolean, };

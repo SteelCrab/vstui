@@ -21,6 +21,7 @@ export class RpcClient {
   private partial = ""
   /** Set once the server is gone: every call fails with it. */
   private closed: Error | null = null
+  private readonly closeListeners: (() => void)[] = []
 
   constructor(private readonly send: (line: string) => void) {}
 
@@ -57,8 +58,16 @@ export class RpcClient {
 
   /** Fails every pending call and every later one: the server is gone. */
   close(error: Error): void {
+    if (this.closed) return
     this.closed = error
     this.failAll(error)
+    for (const listener of this.closeListeners.splice(0)) listener()
+  }
+
+  /** Calls `listener` once the server is gone; at once if it is. */
+  onClose(listener: () => void): void {
+    if (this.closed) listener()
+    else this.closeListeners.push(listener)
   }
 
   private dispatch(line: string): void {

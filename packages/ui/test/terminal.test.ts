@@ -3,7 +3,8 @@ import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testin
 import type { TerminalModes, TerminalRun, TerminalScreenParams } from "@vstui/protocol"
 import { PanelView, type PanelContent } from "../src/panel"
 import { paletteColor, runColors, TerminalContent, TerminalModel, TerminalScreen } from "../src/terminal"
-import { color, terminalAnsi, theme } from "../src/theme"
+import { ANSI_FIELDS, findTheme, loadTheme } from "../src/color-theme"
+import { applyTheme, color, currentTheme, theme } from "../src/theme"
 
 const BOLD = 1
 const UNDERLINE = 8
@@ -15,8 +16,8 @@ function screen(id: number, rows: string[], cursor = { row: 0, col: 0, visible: 
 
 describe("colors", () => {
   test("the 16 colors come from the theme, the rest from xterm's palette", () => {
-    expect(paletteColor(1)).toBe(terminalAnsi[1]!)
-    expect(paletteColor(9)).toBe(terminalAnsi[9]!)
+    expect(paletteColor(1)).toBe(theme[ANSI_FIELDS[1]!])
+    expect(paletteColor(9)).toBe(theme[ANSI_FIELDS[9]!])
     expect(paletteColor(16)).toBe("#000000")
     expect(paletteColor(196)).toBe("#ff0000")
     expect(paletteColor(110)).toBe("#87afd7")
@@ -28,12 +29,25 @@ describe("colors", () => {
   const run = (r: Partial<TerminalRun>): TerminalRun => ({ text: "x", ...r })
 
   test("defaults are the terminal's colors", () => {
-    expect(runColors(run({}))).toEqual({ fg: theme.terminalForeground, bg: theme.panel, attributes: 0 })
+    expect(runColors(run({}))).toEqual({ fg: theme.terminalFg, bg: theme.terminalBg, attributes: 0 })
   })
 
   test("bold text of the first 8 colors is bright, as VS Code draws it", () => {
-    expect(runColors(run({ fg: 1, style: BOLD }))).toEqual({ fg: terminalAnsi[9]!, bg: theme.panel, attributes: BOLD })
+    expect(runColors(run({ fg: 1, style: BOLD }))).toEqual({ fg: theme[ANSI_FIELDS[9]!], bg: theme.terminalBg, attributes: BOLD })
     expect(runColors(run({ fg: 100, style: BOLD })).fg).toBe(paletteColor(100))
+  })
+
+  test("the colors follow the color theme", () => {
+    const before = currentTheme()
+    try {
+      applyTheme(loadTheme(findTheme("Light Modern", [])!))
+      expect(paletteColor(2)).toBe(theme.ansiGreen)
+      expect(theme.ansiGreen.toLowerCase()).toBe("#107c10")
+      expect(runColors(run({}))).toEqual({ fg: theme.terminalFg, bg: theme.terminalBg, attributes: 0 })
+      expect(theme.terminalBg.toLowerCase()).not.toBe("#181818")
+    } finally {
+      applyTheme(before)
+    }
   })
 
   test("24-bit colors and attributes", () => {
@@ -42,8 +56,8 @@ describe("colors", () => {
   })
 
   test("inverse swaps the colors", () => {
-    expect(runColors(run({ style: 16 }))).toEqual({ fg: theme.panel, bg: theme.terminalForeground, attributes: 0 })
-    expect(runColors(run({ fg: 2, bg: 0x1000000 | 0x010203, style: 16 }))).toEqual({ fg: "#010203", bg: terminalAnsi[2]!, attributes: 0 })
+    expect(runColors(run({ style: 16 }))).toEqual({ fg: theme.terminalBg, bg: theme.terminalFg, attributes: 0 })
+    expect(runColors(run({ fg: 2, bg: 0x1000000 | 0x010203, style: 16 }))).toEqual({ fg: "#010203", bg: theme[ANSI_FIELDS[2]!], attributes: 0 })
   })
 })
 
@@ -134,7 +148,7 @@ describe("the terminal in the panel", () => {
     const { t } = await panel(m, true)
     const spans = t.captureSpans().lines[1]!.spans
     const red = spans.find((s) => s.text.startsWith("red"))!
-    expect(red.fg.equals(color(terminalAnsi[1]!))).toBe(true)
+    expect(red.fg.equals(color(theme[ANSI_FIELDS[1]!]))).toBe(true)
     const ok = spans.find((s) => s.text.includes("ok"))!
     expect(ok.attributes & BOLD).toBe(BOLD)
   })
@@ -154,13 +168,13 @@ describe("the terminal in the panel", () => {
       x += s.width
       return hit
     })!
-    expect(at.bg.equals(color(theme.cursor))).toBe(true)
+    expect(at.bg.equals(color(theme.terminalCursor))).toBe(true)
   })
 
   test("a hidden cursor is not drawn", async () => {
     const { t } = await panel(withScreen(["$ ls", "$ x"], { row: 1, col: 2, visible: false }), false)
     const spans = t.captureSpans().lines[2]!.spans
-    expect(spans.some((s) => s.bg.equals(color(theme.cursor)))).toBe(false)
+    expect(spans.some((s) => s.bg.equals(color(theme.terminalCursor)))).toBe(false)
   })
 
   test("without terminals the panel says how to open one", async () => {

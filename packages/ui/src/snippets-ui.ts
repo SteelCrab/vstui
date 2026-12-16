@@ -11,22 +11,6 @@ import type { RpcClient } from "./rpc"
 
 export type SnippetCommand = "insert" | "configure" | "next" | "prev" | "leave"
 
-/** The snippet commands as VS Code names them. */
-export const SNIPPET_COMMANDS: { id: string; title?: string; aliases?: string[]; command: SnippetCommand; keys?: string[]; when?: string }[] = [
-  { id: "editor.action.insertSnippet", title: "Snippets: Insert Snippet", command: "insert", when: "editorTextFocus && !editorReadonly" },
-  // VS Code's earlier name is still found.
-  { id: "workbench.action.openSnippets", title: "Snippets: Configure Snippets", aliases: ["Preferences: Configure User Snippets"], command: "configure" },
-  { id: "jumpToNextSnippetPlaceholder", command: "next", keys: ["tab"], when: "editorTextFocus && hasNextTabstop && inSnippetMode" },
-  { id: "jumpToPrevSnippetPlaceholder", command: "prev", keys: ["shift+tab"], when: "editorTextFocus && hasPrevTabstop && inSnippetMode" },
-  { id: "leaveSnippet", command: "leave", keys: ["escape", "shift+escape"], when: "editorTextFocus && inSnippetMode" },
-]
-
-/** The context keys of a buffer's snippet mode. */
-export function snippetContext(tab: BufferState | null): { inSnippetMode: boolean; hasNextTabstop: boolean; hasPrevTabstop: boolean } {
-  const s = tab?.snippet
-  return { inSnippetMode: !!s, hasNextTabstop: !!s?.hasNext, hasPrevTabstop: !!s?.hasPrev }
-}
-
 /** LSP's `CompletionItemKind.Value`, for a choice's options. */
 const VALUE_KIND = 12
 
@@ -130,26 +114,15 @@ export class SnippetsUi {
     this.host.showCompletion(state.bufferId, { resultId, items, isIncomplete: false, prefix: "" }, provider)
   }
 
-  /** A key in the editor, before the editor's own: Tab and Shift+Tab move
-   * between tab stops, Escape leaves snippet mode; with
-   * `editor.tabCompletion`, Tab after a snippet's prefix inserts it.
-   * `true` when the key was taken. */
-  async key(k: KeyInput): Promise<boolean> {
+  /** Tab after a snippet's prefix, with `editor.tabCompletion` on and out
+   * of snippet mode (whose Tab is `jumpToNextSnippetPlaceholder`): inserts
+   * the snippet. It comes before the key bindings, after the completion
+   * list. */
+  async tabKey(k: KeyInput): Promise<boolean> {
+    if (k.name !== "tab" || k.shift || k.ctrl || k.meta || k.option || this.tabCompletion === "off") return false
     const tab = this.host.tab()
-    if (!tab || tab.readOnly) return false
-    const plain = !k.ctrl && !k.meta && !k.option
-    if (tab.snippet && plain) {
-      if (k.name === "tab") {
-        await this.move(tab, k.shift ? "prevTabstop" : "nextTabstop")
-        return true
-      }
-      if (k.name === "escape") {
-        await this.move(tab, "leaveSnippet")
-        return true
-      }
-    }
-    if (k.name === "tab" && plain && !k.shift && this.tabCompletion !== "off") return this.tabComplete(tab)
-    return false
+    if (!tab || tab.readOnly || tab.snippet) return false
+    return this.tabComplete(tab)
   }
 
   private async move(tab: BufferState, type: "nextTabstop" | "prevTabstop" | "leaveSnippet"): Promise<void> {
