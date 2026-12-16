@@ -122,7 +122,7 @@ export class DebugUi {
     const output = this.output
     this.output = []
     for (const p of output) this.console.append(p.category, p.output)
-    const important = output.findLast((p) => p.category === "important")?.output.trim()
+    const important = output.findLast((p) => p.category === "important")?.output.trim().split("\n").at(-1)
     const now = Date.now()
     if (important && now - this.flashedAt >= FLASH_GAP_MS) {
       this.flashedAt = now

@@ -486,7 +486,7 @@ describe("workbench", () => {
     expect(frame.split("\n")[1]![0]).toBe("▌")
     expect(frame).not.toContain("█")
     // The images sit on the lower two rows of each tile, four cells wide;
-    // 23 rows fit six views and settings.
+    // 23 rows fit five views, More (a glyph) and settings.
     const images: ImageRenderable[] = []
     const walk = (node: Renderable) => {
       if (node instanceof ImageRenderable && node.source !== undefined) images.push(node)
@@ -494,8 +494,9 @@ describe("workbench", () => {
     }
     walk(t.renderer.root)
     expect(images.map((i) => [i.x, i.y, i.width, i.height])).toEqual(
-      [1, 4, 7, 10, 13, 16, 21].map((y) => [1, y, 4, 2]),
+      [1, 4, 7, 10, 13, 21].map((y) => [1, y, 4, 2]),
     )
+    expect(frame.split("\n")[16]!.slice(0, 4)).toContain("…")
     // Without Kitty graphics again, the glyphs come back.
     setRendererCapabilities(t.renderer, { kitty_graphics: false })
     await shows(t, "\ueaf0")
@@ -512,8 +513,8 @@ describe("workbench", () => {
       for (const child of node.getChildren()) walk(child as Renderable)
     }
     walk(t.renderer.root)
-    // 11 rows hold three tiles: explorer and search, then settings at the bottom.
-    expect(shown).toEqual([1, 4, 9])
+    // 11 rows hold three tiles: explorer, More, then settings at the bottom.
+    expect(shown).toEqual([1, 9])
   })
 
   test("clicking the explorer icon hides and shows the sidebar", async () => {
@@ -532,14 +533,31 @@ describe("workbench", () => {
     await until(t, (f) => f.includes("SEARCH") && !f.includes("EXPLORER"), "the search view")
   })
 
-  test("the extensions icon shows the extensions view", async () => {
-    // Seven view icons and the gear need 24 rows for the activity bar.
-    const { t } = await setup("a.rs", { size: { width: 90, height: 25 } })
-    await shows(t, "EXPLORER")
-    await t.mockMouse.click(2, 19)
-    await shows(t, "EXTENSIONS")
-    const frame = await shows(t, "INSTALLED  0")
+  test("at 24 rows More holds the views that do not fit: it shows extensions", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    let frame = await shows(t, "EXPLORER")
+    // The bar has 23 rows: five views, More in the sixth slot, the gear.
+    expect(frame.split("\n")[16]!.slice(0, 4)).toContain("…")
+    await t.mockMouse.click(2, 16)
+    frame = await shows(t, "Remote Explorer")
+    expect(frame).toContain("Extensions")
+    await t.mockInput.typeText("ext")
+    t.mockInput.pressEnter()
+    frame = await shows(t, "INSTALLED  0")
     expect(frame).not.toContain("later stage")
+  })
+
+  test("at 20 rows More holds agents, remote and extensions; the gear stays", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 20 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 13)
+    const frame = await shows(t, "Remote Explorer")
+    expect(frame).toContain("Agents")
+    expect(frame).toContain("Extensions")
+    t.mockInput.pressEnter()
+    await shows(t, "AGENTS")
+    await t.mockMouse.click(2, 17)
+    await shows(t, "SETTINGS")
   })
 
   test("the gear shows the settings view", async () => {
@@ -1456,7 +1474,14 @@ describe("test isolation", () => {
 
 describe("remote", () => {
   const tall = { width: 100, height: 24 }
-  const REMOTE_TILE = { x: 2, y: 16 }
+  /** At 24 rows REMOTE is behind More (see the activity bar tests). */
+  const MORE_TILE = { x: 2, y: 16 }
+  async function openRemote(t: TestRendererSetup): Promise<void> {
+    await t.mockMouse.click(MORE_TILE.x, MORE_TILE.y)
+    await shows(t, "Remote Explorer")
+    await t.mockInput.typeText("remote")
+    t.mockInput.pressEnter()
+  }
 
   /** User settings with a temp SSH config listing `hosts`. */
   function sshConfig(...hosts: string[]): string {
@@ -1485,7 +1510,7 @@ describe("remote", () => {
     const recentRemotes = [{ host: "alpha", path: "/srv/app" }]
     const { t } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha", "beta"), recentRemotes })
     await shows(t, "EXPLORER")
-    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await openRemote(t)
     const frame = await shows(t, "beta")
     expect(frame).toContain("REMOTE")
     expect(frame).toContain("Connect to Host...")
@@ -1525,7 +1550,7 @@ describe("remote", () => {
     const recentRemotes = [{ host: "beta", path: "/srv/app" }]
     const { t, switches } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha", "beta"), recentRemotes })
     await shows(t, "EXPLORER")
-    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await openRemote(t)
     await shows(t, "Connect to Host...")
     t.mockInput.pressArrow("down")
     t.mockInput.pressEnter()
@@ -1595,7 +1620,7 @@ describe("remote", () => {
     await shows(t, "fn main")
     await t.mockInput.typeText("// ")
     await shows(t, "// fn main")
-    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await openRemote(t)
     await shows(t, "/srv/app")
     t.mockInput.pressArrow("down")
     t.mockInput.pressEnter()
@@ -1648,7 +1673,7 @@ describe("remote", () => {
     wb.disconnected()
     await shows(t, "Disconnected from box")
     t.mockInput.pressEscape()
-    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await openRemote(t)
     await shows(t, "SSH: box (disconnected)")
     await palette(t, "Remote-SSH: Reconnect")
     await until(t, () => switches.length === 1, "a switch")

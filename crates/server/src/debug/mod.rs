@@ -58,8 +58,12 @@ pub struct Debugger {
     /// Output not sent yet, and whether a `Flush` will come for it.
     output: Vec<DebugOutputParams>,
     flush_due: bool,
+    /// Output to send first.
+    ready: Vec<Out>,
     /// A session ended for Restart: the server starts it again.
     restart: Option<DebugStartParams>,
+    /// The category whose last output has no line end yet.
+    open_line: Option<String>,
 }
 
 impl Default for Debugger {
@@ -78,7 +82,9 @@ impl Default for Debugger {
             stops: 0,
             output: Vec::new(),
             flush_due: false,
+            ready: Vec::new(),
             restart: None,
+            open_line: None,
         }
     }
 }
@@ -152,9 +158,6 @@ impl Debugger {
     /// What the main loop writes: replies, notifications, and the state
     /// when it changed.
     pub fn take_outbox(&mut self, docs: &HashMap<u32, Document>) -> Vec<Out> {
-        if self.events.is_none() {
-            self.flush_output();
-        }
         let moved = self.breakpoints.track(docs);
         if !moved.is_empty() {
             self.save();
@@ -163,16 +166,38 @@ impl Debugger {
             }
             self.dirty = true;
         }
-        if std::mem::take(&mut self.dirty) {
-            self.outbox.push(Out::Note(Notification::DebugStateChanged(self.state())));
+        // Output that came first goes first: before an answer, such as
+        // an evaluation's, and before a new state.
+        if self.events.is_none() || self.dirty || !self.outbox.is_empty() {
+            self.flush_output();
         }
-        std::mem::take(&mut self.outbox)
+        let mut out = std::mem::take(&mut self.ready);
+        out.append(&mut self.outbox);
+        if std::mem::take(&mut self.dirty) {
+            out.push(Out::Note(Notification::DebugStateChanged(self.state())));
+        }
+        out
+    }
+
+    /// A line of the server's own: on a line of its own, ended.
+    fn say(&mut self, category: &str, text: impl Into<String>) {
+        let mut text = text.into();
+        if self.open_line.as_deref() == Some(category) {
+            text.insert(0, '\n');
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        self.output(category, text);
     }
 
     /// Adds output for the next `Flush`: text of the category before it
     /// joins that.
     fn output(&mut self, category: &str, output: impl Into<String>) {
         let output = output.into();
+        if !output.is_empty() {
+            self.open_line = (!output.ends_with('\n')).then(|| category.to_string());
+        }
         match self.output.last_mut() {
             Some(last) if last.category == category => last.output.push_str(&output),
             _ => self.output.push(DebugOutputParams { category: category.into(), output }),
@@ -185,10 +210,11 @@ impl Debugger {
         }
     }
 
+    /// Makes the gathered output ready to send, ahead of the outbox.
     fn flush_output(&mut self) {
         self.flush_due = false;
         for params in self.output.drain(..) {
-            self.outbox.push(Out::Note(Notification::DebugOutput(params)));
+            self.ready.push(Out::Note(Notification::DebugOutput(params)));
         }
     }
 
@@ -202,6 +228,10 @@ impl Debugger {
         let id = self.next_session;
         let transport =
             self.spawner.start(&launch.adapter, &launch.cwd, id, events).map_err(|e| format!("The debug adapter did not start: {e}"))?;
+        if launch.adapter.port == Some(0) && launch.adapter.program.is_some() {
+            // The wait may be long: say what it is for.
+            self.say("console", format!("Waiting for {} to say which port it listens on…", launch.debug_type));
+        }
         let mut session = Session::new(id, launch, transport);
         let arguments = session::initialize_arguments(&session.launch.debug_type);
         session.request("initialize", arguments, Pending::Initialize);
@@ -237,7 +267,7 @@ impl Debugger {
         }
         if let Some(code) = s.exit_code {
             let category = if s.stopped_by_user { "console" } else { "important" };
-            self.output(category, format!("{} ended with exit code {code}.", s.launch.name));
+            self.say(category, format!("{} ended with exit code {code}.", s.launch.name));
         }
         self.breakpoints.unverify();
         self.dirty = true;
@@ -252,13 +282,13 @@ impl Debugger {
     fn last_words(&mut self) {
         let lines = self.session.as_ref().map(Session::last_lines).unwrap_or_default();
         if !lines.is_empty() {
-            self.output("stderr", lines.join("\n") + "\n");
+            self.say("stderr", lines.join("\n"));
         }
     }
 
     /// The session failed: says why, and ends it.
     fn fail(&mut self, message: String) {
-        self.output("important", message);
+        self.say("important", message);
         if let Some(s) = &mut self.session {
             s.restart = false;
         }
@@ -300,7 +330,7 @@ impl Debugger {
                     let name = s.launch.name.clone();
                     s.restart = false;
                     self.last_words();
-                    self.output("important", format!("The debug adapter of {name} exited unexpectedly."));
+                    self.say("important", format!("The debug adapter of {name} exited unexpectedly."));
                 }
                 self.end();
             }
@@ -333,7 +363,7 @@ impl Debugger {
                 let Some(pending) = self.session.as_mut().and_then(|s| s.pending.remove(&seq)) else { return };
                 let result = match message.get("success").and_then(Value::as_bool) {
                     Some(true) => Ok(body),
-                    _ => Err(session::text(&message, "message").unwrap_or_else(|| "The debug adapter refused the request.".into())),
+                    _ => Err(session::error_text(&message)),
                 };
                 self.response(pending, result);
             }
@@ -438,7 +468,7 @@ impl Debugger {
                 self.outbox.push(Out::Reply(ui, reply));
             }
             (Pending::Disconnect, _) => self.end(),
-            (Pending::Other, Err(e)) => self.output("important", e),
+            (Pending::Other, Err(e)) => self.say("important", e),
             _ => {}
         }
     }
@@ -807,7 +837,7 @@ impl Server {
                 Err(e) => Some(e),
             };
             if let Some(problem) = problem {
-                self.debug.output("important", format!("{name} did not restart: {problem}"));
+                self.debug.say("important", format!("{name} did not restart: {problem}"));
             }
         }
     }
@@ -830,13 +860,8 @@ impl Server {
         }
         let ctx = self.var_context(params.buffer_id, params.inputs.clone());
         let mut arguments = variables::substitute_json(&config.value, &ctx).map_err(|e| format!("{}: {e}", config.info.name))?;
-        // The adapter runs outside the workspace (see `adapter_cwd`); the
-        // program runs in it unless the configuration says where, as VS
-        // Code's debug extensions default it.
-        if config.info.request == "launch"
-            && let Some(object) = arguments.as_object_mut()
-        {
-            object.entry("cwd").or_insert_with(|| json!(self.root.display().to_string()));
+        if config.info.request == "launch" {
+            launch_paths(&mut arguments, &self.root, &config.info.debug_type);
         }
         if let Some(s) = &self.debug.session {
             return Err(format!("{} is being debugged. Stop it first (Shift+F5).", s.launch.name));
@@ -910,6 +935,37 @@ impl Server {
     pub(crate) fn debug_outbox(&mut self) -> Vec<Out> {
         self.debug.take_outbox(&self.docs)
     }
+}
+
+/// The adapter runs outside the workspace (see `adapter_cwd`), so the
+/// paths of a launch are made absolute here: a relative `cwd` against the
+/// workspace, a relative `program` against the cwd when it is a path
+/// there (else it may be a module or package name, and stays). Without a
+/// `cwd` the program runs in the workspace, as VS Code's debug extensions
+/// default it; Go in the program's folder, as vscode-go does.
+fn launch_paths(arguments: &mut Value, root: &Path, debug_type: &str) {
+    let Some(object) = arguments.as_object_mut() else { return };
+    let told = object.get("cwd").and_then(Value::as_str).map(|c| plain(&root.join(c)));
+    let base = told.clone().unwrap_or_else(|| root.to_path_buf());
+    let program = object.get("program").and_then(Value::as_str).map(|p| {
+        let path = Path::new(p);
+        let there = plain(&base.join(path));
+        if path.is_relative() && there.exists() { there } else { path.to_path_buf() }
+    });
+    if let Some(program) = &program {
+        object.insert("program".into(), json!(program.display().to_string()));
+    }
+    let cwd = told.unwrap_or_else(|| match program.filter(|p| debug_type == "go" && p.is_absolute() && p.exists()) {
+        Some(p) if p.is_dir() => p,
+        Some(p) => p.parent().map_or_else(|| root.to_path_buf(), Path::to_path_buf),
+        None => root.to_path_buf(),
+    });
+    object.insert("cwd".into(), json!(cwd.display().to_string()));
+}
+
+/// A path without its `.` parts.
+fn plain(path: &Path) -> PathBuf {
+    path.components().filter(|c| !matches!(c, std::path::Component::CurDir)).collect()
 }
 
 #[cfg(test)]

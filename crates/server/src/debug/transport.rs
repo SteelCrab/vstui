@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -216,14 +216,32 @@ impl Processes {
 /// The port of a socket adapter: given, or the one it prints.
 enum Port {
     Fixed(u16),
-    Announced(Receiver<u16>),
+    Announced(Receiver<(String, u16)>),
 }
 
-/// The port of a line such as dlv's `DAP server listening at: 127.0.0.1:41235`.
-fn listening_port(line: &str) -> Option<u16> {
+/// The host and port of a line such as dlv's `DAP server listening at: 127.0.0.1:41235`.
+fn listening_at(line: &str) -> Option<(String, u16)> {
     let (_, at) = line.split_once("listening at")?;
-    let (_, port) = at.trim().rsplit_once(':')?;
-    port.trim().parse().ok().filter(|p| *p != 0)
+    let address = at.trim_start_matches(':').split_whitespace().next()?;
+    let (host, port) = address.rsplit_once(':')?;
+    let port = port.parse().ok().filter(|p| *p != 0)?;
+    Some((host.trim_start_matches('[').trim_end_matches(']').to_string(), port))
+}
+
+/// The addresses to try for an announced host: loopback ones only, so
+/// what the workspace makes an adapter print cannot send the connection
+/// elsewhere. `localhost` is ::1, then 127.0.0.1.
+fn loopback(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(vec![(Ipv6Addr::LOCALHOST, port).into(), (Ipv4Addr::LOCALHOST, port).into()]);
+    }
+    match host.parse::<IpAddr>() {
+        Ok(ip) if ip.is_loopback() => Ok(vec![SocketAddr::new(ip, port)]),
+        _ => Err(format!(
+            "The debug adapter listens at {host}:{port}, which is not this computer: vstui connects to loopback addresses only."
+        )),
+    }
 }
 
 /// Connects to a socket adapter, trying until it listens, then writes
@@ -234,23 +252,29 @@ fn connect_and_write(port: Port, messages: Receiver<Value>, session: u32, events
     let fail = |message: String| {
         let _ = events.send(Event::Debug(Incoming::Failed { session, message }));
     };
-    let mut known = match &port {
-        Port::Fixed(port) => Some(*port),
+    let mut known: Option<(Vec<SocketAddr>, u16)> = match &port {
+        Port::Fixed(port) => Some((vec![SocketAddr::from(([127, 0, 0, 1], *port))], *port)),
         Port::Announced(_) => None,
     };
     let stream = loop {
         let exited = open.as_ref().is_some_and(|o| o.load(Ordering::SeqCst) == 0);
-        if let (None, Port::Announced(announced)) = (known, &port) {
-            known = announced.try_recv().ok();
+        if let (None, Port::Announced(announced)) = (&known, &port)
+            && let Ok((host, port)) = announced.try_recv()
+        {
+            match loopback(&host, port) {
+                Ok(addresses) => known = Some((addresses, port)),
+                Err(e) => return fail(e),
+            }
         }
-        let Some(port) = known else {
+        let Some((addresses, port)) = &known else {
             if exited || Instant::now() >= deadline {
                 return fail("The debug adapter did not say which port it listens on.".into());
             }
             thread::sleep(Duration::from_millis(20));
             continue;
         };
-        match TcpStream::connect(("127.0.0.1", port)) {
+        let port = *port;
+        match TcpStream::connect(&addresses[..]) {
             Ok(stream) => break stream,
             Err(_) if exited => return fail(format!("The debug adapter exited before it listened on port {port}.")),
             Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
@@ -279,13 +303,13 @@ fn connect_and_write(port: Port, messages: Receiver<Value>, session: u32, events
 /// Writes an adapter's stderr (or a socket adapter's stdout) to the log,
 /// keeping its last lines in `tail`, on a thread of its own. `open`
 /// counts the streams being read; `done` hears when this one ends;
-/// `announce` gets the port of a `listening at` line.
+/// `announce` gets the host and port of a `listening at` line.
 fn log_lines(
     output: impl Read + Send + 'static,
     tail: &Tail,
     open: &Arc<AtomicUsize>,
     done: Sender<()>,
-    mut announce: Option<Sender<u16>>,
+    mut announce: Option<Sender<(String, u16)>>,
 ) {
     use std::io::BufRead;
     let (tail, open) = (tail.clone(), Arc::clone(open));
@@ -294,8 +318,8 @@ fn log_lines(
         for line in BufReader::new(output).lines() {
             let Ok(line) = line else { break };
             eprintln!("[debug adapter] {line}");
-            if let Some(port) = announce.as_ref().and_then(|_| listening_port(&line)) {
-                let _ = announce.take().map(|a| a.send(port));
+            if let Some(at) = announce.as_ref().and_then(|_| listening_at(&line)) {
+                let _ = announce.take().map(|a| a.send(at));
             }
             tail.push(line);
         }
@@ -484,39 +508,61 @@ cat >/dev/null
         fake.join().unwrap();
     }
 
-    #[test]
-    fn port_0_connects_to_the_port_the_adapter_says_it_listens_at() {
-        // As `dlv dap --listen 127.0.0.1:0` prints it.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    /// Starts a port-0 adapter that prints `line` with `{port}` filled
+    /// in for a fake adapter listening on `bind`; returns the first event.
+    fn announced(bind: &str, line: &str) -> Incoming {
+        let listener = TcpListener::bind(bind).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let fake = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+        thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else { return };
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let request = read_message(&mut reader).unwrap().unwrap();
+            let Ok(Some(request)) = read_message(&mut reader) else { return };
             let mut writer = &stream;
-            write_message(&mut writer, &json!({"type": "response", "request_seq": request["seq"], "success": true})).unwrap();
-            assert_eq!(read_message(&mut reader).unwrap(), None);
+            let _ = write_message(&mut writer, &json!({"type": "response", "request_seq": request["seq"], "success": true}));
+            let _ = read_message(&mut reader);
         });
-        let script = format!("echo 'starting'; echo 'DAP server listening at: 127.0.0.1:{port}'; sleep 5");
+        let script = format!("echo 'starting'; echo '{}'; sleep 5", line.replace("{port}", &port.to_string()));
         let (tx, rx) = channel();
         let adapter = Adapter { program: Some("/bin/sh".into()), args: vec!["-c".into(), script], port: Some(0) };
         let mut transport = Processes::default().start(&adapter, Path::new("/"), 5, tx).unwrap();
         transport.send(&json!({"seq": 1, "type": "request", "command": "initialize"})).unwrap();
-        match next(&rx) {
-            Incoming::Message { message, .. } => assert_eq!(message["request_seq"], json!(1)),
-            other => panic!("{other:?}"),
-        }
+        let first = next(&rx);
         transport.stop();
-        assert!(matches!(next(&rx), Incoming::Closed { session: 5 }));
-        fake.join().unwrap();
+        first
     }
 
     #[test]
-    fn the_listening_line_gives_the_port() {
-        assert_eq!(listening_port("DAP server listening at: 127.0.0.1:41235"), Some(41235));
-        assert_eq!(listening_port("API server listening at: [::1]:5000"), Some(5000));
-        assert_eq!(listening_port("listening at: 127.0.0.1:0"), None);
-        assert_eq!(listening_port("Type 'help' for list of commands."), None);
+    fn port_0_connects_to_the_loopback_address_the_adapter_says_it_listens_at() {
+        // As `dlv dap --listen 127.0.0.1:0` prints it, and others.
+        for (bind, line) in [
+            ("127.0.0.1:0", "DAP server listening at: 127.0.0.1:{port}"),
+            ("[::1]:0", "listening at: [::1]:{port}"),
+            ("[::1]:0", "listening at: localhost:{port}"),
+            ("127.0.0.1:0", "listening at: localhost:{port}"),
+        ] {
+            match announced(bind, line) {
+                Incoming::Message { message, .. } => assert_eq!(message["request_seq"], json!(1), "{line}"),
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn port_0_refuses_a_host_that_is_not_this_machine() {
+        match announced("127.0.0.1:0", "listening at: 10.1.2.3:{port}") {
+            Incoming::Failed { message, .. } => assert!(message.contains("10.1.2.3"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_listening_line_gives_the_host_and_port() {
+        let at = |line: &str| listening_at(line);
+        assert_eq!(at("DAP server listening at: 127.0.0.1:41235"), Some(("127.0.0.1".into(), 41235)));
+        assert_eq!(at("API server listening at: [::1]:5000"), Some(("::1".into(), 5000)));
+        assert_eq!(at("listening at: localhost:5000"), Some(("localhost".into(), 5000)));
+        assert_eq!(at("listening at: 127.0.0.1:0"), None);
+        assert_eq!(at("Type 'help' for list of commands."), None);
     }
 
     #[test]

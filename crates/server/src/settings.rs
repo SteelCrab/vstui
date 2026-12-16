@@ -181,7 +181,7 @@ pub fn schema() -> Vec<SettingSchema> {
             "Debug Adapters",
             "Debug",
             "Debug adapters by launch.json type: {\"lldb\": {\"command\": [\"lldb-dap\"]}} for stdio, {\"port\": 4711} to connect, or both \
-             (${port} in the command is a free port when port is 0). Entries add to or replace the defaults (lldb, debugpy, go); null turns one off.",
+             (with port 0 the adapter picks its port and prints \"listening at host:port\", as dlv does; ${port} in the command is the port). Entries add to or replace the defaults (lldb, debugpy, go); null turns one off.",
             SettingKind::Object,
             SettingValue::Object(serde_json::Map::new()),
         )),

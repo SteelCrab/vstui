@@ -45,6 +45,13 @@ describe("output", () => {
   })
 })
 
+test("a flash shows the last line of important output", async () => {
+  const { notify, flashes } = debugUi()
+  notify("debug/output", { category: "important", output: "Waiting for go…\nRun ended with exit code 1.\n" })
+  await Bun.sleep(40)
+  expect(flashes).toEqual(["Run ended with exit code 1."])
+})
+
 test("a program the adapter runs in a terminal is shown there, not focused, in a reused terminal", () => {
   const params: DebugRunInTerminalParams = { id: 1, title: null, cwd: "/w", args: ["python3", "main.py"], env: { A: "1", B: null } }
   expect(terminalSpec(params, "Run")).toEqual({

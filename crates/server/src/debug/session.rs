@@ -279,6 +279,40 @@ pub fn variables(body: &Value) -> Vec<DebugVariable> {
         .collect()
 }
 
+/// Why an adapter refused a request, as VS Code shows it: the error's
+/// `format` with its `{name}` variables filled in (unknown ones stay),
+/// else the response's `message`.
+pub fn error_text(response: &Value) -> String {
+    let error = &response["body"]["error"];
+    if let Some(format) = error.get("format").and_then(Value::as_str) {
+        let variables = &error["variables"];
+        let mut out = String::new();
+        let mut rest = format;
+        while let Some(start) = rest.find('{') {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 1..];
+            match after.find('}') {
+                Some(end) => {
+                    let name = &after[..end];
+                    match variables.get(name) {
+                        Some(Value::String(v)) => out.push_str(v),
+                        Some(v) if !v.is_null() => out.push_str(&v.to_string()),
+                        _ => out.push_str(&rest[start..start + end + 2]),
+                    }
+                    rest = &after[end + 1..];
+                }
+                None => {
+                    out.push_str(&rest[start..]);
+                    rest = "";
+                }
+            }
+        }
+        out.push_str(rest);
+        return out;
+    }
+    text(response, "message").unwrap_or_else(|| "The debug adapter refused the request.".into())
+}
+
 pub fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(String::from)
 }

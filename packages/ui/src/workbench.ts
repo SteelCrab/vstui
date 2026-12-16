@@ -61,7 +61,9 @@ import {
   StatusBar,
   TabBar,
   VIEW_TITLES,
-  type ActivityItem,
+  type ActivityTile,
+  hiddenViews,
+  VIEW_NAMES,
   type Icons,
   type SidebarView,
   type StatusMessage,
@@ -1977,9 +1979,25 @@ export class Workbench {
 
   /** A click on the activity bar (VS Code): the showing view's icon hides
    * the sidebar, another icon, the gear too, shows its view. */
-  private async onActivity(item: ActivityItem): Promise<void> {
+  private async onActivity(item: ActivityTile): Promise<void> {
+    if (item === "more") return this.moreViews()
     if (this.sidebarOpen && this.sidebarView === item) return this.toggleSidebar()
     return this.showView(item)
+  }
+
+  /** More in the activity bar: a list of the views that do not fit. */
+  private moreViews(): void {
+    const views = hiddenViews(this.activity.height)
+    this.closePicker()
+    this.lang.closeAll()
+    this.picker.showList(
+      "Select a view to show",
+      views.map((view, i) => ({ id: String(i), label: VIEW_NAMES[view], labelMatches: [] })),
+    )
+    this.pickList = async (index) => {
+      const view = views[index]
+      if (view) await this.showView(view)
+    }
   }
 
   /** Shows the sidebar with `view` and focuses it. Search focuses its query. */

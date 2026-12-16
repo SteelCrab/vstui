@@ -74,18 +74,50 @@ const IMAGE_HEIGHT = 2
  * that draw a Nerd Font icon two cells wide (Rio, Ghostty) have room for it. */
 const ICON_COLUMN = 2
 
-/** View tiles that fit above the settings tile. */
-function viewTiles(height: number): number {
-  return Math.max(0, Math.min(SIDEBAR_VIEWS.length, Math.floor(height / TILE) - 1))
+/** The names of the views, as the More list shows them. */
+export const VIEW_NAMES: Record<SidebarView, string> = {
+  explorer: "Explorer",
+  search: "Search",
+  scm: "Source Control",
+  debug: "Run and Debug",
+  agents: "Agents",
+  remote: "Remote Explorer",
+  extensions: "Extensions",
+  settings: "Settings",
 }
 
-/** The item at a row of a bar `height` rows tall. Views fill tiles from the
- * top, settings takes the bottom tile, and a view that does not fit is not there. */
-export function activityItemAt(row: number, height: number): ActivityItem | null {
+/** What a tile of the bar is: a view, More (the views that do not fit),
+ * or the gear. */
+export type ActivityTile = ActivityItem | "more"
+
+/** The glyph of More. */
+const MORE_GLYPH = "…"
+
+/** Tiles that fit above the settings tile. */
+function slots(height: number): number {
+  return Math.max(0, Math.floor(height / TILE) - 1)
+}
+
+/** View tiles shown above the settings tile: when not all fit, the last
+ * slot is More, as in VS Code. */
+function viewTiles(height: number): number {
+  const n = slots(height)
+  return n >= SIDEBAR_VIEWS.length ? SIDEBAR_VIEWS.length : Math.max(0, n - 1)
+}
+
+/** The views behind More in a bar `height` rows tall. */
+export function hiddenViews(height: number): SidebarView[] {
+  return slots(height) === 0 ? [] : SIDEBAR_VIEWS.slice(viewTiles(height))
+}
+
+/** The tile at a row of a bar `height` rows tall. Views fill tiles from the
+ * top, More follows them when some do not fit, settings takes the bottom tile. */
+export function activityItemAt(row: number, height: number): ActivityTile | null {
   if (row < 0 || row >= height || height < TILE * 2) return null
   if (row >= height - TILE) return "settings"
   const tile = Math.floor(row / TILE)
-  return tile < viewTiles(height) ? SIDEBAR_VIEWS[tile]! : null
+  if (tile < viewTiles(height)) return SIDEBAR_VIEWS[tile]!
+  return tile === viewTiles(height) && hiddenViews(height).length > 0 ? "more" : null
 }
 
 /** A count on an activity icon: nothing at 0, `99+` past 99. */
@@ -121,7 +153,7 @@ export class ActivityBar extends Renderable {
   constructor(
     ctx: RenderContext,
     private readonly icons: Icons,
-    onClick: (item: ActivityItem) => void,
+    onClick: (item: ActivityTile) => void,
   ) {
     super(ctx, { width: ACTIVITY_WIDTH, height: "100%" })
     this.onMouseDown = (e) => {
@@ -184,6 +216,17 @@ export class ActivityBar extends Renderable {
       const badge = item === "settings" ? "" : badgeText(this.badges[item] ?? 0)
       if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), this.y + top + TILE - 1, color(theme.badgeFg), color(theme.badge))
     }
+    // More: active when the shown view is one of its views; its badge sums theirs.
+    const hidden = hiddenViews(this.height)
+    if (hidden.length === 0) return
+    const top = this.y + viewTiles(this.height) * TILE
+    const active = this.active !== null && hidden.includes(this.active)
+    const bg = color(theme.activityBar)
+    if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.activityBarActiveBorder), bg)
+    const fg = color(active ? theme.activityBarFg : theme.activityBarInactiveFg)
+    buf.drawText(MORE_GLYPH, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), fg, bg)
+    const badge = badgeText(hidden.reduce((sum, view) => sum + (this.badges[view] ?? 0), 0))
+    if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), top + TILE - 1, color(theme.badgeFg), color(theme.badge))
   }
 
   /** One tile: the accent bar when active, and the icon glyph unless an

@@ -497,7 +497,7 @@ fn terminated_and_exited_end_the_session_with_the_exit_code() {
     assert!(state.breakpoints.iter().all(|b| !b.verified), "nothing is set without a session");
     assert!(h.commands().contains(&"disconnect".to_string()), "{:?}", h.commands());
     let outputs = h.outputs();
-    assert!(outputs.contains(&("important".into(), "Run ended with exit code 3.".into())), "{outputs:?}");
+    assert!(outputs.contains(&("important".into(), "Run ended with exit code 3.\n".into())), "{outputs:?}");
 }
 
 #[test]
@@ -608,7 +608,7 @@ fn the_exit_code_of_a_program_the_user_stopped_is_not_important() {
     h.request("debug/stop", json!({}));
     h.wait_end();
     let outputs = h.outputs();
-    assert!(outputs.contains(&("console".into(), "Run ended with exit code 247.".into())), "{outputs:?}");
+    assert!(outputs.contains(&("console".into(), "Run ended with exit code 247.\n".into())), "{outputs:?}");
 }
 
 #[test]
@@ -636,7 +636,7 @@ fn a_crashing_adapter_ends_the_session_and_says_so() {
     h.start(0, "Run");
     h.wait_end();
     let outputs = h.outputs();
-    assert!(outputs.contains(&("important".into(), "The debug adapter of Run exited unexpectedly.".into())), "{outputs:?}");
+    assert!(outputs.contains(&("important".into(), "The debug adapter of Run exited unexpectedly.\n".into())), "{outputs:?}");
 }
 
 #[test]
@@ -649,7 +649,7 @@ fn a_failed_launch_ends_the_session_with_the_adapters_message() {
     }));
     h.start(0, "Run");
     h.wait_end();
-    assert!(h.outputs().contains(&("important".into(), "Run: program not found".into())), "{:?}", h.outputs());
+    assert!(h.outputs().contains(&("important".into(), "Run: program not found\n".into())), "{:?}", h.outputs());
 }
 
 #[test]
@@ -928,7 +928,7 @@ fn an_adapter_that_exits_at_once_shows_its_last_error_lines() {
     h.wait_end();
     let outputs = h.outputs();
     assert!(outputs.contains(&("stderr".into(), "Traceback (most recent call last):\nNo module named 'debugpy'\n".into())), "{outputs:?}");
-    assert!(outputs.contains(&("important".into(), "The debug adapter of Py exited unexpectedly.".into())), "{outputs:?}");
+    assert!(outputs.contains(&("important".into(), "The debug adapter of Py exited unexpectedly.\n".into())), "{outputs:?}");
 }
 
 #[cfg(unix)]
@@ -1004,4 +1004,133 @@ fn adapters_run_outside_the_workspace_so_its_files_cannot_stand_in_for_theirs() 
     let cwd = PathBuf::from(cwd.trim()).canonicalize().unwrap();
     assert!(!cwd.starts_with(h.root()), "{cwd:?} is in the workspace");
     assert_eq!(cwd, config.path().canonicalize().unwrap());
+}
+
+#[test]
+fn an_adapters_error_body_is_the_reason_shown() {
+    // lldb-dap gives the reason only in `body.error.format`; Delve a short
+    // `message` with the detail there, with `{name}` variables.
+    for (body, message, want) in [
+        (json!({"error": {"id": 1, "format": "'a.out' does not exist", "showUser": true}}), None, "Run: 'a.out' does not exist"),
+        (
+            json!({"error": {"id": 2, "format": "could not launch {path}: {_why} ({unknown})", "variables": {"path": "/w/x", "_why": "no file"}}}),
+            Some("Failed to launch"),
+            "Run: could not launch /w/x: no file ({unknown})",
+        ),
+        (json!({}), Some("short"), "Run: short"),
+        (json!({}), None, "Run: The debug adapter refused the request."),
+    ] {
+        let (mut h, _config) = harness(handler(move |m, out| {
+            (command(m) == "launch").then(|| {
+                let mut answer =
+                    json!({"seq": 0, "type": "response", "request_seq": m["seq"], "success": false, "command": "launch", "body": body});
+                if let Some(message) = message {
+                    answer["message"] = json!(message);
+                }
+                out.push(answer);
+                true
+            })
+        }));
+        h.start(0, "Run");
+        h.wait_end();
+        assert!(h.outputs().contains(&("important".into(), format!("{want}\n"))), "{:?}", h.outputs());
+    }
+}
+
+#[test]
+fn the_servers_own_lines_never_join_other_output() {
+    let (mut h, _config) = harness(handler(|m, out| {
+        (command(m) == "configurationDone").then(|| {
+            out.push(response(m, json!({})));
+            out.push(event("output", json!({"category": "important", "output": "loading"})));
+            false
+        })
+    }));
+    h.start(0, "Run");
+    h.wait_end();
+    let important: String = h.outputs().iter().filter(|(c, _)| c == "important").map(|(_, o)| o.as_str()).collect();
+    assert_eq!(important, "loading\nThe debug adapter of Run exited unexpectedly.\n");
+}
+
+#[test]
+fn output_before_an_answer_shows_before_it() {
+    // `print(1)` in the Debug Console: the program prints, then the adapter answers.
+    let (mut h, _config) = harness(handler(|m, out| {
+        (command(m) == "evaluate" && m["arguments"]["context"] == json!("repl")).then(|| {
+            out.push(event("output", json!({"category": "stdout", "output": "1\n"})));
+            out.push(response(m, json!({"result": "None", "variablesReference": 0})));
+            true
+        })
+    }));
+    h.stopped();
+    h.out.clear();
+    h.request("debug/evaluate", json!({"expression": "print(1)", "context": "repl"}));
+    let printed = h.out.iter().position(|m| m["method"] == json!("debug/output") && m["params"]["output"] == json!("1\n"));
+    let answer = h.out.iter().position(|m| m["result"]["result"] == json!("None")).unwrap();
+    assert!(printed.is_some_and(|p| p < answer), "{:#?}", h.out);
+}
+
+/// The launch arguments the adapter gets for one configuration.
+fn launched_with(h: &mut Harness, config: Value) -> Value {
+    let launch = json!({"version": "0.2.0", "configurations": [config]});
+    std::fs::write(h.root().join(".vscode/launch.json"), launch.to_string()).unwrap();
+    let name = config["name"].as_str().unwrap().to_string();
+    assert_eq!(h.request("debug/start", json!({"index": 0, "name": name, "bufferId": null, "inputs": {}})), json!({"kind": "started"}));
+    h.wait_for_command("launch");
+    let arguments = h.arguments("launch");
+    h.request("debug/stop", json!({}));
+    h.wait_end();
+    h.received.lock().unwrap().clear();
+    h.out.clear();
+    arguments
+}
+
+#[test]
+fn relative_paths_resolve_against_the_workspace_not_the_adapters_folder() {
+    let (mut h, _config) = harness(handler(|_, _| None));
+    let root = h.root();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("a.out"), "").unwrap();
+    std::fs::write(root.join("sub/b.out"), "").unwrap();
+    let run = |extra: Value| {
+        let mut config = json!({"type": "fake", "request": "launch", "name": "Run"});
+        config.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        config
+    };
+    let args = launched_with(&mut h, run(json!({"cwd": "sub", "program": "./b.out"})));
+    assert_eq!(args["cwd"], json!(root.join("sub").display().to_string()));
+    assert_eq!(args["program"], json!(root.join("sub/b.out").display().to_string()));
+    let args = launched_with(&mut h, run(json!({"program": "./a.out"})));
+    assert_eq!(
+        (args["cwd"].clone(), args["program"].clone()),
+        (json!(root.display().to_string()), json!(root.join("a.out").display().to_string()))
+    );
+    // A module or package name, not a file there: as it is.
+    let args = launched_with(&mut h, run(json!({"program": "pkg.main"})));
+    assert_eq!(args["program"], json!("pkg.main"));
+}
+
+#[test]
+fn go_runs_in_the_programs_folder_unless_told() {
+    let (mut h, _config) = harness(handler(|_, _| None));
+    let root = h.root();
+    std::fs::create_dir_all(root.join("cmd/app")).unwrap();
+    std::fs::write(root.join("cmd/app/main.go"), "package main\n").unwrap();
+    let go = |program: &str| json!({"type": "go", "request": "launch", "name": "Go", "program": program});
+    assert_eq!(launched_with(&mut h, go("${workspaceFolder}/cmd/app"))["cwd"], json!(root.join("cmd/app").display().to_string()));
+    assert_eq!(launched_with(&mut h, go("${workspaceFolder}/cmd/app/main.go"))["cwd"], json!(root.join("cmd/app").display().to_string()));
+    let mut told = go("${workspaceFolder}/cmd/app");
+    told["cwd"] = json!("${workspaceFolder}");
+    assert_eq!(launched_with(&mut h, told)["cwd"], json!(root.display().to_string()));
+}
+
+#[test]
+fn waiting_for_an_adapters_port_is_said() {
+    let (mut h, _config) = harness(handler(|_, _| None));
+    let launch = json!({"configurations": [{"type": "go", "request": "launch", "name": "Go", "program": "${workspaceFolder}"}]});
+    std::fs::write(h.root().join(".vscode/launch.json"), launch.to_string()).unwrap();
+    h.request("debug/start", json!({"index": 0, "name": "Go", "bufferId": null, "inputs": {}}));
+    assert_eq!(h.started.lock().unwrap()[0].args, ["dap", "--listen", "127.0.0.1:0"]);
+    h.pump_until(|out| out.iter().any(|m| m["method"] == json!("debug/output")), "an output");
+    assert_eq!(h.outputs()[0], ("console".into(), "Waiting for go to say which port it listens on…\n".into()));
 }

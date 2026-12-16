@@ -63,7 +63,7 @@ pub fn adapter_for(debug_type: &str, user: &serde_json::Map<String, Value>) -> R
     found.ok_or_else(|| match debug_type {
         "node" | "pwa-node" | "node-terminal" | "chrome" | "pwa-chrome" => format!(
             "Debugging type \"{debug_type}\" needs VS Code's js-debug adapter. Install it and set vstui.debugAdapters.{debug_type} \
-             in the user settings, such as {{\"command\": [\"node\", \"/path/to/js-debug/src/dapDebugServer.js\", \"${{port}}\"], \"port\": 0}}."
+             in the user settings, such as {{\"command\": [\"node\", \"/path/to/js-debug/src/dapDebugServer.js\", \"${{port}}\", \"127.0.0.1\"], \"port\": 8123}}."
         ),
         _ => format!("There is no debug adapter for type \"{debug_type}\". Add one to vstui.debugAdapters in the user settings."),
     })
