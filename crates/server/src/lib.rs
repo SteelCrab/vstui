@@ -14,6 +14,7 @@ use vstui_protocol::*;
 mod commands;
 mod files;
 mod fs;
+mod git;
 mod globs;
 mod watch;
 mod workspace;
@@ -29,6 +30,8 @@ pub enum Event {
     Request(String),
     /// Paths under the workspace changed on disk.
     FsChanged(Vec<PathBuf>),
+    /// Something in the repository's git folder changed.
+    GitChanged,
     /// The input ended.
     Closed,
 }
@@ -41,6 +44,10 @@ pub struct Server {
     /// Where watcher events go; `None` means the folder is not watched.
     events: Option<Sender<Event>>,
     watcher: Option<watch::Watching>,
+    /// The git repository the root is in.
+    repo: Option<git::Repo>,
+    /// The `git` command was not found the last time it ran.
+    git_missing: bool,
 }
 
 /// What the main loop does after a request.
@@ -52,7 +59,16 @@ pub enum Flow {
 
 impl Server {
     pub fn new(root: PathBuf) -> Self {
-        Self { files: FileIndex::new(root.clone()), root, docs: HashMap::new(), next_id: 1, events: None, watcher: None }
+        Self {
+            files: FileIndex::new(root.clone()),
+            root,
+            docs: HashMap::new(),
+            next_id: 1,
+            events: None,
+            watcher: None,
+            repo: None,
+            git_missing: false,
+        }
     }
 
     /// A server that watches its root, from `initialize` on, and sends the
@@ -67,13 +83,18 @@ impl Server {
     pub fn fs_changed(&mut self, paths: &[PathBuf]) -> FsChangedParams {
         self.files.invalidate();
         let paths: Vec<PathBuf> = paths.iter().map(|p| real_path(p)).collect();
+        // A buffer keeps the name it was opened by; git and the watcher may
+        // spell the same name in another Unicode form (macOS: NFD on disk,
+        // NFC from git).
+        let changed: Vec<PathBuf> = paths.iter().map(|p| nfc(p)).collect();
         let mut ids: Vec<u32> = self.docs.keys().copied().collect();
         ids.sort_unstable();
         let mut buffers = Vec::new();
         let mut conflicts = Vec::new();
         for id in ids {
             let Some(doc) = self.docs.get_mut(&id) else { continue };
-            if !paths.iter().any(|p| doc.path().starts_with(p)) {
+            let path = nfc(doc.path());
+            if !changed.iter().any(|p| path.starts_with(p)) {
                 continue;
             }
             match doc.check_disk() {
@@ -96,6 +117,12 @@ impl Server {
             Request::FilesSearch(p) => json(self.files.search(&p.query, p.limit as usize)),
             Request::WorkspaceSearch(p) => json(self.workspace_search(p)),
             Request::WorkspaceReplace(p) => self.workspace_replace(p).and_then(json),
+            Request::ScmStatus(_) => json(self.scm_status()),
+            Request::ScmStage(p) => json(self.scm_action(|repo| repo.stage(&p.paths).map(|_| Vec::new()))),
+            Request::ScmUnstage(p) => json(self.scm_action(|repo| repo.unstage(&p.paths).map(|_| Vec::new()))),
+            Request::ScmDiscard(p) => json(self.scm_action(|repo| repo.discard(&p.paths))),
+            Request::ScmCommit(p) => json(self.scm_action(|repo| repo.commit(&p.message, p.all).map(|_| Vec::new()))),
+            Request::ScmInit(_) => json(self.scm_init()),
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 commands::apply(doc, p.command);
@@ -129,8 +156,10 @@ impl Server {
         let root = params.root.map(PathBuf::from).unwrap_or_else(|| self.root.clone());
         self.root = root.canonicalize().map_err(|e| io_error(&root, e))?;
         self.files.set_root(self.root.clone());
+        self.find_repo();
         if let Some(events) = &self.events {
-            self.watcher = Some(watch::start(self.root.clone(), events.clone()));
+            let git_dir = self.repo.as_ref().map(|r| r.git_dir.clone());
+            self.watcher = Some(watch::start(self.root.clone(), git_dir, events.clone()));
         }
         Ok(InitializeResult { root: self.root.display().to_string(), server_version: env!("CARGO_PKG_VERSION").into() })
     }
@@ -193,6 +222,98 @@ impl Server {
         Ok(result)
     }
 
+    /// Looks for the repository the root is in.
+    fn find_repo(&mut self) {
+        (self.repo, self.git_missing) = match git::discover(&self.root) {
+            git::Found::Repo(repo) => (Some(repo), false),
+            git::Found::NoRepo => (None, false),
+            git::Found::NoGit => (None, true),
+        };
+    }
+
+    /// The repository, looked for again while there is none: a `git init`
+    /// in a terminal makes one.
+    fn repo(&mut self) -> Option<&git::Repo> {
+        if self.repo.is_none() {
+            self.find_repo();
+        }
+        self.repo.as_ref()
+    }
+
+    fn scm_status(&mut self) -> ScmStatus {
+        let status = match self.repo() {
+            Some(repo) => repo.status(),
+            None => return ScmStatus { repo: None, git_missing: self.git_missing },
+        };
+        match status {
+            Ok(repo) => ScmStatus { repo: Some(repo), git_missing: false },
+            // The repository is gone or broken; look for it again next time.
+            Err(_) => {
+                self.repo = None;
+                ScmStatus { repo: None, git_missing: self.git_missing }
+            }
+        }
+    }
+
+    /// Runs a source control action, then reads the status. `act` returns
+    /// the absolute paths it changed on disk: open buffers of those reload.
+    /// Every buffer's gutter base is read again.
+    fn scm_action(&mut self, act: impl FnOnce(&git::Repo) -> Result<Vec<PathBuf>, String>) -> ScmResult {
+        let outcome = match self.repo() {
+            Some(repo) => act(repo),
+            None => Err("No git repository.".to_string()),
+        };
+        let (error, paths) = match outcome {
+            Ok(paths) => (None, paths),
+            Err(e) => (Some(e), Vec::new()),
+        };
+        let (mut buffers, conflicts) = match paths.is_empty() {
+            true => (Vec::new(), Vec::new()),
+            false => {
+                let changed = self.fs_changed(&paths);
+                (changed.buffers, changed.conflicts)
+            }
+        };
+        for state in self.refresh_bases() {
+            // A buffer can reload and get a new base: the later state wins.
+            buffers.retain(|b| b.buffer_id != state.buffer_id);
+            buffers.push(state);
+        }
+        ScmResult { status: self.scm_status(), error, buffers, conflicts }
+    }
+
+    fn scm_init(&mut self) -> ScmResult {
+        let error = git::init(&self.root).err();
+        self.find_repo();
+        let buffers = self.refresh_bases();
+        ScmResult { status: self.scm_status(), error, buffers, conflicts: Vec::new() }
+    }
+
+    /// Git's folder changed (outside or by an action): reads every gutter
+    /// base again and returns the buffers whose marks may have changed.
+    pub fn git_changed(&mut self) -> ScmChangedParams {
+        if self.repo.is_none() {
+            self.find_repo();
+        }
+        ScmChangedParams { buffers: self.refresh_bases() }
+    }
+
+    /// Reads the staged text of every open buffer; returns the states of
+    /// buffers whose base changed, by id.
+    fn refresh_bases(&mut self) -> Vec<BufferState> {
+        let mut ids: Vec<u32> = self.docs.keys().copied().collect();
+        ids.sort_unstable();
+        let mut states = Vec::new();
+        for id in ids {
+            let base = self.docs.get(&id).and_then(|doc| staged_text(self.repo.as_ref(), doc.path()));
+            let Some(doc) = self.docs.get_mut(&id) else { continue };
+            if doc.set_diff_base(base.as_deref()) {
+                states.push(state(id, doc));
+            }
+        }
+        states
+    }
+
     /// Open buffers by their path relative to the workspace, written as
     /// the file list writes it.
     fn open_by_rel(&self) -> HashMap<String, u32> {
@@ -214,6 +335,7 @@ impl Server {
         }
         let mut doc = Document::open(&path).map_err(|e| io_error(&path, e))?;
         doc.resize(params.width as usize, params.height as usize);
+        doc.set_diff_base(staged_text(self.repo.as_ref(), &path).as_deref());
         let id = self.next_id;
         self.next_id += 1;
         let result = state(id, &doc);
@@ -241,6 +363,20 @@ fn real_path(path: &Path) -> PathBuf {
         (Some(parent), Some(name)) => parent.canonicalize().map_or_else(|_| path.to_path_buf(), |p| p.join(name)),
         _ => path.to_path_buf(),
     }
+}
+
+/// `path` in Unicode NFC, for comparing names; a name that is not UTF-8
+/// stays as it is.
+fn nfc(path: &Path) -> PathBuf {
+    use unicode_normalization::UnicodeNormalization;
+    path.to_str().map_or_else(|| path.to_path_buf(), |s| PathBuf::from(s.nfc().collect::<String>()))
+}
+
+/// The staged text of the file at `path`, the base of its gutter marks.
+fn staged_text(repo: Option<&git::Repo>, path: &Path) -> Option<String> {
+    let repo = repo?;
+    let rel = path.strip_prefix(&repo.root).ok()?;
+    repo.staged_text(&rel.to_string_lossy().replace('\\', "/"))
 }
 
 /// Numbers the states, in the order the server makes them.
@@ -281,6 +417,7 @@ fn state(id: u32, doc: &Document) -> BufferState {
                         .collect(),
                     selections: cell_ranges(l.selections),
                     matches: cell_ranges(l.matches),
+                    change: l.change.map(line_change),
                 })
                 .collect(),
             cursors: frame
@@ -289,6 +426,16 @@ fn state(id: u32, doc: &Document) -> BufferState {
                 .map(|c| CursorCell { row: c.row as u32, col: c.col as u32, primary: c.primary })
                 .collect(),
         },
+    }
+}
+
+fn line_change(change: vstui_core::diff::LineChange) -> LineChange {
+    use vstui_core::diff::LineChange as Core;
+    match change {
+        Core::Added => LineChange::Added,
+        Core::Modified => LineChange::Modified,
+        Core::RemovedBelow => LineChange::RemovedBelow,
+        Core::RemovedAbove => LineChange::RemovedAbove,
     }
 }
 
@@ -347,6 +494,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
         Event::Request(line) if line.trim().is_empty() => return Ok(Flow::Continue),
         Event::Request(line) => reply_to(server, &line),
         Event::FsChanged(paths) => (notification(Notification::FsChanged(server.fs_changed(&paths))), Flow::Continue),
+        Event::GitChanged => (notification(Notification::ScmChanged(server.git_changed())), Flow::Continue),
         Event::Closed => return Ok(Flow::Exit),
     };
     writeln!(output, "{line}")?;
@@ -1031,5 +1179,279 @@ mod tests {
         let id = open(&mut server, &dir.path().join("a.rs")).buffer_id;
         let state = command(&mut server, id, EditorCommand::Select { line: 1, start: 4, end: 5 });
         assert_eq!((state.cursor_line, state.cursor_col), (2, 6));
+    }
+
+    // Source control.
+
+    use crate::git::testing::{git, repo, repo_with};
+    use vstui_protocol::ChangeKind::*;
+
+    fn server_in(dir: &TempDir) -> Server {
+        let mut server = Server::new(dir.path().canonicalize().unwrap());
+        ok(&mut server, Request::Initialize(InitializeParams { root: None }));
+        server
+    }
+
+    fn marks(state: &BufferState) -> Vec<Option<LineChange>> {
+        state.frame.lines.iter().map(|l| l.change).collect()
+    }
+
+    fn scm(server: &mut Server, request: Request) -> ScmResult {
+        serde_json::from_value(ok(server, request)).unwrap()
+    }
+
+    fn scm_status(server: &mut Server) -> ScmStatus {
+        serde_json::from_value(ok(server, Request::ScmStatus(Empty {}))).unwrap()
+    }
+
+    fn scm_paths(list: &[&str]) -> ScmPaths {
+        ScmPaths { paths: list.iter().map(|s| s.to_string()).collect() }
+    }
+
+    fn listed(changes: &[ScmChange]) -> Vec<(&str, ChangeKind)> {
+        changes.iter().map(|c| (c.path.as_str(), c.kind)).collect()
+    }
+
+    fn commit(server: &mut Server, message: &str, all: bool) -> ScmResult {
+        scm(server, Request::ScmCommit(ScmCommitParams { message: message.into(), all }))
+    }
+
+    #[test]
+    fn scm_status_without_repo() {
+        let (_dir, mut server) = setup();
+        let status = scm_status(&mut server);
+        assert!(status.repo.is_none());
+        assert!(!status.git_missing);
+        let result = scm(&mut server, Request::ScmStage(scm_paths(&["a.txt"])));
+        assert_eq!(result.error.as_deref(), Some("No git repository."));
+    }
+
+    #[test]
+    fn scm_stage_unstage_commit_roundtrip() {
+        let dir = repo_with(&[("a.txt", "a\n")]);
+        let mut server = server_in(&dir);
+        write(&dir.path().join("a.txt"), "b\n");
+        write(&dir.path().join("new.txt"), "n\n");
+        let repo = scm_status(&mut server).repo.unwrap();
+        assert_eq!(listed(&repo.changes), vec![("a.txt", Modified), ("new.txt", Untracked)]);
+        assert_eq!(repo.branch, "main");
+
+        let result = scm(&mut server, Request::ScmStage(scm_paths(&["a.txt"])));
+        assert_eq!(result.error, None);
+        let repo = result.status.repo.unwrap();
+        assert_eq!(listed(&repo.staged), vec![("a.txt", Modified)]);
+        assert_eq!(listed(&repo.changes), vec![("new.txt", Untracked)]);
+
+        let result = scm(&mut server, Request::ScmUnstage(scm_paths(&["a.txt"])));
+        assert!(result.status.repo.unwrap().staged.is_empty());
+
+        scm(&mut server, Request::ScmStage(scm_paths(&["a.txt"])));
+        let result = commit(&mut server, "msg", false);
+        assert_eq!(result.error, None);
+        let repo = result.status.repo.unwrap();
+        assert!(repo.staged.is_empty());
+        assert_eq!(listed(&repo.changes), vec![("new.txt", Untracked)]);
+        assert_eq!(git(dir.path(), &["log", "-1", "--format=%s"]).trim(), "msg");
+    }
+
+    #[test]
+    fn scm_commit_all_stages_changes_first() {
+        let dir = repo_with(&[("a.txt", "a\n")]);
+        let mut server = server_in(&dir);
+        write(&dir.path().join("a.txt"), "b\n");
+        write(&dir.path().join("new.txt"), "n\n");
+        let result = commit(&mut server, "all", true);
+        assert_eq!(result.error, None);
+        let repo = result.status.repo.unwrap();
+        assert!(repo.staged.is_empty() && repo.changes.is_empty(), "{repo:?}");
+        let files = git(dir.path(), &["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(files.lines().collect::<Vec<_>>(), vec!["a.txt", "new.txt"]);
+    }
+
+    #[test]
+    fn scm_commit_error_is_reported() {
+        let dir = repo_with(&[("a.txt", "a\n")]);
+        let mut server = server_in(&dir);
+        let result = commit(&mut server, "nothing", false);
+        assert!(result.error.is_some());
+        assert_eq!(git(dir.path(), &["log", "-1", "--format=%s"]).trim(), "init");
+    }
+
+    #[test]
+    fn scm_unborn_branch() {
+        let dir = repo();
+        write(&dir.path().join("a.txt"), "a\n");
+        let mut server = server_in(&dir);
+        let repo = scm_status(&mut server).repo.unwrap();
+        assert_eq!(repo.branch, "main");
+        assert_eq!(listed(&repo.changes), vec![("a.txt", Untracked)]);
+
+        let result = scm(&mut server, Request::ScmStage(scm_paths(&["a.txt"])));
+        assert_eq!(listed(&result.status.repo.unwrap().staged), vec![("a.txt", Added)]);
+        let result = scm(&mut server, Request::ScmUnstage(scm_paths(&["a.txt"])));
+        assert_eq!(result.error, None);
+        let repo = result.status.repo.unwrap();
+        assert!(repo.staged.is_empty());
+        assert_eq!(listed(&repo.changes), vec![("a.txt", Untracked)]);
+
+        scm(&mut server, Request::ScmStage(scm_paths(&["a.txt"])));
+        let result = commit(&mut server, "first", false);
+        assert_eq!(result.error, None);
+        assert!(result.status.repo.unwrap().staged.is_empty());
+    }
+
+    #[test]
+    fn scm_odd_names() {
+        use unicode_normalization::UnicodeNormalization;
+        let korean: String = "한글.txt".nfd().collect();
+        let names = ["a b.txt", "*.rs", "b.rs", "-x", korean.as_str()];
+        let files: Vec<(&str, &str)> = names.iter().map(|n| (*n, "1\n")).collect();
+        let dir = repo_with(&files);
+        for name in names {
+            write(&dir.path().join(name), "2\n");
+        }
+        let mut server = server_in(&dir);
+        let repo = scm_status(&mut server).repo.unwrap();
+        assert_eq!(repo.changes.len(), 5, "{:?}", repo.changes);
+        let reported = repo.changes.iter().find(|c| c.path.ends_with(".txt") && c.path != "a b.txt").unwrap().path.clone();
+
+        let result = scm(&mut server, Request::ScmStage(scm_paths(&["*.rs"])));
+        assert_eq!(listed(&result.status.repo.unwrap().staged), vec![("*.rs", Modified)]);
+
+        let result = scm(&mut server, Request::ScmDiscard(scm_paths(&["-x"])));
+        assert_eq!(result.error, None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("-x")).unwrap(), "1\n");
+        assert_eq!(std::fs::read_to_string(dir.path().join("b.rs")).unwrap(), "2\n");
+
+        scm(&mut server, Request::ScmStage(scm_paths(&[&reported])));
+        let result = scm(&mut server, Request::ScmUnstage(scm_paths(&["*.rs"])));
+        assert_eq!(listed(&result.status.repo.unwrap().staged), vec![(reported.as_str(), Modified)]);
+    }
+
+    #[test]
+    fn scm_unstage_rename_restores_both_paths() {
+        let dir = repo_with(&[("a.txt", "a\n")]);
+        git(dir.path(), &["mv", "a.txt", "b.txt"]);
+        let mut server = server_in(&dir);
+        let repo = scm_status(&mut server).repo.unwrap();
+        assert_eq!(repo.staged.len(), 1);
+        assert_eq!((repo.staged[0].kind, repo.staged[0].orig_path.as_deref()), (Renamed, Some("a.txt")));
+        let result = scm(&mut server, Request::ScmUnstage(scm_paths(&["b.txt", "a.txt"])));
+        let repo = result.status.repo.unwrap();
+        assert!(repo.staged.is_empty());
+        assert_eq!(listed(&repo.changes), vec![("a.txt", Deleted), ("b.txt", Untracked)]);
+    }
+
+    #[test]
+    fn scm_discard_restores_and_deletes_untracked() {
+        let dir = repo_with(&[("a.txt", "a\n")]);
+        write(&dir.path().join("a.txt"), "b\n");
+        write(&dir.path().join("new.txt"), "n\n");
+        let mut server = server_in(&dir);
+        let result = scm(&mut server, Request::ScmDiscard(scm_paths(&["a.txt", "new.txt"])));
+        assert_eq!(result.error, None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "a\n");
+        assert!(!dir.path().join("new.txt").exists());
+        assert!(result.status.repo.unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn scm_init_creates_repo() {
+        let (dir, mut server) = setup();
+        write(&dir.path().join("a.txt"), "a\n");
+        let result = scm(&mut server, Request::ScmInit(Empty {}));
+        assert_eq!(result.error, None);
+        assert_eq!(listed(&result.status.repo.unwrap().changes), vec![("a.txt", Untracked)]);
+    }
+
+    #[test]
+    fn open_file_in_repo_has_gutter_marks() {
+        let dir = repo_with(&[("a.txt", "a\nb\n")]);
+        write(&dir.path().join("a.txt"), "a\nB\n");
+        let mut server = server_in(&dir);
+        let state = open(&mut server, &dir.path().join("a.txt"));
+        assert_eq!(marks(&state), vec![None, Some(LineChange::Modified), None]);
+    }
+
+    #[test]
+    fn stage_clears_gutter_marks() {
+        let dir = repo_with(&[("a.txt", "a\nb\n")]);
+        write(&dir.path().join("a.txt"), "a\nB\n");
+        let mut server = server_in(&dir);
+        let id = open(&mut server, &dir.path().join("a.txt")).buffer_id;
+        let result = scm(&mut server, Request::ScmStage(scm_paths(&["a.txt"])));
+        let state = result.buffers.iter().find(|b| b.buffer_id == id).expect("buffer listed");
+        assert!(marks(state).iter().all(Option::is_none), "{:?}", marks(state));
+    }
+
+    #[test]
+    fn untracked_file_has_no_marks() {
+        let dir = repo_with(&[("a.txt", "a\n")]);
+        write(&dir.path().join("new.txt"), "x\ny\n");
+        let mut server = server_in(&dir);
+        let state = open(&mut server, &dir.path().join("new.txt"));
+        assert!(marks(&state).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn crlf_file_without_changes_has_no_marks() {
+        let dir = repo();
+        git(dir.path(), &["config", "core.autocrlf", "false"]);
+        write(&dir.path().join("a.txt"), "a\r\nb\r\n");
+        git(dir.path(), &["add", "-A"]);
+        git(dir.path(), &["commit", "-q", "-m", "crlf"]);
+        let mut server = server_in(&dir);
+        let state = open(&mut server, &dir.path().join("a.txt"));
+        assert!(marks(&state).iter().all(Option::is_none), "{:?}", marks(&state));
+    }
+
+    #[test]
+    fn git_changed_rereads_bases() {
+        let dir = repo_with(&[("a.txt", "a\n")]);
+        write(&dir.path().join("a.txt"), "b\n");
+        let mut server = server_in(&dir);
+        let state = open(&mut server, &dir.path().join("a.txt"));
+        assert_eq!(marks(&state)[0], Some(LineChange::Modified));
+        git(dir.path(), &["add", "a.txt"]);
+        let changed = server.git_changed();
+        assert_eq!(changed.buffers.len(), 1);
+        assert!(marks(&changed.buffers[0]).iter().all(Option::is_none));
+        assert!(server.git_changed().buffers.is_empty());
+    }
+
+    #[test]
+    fn scm_discard_reloads_a_buffer_with_a_decomposed_name() {
+        use unicode_normalization::UnicodeNormalization;
+        // macOS file names are often NFD; git reports them NFC.
+        let name: String = "한글.txt".nfd().collect();
+        let dir = repo_with(&[(name.as_str(), "a\nb\n")]);
+        write(&dir.path().join(&name), "a\nB\n");
+        let mut server = server_in(&dir);
+        let id = open(&mut server, &dir.path().join(&name)).buffer_id;
+        let reported = scm_status(&mut server).repo.unwrap().changes[0].path.clone();
+        let result = scm(&mut server, Request::ScmDiscard(scm_paths(&[&reported])));
+        assert_eq!(result.error, None);
+        let state = result.buffers.iter().find(|s| s.buffer_id == id).expect("reloaded");
+        assert_eq!(state.frame.lines[1].text, "b");
+        assert!(marks(state).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn scm_discard_reloads_clean_buffer_and_reports_dirty_one() {
+        let dir = repo_with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        write(&dir.path().join("a.txt"), "A\n");
+        write(&dir.path().join("b.txt"), "B\n");
+        let mut server = server_in(&dir);
+        let a = open(&mut server, &dir.path().join("a.txt")).buffer_id;
+        let b = open(&mut server, &dir.path().join("b.txt")).buffer_id;
+        command(&mut server, b, EditorCommand::Insert { text: "x".into() });
+        let result = scm(&mut server, Request::ScmDiscard(scm_paths(&["a.txt", "b.txt"])));
+        assert_eq!(result.error, None);
+        let clean = result.buffers.iter().find(|s| s.buffer_id == a).expect("a reloaded");
+        assert_eq!(clean.frame.lines[0].text, "a");
+        assert!(marks(clean).iter().all(Option::is_none));
+        assert_eq!(result.conflicts, vec![b]);
+        assert_eq!(server.docs[&b].buffer().text().to_string(), "xB\n");
+        assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).unwrap(), "b\n");
     }
 }

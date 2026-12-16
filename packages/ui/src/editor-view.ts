@@ -1,7 +1,7 @@
 // Draws one buffer: line numbers, highlighted text, selections and cursors.
 
 import { Renderable, type MouseEvent, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
-import type { BufferState, CellRange, RenderLine } from "@vstui/protocol"
+import type { BufferState, CellRange, LineChange, RenderLine } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
 import { color, styleColor, theme } from "./theme"
 
@@ -24,6 +24,14 @@ const WELCOME = [
   "Ctrl+W   Close tab",
   "Ctrl+Q   Quit",
 ]
+
+/** Gutter marks of lines that differ from the staged file (VS Code). */
+const CHANGE_MARKS: Record<LineChange, { glyph: string; color: string }> = {
+  added: { glyph: "▎", color: theme.gutterAdded },
+  modified: { glyph: "▎", color: theme.gutterModified },
+  removedBelow: { glyph: "▁", color: theme.gutterRemoved },
+  removedAbove: { glyph: "▔", color: theme.gutterRemoved },
+}
 
 export class EditorView extends Renderable {
   state: BufferState | null = null
@@ -85,6 +93,8 @@ export class EditorView extends Renderable {
       fill(buf, this.x, y, this.width, 1, rowBg)
       const number = String(line.number).padStart(g - 2)
       buf.drawText(number, this.x + 1, y, color(current ? theme.bright : theme.lineNumber), rowBg)
+      const mark = line.change ? CHANGE_MARKS[line.change] : null
+      if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(mark.color), rowBg)
       this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
     })
 

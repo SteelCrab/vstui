@@ -1,8 +1,10 @@
 // The smaller parts of the screen: activity bar, explorer, tab bar, status bar.
 
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
+import type { ChangeKind } from "@vstui/protocol"
 import type { FileTree } from "./file-tree"
 import { fill, fit, text, width } from "./draw"
+import { changeColor, changeLetter } from "./scm-view"
 import { color, theme } from "./theme"
 
 /** Wide enough for an icon drawn two cells wide, with a margin on each side. */
@@ -64,9 +66,16 @@ export function activityItemAt(row: number, height: number): ActivityItem | null
   return tile < viewTiles(height) ? SIDEBAR_VIEWS[tile]! : null
 }
 
+/** A count on an activity icon: nothing at 0, `99+` past 99. */
+export function badgeText(n: number): string {
+  return n <= 0 ? "" : n > 99 ? "99+" : String(n)
+}
+
 export class ActivityBar extends Renderable {
   /** The view the sidebar shows; null while the sidebar is hidden. */
   active: SidebarView | null = "explorer"
+  /** Counts shown on view icons, such as source control's changes. */
+  badges: Partial<Record<SidebarView, number>> = {}
 
   constructor(
     ctx: RenderContext,
@@ -83,7 +92,10 @@ export class ActivityBar extends Renderable {
   protected override renderSelf(buf: OptimizedBuffer): void {
     fill(buf, this.x, this.y, this.width, this.height, color(theme.panel))
     SIDEBAR_VIEWS.slice(0, viewTiles(this.height)).forEach((view, i) => {
-      this.tile(buf, this.icons[view], this.y + i * TILE, view === this.active)
+      const top = this.y + i * TILE
+      this.tile(buf, this.icons[view], top, view === this.active)
+      const badge = badgeText(this.badges[view] ?? 0)
+      if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), top + TILE - 1, color(theme.bright), color(theme.badge))
     })
     if (this.height >= TILE * 2) this.tile(buf, this.icons.settings, this.y + this.height - TILE, false)
   }
@@ -117,6 +129,8 @@ export class PlaceholderView extends Renderable {
 export class ExplorerView extends Renderable {
   tree: FileTree | null = null
   hasFocus = false
+  /** Git changes by absolute NFC path, files and their folders. */
+  decorations: Map<string, ChangeKind> = new Map()
   private scrollTop = 0
   /** The selection the scroll last followed. The wheel scrolls freely
    * until the selection changes. */
@@ -167,7 +181,15 @@ export class ExplorerView extends Renderable {
       fill(buf, this.x, y, w, 1, rowBg)
       const marker = row.entry.isDir ? (row.expanded ? "▾ " : "▸ ") : "  "
       const label = `${"  ".repeat(row.depth + 1)}${marker}${row.entry.name}`
-      text(buf, this.x, y, label, w, color(selected ? theme.bright : theme.fg), rowBg)
+      const kind = this.decorations.get(row.entry.path.normalize("NFC"))
+      if (!kind) {
+        text(buf, this.x, y, label, w, color(selected ? theme.bright : theme.fg), rowBg)
+        continue
+      }
+      // A changed file: its kind's color and letter; a folder holding changes: a dot.
+      const fg = color(changeColor(kind))
+      text(buf, this.x, y, label, w - 3, fg, rowBg)
+      buf.drawText(row.entry.isDir ? "•" : changeLetter(kind), this.x + w - 2, y, fg, rowBg)
     }
   }
 }
@@ -213,8 +235,26 @@ export class TabBar extends Renderable {
 
 export type StatusMessage = { text: string; error: boolean }
 
+/** Which status bar parts show, by their widths in cells. A message (0:
+ * none) comes first: a question such as "Press Delete again to discard …"
+ * must be read whole. The branch goes first, then the right items. */
+export function statusParts(
+  total: number,
+  workspace: number,
+  branch: number,
+  message: number,
+  right: number,
+): { branch: boolean; right: boolean } {
+  if (message === 0) return { branch: branch > 0, right: true }
+  const fits = (b: boolean, r: boolean) => workspace + (b ? branch + 1 : 0) + message + 2 + (r ? right : 0) <= total
+  if (branch > 0 && fits(true, true)) return { branch: true, right: true }
+  return { branch: false, right: fits(false, true) }
+}
+
 export class StatusBar extends Renderable {
   workspace = ""
+  /** The git branch with its icon; empty outside a repository. */
+  branch = ""
   message: StatusMessage | null = null
   rightItems: string[] = []
 
@@ -225,10 +265,14 @@ export class StatusBar extends Renderable {
   protected override renderSelf(buf: OptimizedBuffer): void {
     const bg = color(theme.panel)
     fill(buf, this.x, this.y, this.width, 1, bg)
-    const rightText = this.rightItems.map((s) => ` ${s} `).join("")
+    const workspace = ` ${this.workspace} `
+    const allRight = this.rightItems.map((s) => ` ${s} `).join("")
+    const show = statusParts(this.width, width(workspace), width(this.branch), this.message ? width(this.message.text) : 0, width(allRight))
+    const rightText = show.right ? allRight : ""
     const rightWidth = width(rightText)
     let x = this.x
-    x += text(buf, x, this.y, ` ${this.workspace} `, this.width - rightWidth, color(theme.bright), color(theme.treeSelectedFocused))
+    x += text(buf, x, this.y, workspace, this.width - rightWidth, color(theme.bright), color(theme.treeSelectedFocused))
+    if (show.branch) x += 1 + text(buf, x + 1, this.y, this.branch, this.width - rightWidth - (x - this.x) - 2, color(theme.fg), bg)
     if (this.message) {
       const fg = color(this.message.error ? theme.error : theme.fg)
       text(buf, x + 1, this.y, this.message.text, this.width - rightWidth - (x - this.x) - 2, fg, bg)

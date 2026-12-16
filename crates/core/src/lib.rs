@@ -1,5 +1,6 @@
 pub mod buffer;
 pub mod columns;
+pub mod diff;
 mod history;
 pub mod view;
 pub mod search;

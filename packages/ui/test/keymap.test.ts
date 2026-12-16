@@ -56,6 +56,8 @@ describe("global keys", () => {
     ["find", key("f", { ctrl: true }), { kind: "find" }],
     ["show search", key("f", { ctrl: true, shift: true }), { kind: "showView", view: "search" }],
     ["show explorer", key("e", { ctrl: true, shift: true }), { kind: "showView", view: "explorer" }],
+    ["show source control", key("g", { ctrl: true, shift: true }), { kind: "showView", view: "scm" }],
+    ["ctrl+g alone does nothing", key("g", { ctrl: true }), null],
     ["replace", key("h", { ctrl: true }), { kind: "replace" }],
     ["find next", key("f3"), { kind: "findNext" }],
     ["find previous", key("f3", { shift: true }), { kind: "findPrevious" }],

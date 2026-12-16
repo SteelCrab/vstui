@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use crate::buffer::Buffer;
 use crate::columns::{char_width, line_len};
+use crate::diff::LineChange;
 
 /// A styled char range inside one line. `start` and `end` are char indices
 /// in the line.
@@ -33,6 +34,8 @@ pub struct RenderLine {
     pub selections: Vec<(usize, usize)>,
     /// Cell ranges of find matches.
     pub matches: Vec<(usize, usize)>,
+    /// How the line differs from the diff base, for the gutter.
+    pub change: Option<LineChange>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,13 +106,23 @@ impl View {
     }
 
     /// `styles[i]` holds the style ranges of visible line `i`. `matches` are
-    /// ascending char ranges of find matches in the whole text.
-    pub fn render(&self, buffer: &Buffer, styles: &[Vec<StyleRange>], matches: &[Range<usize>]) -> Frame {
+    /// ascending char ranges of find matches in the whole text. `changes[i]`
+    /// is the gutter mark of buffer line `i`; missing entries have none.
+    pub fn render(
+        &self,
+        buffer: &Buffer,
+        styles: &[Vec<StyleRange>],
+        matches: &[Range<usize>],
+        changes: &[Option<LineChange>],
+    ) -> Frame {
         let range = self.visible_lines(buffer);
         let lines = range
             .clone()
             .enumerate()
-            .map(|(row, line)| self.render_line(buffer, line, styles.get(row).map(Vec::as_slice).unwrap_or(&[]), matches))
+            .map(|(row, line)| {
+                let styles = styles.get(row).map(Vec::as_slice).unwrap_or(&[]);
+                self.render_line(buffer, line, styles, matches, changes.get(line).copied().flatten())
+            })
             .collect();
         let right = self.left + self.width;
         let cursors = buffer
@@ -126,7 +139,14 @@ impl View {
         Frame { top: self.top, left: self.left, line_count: buffer.text().len_lines(), lines, cursors }
     }
 
-    fn render_line(&self, buffer: &Buffer, line: usize, styles: &[StyleRange], matches: &[Range<usize>]) -> RenderLine {
+    fn render_line(
+        &self,
+        buffer: &Buffer,
+        line: usize,
+        styles: &[StyleRange],
+        matches: &[Range<usize>],
+        change: Option<LineChange>,
+    ) -> RenderLine {
         let slice = buffer.text().line(line);
         let len = line_len(slice);
         let right = self.left + self.width;
@@ -187,7 +207,7 @@ impl View {
             .filter_map(|m| cells(m.start, m.end))
             .collect();
 
-        RenderLine { number: line + 1, text, spans, selections, matches }
+        RenderLine { number: line + 1, text, spans, selections, matches, change }
     }
 }
 
@@ -246,7 +266,7 @@ mod tests {
     fn renders_visible_lines_with_numbers_and_expanded_tabs() {
         let b = buf("a\tb\nxy\nz");
         let v = View { top: 0, left: 0, width: 10, height: 2 };
-        let f = v.render(&b, &[], &[]);
+        let f = v.render(&b, &[], &[], &[]);
         assert_eq!(texts(&f), vec!["a   b", "xy"]);
         assert_eq!(f.lines[1].number, 2);
         assert_eq!(f.line_count, 3);
@@ -255,7 +275,7 @@ mod tests {
     #[test]
     fn cursor_cell_uses_display_columns() {
         let b = buf("x\na\t|b");
-        let f = View::new(10, 5).render(&b, &[], &[]);
+        let f = View::new(10, 5).render(&b, &[], &[], &[]);
         assert_eq!(f.cursors, vec![CursorCell { row: 1, col: 4, primary: true }]);
     }
 
@@ -263,13 +283,13 @@ mod tests {
     fn cursors_outside_view_are_left_out() {
         let b = buf(&format!("|{}", lines(5)));
         let v = View { top: 2, left: 0, width: 10, height: 2 };
-        assert!(v.render(&b, &[], &[]).cursors.is_empty());
+        assert!(v.render(&b, &[], &[], &[]).cursors.is_empty());
     }
 
     #[test]
     fn selection_marks_cells_per_line_including_line_break() {
         let b = buf("a{b\ncd|e");
-        let f = View::new(10, 5).render(&b, &[], &[]);
+        let f = View::new(10, 5).render(&b, &[], &[], &[]);
         assert_eq!(f.lines[0].selections, vec![(1, 3)]);
         assert_eq!(f.lines[1].selections, vec![(0, 2)]);
     }
@@ -278,35 +298,35 @@ mod tests {
     fn horizontal_offset_clips_text() {
         let b = buf("abcdef");
         let v = View { top: 0, left: 2, width: 3, height: 1 };
-        assert_eq!(texts(&v.render(&b, &[], &[])), vec!["cde"]);
+        assert_eq!(texts(&v.render(&b, &[], &[], &[])), vec!["cde"]);
     }
 
     #[test]
     fn wide_char_cut_by_left_edge_becomes_space() {
         let b = buf("한글");
         let v = View { top: 0, left: 1, width: 10, height: 1 };
-        assert_eq!(texts(&v.render(&b, &[], &[])), vec![" 글"]);
+        assert_eq!(texts(&v.render(&b, &[], &[], &[])), vec![" 글"]);
     }
 
     #[test]
     fn style_ranges_become_cell_spans() {
         let b = buf("\tfn x");
         let styles = vec![vec![StyleRange { start: 1, end: 3, style: "keyword" }]];
-        let f = View::new(10, 1).render(&b, &styles, &[]);
+        let f = View::new(10, 1).render(&b, &styles, &[], &[]);
         assert_eq!(f.lines[0].spans, vec![StyleSpan { start: 4, end: 6, style: "keyword" }]);
     }
 
     #[test]
     fn control_chars_render_as_one_visible_cell() {
         let b = buf("a\u{1}b");
-        assert_eq!(texts(&View::new(10, 1).render(&b, &[], &[])), vec!["a?b"]);
+        assert_eq!(texts(&View::new(10, 1).render(&b, &[], &[], &[])), vec!["a?b"]);
     }
 
     #[test]
     fn match_cells_on_visible_lines() {
         let b = buf("|x ab\nab\nab");
         let v = View { top: 0, left: 1, width: 10, height: 2 };
-        let f = v.render(&b, &[], &[2..4, 5..7, 8..10]);
+        let f = v.render(&b, &[], &[2..4, 5..7, 8..10], &[]);
         assert_eq!(f.lines.len(), 2);
         assert_eq!(f.lines[0].matches, vec![(1, 3)]);
         assert_eq!(f.lines[1].matches, vec![(0, 1)]);
@@ -315,7 +335,7 @@ mod tests {
     #[test]
     fn match_across_lines_covers_the_line_break() {
         let b = buf("|ab\ncd");
-        let f = View::new(10, 2).render(&b, &[], &[1..4]);
+        let f = View::new(10, 2).render(&b, &[], &[1..4], &[]);
         assert_eq!(f.lines[0].matches, vec![(1, 3)]);
         assert_eq!(f.lines[1].matches, vec![(0, 1)]);
     }

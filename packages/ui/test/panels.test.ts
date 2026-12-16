@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { activityItemAt, iconSet } from "../src/panels"
+import { activityItemAt, badgeText, iconSet, statusParts } from "../src/panels"
 
 describe("activityItemAt", () => {
   const cases: [number, number, string | null][] = [
@@ -44,4 +44,26 @@ describe("iconSet", () => {
   test("plain symbols for terminals without a Nerd Font", () => {
     expect(Object.values(iconSet("unicode"))).toEqual(["▤", "⌕", "⑂", "✦", "⇄", "⊞", "⚙"])
   })
+})
+
+describe("badgeText", () => {
+  test("a count up to 99, then 99+, nothing at 0", () => {
+    expect([0, 3, 99, 100].map(badgeText)).toEqual(["", "3", "99", "99+"])
+  })
+})
+
+describe("statusParts", () => {
+  // width, workspace, branch, message, right → branch shown, right shown
+  const cases: [number, number, number, number, number, boolean, boolean][] = [
+    [80, 10, 10, 0, 20, true, true],
+    [100, 10, 10, 30, 20, true, true],
+    [72, 10, 10, 30, 20, false, true],
+    [50, 10, 10, 30, 20, false, false],
+    [30, 10, 10, 30, 20, false, false],
+    [60, 10, 0, 30, 20, false, false],
+  ]
+  for (const [w, ws, branch, message, right, wantBranch, wantRight] of cases) {
+    test(`${w} cells, message ${message}`, () =>
+      expect(statusParts(w, ws, branch, message, right)).toEqual({ branch: wantBranch, right: wantRight }))
+  }
 })

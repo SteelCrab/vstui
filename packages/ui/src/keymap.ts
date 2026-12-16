@@ -65,6 +65,8 @@ export function globalAction(k: KeyInput): GlobalAction | null {
       return k.shift ? { kind: "showView", view: "search" } : { kind: "find" }
     case "p": // Without the Kitty keyboard protocol Ctrl+Shift+P arrives as Ctrl+P.
       return { kind: k.shift ? "commandPalette" : "quickOpen" }
+    case "g": // Ctrl+Shift+G needs the Kitty keyboard protocol.
+      return k.shift ? { kind: "showView", view: "scm" } : null
     case "h": // Needs the Kitty keyboard protocol; elsewhere Ctrl+H arrives as Backspace.
       return { kind: "replace" }
   }

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use ropey::Rope;
 
 use crate::buffer::Buffer;
+use crate::diff::{LineChange, line_changes};
 use crate::search::{FindStatus, Matcher, Query};
 use crate::syntax::{Lang, Syntax};
 use crate::view::{Frame, View};
@@ -44,6 +45,11 @@ pub struct Document {
     /// Fingerprint of the bytes this document last read from or wrote to
     /// its file; `None` when the file did not exist.
     disk: Option<u64>,
+    /// The text the gutter compares with (the staged file), LF line
+    /// breaks; `None` gives no marks.
+    diff_base: Option<String>,
+    /// The gutter mark of each line, from `diff_base`.
+    changes: Vec<Option<LineChange>>,
     pub view: View,
 }
 
@@ -84,7 +90,17 @@ impl Document {
         let buffer = Buffer::new(&content);
         let lang = Lang::from_path(path);
         let syntax = lang.map(|l| Syntax::new(l, buffer.text()));
-        Ok(Self { path: path.to_path_buf(), buffer, lang, syntax, find: None, disk, view: View::new(80, 24) })
+        Ok(Self {
+            path: path.to_path_buf(),
+            buffer,
+            lang,
+            syntax,
+            find: None,
+            disk,
+            diff_base: None,
+            changes: Vec::new(),
+            view: View::new(80, 24),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -117,6 +133,28 @@ impl Document {
         if let Some(find) = self.find.as_mut().filter(|_| !edits.is_empty()) {
             find.refresh(self.buffer.text());
         }
+        if !edits.is_empty() {
+            self.refresh_changes();
+        }
+    }
+
+    /// Sets the text the gutter compares with; CRLF counts as LF, as in the
+    /// buffer. Returns whether it differs from the previous base.
+    pub fn set_diff_base(&mut self, base: Option<&str>) -> bool {
+        let base = base.map(|b| b.replace("\r\n", "\n"));
+        if base == self.diff_base {
+            return false;
+        }
+        self.diff_base = base;
+        self.refresh_changes();
+        true
+    }
+
+    fn refresh_changes(&mut self) {
+        self.changes = match &self.diff_base {
+            Some(base) => line_changes(base, &self.buffer.text().to_string()),
+            None => Vec::new(),
+        };
     }
 
     /// Starts or changes the find query and selects the first match that
@@ -272,7 +310,7 @@ impl Document {
             None => Vec::new(),
         };
         let matches = self.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
-        self.view.render(&self.buffer, &styles, matches)
+        self.view.render(&self.buffer, &styles, matches, &self.changes)
     }
 }
 
@@ -280,6 +318,54 @@ impl Document {
 mod tests {
     use super::*;
     use crate::buffer::{Motion, Selection};
+
+    fn marks(doc: &Document) -> Vec<Option<LineChange>> {
+        doc.frame().lines.iter().map(|l| l.change).collect()
+    }
+
+    fn open_with(content: &str) -> (tempfile::TempDir, Document) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, content).unwrap();
+        let doc = Document::open(&path).unwrap();
+        (dir, doc)
+    }
+
+    #[test]
+    fn diff_base_marks_lines_and_follows_edits() {
+        let (_dir, mut doc) = open_with("a\nb\n");
+        doc.set_diff_base(Some("a\nb\n"));
+        assert_eq!(marks(&doc), vec![None, None, None]);
+        doc.edit(|b| b.click(1, 0, false));
+        doc.edit(|b| b.insert("X"));
+        assert_eq!(marks(&doc), vec![None, Some(LineChange::Modified), None]);
+        doc.edit(Buffer::undo);
+        assert_eq!(marks(&doc), vec![None, None, None]);
+    }
+
+    #[test]
+    fn diff_base_none_clears_marks() {
+        let (_dir, mut doc) = open_with("a\n");
+        doc.set_diff_base(Some("x\n"));
+        assert_eq!(marks(&doc)[0], Some(LineChange::Modified));
+        doc.set_diff_base(None);
+        assert_eq!(marks(&doc), vec![None, None]);
+    }
+
+    #[test]
+    fn crlf_base_matches_crlf_file() {
+        let (_dir, mut doc) = open_with("a\r\nb\r\n");
+        doc.set_diff_base(Some("a\r\nb\r\n"));
+        assert_eq!(marks(&doc), vec![None, None, None]);
+    }
+
+    #[test]
+    fn set_diff_base_reports_change() {
+        let (_dir, mut doc) = open_with("a");
+        assert!(doc.set_diff_base(Some("a")));
+        assert!(!doc.set_diff_base(Some("a")));
+        assert!(doc.set_diff_base(None));
+    }
 
     #[test]
     fn edit_and_save_keeps_crlf() {
