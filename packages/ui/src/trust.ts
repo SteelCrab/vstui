@@ -13,6 +13,8 @@ export interface TrustHost {
   run(task: () => Promise<void>): void
   pick(placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>): void
   flash(text: string, error: boolean): void
+  /** The trust changed (Workspace Trust turned off counts as trusted). */
+  trustChanged(trusted: boolean): void
 }
 
 const item = (label: string, index: number): PickerItem => ({ id: String(index), label, labelMatches: [] })
@@ -36,6 +38,7 @@ export class WorkspaceTrust {
     rpc.on("workspace/trustChanged", (params) =>
       host.run(async () => {
         this.state = params
+        host.trustChanged(params.trusted)
       }),
     )
   }

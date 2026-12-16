@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::BufferState;
+use crate::{BufferState, TextPosition, TextRange};
 
 /// A cell of the editor's text area, counted from its top left.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
@@ -306,4 +306,68 @@ pub struct LanguageMessageParams {
 #[serde(rename_all = "camelCase")]
 pub struct LanguageEditedParams {
     pub buffers: Vec<BufferState>,
+}
+
+/// Asks where an extension's language provider is asked: at the primary
+/// cursor, or at the char of a cell under the mouse.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguagePositionParams {
+    pub buffer_id: u32,
+    #[ts(optional)]
+    #[serde(default)]
+    pub at: Option<CellPosition>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguagePositionResult {
+    /// VS Code's position (UTF-16 code units); `None` past the end of the
+    /// line under the mouse.
+    pub position: Option<TextPosition>,
+    /// The word before the position, which a completion replaces.
+    pub prefix: String,
+}
+
+/// A location an extension gave, in VS Code's positions.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalLocation {
+    pub uri: String,
+    pub range: TextRange,
+}
+
+/// Turns extensions' locations into locations as the UI lists them.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeLocationsParams {
+    pub locations: Vec<ExternalLocation>,
+}
+
+/// A problem an extension reports, in VS Code's positions.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalDiagnostic {
+    pub range: TextRange,
+    /// VS Code's severity: 0 error, 1 warning, 2 information, 3 hint.
+    pub severity: u32,
+    pub message: String,
+    #[ts(optional)]
+    #[serde(default)]
+    pub source: Option<String>,
+    #[ts(optional)]
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+/// The problems a source (an extension's diagnostic collection) reports
+/// for a file; they replace what it reported before. They show with the
+/// language servers' problems.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SetDiagnosticsParams {
+    /// Such as `publisher.name:collection`.
+    pub source: String,
+    pub path: String,
+    pub diagnostics: Vec<ExternalDiagnostic>,
 }

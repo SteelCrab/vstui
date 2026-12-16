@@ -13,6 +13,18 @@ export type BufferState = { bufferId: number,
  */
 seq: number, path: string, language?: string, dirty: boolean, 
 /**
+ * Grows with every change of the text, as VS Code's document version.
+ */
+version: number, 
+/**
+ * The buffer has no file (an untitled or an output buffer) and is not saved.
+ */
+isVirtual: boolean, 
+/**
+ * The buffer refuses edits, such as an extension's output.
+ */
+readOnly: boolean, 
+/**
  * Primary cursor, 1-based, for the status bar.
  */
 cursorLine: number, cursorCol: number, cursorCount: number, 

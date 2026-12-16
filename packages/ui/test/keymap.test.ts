@@ -58,6 +58,8 @@ describe("global keys", () => {
     ["show explorer", key("e", { ctrl: true, shift: true }), { kind: "showView", view: "explorer" }],
     ["show source control", key("g", { ctrl: true, shift: true }), { kind: "showView", view: "scm" }],
     ["ctrl+g alone does nothing", key("g", { ctrl: true }), null],
+    ["show extensions", key("x", { ctrl: true, shift: true }), { kind: "showView", view: "extensions" }],
+    ["ctrl+x is not global (cut)", key("x", { ctrl: true }), null],
     ["open settings", key(",", { ctrl: true }), { kind: "showView", view: "settings" }],
     ["replace", key("h", { ctrl: true }), { kind: "replace" }],
     ["open chat", key("i", { ctrl: true, meta: true }), { kind: "showView", view: "agents" }],

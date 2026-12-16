@@ -140,6 +140,9 @@ pub struct Languages {
     /// The UI was told a server waits for trust.
     trust_asked: bool,
     changes: watchers::Changes,
+    /// Ids for the diagnostics of other sources (extensions), by source;
+    /// they share the numbers of servers, so they never collide.
+    external: HashMap<String, u32>,
 }
 
 impl Languages {
@@ -164,6 +167,7 @@ impl Languages {
             trust: TrustState { enabled: true, trusted: false, folder: String::new() },
             trust_asked: false,
             changes: watchers::Changes::new(),
+            external: HashMap::new(),
         }
     }
 
@@ -1086,6 +1090,34 @@ impl Languages {
         self.clients[index].respond(id, result);
     }
 
+    /// The problems an extension's collection reports for a file; they
+    /// show with the servers' problems, and an empty list takes them away.
+    pub fn set_external_diagnostics(&mut self, p: SetDiagnosticsParams, docs: &mut HashMap<u32, Document>) {
+        let next = &mut self.next_id;
+        let id = *self.external.entry(p.source).or_insert_with(|| {
+            *next += 1;
+            *next - 1
+        });
+        let list: Vec<Value> = p
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let severity = d.severity.min(3) + 1;
+                json!({"range": d.range, "severity": severity, "message": d.message, "source": d.source, "code": d.code})
+            })
+            .collect();
+        let path = real_path(Path::new(&p.path));
+        let entry = self.diagnostics.entry(path.clone()).or_default();
+        match list.is_empty() {
+            true => entry.remove(&id),
+            false => entry.insert(id, (Encoding::Utf16, list)),
+        };
+        if entry.is_empty() {
+            self.diagnostics.remove(&path);
+        }
+        self.publish(&path, docs);
+    }
+
     /// Diagnostics of a file, drawn in its open buffer, sent to the UI.
     fn publish(&mut self, path: &Path, docs: &mut HashMap<u32, Document>) {
         let open: Option<u32> = docs.iter().find(|(_, d)| d.path() == path).map(|(&id, _)| id);
@@ -1261,6 +1293,25 @@ fn apply_workspace_edit(edit: &Value, encoding: Encoding, docs: &mut HashMap<u32
         }
     }
     result
+}
+
+/// Where an extension's provider is asked, in VS Code's positions: the
+/// primary cursor, or the char at a cell under the mouse.
+pub fn position_for_extensions(doc: &Document, at: Option<CellPosition>) -> LanguagePositionResult {
+    let pos = match at {
+        Some(cell) => pos_at_cell(doc, cell),
+        None => Some(doc.buffer().primary().head),
+    };
+    let Some(pos) = pos else { return LanguagePositionResult { position: None, prefix: String::new() } };
+    let text = doc.buffer().text();
+    let word = convert::word_start(text, pos);
+    LanguagePositionResult { position: Some(crate::documents::position(doc.buffer(), pos)), prefix: text.slice(word..pos).to_string() }
+}
+
+/// Extensions' locations as the UI lists them.
+pub fn describe_locations(locations: &[ExternalLocation], docs: &HashMap<u32, Document>) -> LocationsResult {
+    let items = locations.iter().filter_map(|l| location_item(&l.uri, &json!(l.range), Encoding::Utf16, docs)).collect();
+    LocationsResult { locations: items }
 }
 
 /// A location as the UI lists it, with its line for a preview.

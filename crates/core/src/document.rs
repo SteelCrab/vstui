@@ -53,9 +53,13 @@ pub struct Document {
     changes: Vec<Option<LineChange>>,
     /// VS Code's language id, such as `rust`; `None` is plain text.
     language_id: Option<String>,
-    /// Grows with every change of the text.
-    revision: u64,
     diagnostics: Vec<Diagnostic>,
+    /// Grows with every change of the text.
+    version: u32,
+    /// Made by [`Document::from_text`]: `path` is only a name.
+    is_virtual: bool,
+    /// Edits are refused by the server, such as in an extension's output.
+    pub read_only: bool,
     pub view: View,
 }
 
@@ -106,10 +110,45 @@ impl Document {
             diff_base: None,
             changes: Vec::new(),
             language_id: None,
-            revision: 0,
             diagnostics: Vec::new(),
+            version: 1,
+            is_virtual: false,
+            read_only: false,
             view: View::new(80, 24),
         })
+    }
+
+    /// A document that holds `text` and has no file: `name` stands in
+    /// for its path. It is never read from or written to disk by itself.
+    pub fn from_text(name: &str, text: &str, lang: Option<Lang>) -> Self {
+        let buffer = Buffer::new(text);
+        let syntax = lang.map(|l| Syntax::new(l, buffer.text()));
+        Self {
+            path: PathBuf::from(name),
+            buffer,
+            lang,
+            syntax,
+            find: None,
+            disk: None,
+            diff_base: None,
+            changes: Vec::new(),
+            language_id: None,
+            diagnostics: Vec::new(),
+            version: 1,
+            is_virtual: true,
+            read_only: false,
+            view: View::new(80, 24),
+        }
+    }
+
+    /// Whether the document has no file; see [`Document::from_text`].
+    pub fn is_virtual(&self) -> bool {
+        self.is_virtual
+    }
+
+    /// Grows with every change of the text, as VS Code's document version.
+    pub fn version(&self) -> u32 {
+        self.version
     }
 
     pub fn path(&self) -> &Path {
@@ -135,7 +174,7 @@ impl Document {
     /// Grows with every change of the text, so a reader can tell whether
     /// the text changed since it last looked.
     pub fn revision(&self) -> u64 {
-        self.revision
+        u64::from(self.version)
     }
 
     pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -173,7 +212,7 @@ impl Document {
             find.refresh(self.buffer.text());
         }
         if !edits.is_empty() {
-            self.revision += 1;
+            self.version += 1;
             diagnostic::shift(&mut self.diagnostics, &edits);
             self.refresh_changes();
         }
@@ -383,6 +422,32 @@ mod tests {
         std::fs::write(&path, content).unwrap();
         let doc = Document::open(&path).unwrap();
         (dir, doc)
+    }
+
+    #[test]
+    fn version_grows_with_text_changes_only() {
+        let (_dir, mut doc) = open_with("a\n");
+        let first = doc.version();
+        doc.edit(|b| b.move_cursors(Motion::Right, false));
+        assert_eq!(doc.version(), first);
+        doc.edit(|b| b.insert("x"));
+        assert_eq!(doc.version(), first + 1);
+        doc.edit(Buffer::undo);
+        assert_eq!(doc.version(), first + 2);
+        doc.reload("new\n");
+        assert_eq!(doc.version(), first + 3);
+    }
+
+    #[test]
+    fn a_document_from_text_has_no_file() {
+        let doc = Document::from_text("Untitled-1", "fn a() {}\n", Lang::from_name("rust"));
+        assert_eq!(doc.path(), Path::new("Untitled-1"));
+        assert_eq!(doc.lang(), Some(Lang::Rust));
+        assert_eq!(doc.buffer().text().to_string(), "fn a() {}\n");
+        assert!(!doc.buffer().is_dirty());
+        assert!(doc.is_virtual());
+        assert_eq!(Lang::from_name("typescriptreact"), Some(Lang::Tsx));
+        assert_eq!(Lang::from_name("plaintext"), None);
     }
 
     #[test]

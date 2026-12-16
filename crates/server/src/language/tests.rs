@@ -931,3 +931,51 @@ fn a_restart_does_not_wait_for_the_old_server_to_stop() {
     assert!(started.elapsed() < Duration::from_millis(500), "it waited {:?}", started.elapsed());
     h.received("initialize", 2);
 }
+
+#[test]
+fn positions_for_extensions_count_utf16_units() {
+    let mut h = H::new(&[("a.rs", "é😀 ab_c x\n")], handler(|_, _| None));
+    let id = h.open("a.rs");
+    h.select(id, 0, 7);
+    let at = h.call("language/position", json!({"bufferId": id}));
+    assert_eq!(at, json!({"position": {"line": 0, "character": 8}, "prefix": "ab_c"}));
+    // The cell under the mouse: 😀 takes two cells.
+    let at = h.call("language/position", json!({"bufferId": id, "at": {"row": 0, "col": 4}}));
+    assert_eq!(at["position"], json!({"line": 0, "character": 4}));
+    assert_eq!(h.call("language/position", json!({"bufferId": id, "at": {"row": 0, "col": 30}}))["position"], Value::Null);
+}
+
+#[test]
+fn locations_from_extensions_get_chars_and_previews() {
+    let mut h = H::new(&[("a.rs", "x\n"), ("b.rs", "  😀 target\n")], handler(|_, _| None));
+    h.open("a.rs");
+    let range = json!({"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 11}});
+    let result = h.call("language/describeLocations", json!({"locations": [{"uri": h.uri("b.rs"), "range": range}]}));
+    let b = h.root.join("b.rs").display().to_string();
+    assert_eq!(result["locations"], json!([{"path": b, "line": 0, "start": 4, "end": 10, "preview": "😀 target"}]));
+}
+
+#[test]
+fn extension_diagnostics_show_with_the_servers() {
+    let mut h = H::new(&[("a.rs", "let 😀 = bad;\n")], handler(|_, _| None));
+    let id = h.open("a.rs");
+    let path = h.root.join("a.rs").display().to_string();
+    let range = json!({"start": {"line": 0, "character": 9}, "end": {"line": 0, "character": 12}});
+    let diagnostic = json!({"range": range, "severity": 1, "message": "bad word", "source": "lint"});
+    let params = json!({"source": "test.lint:words", "path": path, "diagnostics": [diagnostic]});
+    assert_eq!(h.call("language/setDiagnostics", params), json!({}));
+    let note = h.note("language/diagnostics", |p| p["problems"].as_array().is_some_and(|p| !p.is_empty()));
+    let problem = &note["problems"][0];
+    assert_eq!((problem["line"].as_u64(), problem["column"].as_u64(), problem["endColumn"].as_u64()), (Some(0), Some(8), Some(11)));
+    assert_eq!(
+        (problem["severity"].as_str(), problem["message"].as_str(), problem["source"].as_str()),
+        (Some("warning"), Some("bad word"), Some("lint"))
+    );
+    let marks = &note["buffers"][0]["frame"]["lines"][0]["marks"];
+    // Marks count screen cells: 😀 takes two.
+    assert_eq!(marks, &json!([{"start": 9, "end": 12, "severity": "warning"}]));
+    assert_eq!(note["buffers"][0]["bufferId"], id);
+    // An empty list takes them away.
+    h.call("language/setDiagnostics", json!({"source": "test.lint:words", "path": path, "diagnostics": []}));
+    h.note("language/diagnostics", |p| p["problems"] == json!([]));
+}

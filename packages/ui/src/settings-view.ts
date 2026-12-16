@@ -64,10 +64,25 @@ export function parseValue(schema: SettingSchema, typed: string): { value: Setti
   }
   if (kind.type === "integer") {
     const n = /^\s*-?\d+\s*$/.test(typed) ? Number(typed) : NaN
-    if (Number.isInteger(n) && n >= kind.min && n <= kind.max) return { value: n }
-    return { error: `${schema.title} must be an integer from ${kind.min} to ${kind.max}.` }
+    if (Number.isSafeInteger(n) && n >= kind.min && n <= kind.max) return { value: n }
+    const min = kind.min <= -Number.MAX_SAFE_INTEGER ? null : kind.min
+    const max = kind.max >= Number.MAX_SAFE_INTEGER ? null : kind.max
+    return { error: `${schema.title} must be an integer${bounds(min, max)}.` }
+  }
+  if (kind.type === "number") {
+    const n = typed.trim() === "" ? NaN : Number(typed)
+    if (Number.isFinite(n) && (kind.min === null || n >= kind.min) && (kind.max === null || n <= kind.max)) return { value: n }
+    return { error: `${schema.title} must be a number${bounds(kind.min, kind.max)}.` }
   }
   return { value: typed.trim() }
+}
+
+/** " from 1 to 16", " of at least 1", " of at most 9" or nothing. */
+function bounds(min: number | null, max: number | null): string {
+  if (min !== null && max !== null) return ` from ${min} to ${max}`
+  if (min !== null) return ` of at least ${min}`
+  if (max !== null) return ` of at most ${max}`
+  return ""
 }
 
 export class SettingsModel {

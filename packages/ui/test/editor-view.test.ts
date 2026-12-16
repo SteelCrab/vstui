@@ -19,6 +19,9 @@ function state(lines: RenderLine[]): BufferState {
     cursorLine: 1,
     cursorCol: 1,
     cursorCount: 1,
+    version: 1,
+    isVirtual: false,
+    readOnly: false,
     frame: { lines, cursors: [{ row: 0, col: 0, primary: true }], lineCount: lines.length, top: 0, left: 0 },
   }
 }

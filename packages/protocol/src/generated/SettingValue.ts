@@ -3,4 +3,4 @@
 /**
  * The value of a setting.
  */
-export type SettingValue = boolean | number | string | Array<string> | { [key: string]: unknown };
+export type SettingValue = boolean | number | number | string | Array<string> | { [key: string]: unknown };
