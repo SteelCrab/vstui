@@ -1,0 +1,139 @@
+// Key bindings (VS Code style). Pure functions from a key to an action.
+
+import type { EditorCommand, MotionKind } from "@vstui/protocol"
+
+/** The fields of OpenTUI's KeyEvent that the bindings read. */
+export type KeyInput = {
+  name: string
+  sequence: string
+  ctrl: boolean
+  shift: boolean
+  meta: boolean
+  option: boolean
+}
+
+export type GlobalAction =
+  | { kind: "save" }
+  | { kind: "closeTab" }
+  | { kind: "quit" }
+  | { kind: "toggleSidebar" }
+  | { kind: "toggleFocus" }
+  | { kind: "nextTab" }
+  | { kind: "prevTab" }
+
+export type EditorAction = { kind: "command"; command: EditorCommand }
+
+export type ExplorerAction =
+  | { kind: "move"; delta: number }
+  | { kind: "activate" }
+  | { kind: "collapse" }
+  | { kind: "toggleFocus" }
+
+const PAGE = 10
+
+export function globalAction(k: KeyInput): GlobalAction | null {
+  if (!k.ctrl) return null
+  switch (k.name) {
+    case "s":
+      return { kind: "save" }
+    case "w":
+      return { kind: "closeTab" }
+    case "q":
+    case "c": // No clipboard yet, so Ctrl+C is a safe way out.
+      return { kind: "quit" }
+    case "b":
+      return { kind: "toggleSidebar" }
+    case "e":
+      return { kind: "toggleFocus" }
+    case "pagedown":
+      return { kind: "nextTab" }
+    case "pageup":
+      return { kind: "prevTab" }
+  }
+  return null
+}
+
+const command = (command: EditorCommand): EditorAction => ({ kind: "command", command })
+const move = (motion: MotionKind, extend: boolean): EditorAction => command({ type: "move", motion, extend })
+
+export function editorAction(k: KeyInput): EditorAction | null {
+  const alt = k.meta || k.option
+  if (k.ctrl && alt && (k.name === "up" || k.name === "down")) {
+    return command({ type: k.name === "up" ? "addCursorAbove" : "addCursorBelow" })
+  }
+  switch (k.name) {
+    case "left":
+      return move(alt || k.ctrl ? "wordLeft" : "left", k.shift)
+    case "right":
+      return move(alt || k.ctrl ? "wordRight" : "right", k.shift)
+    case "up":
+      return move("up", k.shift)
+    case "down":
+      return move("down", k.shift)
+    case "home":
+      return move(k.ctrl ? "docStart" : "lineStart", k.shift)
+    case "end":
+      return move(k.ctrl ? "docEnd" : "lineEnd", k.shift)
+    case "pageup":
+      return move("pageUp", k.shift)
+    case "pagedown":
+      return move("pageDown", k.shift)
+    case "return":
+    case "enter":
+      return command({ type: "newline" })
+    case "backspace":
+      return command({ type: "backspace" })
+    case "delete":
+      return command({ type: "deleteForward" })
+    case "tab":
+      return k.shift ? null : command({ type: "tab" })
+    case "escape":
+      return command({ type: "collapseCursors" })
+  }
+  if (k.ctrl) {
+    switch (k.name) {
+      case "z":
+        return command({ type: k.shift ? "redo" : "undo" })
+      case "y":
+        return command({ type: "redo" })
+      case "a":
+        return command({ type: "selectAll" })
+    }
+    return null
+  }
+  // Terminals send option+left/right as ESC b / ESC f.
+  if (k.meta && (k.name === "b" || k.name === "f")) {
+    return move(k.name === "b" ? "wordLeft" : "wordRight", k.shift)
+  }
+  if (alt) return null
+  const text = k.name === "space" ? " " : k.sequence
+  return isPrintable(text) ? command({ type: "insert", text }) : null
+}
+
+export function explorerAction(k: KeyInput): ExplorerAction | null {
+  switch (k.name) {
+    case "down":
+      return { kind: "move", delta: 1 }
+    case "up":
+      return { kind: "move", delta: -1 }
+    case "pagedown":
+      return { kind: "move", delta: PAGE }
+    case "pageup":
+      return { kind: "move", delta: -PAGE }
+    case "return":
+    case "enter":
+    case "right":
+    case "space":
+      return { kind: "activate" }
+    case "left":
+      return { kind: "collapse" }
+    case "escape":
+      return { kind: "toggleFocus" }
+  }
+  return null
+}
+
+function isPrintable(text: string): boolean {
+  // Any C0/C1 control char or DEL means the sequence is a control key.
+  return text.length > 0 && !/[\u0000-\u001f\u007f-\u009f]/.test(text)
+}

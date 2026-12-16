@@ -1,0 +1,18 @@
+[package]
+name = "vstui-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vstui-server"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+vstui-core.workspace = true
+vstui-protocol.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

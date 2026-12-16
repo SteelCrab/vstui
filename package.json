@@ -1,0 +1,12 @@
+{
+  "name": "vstui",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "build:server": "cargo build -p vstui-server",
+    "dev": "cargo build -p vstui-server && bun packages/ui/src/main.ts",
+    "test": "cargo build -p vstui-server && cargo test --workspace && bun test packages/ui",
+    "typecheck": "tsc -p packages/ui --noEmit"
+  }
+}
