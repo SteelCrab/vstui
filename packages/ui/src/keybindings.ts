@@ -46,33 +46,53 @@ export function defaultBindings(commands: CommandSpec[] = COMMANDS): Binding[] {
 }
 
 /** Every binding, lowest priority first: extensions', the defaults, then
- * the user's entries in file order. A user entry whose command starts with
- * `-` removes the bindings before it of that command, with that key (any
- * key when it has none) and that `when` clause when it has one. */
+ * the user's entries in file order. An entry whose command starts with `-`
+ * removes bindings (see `remove`): an extension's, from extensions' and the
+ * default keys; a user's, from every binding before it. */
 export function compileBindings(defaults: Binding[], extension: EntryLike[], user: EntryLike[]): { bindings: Binding[]; errors: string[] } {
-  const bindings: Binding[] = [...extension.flatMap((e) => {
-    const b = binding(e, "extension")
-    return "error" in b ? [] : [b]
-  }), ...defaults]
+  const parsed = (entries: EntryLike[], source: Source) => entries.map((e) => binding(e, source))
+  const own = parsed(extension, "extension").flatMap((b) => ("error" in b ? [] : [b]))
+  // Extensions' removals apply to the built-in keys and to extensions' keys.
+  const bindings: Binding[] = [...own.filter((b) => !b.command.startsWith("-")), ...defaults]
+  for (const b of own) if (b.command.startsWith("-")) remove(bindings, b)
   const errors: string[] = []
-  for (const entry of user) {
-    const b = binding(entry, "user")
+  for (const b of parsed(user, "user")) {
     if ("error" in b) {
       errors.push(b.error)
       continue
     }
-    if (!b.command.startsWith("-")) {
-      if (b.keys.length > 0) bindings.push(b)
-      continue
-    }
-    const command = b.command.slice(1)
-    for (let i = bindings.length - 1; i >= 0; i--) {
-      const old = bindings[i]!
-      const same = old.command === command && (b.keys.length === 0 || sameKeys(old.keys, b.keys)) && (!b.whenText || old.whenText === b.whenText)
-      if (same) bindings.splice(i, 1)
-    }
+    if (b.command.startsWith("-")) remove(bindings, b)
+    else if (b.keys.length > 0) bindings.push(b)
   }
   return { bindings, errors }
+}
+
+/** Removes the bindings the `-command` binding `removal` names: that
+ * command, with its key (any key when it has none) and its `when` clause
+ * (any when it has none). */
+function remove(bindings: Binding[], removal: Binding): void {
+  const command = removal.command.slice(1)
+  const when = sameWhen(removal.whenText)
+  for (let i = bindings.length - 1; i >= 0; i--) {
+    const old = bindings[i]!
+    const same = old.command === command && (removal.keys.length === 0 || sameKeys(old.keys, removal.keys)) && (!removal.whenText || sameWhen(old.whenText) === when)
+    if (same) bindings.splice(i, 1)
+  }
+}
+
+/** A `when` clause without the spaces outside its quoted strings, so that
+ * `a&&b` and `a && b` compare equal. */
+function sameWhen(text: string): string {
+  let out = ""
+  let quote = ""
+  for (const ch of text) {
+    if (quote) {
+      if (ch === quote) quote = ""
+    } else if (ch === "'" || ch === '"') quote = ch
+    else if (/\s/.test(ch)) continue
+    out += ch
+  }
+  return out
 }
 
 export type Resolution =
@@ -120,8 +140,10 @@ export class KeyResolver {
   }
 }
 
-/** The key the palette shows for a command: its binding with the highest priority. */
+/** The key the palette shows for a command, as VS Code: the user's last
+ * key for it, else its first default key, else an extension's first. */
 export function keyLabelOf(bindings: Binding[], command: string): string | undefined {
-  for (let i = bindings.length - 1; i >= 0; i--) if (bindings[i]!.command === command) return keysLabel(bindings[i]!.keys)
-  return undefined
+  const own = bindings.filter((b) => b.command === command)
+  const shown = own.findLast((b) => b.source === "user") ?? own.find((b) => b.source === "default") ?? own[0]
+  return shown ? keysLabel(shown.keys) : undefined
 }

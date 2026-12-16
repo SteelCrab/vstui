@@ -7,7 +7,19 @@ import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntr
 const tab = { path: "/w/src/main.rs", language: "rust", readOnly: false, cursorCount: 1, frame: { lines: [{ selections: [] }] } } as unknown as BufferState
 
 function source(over: Partial<ContextSource> = {}): ContextSource {
-  return { focus: "editor", pickerOpen: false, sidebarOpen: true, sidebarView: "explorer", findOpen: false, tab, settings: {}, extra: new Map(), platform: "linux", ...over }
+  return {
+    focus: "editor",
+    pickerOpen: false,
+    sidebarOpen: true,
+    sidebarView: "explorer",
+    sidebarTextInput: false,
+    findOpen: false,
+    tab,
+    settings: {},
+    extra: new Map(),
+    platform: "linux",
+    ...over,
+  }
 }
 
 describe("context keys", () => {
@@ -21,12 +33,28 @@ describe("context keys", () => {
     expect([g2("editorHasSelection"), g2("editorHasMultipleSelections")]).toEqual([true, true])
   })
 
+  test("no editor has focus on the welcome page", () => {
+    const get = contextKeys(source({ tab: null }))
+    expect([get("editorTextFocus"), get("editorFocus"), get("textInputFocus"), get("editorLangId")]).toEqual([false, false, false, undefined])
+  })
+
+  test("text fields outside the editor have text input focus", () => {
+    const find = contextKeys(source({ focus: "find", findOpen: true }))
+    expect([find("textInputFocus"), find("inputFocus"), find("editorTextFocus")]).toEqual([true, true, false])
+    const field = contextKeys(source({ focus: "sidebar", sidebarView: "scm", sidebarTextInput: true }))
+    expect([field("textInputFocus"), field("inputFocus")]).toEqual([true, true])
+    const list = contextKeys(source({ focus: "sidebar", sidebarView: "search", sidebarTextInput: false }))
+    expect([list("textInputFocus"), list("inputFocus")]).toEqual([false, false])
+    const tree = contextKeys(source({ focus: "sidebar" }))
+    expect([tree("textInputFocus"), tree("inputFocus")]).toEqual([false, false])
+  })
+
   test("the sidebar's keys", () => {
     const get = contextKeys(source({ focus: "sidebar", sidebarView: "explorer" }))
     expect([get("sideBarVisible"), get("sideBarFocus"), get("explorerViewletVisible"), get("filesExplorerFocus"), get("editorTextFocus")]).toEqual([true, true, true, true, false])
     expect(get("activeViewlet")).toBe("workbench.view.explorer")
     expect(get("view")).toBe("workbench.explorer.fileView")
-    const search = contextKeys(source({ focus: "sidebar", sidebarView: "search" }))
+    const search = contextKeys(source({ focus: "sidebar", sidebarView: "search", sidebarTextInput: true }))
     expect([search("searchViewletVisible"), search("inputFocus"), search("activeViewlet")]).toEqual([true, true, "workbench.view.search"])
     const hidden = contextKeys(source({ sidebarOpen: false }))
     expect([hidden("sideBarVisible"), hidden("activeViewlet")]).toEqual([false, undefined])

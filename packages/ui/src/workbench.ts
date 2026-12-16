@@ -21,7 +21,17 @@ import { tmpdir } from "node:os"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AgentsModel, AgentsView, providerName, type AgentsIntent } from "./agents-view"
-import { builtinThemes, extensionThemes, findTheme, loadTheme, themeItems, themeSettingName, type LoadedTheme, type ThemeInfo } from "./color-theme"
+import {
+  builtinThemes,
+  extensionThemes,
+  findTheme,
+  loadTheme,
+  themeItems,
+  themeSettingName,
+  themeSettingValue,
+  type LoadedTheme,
+  type ThemeInfo,
+} from "./color-theme"
 import { COMMANDS, commandById, commandItems, commandSpec, type Action, type Command } from "./commands"
 import { ExtensionsModel, ExtensionsView, type ExtensionsIntent } from "./extensions-view"
 import { processLauncher, type HostLauncher } from "./extensions/client"
@@ -222,6 +232,10 @@ export class Workbench {
   private readonly contexts = new Map<string, unknown>()
   /** The `workbench.colorTheme` value the applied theme came from. */
   private themeName = ""
+  /** The enabled extensions' keybindings and themes the last time they
+   * changed, as JSON. */
+  private extensionKeys = "[]"
+  private extensionThemes = "[]"
   /** Themes read so far, by file: the theme picker previews many. */
   private readonly loadedThemes = new Map<string, LoadedTheme>()
   private readonly onKeypress = (k: KeyEvent) => {
@@ -568,9 +582,18 @@ export class Workbench {
       changed: () =>
         this.run(async () => {
           this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])
-          // Their keys and themes come and go with them.
-          this.compileKeys()
-          this.applyColorTheme(true)
+          // Their keys and themes come and go with them. Status and output
+          // updates change neither: a chord waiting for its second key goes on.
+          const keys = JSON.stringify(this.extensions?.keybindings() ?? [])
+          if (keys !== this.extensionKeys) {
+            this.extensionKeys = keys
+            this.compileKeys()
+          }
+          const themes = JSON.stringify(extensionThemes(this.extensions?.extensions() ?? []))
+          if (themes !== this.extensionThemes) {
+            this.extensionThemes = themes
+            this.applyColorTheme(true)
+          }
         }),
     }
   }
@@ -763,12 +786,32 @@ export class Workbench {
       pickerOpen: this.picker.open,
       sidebarOpen: this.sidebarOpen,
       sidebarView: this.sidebarView,
+      sidebarTextInput: this.sidebarTextInput(),
       findOpen: this.findModel.open && this.tabs[this.active] !== undefined,
       tab: this.tabs[this.active] ?? null,
       settings: this.settingsModel.state?.effective ?? {},
       extra: this.contexts,
       platform: process.platform,
     })
+  }
+
+  /** Whether the shown sidebar view's focus is in one of its text fields. */
+  private sidebarTextInput(): boolean {
+    switch (this.sidebarView) {
+      case "search":
+        return this.searchModel.field !== "results"
+      case "settings":
+        return this.settingsModel.field !== "list"
+      case "scm":
+        return this.scmModel.field === "message"
+      case "extensions":
+        return this.extensionsModel.field === "query"
+      case "agents":
+        return true
+      case "explorer":
+      case "remote":
+        return false
+    }
   }
 
   /** Runs a command by its id, from a key binding: a built-in command, or
@@ -860,6 +903,9 @@ export class Workbench {
     if (!theme) {
       theme = loadTheme(info)
       this.loadedThemes.set(info.path, theme)
+      // A file it could not read, or one outside its extension's folder.
+      const error = theme.errors[0]
+      if (error) this.flash(`Color theme ${info.label}: ${error}`, true)
     }
     return theme
   }
@@ -906,9 +952,13 @@ export class Workbench {
     const state = this.settingsModel.state
     const inWorkspace = [state?.workspace, state?.workspaceBase].some((l) => l?.values["workbench.colorTheme"] !== undefined)
     const info = this.themes().find((t) => themeSettingName(t) === item.id)
-    if (info) applyTheme(this.loadTheme(info))
-    this.themeName = item.id
-    await this.setSetting(inWorkspace ? "workspace" : "user", "workbench.colorTheme", item.id)
+    if (!info) return
+    applyTheme(this.loadTheme(info))
+    // `.vscode/settings.json` gets VS Code's id, so VS Code knows it too.
+    const vscodeFile = inWorkspace && (state?.workspace.path.endsWith(join(".vscode", "settings.json")) ?? false)
+    const value = themeSettingValue(info, vscodeFile)
+    this.themeName = value
+    await this.setSetting(inWorkspace ? "workspace" : "user", "workbench.colorTheme", value)
   }
 
   /** A key for the focused sidebar view. */
@@ -1730,11 +1780,12 @@ export class Workbench {
         return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
       case "accept": {
         const item = picker.current()
+        // Enter on an empty list answers nothing: as Escape.
+        if (!item) return this.closePicker()
         const mode = picker.mode
         const asking = this.asking
         picker.open = false
         this.asking = null
-        if (!item) return
         if (mode === "prompt") return asking ? this.onAnswer(asking, item) : undefined
         if (mode === "files") return this.openFile(join(this.root, item.id))
         const command = commandById(item.id, this.extensionCommands())

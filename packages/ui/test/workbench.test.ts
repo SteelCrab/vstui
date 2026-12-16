@@ -1,7 +1,7 @@
 // End-to-end: the real server binary behind the real UI, on a test terminal.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { ImageRenderable, type Renderable } from "@opentui/core"
@@ -1154,6 +1154,56 @@ exports.activate = (context) => {
     await shows(t, "Echo none")
   })
 
+  test("an extension's theme applies; a file it includes from outside its folder is refused with a message", async () => {
+    const e = await setup("long.txt", {
+      size: { width: 120, height: 24 },
+      extensions: true,
+      userSettings: '{ "workbench.colorTheme": "Sneaky" }',
+      installed: (dir) => {
+        const root = writeExtension(dir, {
+          name: "sneaky",
+          manifest: { contributes: { themes: [{ label: "Sneaky", uiTheme: "vs-dark", path: "./themes/sneaky.json" }] } },
+        })
+        mkdirSync(join(root, "themes"), { recursive: true })
+        writeFileSync(join(root, "themes/sneaky.json"), JSON.stringify({ include: "../../outside.json", colors: { "editor.background": "#102030" } }))
+        writeFileSync(join(dir, "outside.json"), JSON.stringify({ colors: { "sideBar.background": "#ff0000" } }))
+      },
+    })
+    const { t } = e
+    await until(t, () => bgOf(t, "line 16") === "#102030", "the extension's theme")
+    await shows(t, "Color theme Sneaky:")
+    await shows(t, "outside the extension's folder")
+  })
+
+  test("status and output updates of extensions do not end a chord", async () => {
+    const e = await setup("a.rs", {
+      size: tall,
+      extensions: true,
+      installed: (dir) =>
+        writeExtension(dir, {
+          name: "ticks",
+          manifest: { activationEvents: ["*"] },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  const out = vscode.window.createOutputChannel("Ticks")
+  const item = vscode.window.createStatusBarItem()
+  item.show()
+  let n = 0
+  const timer = setInterval(() => { n++; out.appendLine("tick " + n); item.text = "T" + (n % 3) }, 5)
+  context.subscriptions.push({ dispose: () => clearInterval(timer) }, out, item)
+  vscode.window.showInformationMessage("TicksReady")
+}`,
+        }),
+    })
+    const { t } = e
+    await shows(t, "TicksReady")
+    t.mockInput.pressKey("k", { ctrl: true })
+    await shows(t, "(Ctrl+K) was pressed")
+    await Bun.sleep(150)
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+  })
+
   test("vscode.open takes a plain path as it is and a file URI decoded", async () => {
     const e = await setup(undefined, {
       size: tall,
@@ -1468,6 +1518,18 @@ describe("keybindings and color themes", () => {
     await until(t, () => bgOf(t, "line 16") === "#ffffff", "the Light Modern preview")
     t.mockInput.pressEscape()
     await until(t, () => bgOf(t, "line 16") === "#1f1f1f", "Dark Modern again")
+    // Enter on an empty list chooses nothing: as Escape.
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+    t.mockInput.pressArrow("down")
+    await until(t, () => bgOf(t, "line 16") === "#ffffff", "the Light Modern preview")
+    await t.mockInput.typeText("zzz")
+    await shows(t, "zzz")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes("Select Color Theme"), "the picker closed")
+    await until(t, () => bgOf(t, "line 16") === "#1f1f1f", "Dark Modern after Enter on nothing")
+    expect(existsSync(join(config, "settings.json"))).toBe(false)
     t.mockInput.pressKey("k", { ctrl: true })
     t.mockInput.pressKey("t", { ctrl: true })
     await shows(t, "Select Color Theme")
@@ -1507,6 +1569,27 @@ describe("keybindings and color themes", () => {
     expect(await shows(t, "fn main")).not.toContain("Go to file")
     t.mockInput.pressKey("g", { ctrl: true })
     await shows(t, "Go to file")
+  })
+
+  test("a theme chosen for a workspace whose .vscode/settings.json sets one is written there with VS Code's id", async () => {
+    const { t, root } = await setup("long.txt", { size: wide, files: { ".vscode/settings.json": '{\n  "workbench.colorTheme": "Default Dark+"\n}\n' } })
+    await shows(t, "line 16")
+    expect(bgOf(t, "line 16")).toBe("#1e1e1e")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+    await t.mockInput.typeText("light modern")
+    t.mockInput.pressEnter()
+    await until(t, () => bgOf(t, "line 16") === "#ffffff", "Light Modern")
+    await until(t, () => readFileSync(join(root, ".vscode/settings.json"), "utf8").includes("Light"), "the file written")
+    expect(readFileSync(join(root, ".vscode/settings.json"), "utf8")).toBe('{\n  "workbench.colorTheme": "Default Light Modern"\n}\n')
+  })
+
+  test("a .vscode/settings.json value VS Code takes but vstui does not is no error", async () => {
+    const { t } = await setup("a.rs", { size: wide, files: { ".vscode/settings.json": '{ "editor.lineNumbers": "relative", "editor.tabSize": 2 }' } })
+    await shows(t, "fn main")
+    await Bun.sleep(200)
+    expect(await shows(t, "fn main")).not.toContain("lineNumbers")
   })
 
   test("a .vscode/settings.json tab size applies", async () => {

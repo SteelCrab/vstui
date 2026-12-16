@@ -285,8 +285,11 @@ pub fn read_layer(scope: SettingsScope, path: &Path) -> SettingsLayer {
 /// is an empty layer; a file that does not parse has no values and one
 /// error with its path, line and column. Unknown keys are ignored; the
 /// last of a repeated key counts. A user-only setting in workspace
-/// settings is an error and does not count.
+/// settings is an error and does not count. A value of `.vscode/settings.json`
+/// that VS Code takes but vstui does not, such as `"relative"` line numbers,
+/// is ignored without an error: the file is VS Code's.
 fn read_layer_of(schema: &[SettingSchema], scope: SettingsScope, path: &Path) -> SettingsLayer {
+    let vscode = path.parent().and_then(Path::file_name).is_some_and(|name| name == ".vscode");
     let mut layer = SettingsLayer { path: path.display().to_string(), ..SettingsLayer::default() };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -315,6 +318,7 @@ fn read_layer_of(schema: &[SettingSchema], scope: SettingsScope, path: &Path) ->
             Ok(value) => {
                 layer.values.insert(member.key, value);
             }
+            Err(_) if vscode => {}
             Err(error) => layer.errors.push(error),
         }
     }
@@ -603,6 +607,23 @@ mod tests {
         let layer = read_layer(SettingsScope::User, &file(&dir, r#"{"editor.fontSize": 14, "editor.tabSize": 3}"#));
         assert_eq!(layer.errors, Vec::<String>::new());
         assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["editor.tabSize"]);
+    }
+
+    #[test]
+    fn values_vstui_does_not_take_are_ignored_in_vscode_settings_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"editor.lineNumbers": "relative", "scm.diffDecorations": "gutter", "editor.tabSize": 2}"#;
+        std::fs::create_dir(dir.path().join(".vscode")).unwrap();
+        let vscode = dir.path().join(".vscode/settings.json");
+        std::fs::write(&vscode, text).unwrap();
+        let layer = read_layer(SettingsScope::Workspace, &vscode);
+        assert_eq!(layer.errors, Vec::<String>::new());
+        assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["editor.tabSize"]);
+        // A syntax error is still one.
+        std::fs::write(&vscode, "{ \"editor.tabSize\": }").unwrap();
+        assert_eq!(read_layer(SettingsScope::Workspace, &vscode).errors.len(), 1);
+        let vstui = read_layer(SettingsScope::Workspace, &file(&dir, text));
+        assert_eq!(vstui.errors.len(), 2);
     }
 
     #[test]

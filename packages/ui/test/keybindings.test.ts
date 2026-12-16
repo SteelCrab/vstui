@@ -206,3 +206,34 @@ test("the palette shows the key that wins: the user's", () => {
   expect(keyLabelOf(bindings, "workbench.action.selectTheme")).toBe("Ctrl+K Ctrl+T")
   expect(keyLabelOf(bindings, "workbench.action.openSettingsJson")).toBeUndefined()
 })
+
+test("the palette shows a command's first default key, as VS Code does", () => {
+  const { bindings } = resolver()
+  expect(keyLabelOf(bindings, "workbench.action.showCommands")).toBe("Ctrl+Shift+P")
+  expect(keyLabelOf(bindings, "redo")).toBe("Ctrl+Y")
+  expect(keyLabelOf(bindings, "editor.action.insertCursorAbove")).toBe("Ctrl+Alt+Up")
+  // A user key comes first; the last user key wins.
+  const user = resolver([{ key: "f5", command: "redo" }, { key: "f6", command: "redo" }]).bindings
+  expect(keyLabelOf(user, "redo")).toBe("F6")
+  // An extension's key shows when there is no other.
+  expect(keyLabelOf(resolver([], [{ key: "alt+h", command: "hello.say" }]).bindings, "hello.say")).toBe("Alt+H")
+})
+
+test("an extension's -command entry removes a binding instead of binding \"-command\"", () => {
+  const { bindings, command } = resolver([], [{ key: "ctrl+p", command: "-workbench.action.quickOpen" }, { key: "alt+q", command: "-hello.old" }])
+  expect(bindings.some((b) => b.command.startsWith("-"))).toBe(false)
+  expect(command(key("p", { ctrl: true }))).toBeNull()
+  // A user key for it still works.
+  const again = resolver([{ key: "ctrl+p", command: "workbench.action.quickOpen" }], [{ key: "ctrl+p", command: "-workbench.action.quickOpen" }])
+  expect(again.command(key("p", { ctrl: true }))).toBe("workbench.action.quickOpen")
+})
+
+test("a removal matches a when clause written with other spaces", () => {
+  const { command } = resolver([{ key: "ctrl+e", command: "-workbench.action.focusSideBar", when: "!sideBarFocus" }, { key: "ctrl+z", command: "-undo", when: " editorTextFocus " }])
+  expect(command(key("e", { ctrl: true }))).toBeNull()
+  expect(command(key("z", { ctrl: true }), EDITOR)).toBeNull()
+  const spaced = resolver([{ key: "ctrl+x", command: "a", when: "editorTextFocus&&!editorReadonly" }, { key: "ctrl+x", command: "-a", when: "editorTextFocus && ! editorReadonly" }])
+  expect(spaced.command(key("x", { ctrl: true }), EDITOR)).toBe("editor.action.clipboardCutAction")
+  const quoted = resolver([{ key: "ctrl+x", command: "a", when: "resourceFilename == 'a b'" }, { key: "ctrl+x", command: "-a", when: "resourceFilename == 'ab'" }])
+  expect(quoted.bindings.some((b) => b.command === "a")).toBe(true)
+})

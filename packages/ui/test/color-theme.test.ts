@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { builtinThemes, extensionThemes, findTheme, loadTheme, parseJsonc, themeItems, themeSettingName, tokenStyle, type TokenRule } from "../src/color-theme"
+import { builtinThemes, extensionThemes, findTheme, loadTheme, parseJsonc, themeItems, themeSettingName, themeSettingValue, tokenStyle, type TokenRule } from "../src/color-theme"
 import type { ExtensionInfo } from "../src/extensions/protocol"
 
 function dir(files: Record<string, unknown>): string {
@@ -19,6 +19,16 @@ const rule = (scope: string | string[], foreground: string, fontStyle?: string):
 describe("theme files", () => {
   test("JSON with comments and trailing commas", () => {
     expect(parseJsonc('// c\n{ "a": [1, 2,], /* x */ "b": "//not a comment", }')).toEqual({ a: [1, 2], b: "//not a comment" })
+  })
+
+  test("commas and comment marks inside strings stay", () => {
+    expect(parseJsonc('{"a": "x,}", "b": ["y,]", ], "c": "/* no */ // no",}')).toEqual({ a: "x,}", b: ["y,]"], c: "/* no */ // no" })
+    expect(parseJsonc('{"a": "q\\",}", }')).toEqual({ a: 'q",}' })
+  })
+
+  test("the line highlight border is not a fill for the current line", () => {
+    const d = dir({ "t.json": { colors: { "editor.background": "#000000", "editor.lineHighlightBorder": "#ff0000" } } })
+    expect(loadTheme({ id: "t", label: "T", uiTheme: "vs-dark", path: join(d, "t.json") }).colors.currentLine).toBe("#282828")
   })
 
   test("include chains: the child wins, the parent's colors and token rules stay", () => {
@@ -129,7 +139,7 @@ describe("the theme list", () => {
     const ext = { id: "me.ocean", displayName: "Ocean", path: d, enabled: true, themes: [{ label: "Ocean", uiTheme: "vs-dark", path: "./themes/ocean.json" }, { bad: 1 }] }
     const off = { ...ext, id: "me.off", enabled: false, themes: [{ label: "Off", uiTheme: "vs", path: "./x.json" }] }
     const list = extensionThemes([ext, off] as unknown as ExtensionInfo[])
-    expect(list).toEqual([{ id: "Ocean", label: "Ocean", uiTheme: "vs-dark", path: join(d, "themes/ocean.json"), extension: "Ocean" }])
+    expect(list).toEqual([{ id: "Ocean", label: "Ocean", uiTheme: "vs-dark", path: join(d, "themes/ocean.json"), extension: "Ocean", root: d }])
     const t = loadTheme(findTheme("Ocean", list)!)
     expect(t.colors.bg).toBe("#003344")
     expect(t.type).toBe("dark")
@@ -144,6 +154,36 @@ describe("the theme list", () => {
       ["Light Modern", "Light Modern", "light themes"],
       ["o", "Ocean", "Ocean Pack"],
     ])
+  })
+
+  test("an extension theme's include and token colors file must be in its folder", () => {
+    const d = dir({
+      "outside.json": { colors: { "editor.background": "#ff0000" }, tokenColors: [{ scope: "comment", settings: { foreground: "#ff0000" } }] },
+      "ext/themes/a.json": { include: "../../outside.json", colors: { "sideBar.background": "#123456" } },
+      "ext/themes/b.json": { tokenColors: "../../outside.json" },
+      "ext/themes/c.json": { include: "./a.json", tokenColors: "./tokens.json" },
+      "ext/themes/tokens.json": { tokenColors: [{ scope: "comment", settings: { foreground: "#00ff00" } }] },
+    })
+    const root = join(d, "ext")
+    const a = loadTheme({ id: "a", label: "A", uiTheme: "vs-dark", path: join(root, "themes/a.json"), extension: "X", root })
+    expect(a.colors.bg).toBe("#1e1e1e")
+    expect(a.colors.panel).toBe("#123456")
+    expect(a.errors).toEqual([`"../../outside.json" is outside the extension's folder`])
+    const b = loadTheme({ id: "b", label: "B", uiTheme: "vs-dark", path: join(root, "themes/b.json"), extension: "X", root })
+    expect(b.rules).toEqual([])
+    expect(b.errors.length).toBe(1)
+    const c = loadTheme({ id: "c", label: "C", uiTheme: "vs-dark", path: join(root, "themes/c.json"), extension: "X", root })
+    expect(c.colors.panel).toBe("#123456")
+    expect(tokenStyle(["comment"], c.rules).foreground).toBe("#00ff00")
+  })
+
+  test("VS Code's own settings file gets VS Code's theme ids", () => {
+    const light = builtinThemes()[1]!
+    expect(themeSettingValue(light, false)).toBe("Light Modern")
+    expect(themeSettingValue(light, true)).toBe("Default Light Modern")
+    expect(builtinThemes().map((t) => themeSettingValue(t, true))).toEqual(["Default Dark Modern", "Default Light Modern", "Default Dark+", "Default Light+", "Default High Contrast"])
+    const ext = { id: "ocean-id", label: "Ocean", uiTheme: "vs", path: "/x", extension: "Ocean" }
+    expect(themeSettingValue(ext, true)).toBe("ocean-id")
   })
 
   test("an extension theme outside its folder is refused", () => {

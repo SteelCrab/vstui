@@ -15,6 +15,8 @@ export type ContextSource = {
   pickerOpen: boolean
   sidebarOpen: boolean
   sidebarView: SidebarView
+  /** The focused sidebar view's focus is in a text field, such as a query. */
+  sidebarTextInput: boolean
   findOpen: boolean
   tab: BufferState | null
   /** The effective settings, for `config.*` keys. */
@@ -37,9 +39,12 @@ const VIEWLETS: Record<SidebarView, { viewlet: string; view?: string }> = {
 /** The context keys of the workbench as VS Code names them. A key that
  * vstui knows wins over one that an extension set. */
 export function contextKeys(s: ContextSource): (key: string) => unknown {
-  const editorFocus = !s.pickerOpen && (s.focus === "editor" || s.focus === "find")
-  const editorTextFocus = !s.pickerOpen && s.focus === "editor"
+  // The welcome page is no editor.
+  const editorFocus = !s.pickerOpen && s.tab !== null && (s.focus === "editor" || s.focus === "find")
+  const editorTextFocus = editorFocus && s.focus === "editor"
   const sideBarFocus = !s.pickerOpen && s.sidebarOpen && s.focus === "sidebar"
+  // Text fields outside the editor: the find widget's and the sidebar's.
+  const fieldFocus = !s.pickerOpen && ((s.focus === "find" && s.findOpen) || (sideBarFocus && s.sidebarTextInput))
   const viewlet = s.sidebarOpen ? VIEWLETS[s.sidebarView] : undefined
   const path = s.tab?.path ?? ""
   const name = path.slice(path.lastIndexOf("/") + 1)
@@ -48,8 +53,8 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
   const keys: Record<string, unknown> = {
     editorFocus,
     editorTextFocus,
-    textInputFocus: editorTextFocus,
-    inputFocus: s.pickerOpen || s.focus === "find" || (sideBarFocus && (s.sidebarView === "search" || s.sidebarView === "settings")),
+    textInputFocus: editorTextFocus || fieldFocus,
+    inputFocus: s.pickerOpen || fieldFocus,
     editorHasSelection: Boolean(s.tab) && selections,
     editorHasMultipleSelections: (s.tab?.cursorCount ?? 0) > 1,
     editorReadonly: s.tab?.readOnly ?? false,

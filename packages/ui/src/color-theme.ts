@@ -3,14 +3,16 @@
 // themes are in packages/ui/themes; extensions contribute more.
 
 import { readFileSync } from "node:fs"
-import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { ExtensionInfo } from "./extensions/protocol"
 import type { PickerItem } from "./picker"
 
 export type ThemeType = "dark" | "light" | "hc"
 
-/** A theme to choose: `id` is the `workbench.colorTheme` value. */
-export type ThemeInfo = { id: string; label: string; uiTheme: string; path: string; extension?: string }
+/** A theme to choose: `id` is VS Code's `workbench.colorTheme` value. An
+ * extension's theme has the extension's name and folder (`root`): its
+ * files must be in that folder. */
+export type ThemeInfo = { id: string; label: string; uiTheme: string; path: string; extension?: string; root?: string }
 
 export type TokenRule = { scopes: string[]; foreground?: string; fontStyle?: string }
 
@@ -30,7 +32,9 @@ const FIELDS = [
   ["accent", ["list.highlightForeground"], ["#2AAAFF", "#0066BF", "#F38518"]],
   ["lineNumber", ["editorLineNumber.foreground"], ["#858585", "#237893", "#FFFFFF"]],
   ["lineNumberActive", ["editorLineNumber.activeForeground"], ["#C6C6C6", "#0B216F", "#FFFFFF"]],
-  ["currentLine", ["editor.lineHighlightBackground", "editor.lineHighlightBorder"], ["#282828", "#EEEEEE", "@bg"]],
+  // A theme with only `editor.lineHighlightBorder` draws a frame, which a
+  // terminal cannot: such a line gets the default fill.
+  ["currentLine", ["editor.lineHighlightBackground"], ["#282828", "#EEEEEE", "@bg"]],
   ["selection", ["editor.selectionBackground"], ["#264F78", "#ADD6FF", "#FFFFFF"]],
   /** Empty: selected text keeps its token colors. */
   ["selectionFg", ["editor.selectionForeground"], ["", "", "#000000"]],
@@ -115,26 +119,35 @@ export type LoadedTheme = {
   errors: string[]
 }
 
-/** JSON with comments and trailing commas, as VS Code's theme files. */
+/** JSON with comments and trailing commas, as VS Code's theme files.
+ * Text inside strings is kept as it is. */
 export function parseJsonc(text: string): unknown {
-  let out = ""
+  // Tokens: strings as they are, comments dropped, other chars one by one.
+  const tokens: string[] = []
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!
     if (c === '"') {
       let j = i + 1
       while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1
-      out += text.slice(i, j + 1)
+      tokens.push(text.slice(i, j + 1))
       i = j
     } else if (c === "/" && text[i + 1] === "/") {
       while (i < text.length && text[i] !== "\n") i++
-      out += "\n"
+      tokens.push("\n")
     } else if (c === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2)
       i = end < 0 ? text.length : end + 1
-      out += " "
-    } else out += c
+      tokens.push(" ")
+    } else tokens.push(c)
   }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"))
+  // A comma before a closing bracket, with only white space between, goes.
+  const kept = tokens.filter((t, i) => {
+    if (t !== ",") return true
+    let j = i + 1
+    while (j < tokens.length && /^\s$/.test(tokens[j]!)) j++
+    return tokens[j] !== "}" && tokens[j] !== "]"
+  })
+  return JSON.parse(kept.join(""))
 }
 
 const THEMES_DIR = join(import.meta.dir, "..", "themes")
@@ -161,10 +174,9 @@ export function extensionThemes(extensions: ExtensionInfo[]): ThemeInfo[] {
         const t = raw as { id?: unknown; label?: unknown; uiTheme?: unknown; path?: unknown }
         if (typeof t.label !== "string" || typeof t.path !== "string") return []
         const path = resolve(e.path, t.path)
-        const inside = relative(e.path, path)
-        if (inside.startsWith("..") || isAbsolute(inside)) return []
+        if (!inside(e.path, path)) return []
         const id = typeof t.id === "string" ? t.id : t.label
-        return [{ id, label: t.label, uiTheme: typeof t.uiTheme === "string" ? t.uiTheme : "vs-dark", path, extension: e.displayName || e.id }]
+        return [{ id, label: t.label, uiTheme: typeof t.uiTheme === "string" ? t.uiTheme : "vs-dark", path, extension: e.displayName || e.id, root: e.path }]
       }),
     )
 }
@@ -181,6 +193,12 @@ export function themeSettingName(info: ThemeInfo): string {
   return info.extension ? info.id : info.label
 }
 
+/** What `workbench.colorTheme` gets in a file: in `.vscode/settings.json`
+ * VS Code's id, so VS Code still knows the theme. */
+export function themeSettingValue(info: ThemeInfo, vscodeFile: boolean): string {
+  return vscodeFile ? info.id : themeSettingName(info)
+}
+
 const GROUPS: Record<ThemeType, string> = { dark: "dark themes", light: "light themes", hc: "high contrast themes" }
 
 /** Themes as picker items: the id is the setting's value. */
@@ -188,38 +206,50 @@ export function themeItems(themes: ThemeInfo[]): PickerItem[] {
   return themes.map((t) => ({ id: themeSettingName(t), label: t.label, labelMatches: [], detail: t.extension ?? GROUPS[themeType(t.uiTheme)] }))
 }
 
+/** Whether `path` is in the folder `root`. */
+function inside(root: string, path: string): boolean {
+  const rel = relative(root, path)
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
 function themeType(uiTheme: string): ThemeType {
   if (uiTheme.startsWith("hc")) return uiTheme === "hc-light" ? "light" : "hc"
   return uiTheme === "vs" ? "light" : "dark"
 }
 
-type Raw = { colors: Record<string, string>; rules: TokenRule[]; errors: string[] }
+/** `root`: the folder the files must be in, for an extension's theme. */
+type Raw = { colors: Record<string, string>; rules: TokenRule[]; errors: string[]; root?: string }
 
-/** Reads a theme file and its includes, parents first. */
-function readRaw(path: string, seen: Set<string>, raw: Raw): void {
-  if (seen.has(path) || seen.size > 10) return
-  seen.add(path)
-  let json: { include?: unknown; colors?: unknown; tokenColors?: unknown; settings?: unknown }
+/** Reads a theme file, unless it is outside `raw.root`; `written` is
+ * the path as the theme gives it. */
+function readJson(path: string, raw: Raw, written = path): unknown {
+  if (raw.root && !inside(raw.root, path)) {
+    raw.errors.push(`"${written}" is outside the extension's folder`)
+    return undefined
+  }
   try {
-    json = parseJsonc(readFileSync(path, "utf8")) as typeof json
+    return parseJsonc(readFileSync(path, "utf8"))
   } catch (e) {
     raw.errors.push(`${path}: ${e instanceof Error ? e.message : String(e)}`)
-    return
+    return undefined
   }
-  if (typeof json.include === "string") readRaw(resolve(dirname(path), json.include), seen, raw)
+}
+
+/** Reads a theme file and its includes, parents first. */
+function readRaw(path: string, seen: Set<string>, raw: Raw, written = path): void {
+  if (seen.has(path) || seen.size > 10) return
+  seen.add(path)
+  const json = readJson(path, raw, written) as { include?: unknown; colors?: unknown; tokenColors?: unknown; settings?: unknown } | undefined
+  if (!json || typeof json !== "object") return
+  if (typeof json.include === "string") readRaw(resolve(dirname(path), json.include), seen, raw, json.include)
   if (json.colors && typeof json.colors === "object") {
     for (const [id, value] of Object.entries(json.colors)) if (typeof value === "string") raw.colors[id] = value
   }
   // tokenColors may be a file of its own; old themes call them `settings`.
   let tokens = json.tokenColors ?? json.settings
   if (typeof tokens === "string") {
-    try {
-      const file = parseJsonc(readFileSync(resolve(dirname(path), tokens), "utf8")) as { tokenColors?: unknown; settings?: unknown }
-      tokens = file.tokenColors ?? file.settings
-    } catch (e) {
-      raw.errors.push(`${tokens}: ${e instanceof Error ? e.message : String(e)}`)
-      tokens = []
-    }
+    const file = readJson(resolve(dirname(path), tokens), raw, tokens) as { tokenColors?: unknown; settings?: unknown } | undefined
+    tokens = file?.tokenColors ?? file?.settings
   }
   if (Array.isArray(tokens)) raw.rules.push(...tokens.flatMap(tokenRule))
 }
@@ -316,7 +346,7 @@ export function tokenStyle(scopes: string[], rules: TokenRule[]): TokenStyle {
  * defaults for its type; a file that cannot be read leaves them all. */
 export function loadTheme(info: ThemeInfo): LoadedTheme {
   const type = themeType(info.uiTheme)
-  const raw: Raw = { colors: {}, rules: [], errors: [] }
+  const raw: Raw = { colors: {}, rules: [], errors: [], root: info.root }
   readRaw(info.path, new Set(), raw)
   const colors = resolveColors(raw.colors, type)
   // A rule without a scope sets the default text color of old themes.
