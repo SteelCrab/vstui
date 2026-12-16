@@ -1,9 +1,19 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import type { RemoteSshSettings } from "@vstui/protocol"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { connectRemote, lastLines, RemoteError, remotePathWord, shellQuote, sshArgs, type RemoteSession } from "../src/ssh"
+import {
+  connectRemote,
+  installScript,
+  lastLines,
+  probeScript,
+  RemoteError,
+  remotePathWord,
+  shellQuote,
+  sshArgs,
+  type RemoteSession,
+} from "../src/ssh"
 import { fakeSsh, removeFakes, type FakeSsh } from "./fake-ssh"
 
 // Each connection copies the debug server binary to the fake remote home.
@@ -70,10 +80,25 @@ describe("quoting", () => {
     expect(r.stdout.toString()).toBe("/h/it's here")
   })
 
-  test("sshArgs: no terminal, no password prompt, the config file, the host, one sh -c word", () => {
+  test("sshArgs: no terminal, no password prompt, keepalives, the config file, the host, one sh -c word", () => {
     const s = { path: "ssh", configFile: "/cfg", serverPath: DEFAULT_PATH, installServer: true }
-    expect(sshArgs(s, "me@box", "echo 'hi'")).toEqual(["ssh", "-T", "-o", "BatchMode=yes", "-F", "/cfg", "me@box", `sh -c 'echo '\\''hi'\\'''`])
-    expect(sshArgs({ ...s, configFile: "" }, "box", "true")).toEqual(["ssh", "-T", "-o", "BatchMode=yes", "box", "sh -c 'true'"])
+    const options = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+    expect(sshArgs(s, "me@box", "echo 'hi'")).toEqual(["ssh", ...options, "-F", "/cfg", "me@box", `sh -c 'echo '\\''hi'\\'''`])
+    expect(sshArgs({ ...s, configFile: "" }, "box", "true")).toEqual(["ssh", ...options, "box", "sh -c 'true'"])
+  })
+
+  test("a relative or ~ config file is under the home folder, as the host list reads it", () => {
+    const s = { path: "ssh", configFile: "cfg/ssh", serverPath: DEFAULT_PATH, installServer: true }
+    expect(sshArgs(s, "box", "true")).toContain(join(homedir(), "cfg/ssh"))
+    expect(sshArgs({ ...s, configFile: "~/x" }, "box", "true")).toContain(join(homedir(), "x"))
+  })
+
+  test("the remote command is one line, so a csh login shell takes it", () => {
+    const s = { path: "ssh", configFile: "", serverPath: DEFAULT_PATH, installServer: true }
+    for (const script of [probeScript("~/my tools/it's"), installScript("~/a b")]) {
+      expect(script).not.toContain("\n")
+      expect(sshArgs(s, "box", script).at(-1)).not.toContain("\n")
+    }
   })
 
   test("lastLines joins the last non-blank lines", () => {
@@ -92,7 +117,9 @@ describe("connectRemote", () => {
     expect(session.init.root).toBe(dir)
     const list = await session.client.call("fs/list", { path: session.init.root })
     expect(list.entries.map((e) => e.name)).toEqual(["hello.txt"])
-    expect(ssh.calls()[0]).toStartWith("-T -o BatchMode=yes me@box sh -c ")
+    // One line per ssh run: no newline in any command.
+    expect(ssh.calls()).toHaveLength(3)
+    for (const call of ssh.calls()) expect(call).toStartWith("-T -o BatchMode=yes ")
   })
 
   test("does not install when the same version is there", async () => {
@@ -153,6 +180,23 @@ describe("connectRemote", () => {
     expect(err).toBeInstanceOf(RemoteError)
     expect((err as Error).message).toContain("cannot start with -")
     expect(ssh.calls()).toEqual([])
+  })
+
+  test("aborting stops the ssh process at work and fails the connection", async () => {
+    const ssh = fakeSsh({ before: "sleep 10" })
+    const controller = new AbortController()
+    const started = Date.now()
+    setTimeout(() => controller.abort(), 200)
+    const err = await connectRemote({
+      host: "box",
+      path: "",
+      settings: settings(ssh),
+      localServer: SERVER,
+      logPath: join(mkdtempSync(join(tmpdir(), "vstui-ssh-log-")), "ssh.log"),
+      signal: controller.signal,
+    }).catch((e: unknown) => e)
+    expect((err as Error).message).toBe("Cancelled the connection to box.")
+    expect(Date.now() - started).toBeLessThan(3000)
   })
 
   test("a missing ssh program names the setting", async () => {

@@ -75,7 +75,8 @@ export type WorkbenchOptions = {
 type Asking =
   | { kind: "host" }
   | { kind: "folder"; host: string }
-  | { kind: "leave"; target: LaunchTarget }
+  /** Unsaved changes before the window closes; `done(true)` goes on. */
+  | { kind: "leave"; done: (go: boolean) => void }
   | { kind: "disconnected" }
   | { kind: "remoteMenu" }
 
@@ -95,6 +96,9 @@ export const SEARCH_DELAY_MS = 250
 /** The source control status is read again this long after the last file
  * or git change. */
 export const SCM_DELAY_MS = 300
+/** A task that runs this long waits on a server that stopped answering:
+ * Ctrl+Q then quits without waiting for it. */
+export const STALL_MS = 1000
 
 export class Workbench {
   private tabs: BufferState[] = []
@@ -154,7 +158,17 @@ export class Workbench {
   /** The whole window, taken off the screen by `destroy`. */
   private readonly window: BoxRenderable
   private destroyed = false
-  private readonly onKeypress = (k: KeyEvent) => this.input((confirm) => this.onKey(k, confirm))
+  /** Tasks queued or running; see `run`. */
+  private pending = 0
+  /** When the running task started. */
+  private taskStart = 0
+  /** Ctrl+Q was pressed once while a task stalled, with unsaved changes. */
+  private stalledQuit = false
+  private readonly onKeypress = (k: KeyEvent) => {
+    // Quit must work when a request never comes back: it does not queue.
+    if (globalAction(k)?.kind === "quit" && this.stalled()) return this.quitStalled()
+    this.input((confirm) => this.onKey(k, confirm))
+  }
   private readonly onPasteEvent = (e: PasteEvent) => this.input(() => this.onPaste(e))
 
   constructor(
@@ -352,6 +366,7 @@ export class Workbench {
    * The app calls it before it builds the window of another folder. */
   destroy(): void {
     this.destroyed = true
+    this.dropAsking()
     this.renderer.keyInput.off("keypress", this.onKeypress)
     this.renderer.keyInput.off("paste", this.onPasteEvent)
     for (const timer of [this.searchTimer, this.scmTimer]) if (timer) clearTimeout(timer)
@@ -415,14 +430,38 @@ export class Workbench {
    * that work after input that came later.
    */
   private run(task: () => Promise<void>): void {
+    this.pending++
     this.queue = this.queue
-      .then(() => (this.destroyed ? undefined : task()))
+      .then(() => {
+        this.taskStart = Date.now()
+        return this.destroyed ? undefined : task()
+      })
       .catch((e: unknown) => {
         // Every request fails once the connection is gone: say why once.
         const gone = this.remote && this.remoteModel.disconnected
         this.flash(gone ? `Disconnected from ${this.remote!.host}.` : e instanceof Error ? e.message : String(e), true)
       })
-      .finally(() => this.sync())
+      .finally(() => {
+        if (--this.pending === 0) this.stalledQuit = false
+        this.sync()
+      })
+  }
+
+  /** A task has waited on the server for longer than `STALL_MS`. */
+  private stalled(): boolean {
+    return this.pending > 0 && Date.now() - this.taskStart > STALL_MS
+  }
+
+  /** Ctrl+Q while the server does not answer: nothing can be saved, so it
+   * quits, after a second press when changes are unsaved. */
+  private quitStalled(): void {
+    const dirty = this.tabs.filter((t) => t.dirty).length
+    if (dirty > 0 && !this.stalledQuit) {
+      this.stalledQuit = true
+      this.flash(`The server is not answering. Press Ctrl+Q again to quit; unsaved changes in ${plural(dirty, "file")} will be lost.`, true)
+      return this.sync()
+    }
+    this.options.onQuit()
   }
 
   /**
@@ -523,8 +562,17 @@ export class Workbench {
 
   /** Opens a question in the picker. */
   private ask(asking: Asking, prompt: Prompt, text = ""): void {
+    this.dropAsking()
     this.asking = asking
     this.picker.ask(prompt, text)
+  }
+
+  /** Forgets the open question: a question about unsaved changes that got
+   * no answer means stay. */
+  private dropAsking(): void {
+    const asking = this.asking
+    this.asking = null
+    if (asking?.kind === "leave") asking.done(false)
   }
 
   /** Remote-SSH: Connect to Host...: a host of the SSH config, a recent
@@ -550,15 +598,38 @@ export class Workbench {
 
   /** Switches the window to `target`, asking first about unsaved changes
    * unless `force` (the server that holds them is gone). */
-  private async leave(target: LaunchTarget, force = false): Promise<void> {
+  private leave(target: LaunchTarget, force = false): void {
+    if (force) return this.options.onSwitch?.(target)
+    this.askLeave((go) => {
+      if (go) this.options.onSwitch?.(target)
+    })
+  }
+
+  /** Asks Save All, Don't Save or Cancel when changes are unsaved; `done`
+   * hears whether to go on. It is not awaited: the answer is a later key. */
+  private askLeave(done: (go: boolean) => void): void {
     const dirty = this.tabs.filter((t) => t.dirty).length
-    if (force || dirty === 0) return this.options.onSwitch?.(target)
+    if (dirty === 0) return done(true)
     this.ask(
-      { kind: "leave", target },
+      { kind: "leave", done },
       {
         placeholder: `Save changes to ${plural(dirty, "file")} before leaving this window?`,
         items: [choice("save", "Save All"), choice("discard", "Don't Save"), choice("cancel", "Cancel")],
       },
+    )
+  }
+
+  /** Asks about unsaved changes right before the app closes this window:
+   * edits may have come in while the next folder was opening. Resolves
+   * true to close (after Save All or Don't Save), false to stay. */
+  confirmLeave(): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false)
+    return new Promise((resolve) =>
+      this.run(async () => {
+        // The server that holds the changes is gone: nothing can be saved.
+        if (this.remoteModel.disconnected) return resolve(true)
+        this.askLeave(resolve)
+      }),
     )
   }
 
@@ -601,11 +672,16 @@ export class Workbench {
         return this.leave({ kind: "remote", host: asking.host, path: item.id })
       }
       case "leave":
-        if (item.id === "cancel") return
+        if (item.id === "cancel") return asking.done(false)
         if (item.id === "save") {
-          for (const tab of this.tabs.filter((t) => t.dirty)) this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
+          try {
+            for (const tab of this.tabs.filter((t) => t.dirty)) this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
+          } catch (e) {
+            asking.done(false)
+            throw e
+          }
         }
-        return this.options.onSwitch?.(asking.target)
+        return asking.done(true)
       case "disconnected":
       case "remoteMenu":
         if (item.id === "reconnect") return this.remoteReconnect()
@@ -1009,7 +1085,7 @@ export class Workbench {
   }
 
   private async openPicker(text: string): Promise<void> {
-    this.asking = null
+    this.dropAsking()
     this.picker.show(text)
     await this.onPicker("change")
   }
@@ -1019,7 +1095,7 @@ export class Workbench {
     switch (intent) {
       case "close":
         picker.open = false
-        this.asking = null
+        this.dropAsking()
         return
       case "change":
         if (picker.mode === "prompt") return picker.setItems(picker.promptItems())
@@ -1211,6 +1287,8 @@ export class Workbench {
   /** Copies state into the views and asks for a new frame. */
   private sync(): void {
     if (this.destroyed) return
+    // The picker closed without an answer, for example by a click elsewhere.
+    if (!this.picker.open) this.dropAsking()
     const tab = this.tabs[this.active] ?? null
     this.editor.state = tab
     this.editor.hasFocus = this.focus === "editor" && !this.picker.open

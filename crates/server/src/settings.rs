@@ -156,7 +156,7 @@ pub fn schema() -> Vec<SettingSchema> {
             "remote.SSH.configFile",
             "Config File",
             "Remote",
-            "The SSH config file with the hosts to list and connect to. Empty means ~/.ssh/config.",
+            "The SSH config file with the hosts to list and connect to. Empty means ~/.ssh/config; a relative path is under the home folder.",
             SettingKind::String,
             SettingValue::Text(String::new()),
         )),

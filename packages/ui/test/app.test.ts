@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { App } from "../src/app"
+import { STALL_MS } from "../src/workbench"
 import type { LaunchTarget } from "../src/cli"
 import { fakeSsh, removeFakes, type FakeSsh, type FakeSshOptions } from "./fake-ssh"
 
@@ -44,7 +45,7 @@ async function setup(target: LaunchTarget = { kind: "local" }, sshOptions: FakeS
     serverBinary: SERVER,
     localFolder: local,
     logDir: mkdtempSync(join(tmpdir(), "vstui-app-logs-")),
-    env: { VSTUI_CONFIG_DIR: config },
+    env: { VSTUI_CONFIG_DIR: config, HOME: mkdtempSync(join(tmpdir(), "vstui-app-home-")) },
     onQuit: () => void e.quits++,
     clipboard: { write: () => {} },
   })
@@ -63,6 +64,11 @@ async function until(t: TestRendererSetup, pred: (frame: string) => boolean, wha
     await Bun.sleep(10)
   }
   throw new Error(`screen never showed ${what}:\n${frame}`)
+}
+
+/** Whether a process runs with `text` in its command line. */
+function running(text: string): boolean {
+  return Bun.spawnSync(["pgrep", "-f", text]).exitCode === 0
 }
 
 const shows = (t: TestRendererSetup, text: string) => until(t, (f) => f.includes(text), JSON.stringify(text))
@@ -170,6 +176,87 @@ describe("app", () => {
     await until(t, (f) => f.includes("hello.txt") && !f.includes("Disconnected"), "the folder again")
     expect(t.captureCharFrame()).toContain("SSH: box")
     expect(app.current!.target).toEqual({ kind: "remote", host: "box", path: remote })
+  })
+
+  test("edits typed while connecting are asked about before the window closes: Cancel keeps them", async () => {
+    const { t, local, app, ssh } = await setup({ kind: "local" }, { before: "sleep 0.5" })
+    await shows(t, "local.txt")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("local")
+    t.mockInput.pressEnter()
+    await shows(t, "on this machine")
+    await connect(t, "~/proj")
+    await shows(t, "Connecting to box…")
+    await t.mockInput.typeText("zz")
+    await shows(t, "zzon this machine")
+    await shows(t, "Save changes to 1 file before leaving this window?")
+    await t.mockInput.typeText("cancel")
+    await shows(t, "Cancel")
+    t.mockInput.pressEnter()
+    const frame = await until(t, (f) => f.includes("zzon this machine") && !f.includes("Cancel"), "the question closed")
+    expect(frame).toContain("zzon this machine")
+    expect(frame).not.toContain("SSH: box")
+    expect(app.current!.target.kind).toBe("local")
+    expect(readFileSync(join(local, "local.txt"), "utf8")).toBe("on this machine\n")
+    // The new connection's server stopped.
+    await until(t, () => !running(ssh.home), "the remote server stopped")
+  })
+
+  test("edits typed while connecting: Save All saves them, then the window switches", async () => {
+    const { t, local } = await setup({ kind: "local" }, { before: "sleep 0.5" })
+    await shows(t, "local.txt")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("local")
+    t.mockInput.pressEnter()
+    await shows(t, "on this machine")
+    await connect(t, "~/proj")
+    await shows(t, "Connecting to box…")
+    await t.mockInput.typeText("zz")
+    await shows(t, "Save All")
+    t.mockInput.pressEnter()
+    await shows(t, "SSH: box")
+    expect(readFileSync(join(local, "local.txt"), "utf8")).toBe("zzon this machine\n")
+  })
+
+  test("a second connect while one is under way says so", async () => {
+    const { t } = await setup({ kind: "local" }, { before: "sleep 0.5" })
+    await shows(t, "local.txt")
+    await connect(t, "~/proj")
+    await shows(t, "Connecting to box…")
+    await connect(t, "~/proj")
+    await shows(t, "Already connecting to box…")
+    await shows(t, "SSH: box")
+  })
+
+  test("a remote start shows the local window with the progress; Ctrl+Q works while connecting", async () => {
+    const e = await setup({ kind: "remote", host: "box", path: "~/proj" }, { before: "sleep 2" })
+    await until(e.t, (f) => f.includes("local.txt") && f.includes("Connecting to box…"), "the local window and the progress")
+    const started = Date.now()
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await until(e.t, () => e.quits === 1, "a quit", 3000)
+    expect(Date.now() - started).toBeLessThan(3000)
+  })
+
+  test("Quit works when the remote server stops answering", async () => {
+    const e = await setup({ kind: "remote", host: "box", path: "~/proj" })
+    await shows(e.t, "hello.txt")
+    const pid = e.app.current!.server.pid
+    process.kill(pid, "SIGSTOP")
+    try {
+      const answered = await Promise.race([e.app.current!.server.client.call("settings/get", {}).then(() => true), Bun.sleep(300).then(() => false)])
+      expect(answered).toBe(false)
+      e.t.mockInput.pressKey("p", { ctrl: true })
+      await e.t.mockInput.typeText("hello")
+      await Bun.sleep(STALL_MS + 200)
+      e.t.mockInput.pressKey("q", { ctrl: true })
+      await until(e.t, () => e.quits === 1, "a quit", 10_000)
+    } finally {
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {
+        // Already gone.
+      }
+    }
   })
 
   test("Ctrl+Q quits once and stops the servers", async () => {

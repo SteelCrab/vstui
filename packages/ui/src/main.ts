@@ -3,7 +3,7 @@
 
 import { createCliRenderer } from "@opentui/core"
 import { existsSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { App } from "./app"
 import { parseArgs } from "./cli"
@@ -19,7 +19,8 @@ yet is created when you save it.
 With --remote or --folder-uri, opens a folder on another machine over SSH
 (Remote-SSH). <host> is what ssh takes: user@host or a Host of the SSH config.
 vstui-server is installed on the host when it is missing. Without a remote
-folder, the remote home folder opens.
+folder, the remote home folder opens. The current folder shows while it
+connects, and stays open if the connection fails.
 
 Environment:
   VSTUI_SERVER      path of the vstui-server binary
@@ -49,9 +50,10 @@ async function main(): Promise<void> {
   if (args.kind === "error") throw new Error(args.message)
   const target = args.target
   const bin = serverBinary()
-  // Closing a remote window opens the local folder: the one vstui opened,
-  // else the home folder.
-  const localFolder = target.kind === "local" ? process.cwd() : homedir()
+  // A remote start shows the current folder while it connects, and Close
+  // Remote Connection returns to it. (The home folder would be watched and
+  // indexed whole.)
+  const localFolder = process.cwd()
 
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 60 })
   const app = new App(renderer, {

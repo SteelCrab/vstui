@@ -88,6 +88,7 @@ export type ServerProcess = {
   exited: Promise<number>
   /** Ends the process at once. */
   kill: () => void
+  pid: number
 }
 
 export type SpawnOptions = {
@@ -98,7 +99,8 @@ export type SpawnOptions = {
   env?: Record<string, string>
 }
 
-/** How long `stop` waits for the process to exit before it kills it. */
+/** How long `stop` waits for an answer to `shutdown`, then for the exit
+ * before it kills the process; a stopped process ignores anything else. */
 const STOP_MS = 3000
 
 /** Starts the server binary with `cwd` as its working folder. Its stderr goes
@@ -147,9 +149,19 @@ export function spawnRpc(argv: string[], options: SpawnOptions): ServerProcess {
     } catch {
       // The process is gone already.
     }
-    const timer = setTimeout(() => proc.kill(), STOP_MS)
+    const timer = setTimeout(() => killGroup(proc.pid, "SIGKILL"), STOP_MS)
     await exited
     clearTimeout(timer)
   }
-  return { client, stop, exited, kill: () => proc.kill() }
+  return { client, stop, exited, kill: () => killGroup(proc.pid, "SIGTERM"), pid: proc.pid }
+}
+
+/** Signals a process started with `detached` and everything it started:
+ * it leads its own process group. */
+export function killGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal)
+  } catch {
+    // Gone already.
+  }
 }

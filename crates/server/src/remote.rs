@@ -13,11 +13,13 @@ pub const RECENT_LIMIT: usize = 10;
 const INCLUDE_DEPTH: usize = 16;
 
 /// The SSH config file that `remote.SSH.configFile` names: empty means
-/// `~/.ssh/config`, and a leading `~/` is the home folder. `None` when it
-/// needs a home folder and there is none.
+/// `~/.ssh/config`, and a leading `~/` or a relative path is under the home
+/// folder, as the UI gives it to `ssh -F`. `None` when it needs a home
+/// folder and there is none.
 pub fn config_path(setting: &str, home: Option<&Path>) -> Option<PathBuf> {
     match setting {
         "" => home.map(|h| h.join(".ssh").join("config")),
+        _ if !setting.starts_with(['~', '/']) => home.map(|h| h.join(setting)),
         _ => tilde(setting, home),
     }
 }
@@ -70,8 +72,9 @@ fn read_config(path: &Path, home: &Path, depth: usize, found: &mut Vec<String>) 
 }
 
 /// The keyword and arguments of a config line, as OpenSSH splits them: the
-/// keyword ends at a blank or `=`, and arguments may be in double quotes.
-/// `None` for blank lines and comments.
+/// keyword ends at a blank or `=`, arguments may be in double quotes, and an
+/// argument that starts with `#` starts a comment. `None` for blank lines
+/// and comments.
 fn directive(line: &str) -> Option<(String, Vec<String>)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
@@ -86,6 +89,9 @@ fn directive(line: &str) -> Option<(String, Vec<String>)> {
     loop {
         while chars.next_if(|c| c.is_whitespace()).is_some() {}
         let Some(first) = chars.next() else { break };
+        if first == '#' {
+            break;
+        }
         let arg: String = match first {
             '"' => chars.by_ref().take_while(|&c| c != '"').collect(),
             _ => std::iter::once(first).chain(std::iter::from_fn(|| chars.next_if(|c| !c.is_whitespace()))).collect(),
@@ -166,6 +172,22 @@ mod tests {
         assert_eq!(config_path("~/cfg/ssh", Some(home)), Some(PathBuf::from("/home/me/cfg/ssh")));
         assert_eq!(config_path("/etc/ssh/ssh_config", None), Some(PathBuf::from("/etc/ssh/ssh_config")));
         assert_eq!(config_path("", None), None);
+    }
+
+    #[test]
+    fn relative_config_path_is_under_the_home_folder() {
+        let home = Path::new("/home/me");
+        assert_eq!(config_path("cfg/ssh", Some(home)), Some(PathBuf::from("/home/me/cfg/ssh")));
+        assert_eq!(config_path("cfg/ssh", None), None);
+    }
+
+    #[test]
+    fn trailing_comments_are_not_hosts() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".ssh/config");
+        write(&config, "Host web # production box\nHost db#1 other\nInclude extra # more\n");
+        write(&home.path().join(".ssh/extra"), "Host extra\n");
+        assert_eq!(hosts(&config, home.path()), ["web", "db#1", "other", "extra"]);
     }
 
     #[test]

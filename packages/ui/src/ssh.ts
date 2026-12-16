@@ -4,8 +4,9 @@
 import type { InitializeResult, RemoteSshSettings } from "@vstui/protocol"
 import { appendFileSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
+import { isAbsolute, join } from "node:path"
 import { hostError } from "./cli"
-import { spawnRpc, type ServerProcess } from "./rpc"
+import { killGroup, spawnRpc, type ServerProcess } from "./rpc"
 
 /** A server running on a remote host, initialized with its folder. */
 export type RemoteSession = ServerProcess & { host: string; init: InitializeResult; logPath: string }
@@ -25,6 +26,8 @@ export type ConnectOptions = {
   /** Gets ssh's stderr. */
   logPath: string
   onProgress?: (text: string) => void
+  /** Aborting stops the ssh process at work, and the connection fails. */
+  signal?: AbortSignal
 }
 
 /** `text` as one single-quoted shell word. */
@@ -40,36 +43,53 @@ export function remotePathWord(path: string): string {
   return shellQuote(path)
 }
 
+/** ssh's options: no terminal, no password prompt, and keepalives, so a
+ * connection that stops answering ends instead of hanging the window. */
+const SSH_OPTIONS = [
+  "-T",
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "ConnectTimeout=20",
+  "-o",
+  "ServerAliveInterval=15",
+  "-o",
+  "ServerAliveCountMax=3",
+]
+
 /** The ssh command line that runs `script` with `sh` on `host`. ssh joins its
  * arguments into one line for the login shell, which may not be `sh`, so the
- * script goes as one quoted word to `sh -c`. */
+ * script goes as one quoted word to `sh -c`; it has no newline, which a csh
+ * login shell would refuse inside quotes. */
 export function sshArgs(settings: RemoteSshSettings, host: string, script: string): string[] {
-  const config = settings.configFile ? ["-F", expandHome(settings.configFile)] : []
-  return [settings.path, "-T", "-o", "BatchMode=yes", ...config, host, `sh -c ${shellQuote(script)}`]
+  const config = settings.configFile ? ["-F", configPath(settings.configFile)] : []
+  return [settings.path, ...SSH_OPTIONS, ...config, host, `sh -c ${shellQuote(script)}`]
 }
 
-/** A leading `~/` as this machine's home folder. */
-function expandHome(path: string): string {
+/** The config file as the server's host list reads it: a leading `~/` or a
+ * relative path is under this machine's home folder. */
+function configPath(path: string): string {
   if (path === "~") return homedir()
-  return path.startsWith("~/") ? `${homedir()}/${path.slice(2)}` : path
+  if (path.startsWith("~/")) return join(homedir(), path.slice(2))
+  return isAbsolute(path) ? path : join(homedir(), path)
 }
 
 /** Prints the remote home, platform, and the version of the server there. */
-function probeScript(serverPath: string): string {
+export function probeScript(serverPath: string): string {
   return [
     `p=${remotePathWord(serverPath)}`,
     `printf 'home=%s\\nos=%s\\narch=%s\\n' "$HOME" "$(uname -s)" "$(uname -m)"`,
     `if [ -x "$p" ]; then printf 'version=%s\\n' "$("$p" --version 2>/dev/null | head -n 1)"; fi`,
-  ].join("\n")
+  ].join("; ")
 }
 
 /** Writes stdin to a temp name next to the server path, then moves it there. */
-function installScript(serverPath: string): string {
+export function installScript(serverPath: string): string {
   return [
     `p=${remotePathWord(serverPath)}`,
     `t="$p.tmp.$$"`,
     `mkdir -p "$(dirname "$p")" && cat > "$t" && chmod +x "$t" && mv -f "$t" "$p" || { rm -f "$t"; exit 1; }`,
-  ].join("\n")
+  ].join("; ")
 }
 
 /** The last non-blank lines of some output, joined into one line. */
@@ -108,9 +128,18 @@ async function runRemote(options: ConnectOptions, script: string, input?: string
   } catch {
     throw new RemoteError(`Cannot run ${options.settings.path}. Set remote.SSH.path to the ssh program.`)
   }
+  const abort = () => killGroup(proc.pid, "SIGTERM")
+  options.signal?.addEventListener("abort", abort)
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+  options.signal?.removeEventListener("abort", abort)
   if (stderr) appendFileSync(options.logPath, stderr)
+  cancelled(options)
   return { code, stdout, stderr }
+}
+
+/** Throws when the connection was cancelled. */
+function cancelled(options: ConnectOptions): void {
+  if (options.signal?.aborted) throw new RemoteError(`Cancelled the connection to ${options.host}.`)
 }
 
 /** `key=value` lines as a map. */
@@ -182,14 +211,20 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
     throw new RemoteError(`Cannot run ${settings.path}. Set remote.SSH.path to the ssh program.`)
   }
   const root = remoteRoot(options.path, home)
+  const abort = () => server.kill()
+  options.signal?.addEventListener("abort", abort)
   try {
     const init = await server.client.call("initialize", root === undefined ? {} : { root })
+    cancelled(options)
     return { ...server, host, init, logPath: options.logPath }
   } catch (e) {
     await server.stop()
+    cancelled(options)
     if (e instanceof Error && /exited with code/.test(e.message)) {
       throw sshFailure(host, readFileSync(options.logPath, "utf8"), await server.exited)
     }
     throw new RemoteError(`Cannot open ${root ?? "the home folder"} on ${host}: ${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    options.signal?.removeEventListener("abort", abort)
   }
 }

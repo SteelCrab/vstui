@@ -14,8 +14,8 @@ import { Workbench, type Clipboard } from "./workbench"
 export type AppOptions = {
   /** The local vstui-server binary; also what is installed on remote hosts. */
   serverBinary: string
-  /** The local folder when the first window is remote: the home folder.
-   * Closing a remote connection returns to the first local folder, else this. */
+  /** The local folder: the one shown while a remote start connects, and
+   * the one Close Remote Connection returns to when the start was remote. */
   localFolder: string
   /** Where server logs go. */
   logDir: string
@@ -51,8 +51,10 @@ export class App {
    * folders and the remote.SSH settings, also in a remote window. */
   private helper: ServerProcess | null = null
   private logs = 0
-  /** A switch is under way; another request waits for none. */
-  private switching = false
+  /** The folder a switch under way opens; another switch is refused. */
+  private switching: LaunchTarget | null = null
+  /** Cancels the connection under way, at quit. */
+  private connecting: AbortController | null = null
   private quitting = false
   /** Where Close Remote Connection goes. */
   private localFolder: string
@@ -69,46 +71,47 @@ export class App {
     return this.session
   }
 
-  /** Shows the first window. A remote folder that cannot be opened leaves
-   * the local folder open with the error. */
+  /** Shows the first window. A remote folder opens from the local folder's
+   * window, so the progress shows and Quit works while it connects; if it
+   * cannot be opened, the local window stays with the error. */
   async start(target: LaunchTarget): Promise<void> {
     this.helper = spawnServer(this.options.serverBinary, this.options.localFolder, this.logPath("helper"), this.options.env)
-    if (target.kind === "local") {
-      const { root, file } = localTarget(target.path ?? this.localFolder)
-      const session = await this.openLocal(root)
-      this.localFolder = session.root
-      await this.show(session, file)
-      return
-    }
-    try {
-      await this.show(await this.openRemote(target.host, target.path, () => {}))
-    } catch (e) {
-      await this.show(await this.openLocal(this.localFolder))
-      this.workbench?.notify(message(e), true)
-    }
+    const { root, file } = localTarget(target.kind === "local" ? (target.path ?? this.localFolder) : this.localFolder)
+    const session = await this.openLocal(root)
+    this.localFolder = session.root
+    await this.show(session, file)
+    if (target.kind === "remote") void this.switchTo(target)
   }
 
   /** Shows `target` in place of the current folder. The current window stays
    * until the new folder is open, so a failure leaves it working. */
   async switchTo(target: LaunchTarget): Promise<void> {
-    if (this.switching || this.quitting) return
-    this.switching = true
     const notify = (text: string, error: boolean) => this.workbench?.notify(text, error)
+    if (this.quitting) return
+    if (this.switching) {
+      const busy = this.switching
+      return notify(busy.kind === "remote" ? `Already connecting to ${busy.host}…` : "Already opening the local folder…", false)
+    }
+    this.switching = target
+    const connecting = new AbortController()
+    this.connecting = connecting
     try {
       const next =
         target.kind === "local"
           ? await this.openLocal(localTarget(target.path ?? this.localFolder).root)
-          : await this.openRemote(target.host, target.path, (text) => notify(text, false))
-      if (this.quitting) {
+          : await this.openRemote(target.host, target.path, (text) => notify(text, false), connecting.signal)
+      // Edits may have come in while it connected: ask about them again.
+      if (this.quitting || !(await (this.workbench?.confirmLeave() ?? true)) || this.quitting) {
         await next.server.stop()
         return
       }
       await this.close()
       await this.show(next)
     } catch (e) {
-      notify(message(e), true)
+      if (!this.quitting) notify(message(e), true)
     } finally {
-      this.switching = false
+      this.switching = null
+      this.connecting = null
     }
   }
 
@@ -116,9 +119,10 @@ export class App {
   async quit(): Promise<void> {
     if (this.quitting) return
     this.quitting = true
-    await this.close()
-    await this.helper?.stop()
+    this.connecting?.abort()
+    const helper = this.helper
     this.helper = null
+    await Promise.all([this.close(), helper?.stop()])
     this.options.onQuit()
   }
 
@@ -137,7 +141,7 @@ export class App {
     }
   }
 
-  private async openRemote(host: string, path: string, onProgress: (text: string) => void): Promise<Session> {
+  private async openRemote(host: string, path: string, onProgress: (text: string) => void, signal?: AbortSignal): Promise<Session> {
     const helper = this.helper!.client
     const settings = await helper.call("remote/settings", {})
     const server = await connectRemote({
@@ -147,6 +151,7 @@ export class App {
       localServer: this.options.serverBinary,
       logPath: this.logPath("ssh"),
       onProgress,
+      signal,
     })
     const root = server.init.root
     // A full settings folder is no reason to fail the connection.

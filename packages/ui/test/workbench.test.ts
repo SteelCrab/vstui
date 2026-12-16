@@ -1,8 +1,8 @@
 // End-to-end: the real server binary behind the real UI, on a test terminal.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { ImageRenderable, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
@@ -10,7 +10,7 @@ import type { RemoteFolder } from "@vstui/protocol"
 import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { ACTIVITY_WIDTH } from "../src/panels"
-import { Workbench } from "../src/workbench"
+import { STALL_MS, Workbench } from "../src/workbench"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 
@@ -75,7 +75,9 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
   if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
   if (options.recentRemotes) writeFileSync(join(config, "recent-remotes.json"), JSON.stringify(options.recentRemotes))
-  const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config })
+  // Nor the real home folder, where ~/.ssh/config is.
+  const home = mkdtempSync(join(tmpdir(), "vstui-home-"))
+  const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config, HOME: home })
   const { root } = await server.client.call("initialize", {})
   // Same as main.ts: Ctrl+C is copy, not exit.
   const t = await createTestRenderer({
@@ -217,6 +219,37 @@ describe("workbench", () => {
     await shows(e.t, "xhello")
     e.t.mockInput.pressKey("q", { ctrl: true })
     await shows(e.t, "Unsaved changes")
+    expect(e.quits).toBe(0)
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await until(e.t, () => e.quits === 1, "a quit")
+  })
+
+  /** Makes every later request to the server hang, as a server that stopped answering. */
+  function hang(server: ServerProcess): void {
+    server.client.call = (() => new Promise(() => {})) as typeof server.client.call
+  }
+
+  test("Ctrl+Q quits while a request hangs, without waiting for it", async () => {
+    const e = await setup("notes.txt")
+    await shows(e.t, "hello")
+    hang(e.server)
+    e.t.mockInput.pressKey("p", { ctrl: true })
+    await e.t.mockInput.typeText("a")
+    await Bun.sleep(STALL_MS + 200)
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await until(e.t, () => e.quits === 1, "a quit")
+  })
+
+  test("Ctrl+Q while a request hangs asks once when changes are unsaved", async () => {
+    const e = await setup("notes.txt")
+    await shows(e.t, "hello")
+    await e.t.mockInput.typeText("x")
+    await shows(e.t, "xhello")
+    hang(e.server)
+    await e.t.mockInput.typeText("y")
+    await Bun.sleep(STALL_MS + 200)
+    e.t.mockInput.pressKey("q", { ctrl: true })
+    await shows(e.t, "not answering")
     expect(e.quits).toBe(0)
     e.t.mockInput.pressKey("q", { ctrl: true })
     await until(e.t, () => e.quits === 1, "a quit")
@@ -887,6 +920,13 @@ describe("agents", () => {
   })
 })
 
+describe("test isolation", () => {
+  test("HOME is a temp folder, so no test server can read the real ~/.ssh", () => {
+    expect(process.env.HOME).not.toBe(userInfo().homedir)
+    expect(process.env.HOME!).toStartWith(tmpdir())
+  })
+})
+
 describe("remote", () => {
   const tall = { width: 100, height: 24 }
   const REMOTE_TILE = { x: 2, y: 13 }
@@ -905,6 +945,14 @@ describe("remote", () => {
     await shows(t, command)
     t.mockInput.pressEnter()
   }
+
+  test("a test server's default SSH config is in the temp HOME", async () => {
+    const { server } = await setup()
+    const hosts = await server.client.call("remote/hosts", {})
+    expect(hosts.configFile).not.toStartWith(join(userInfo().homedir, ".ssh"))
+    expect(realpathSync(dirname(dirname(hosts.configFile)))).toStartWith(realpathSync(tmpdir()))
+    expect(hosts.hosts).toEqual([])
+  })
 
   test("the REMOTE view lists the SSH config hosts and recent folders", async () => {
     const recentRemotes = [{ host: "alpha", path: "/srv/app" }]
@@ -978,8 +1026,9 @@ describe("remote", () => {
     t.mockInput.pressEnter()
     await shows(t, "Save changes to 1 file before leaving this window?")
     await t.mockInput.typeText("cancel")
+    await shows(t, "Cancel")
     t.mockInput.pressEnter()
-    await until(t, (f) => !f.includes("Save changes"), "the question closed")
+    await until(t, (f) => !f.includes("Cancel"), "the question closed")
     expect(switches).toEqual([])
     await palette(t, "Remote-SSH: Connect to Host...")
     await t.mockInput.typeText("srv/app")
@@ -1045,7 +1094,7 @@ describe("remote", () => {
   })
 
   test("Remote-SSH: Reconnect after a drop, and the REMOTE view offers it", async () => {
-    const { t, wb, root, switches } = await setup(undefined, { size: tall, remote: { host: "box", path: "" } })
+    const { t, wb, root, switches } = await setup(undefined, { size: tall, remote: { host: "box", path: "" }, userSettings: sshConfig() })
     await shows(t, "SSH: box")
     wb.disconnected()
     await shows(t, "Disconnected from box")
