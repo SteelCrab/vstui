@@ -1,0 +1,150 @@
+// The workbench's side of key bindings: the context keys `when` clauses
+// test, the rows of Preferences: Open Keyboard Shortcuts, and the entries a
+// recorded key writes to keybindings.json.
+
+import type { BufferState, KeybindingEntry, KeybindingsState } from "@vstui/protocol"
+import { COMMANDS } from "./commands"
+import type { Binding, Source } from "./keybindings"
+import { keysLabel, keysString, type Chord } from "./keys"
+import { evaluate } from "./when"
+import type { SidebarView } from "./panels"
+import type { PickerItem } from "./picker"
+
+export type ContextSource = {
+  focus: "editor" | "sidebar" | "find"
+  pickerOpen: boolean
+  sidebarOpen: boolean
+  sidebarView: SidebarView
+  findOpen: boolean
+  tab: BufferState | null
+  /** The effective settings, for `config.*` keys. */
+  settings: Record<string, unknown>
+  /** Keys that extensions set with the `setContext` command. */
+  extra: Map<string, unknown>
+  platform: string
+}
+
+const VIEWLETS: Record<SidebarView, { viewlet: string; view?: string }> = {
+  explorer: { viewlet: "workbench.view.explorer", view: "workbench.explorer.fileView" },
+  search: { viewlet: "workbench.view.search", view: "workbench.view.search" },
+  scm: { viewlet: "workbench.view.scm", view: "workbench.scm" },
+  agents: { viewlet: "workbench.view.agents" },
+  remote: { viewlet: "workbench.view.remote" },
+  extensions: { viewlet: "workbench.view.extensions", view: "workbench.views.extensions.installed" },
+  settings: { viewlet: "workbench.view.settings" },
+}
+
+/** The context keys of the workbench as VS Code names them. A key that
+ * vstui knows wins over one that an extension set. */
+export function contextKeys(s: ContextSource): (key: string) => unknown {
+  const editorFocus = !s.pickerOpen && (s.focus === "editor" || s.focus === "find")
+  const editorTextFocus = !s.pickerOpen && s.focus === "editor"
+  const sideBarFocus = !s.pickerOpen && s.sidebarOpen && s.focus === "sidebar"
+  const viewlet = s.sidebarOpen ? VIEWLETS[s.sidebarView] : undefined
+  const path = s.tab?.path ?? ""
+  const name = path.slice(path.lastIndexOf("/") + 1)
+  const dot = name.lastIndexOf(".")
+  const selections = s.tab?.frame.lines.some((l) => l.selections.length > 0) ?? false
+  const keys: Record<string, unknown> = {
+    editorFocus,
+    editorTextFocus,
+    textInputFocus: editorTextFocus,
+    inputFocus: s.pickerOpen || s.focus === "find" || (sideBarFocus && (s.sidebarView === "search" || s.sidebarView === "settings")),
+    editorHasSelection: Boolean(s.tab) && selections,
+    editorHasMultipleSelections: (s.tab?.cursorCount ?? 0) > 1,
+    editorReadonly: s.tab?.readOnly ?? false,
+    editorLangId: s.tab?.language,
+    resourceFilename: s.tab ? name : undefined,
+    resourceExtname: s.tab ? (dot > 0 ? name.slice(dot) : "") : undefined,
+    sideBarVisible: s.sidebarOpen,
+    sideBarFocus,
+    explorerViewletVisible: s.sidebarOpen && s.sidebarView === "explorer",
+    filesExplorerFocus: sideBarFocus && s.sidebarView === "explorer",
+    searchViewletVisible: s.sidebarOpen && s.sidebarView === "search",
+    activeViewlet: viewlet?.viewlet,
+    view: sideBarFocus ? viewlet?.view : undefined,
+    panelVisible: false,
+    panelFocus: false,
+    terminalFocus: false,
+    suggestWidgetVisible: false,
+    findWidgetVisible: s.findOpen,
+    inQuickOpen: s.pickerOpen,
+    isLinux: s.platform === "linux",
+    isMac: s.platform === "darwin",
+    isWindows: s.platform === "win32",
+  }
+  return (key) => {
+    if (key in keys) return keys[key]
+    if (key.startsWith("config.")) return s.settings[key.slice("config.".length)]
+    return s.extra.get(key)
+  }
+}
+
+/** Commands that run while the picker is open: the rest of the keys go to it. */
+const PICKER_COMMANDS = new Set(["workbench.action.quickOpen", "workbench.action.showCommands", "workbench.action.quit"])
+
+/** Which bindings apply now, by the context keys `get`. */
+export function bindingFilter(get: (key: string) => unknown, pickerOpen: boolean): (b: Binding) => boolean {
+  return (b) => {
+    if (pickerOpen && !PICKER_COMMANDS.has(b.command)) return false
+    // Extensions' keys work in the editor only: the find widget and the
+    // sidebar views have text fields and keys of their own.
+    if (b.source === "extension" && get("editorTextFocus") !== true) return false
+    return !b.when || evaluate(b.when, get)
+  }
+}
+
+/** The errors of keybindings.json and of its bindings, for the status
+ * bar: without the file's long path. */
+export function keybindingErrors(state: KeybindingsState, compileErrors: string[]): string[] {
+  const path = state.path
+  const own = state.errors.map((e) => (path && e.startsWith(`${path}: `) ? e.slice(path.length + 2) : e))
+  return [...own, ...compileErrors].map((e) => `Keybindings: ${e}`)
+}
+
+const SOURCE_LABEL: Record<Source, string> = { default: "Default", extension: "Extension", user: "User" }
+
+/** What a row of the shortcuts list stands for, as its item id. */
+type Row = { command: string; key: string; when: string; args: unknown }
+
+/** The rows of Preferences: Open Keyboard Shortcuts: each binding, the one
+ * that wins first, and each command without a key. */
+export function shortcutItems(bindings: Binding[], extensionCommands: { id: string; title: string }[]): PickerItem[] {
+  const titles = new Map<string, string>()
+  for (const c of COMMANDS) if (c.title) titles.set(c.id, c.title)
+  for (const c of extensionCommands) titles.set(c.id, c.title)
+  const ids = [...new Set([...COMMANDS.map((c) => c.id), ...extensionCommands.map((c) => c.id), ...bindings.map((b) => b.command)])]
+  return ids.flatMap((command) => {
+    const label = titles.get(command) ?? command
+    const own = bindings.filter((b) => b.command === command).reverse()
+    if (own.length === 0) return [{ id: JSON.stringify({ command, key: "", when: "", args: null } satisfies Row), label, labelMatches: [], detail: command }]
+    return own.map((b) => {
+      const row: Row = { command, key: keysString(b.keys), when: b.whenText, args: b.args ?? null }
+      const detail = [command, b.whenText ? `when: ${b.whenText}` : "", SOURCE_LABEL[b.source]].filter(Boolean).join("  ")
+      return { id: JSON.stringify(row), label, labelMatches: [], detail, keys: keysLabel(b.keys) }
+    })
+  })
+}
+
+/** What keybindings.json gets when the row `itemId` takes `keys`: as VS
+ * Code does, the row's old key is removed and the new one added. */
+export function recordedEntries(itemId: string, keys: Chord[]): KeybindingEntry[] {
+  const row = JSON.parse(itemId) as Row
+  const when = row.when || null
+  const add: KeybindingEntry = { key: keysString(keys), command: row.command, when, args: row.args ?? null }
+  if (!row.key) return [add]
+  return [{ key: row.key, command: `-${row.command}`, when, args: null }, add]
+}
+
+/** The keys pressed while recording: one key or a chord of two. */
+export class KeyRecorder {
+  keys: Chord[] = []
+
+  press(chord: Chord): void {
+    this.keys = this.keys.length >= 2 ? [chord] : [...this.keys, chord]
+  }
+
+  label(): string {
+    return keysLabel(this.keys)
+  }
+}

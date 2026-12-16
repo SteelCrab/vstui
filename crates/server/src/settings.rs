@@ -88,6 +88,14 @@ pub fn schema() -> Vec<SettingSchema> {
             int(20, 80),
             SettingValue::Int(28),
         ),
+        def(
+            "workbench.colorTheme",
+            "Color Theme",
+            "Workbench",
+            "The color theme: Dark Modern, Light Modern, Dark+, Light+, High Contrast Dark, or a theme of an extension. Preferences: Color Theme (Ctrl+K Ctrl+T) previews them.",
+            SettingKind::String,
+            SettingValue::Text("Dark Modern".into()),
+        ),
         user_only(def(
             "agents.provider",
             "Provider",
@@ -357,12 +365,14 @@ pub fn remote(user: Option<&SettingsLayer>) -> RemoteSshSettings {
     }
 }
 
-/// The two layers: user settings, when the server has a folder for them,
-/// and workspace settings; and the settings extensions contribute.
+/// The layers: user settings, when the server has a folder for them, and
+/// workspace settings, with `.vscode/settings.json` under them when both
+/// workspace files exist; and the settings extensions contribute.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub user: Option<SettingsLayer>,
     pub workspace: SettingsLayer,
+    pub workspace_base: Option<SettingsLayer>,
     contributed: Vec<SettingSchema>,
 }
 
@@ -397,12 +407,16 @@ impl Settings {
         read_layer_of(&self.schema(), scope, path)
     }
 
-    /// The workspace value, else the user value, else the default.
+    /// The workspace value, else the workspace base value, else the user
+    /// value, else the default.
     fn effective_values(&self) -> BTreeMap<String, SettingValue> {
         self.schema()
             .into_iter()
             .map(|s| {
-                let set = self.workspace.values.get(&s.key).or_else(|| self.user.as_ref().and_then(|u| u.values.get(&s.key)));
+                let set = [Some(&self.workspace), self.workspace_base.as_ref(), self.user.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|layer| layer.values.get(&s.key));
                 let value = set.cloned().unwrap_or(s.default);
                 (s.key, value)
             })
@@ -414,6 +428,7 @@ impl Settings {
             schema: self.schema(),
             user: self.user.clone(),
             workspace: self.workspace.clone(),
+            workspace_base: self.workspace_base.clone().map(Box::new),
             effective: self.effective_values(),
         }
     }
@@ -545,9 +560,41 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 20);
+        assert_eq!(state.schema.len(), 21);
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
+    }
+
+    #[test]
+    fn vstui_workspace_wins_over_the_vscode_base_which_wins_over_user() {
+        let user = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            user: Some(read_layer(
+                SettingsScope::User,
+                &file(&user, r#"{"editor.tabSize": 2, "editor.insertSpaces": false, "scm.diffDecorations": false}"#),
+            )),
+            workspace_base: Some(read_layer(
+                SettingsScope::Workspace,
+                &file(&base, r#"{"editor.tabSize": 3, "editor.insertSpaces": true}"#),
+            )),
+            workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"editor.tabSize": 8}"#)),
+            ..Settings::default()
+        };
+        let e = settings.state().effective;
+        assert_eq!(e.get("editor.tabSize"), Some(&SettingValue::Int(8)));
+        assert_eq!(e.get("editor.insertSpaces"), Some(&SettingValue::Bool(true)));
+        assert_eq!(e.get("scm.diffDecorations"), Some(&SettingValue::Bool(false)));
+        assert!(settings.state().workspace_base.is_some());
+    }
+
+    #[test]
+    fn the_color_theme_is_a_workbench_setting_with_dark_modern_by_default() {
+        let setting = find("workbench.colorTheme").unwrap();
+        assert_eq!((setting.group.as_str(), setting.user_only), ("Workbench", false));
+        assert_eq!(setting.kind, SettingKind::String);
+        assert_eq!(setting.default, SettingValue::Text("Dark Modern".into()));
     }
 
     #[test]
@@ -572,6 +619,7 @@ mod tests {
                 "files.exclude",
                 "scm.diffDecorations",
                 "workbench.sideBar.width",
+                "workbench.colorTheme",
                 "agents.provider",
                 "agents.claude.path",
                 "agents.claude.permissionMode",

@@ -1,0 +1,208 @@
+import { describe, expect, test } from "bun:test"
+import { compileBindings, defaultBindings, KeyResolver, keyLabelOf, type Binding, type EntryLike } from "../src/keybindings"
+import { chordOf, parseKeys } from "../src/keys"
+import type { KeyInput } from "../src/keymap"
+import { evaluate } from "../src/when"
+
+const key = (name: string, mods: Partial<KeyInput> = {}): KeyInput => ({ name, sequence: "", ctrl: false, shift: false, meta: false, option: false, ...mods })
+
+const EDITOR = { editorTextFocus: true, editorFocus: true }
+
+/** What a key runs with the default keys plus `user` and `extension` entries, in a context. */
+function resolver(user: EntryLike[] = [], extension: EntryLike[] = []) {
+  const { bindings, errors } = compileBindings(defaultBindings(), extension, user)
+  const r = new KeyResolver()
+  r.bindings = bindings
+  const press = (k: KeyInput, ctx: Record<string, unknown> = {}) => {
+    const active = (b: Binding) => !b.when || evaluate(b.when, (name) => ctx[name])
+    return r.press(chordOf(k)!, active)
+  }
+  const command = (k: KeyInput, ctx: Record<string, unknown> = {}) => {
+    const res = press(k, ctx)
+    return res.kind === "run" ? res.binding.command : null
+  }
+  return { r, bindings, errors, press, command }
+}
+
+describe("default keys", () => {
+  const { command } = resolver()
+  const global: [string, KeyInput, string | null][] = [
+    ["save", key("s", { ctrl: true }), "workbench.action.files.save"],
+    ["close tab", key("w", { ctrl: true }), "workbench.action.closeActiveEditor"],
+    ["quit", key("q", { ctrl: true }), "workbench.action.quit"],
+    ["toggle sidebar", key("b", { ctrl: true }), "workbench.action.toggleSidebarVisibility"],
+    ["next tab", key("pagedown", { ctrl: true }), "workbench.action.nextEditor"],
+    ["previous tab", key("pageup", { ctrl: true }), "workbench.action.previousEditor"],
+    ["find", key("f", { ctrl: true }), "actions.find"],
+    ["find in files", key("f", { ctrl: true, shift: true }), "workbench.action.findInFiles"],
+    ["show explorer", key("e", { ctrl: true, shift: true }), "workbench.view.explorer"],
+    ["show source control", key("g", { ctrl: true, shift: true }), "workbench.view.scm"],
+    ["show extensions", key("x", { ctrl: true, shift: true }), "workbench.view.extensions"],
+    ["ctrl+g alone does nothing", key("g", { ctrl: true }), null],
+    ["open settings", key(",", { ctrl: true }), "workbench.action.openSettings"],
+    ["replace", key("h", { ctrl: true }), "editor.action.startFindReplaceAction"],
+    ["open chat", key("i", { ctrl: true, meta: true }), "workbench.action.chat.open"],
+    ["open chat with option", key("i", { ctrl: true, option: true }), "workbench.action.chat.open"],
+    ["find next", key("f3"), "editor.action.nextMatchFindAction"],
+    ["find previous", key("f3", { shift: true }), "editor.action.previousMatchFindAction"],
+    ["quick open", key("p", { ctrl: true }), "workbench.action.quickOpen"],
+    ["command palette", key("p", { ctrl: true, shift: true }), "workbench.action.showCommands"],
+    ["command palette with F1", key("f1"), "workbench.action.showCommands"],
+    ["plain letter", key("s"), null],
+    ["ctrl+c outside the editor", key("c", { ctrl: true }), null],
+    ["ctrl+e from the editor", key("e", { ctrl: true }), "workbench.action.focusSideBar"],
+  ]
+  for (const [name, input, want] of global) test(name, () => expect(command(input)).toBe(want))
+
+  test("ctrl+e from the sidebar focuses the editor", () => {
+    expect(command(key("e", { ctrl: true }), { sideBarFocus: true })).toBe("workbench.action.focusActiveEditorGroup")
+  })
+
+  const editor: [string, KeyInput, string][] = [
+    ["left", key("left"), "cursorLeft"],
+    ["shift right", key("right", { shift: true }), "cursorRightSelect"],
+    ["option left", key("left", { option: true }), "cursorWordLeft"],
+    ["meta right", key("right", { meta: true }), "cursorWordRight"],
+    ["ctrl left", key("left", { ctrl: true }), "cursorWordLeft"],
+    ["esc b (macOS option+left)", key("b", { meta: true }), "cursorWordLeft"],
+    ["home", key("home"), "cursorHome"],
+    ["shift end", key("end", { shift: true }), "cursorEndSelect"],
+    ["ctrl home", key("home", { ctrl: true }), "cursorTop"],
+    ["page down", key("pagedown"), "cursorPageDown"],
+    ["undo", key("z", { ctrl: true }), "undo"],
+    ["redo", key("y", { ctrl: true }), "redo"],
+    ["redo with shift", key("z", { ctrl: true, shift: true }), "redo"],
+    ["select all", key("a", { ctrl: true }), "editor.action.selectAll"],
+    ["escape", key("escape"), "removeSecondaryCursors"],
+    ["add cursor below", key("down", { ctrl: true, option: true }), "editor.action.insertCursorBelow"],
+    ["add cursor above", key("up", { ctrl: true, meta: true }), "editor.action.insertCursorAbove"],
+    ["copy", key("c", { ctrl: true }), "editor.action.clipboardCopyAction"],
+    ["cut", key("x", { ctrl: true }), "editor.action.clipboardCutAction"],
+    ["paste", key("v", { ctrl: true }), "editor.action.clipboardPasteAction"],
+    ["backspace", key("backspace"), "deleteLeft"],
+    ["delete", key("delete"), "deleteRight"],
+    ["tab", key("tab"), "tab"],
+  ]
+  for (const [name, input, want] of editor) test(`editor: ${name}`, () => expect(command(input, EDITOR)).toBe(want))
+
+  test("editor keys need the editor's focus", () => {
+    expect(command(key("left"))).toBeNull()
+    expect(command(key("z", { ctrl: true }))).toBeNull()
+  })
+
+  test("escape closes the find widget before it drops cursors", () => {
+    expect(command(key("escape"), { ...EDITOR, findWidgetVisible: true })).toBe("closeFindWidget")
+  })
+})
+
+describe("chords", () => {
+  test("the first key waits for the second", () => {
+    const { press } = resolver()
+    const first = press(key("k", { ctrl: true }))
+    expect(first).toEqual({ kind: "chord", first: parseKeys("ctrl+k")![0]! })
+    const second = press(key("t", { ctrl: true }))
+    expect(second.kind === "run" && second.binding.command).toBe("workbench.action.selectTheme")
+    expect(press(key("k", { ctrl: true })).kind).toBe("chord")
+    expect(press(key("s", { ctrl: true }))).toMatchObject({ kind: "run", binding: { command: "workbench.action.openGlobalKeybindings" } })
+  })
+
+  test("a second key that is no command ends the chord", () => {
+    const { r, press } = resolver()
+    press(key("k", { ctrl: true }))
+    expect(r.pending).not.toBeNull()
+    expect(press(key("x"))).toEqual({ kind: "noCommand", keys: parseKeys("ctrl+k x")! })
+    expect(r.pending).toBeNull()
+    expect(press(key("s", { ctrl: true })).kind).toBe("run")
+  })
+
+  test("a user chord", () => {
+    const { press } = resolver([{ key: "ctrl+j ctrl+q", command: "workbench.action.quickOpen" }])
+    expect(press(key("j", { ctrl: true })).kind).toBe("chord")
+    expect(press(key("q", { ctrl: true }))).toMatchObject({ kind: "run", binding: { command: "workbench.action.quickOpen", source: "user" } })
+  })
+})
+
+describe("keybindings.json", () => {
+  test("a user key wins over the default key", () => {
+    const { command } = resolver([{ key: "ctrl+e", command: "workbench.action.quickOpen" }])
+    expect(command(key("e", { ctrl: true }))).toBe("workbench.action.quickOpen")
+    expect(command(key("p", { ctrl: true }))).toBe("workbench.action.quickOpen")
+  })
+
+  test("-command removes a default binding of that key", () => {
+    const { command, bindings } = resolver([{ key: "ctrl+p", command: "-workbench.action.quickOpen" }])
+    expect(command(key("p", { ctrl: true }))).toBeNull()
+    expect(bindings.some((b) => b.command.startsWith("-"))).toBe(false)
+    // Without a key every binding of the command goes.
+    const all = resolver([{ key: "", command: "-workbench.action.showCommands" }])
+    expect(all.command(key("f1"))).toBeNull()
+    expect(all.command(key("p", { ctrl: true, shift: true }))).toBeNull()
+  })
+
+  test("-command removes only the binding with the same when clause when it has one", () => {
+    const { command } = resolver([{ key: "ctrl+e", command: "-workbench.action.focusSideBar", when: "!sideBarFocus" }])
+    expect(command(key("e", { ctrl: true }))).toBeNull()
+    const other = resolver([{ key: "ctrl+e", command: "-workbench.action.focusSideBar", when: "editorFocus" }])
+    expect(other.command(key("e", { ctrl: true }))).toBe("workbench.action.focusSideBar")
+  })
+
+  test("later entries win", () => {
+    const { command } = resolver([
+      { key: "ctrl+e", command: "workbench.action.quickOpen" },
+      { key: "ctrl+e", command: "workbench.action.files.save" },
+    ])
+    expect(command(key("e", { ctrl: true }))).toBe("workbench.action.files.save")
+  })
+
+  test("when clauses choose between entries", () => {
+    const { command } = resolver([
+      { key: "ctrl+e", command: "workbench.action.quickOpen", when: "editorLangId == rust" },
+      { key: "ctrl+e", command: "workbench.action.files.save", when: "editorLangId == typescript" },
+    ])
+    expect(command(key("e", { ctrl: true }), { editorLangId: "rust" })).toBe("workbench.action.quickOpen")
+    expect(command(key("e", { ctrl: true }), { editorLangId: "typescript" })).toBe("workbench.action.files.save")
+    expect(command(key("e", { ctrl: true }), { editorLangId: "go" })).toBe("workbench.action.focusSideBar")
+  })
+
+  test("args go with the binding", () => {
+    const { press } = resolver([{ key: "alt+x", command: "type", args: { text: "hi" } }])
+    expect(press(key("x", { meta: true }))).toMatchObject({ kind: "run", binding: { command: "type", args: { text: "hi" } } })
+  })
+
+  test("bad keys and when clauses are errors; the other entries count", () => {
+    const { errors, command } = resolver([
+      { key: "ctrl+nosuchkey", command: "a" },
+      { key: "ctrl+e", command: "b", when: "a &&" },
+      { key: "ctrl+e", command: "workbench.action.quickOpen" },
+    ])
+    expect(errors).toEqual(["\"ctrl+nosuchkey\" is not a key", "when \"a &&\": the clause ends too soon"])
+    expect(command(key("e", { ctrl: true }))).toBe("workbench.action.quickOpen")
+  })
+})
+
+describe("extension keys", () => {
+  test("an extension key works where no built-in key is", () => {
+    const { command } = resolver([], [{ key: "alt+x", command: "hello.say" }])
+    expect(command(key("x", { meta: true }), EDITOR)).toBe("hello.say")
+  })
+
+  test("never take a built-in key", () => {
+    const { command } = resolver([], [{ key: "ctrl+s", command: "hello.say" }, { key: "left", command: "hello.left" }])
+    expect(command(key("s", { ctrl: true }), EDITOR)).toBe("workbench.action.files.save")
+    expect(command(key("left"), EDITOR)).toBe("cursorLeft")
+  })
+
+  test("the user's keys win over them and can remove them", () => {
+    const user = resolver([{ key: "alt+x", command: "workbench.action.quickOpen" }], [{ key: "alt+x", command: "hello.say" }])
+    expect(user.command(key("x", { meta: true }), EDITOR)).toBe("workbench.action.quickOpen")
+    const removed = resolver([{ key: "alt+x", command: "-hello.say" }], [{ key: "alt+x", command: "hello.say" }])
+    expect(removed.command(key("x", { meta: true }), EDITOR)).toBeNull()
+  })
+})
+
+test("the palette shows the key that wins: the user's", () => {
+  const { bindings } = resolver([{ key: "ctrl+e", command: "workbench.action.files.save" }])
+  expect(keyLabelOf(bindings, "workbench.action.files.save")).toBe("Ctrl+E")
+  expect(keyLabelOf(bindings, "workbench.action.selectTheme")).toBe("Ctrl+K Ctrl+T")
+  expect(keyLabelOf(bindings, "workbench.action.openSettingsJson")).toBeUndefined()
+})

@@ -166,4 +166,29 @@ describe("PickerModel prompts", () => {
     expect(p.prompt).toBeNull()
     expect(p.placeholder()).toBe("Go to file. Type > for commands.")
   })
+
+  test("a prompt can start on a chosen item", () => {
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: hosts, selected: "gamma" })
+    expect(p.current()?.id).toBe("gamma")
+    p.ask({ placeholder: "", items: hosts, selected: "none" })
+    expect(p.current()?.id).toBe("alpha")
+  })
+
+  test("a prompt can match the detail too", () => {
+    const rows: PickerItem[] = [
+      { id: "1", label: "Go to File", labelMatches: [], detail: "workbench.action.quickOpen  Default" },
+      { id: "2", label: "Find", labelMatches: [], detail: "actions.find  Default" },
+    ]
+    const p = new PickerModel()
+    p.ask({ placeholder: "", items: rows, searchDetail: true })
+    p.input.set("quickopen")
+    expect(p.promptItems().map((i) => [i.id, i.labelMatches, i.detailMatches?.length])).toEqual([["1", [], 9]])
+    p.input.set("find")
+    // A match in the label comes before one in the detail.
+    expect(p.promptItems()[0]!.id).toBe("2")
+    p.ask({ placeholder: "", items: rows })
+    p.input.set("quickopen")
+    expect(p.promptItems()).toEqual([])
+  })
 })

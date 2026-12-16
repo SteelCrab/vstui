@@ -1,43 +1,96 @@
 import { expect, test } from "bun:test"
-import { commandById, commandByTitle, commandItems } from "../src/commands"
+import { COMMANDS, commandById, commandItems, commandSpec } from "../src/commands"
+import { parseKeys } from "../src/keys"
+import { parseWhen } from "../src/when"
 
-test("the preferences commands open the settings view and the settings files", () => {
-  expect(commandByTitle("Preferences: Open Settings")).toEqual({
-    title: "Preferences: Open Settings",
-    keys: "Ctrl+,",
-    action: { kind: "showView", view: "settings" },
-  })
-  expect(commandByTitle("Preferences: Open User Settings (JSON)")?.action).toEqual({ kind: "openSettingsFile", scope: "user" })
-  expect(commandByTitle("Preferences: Open Workspace Settings (JSON)")?.action).toEqual({ kind: "openSettingsFile", scope: "workspace" })
+const title = (t: string) => COMMANDS.find((c) => c.title === t)
+
+test("every command has a unique VS Code style id, parseable default keys and when clauses", () => {
+  const ids = COMMANDS.map((c) => c.id)
+  expect(new Set(ids).size).toBe(ids.length)
+  for (const c of COMMANDS) {
+    for (const k of c.keys ?? []) {
+      expect(parseKeys(typeof k === "string" ? k : k.key), c.id).not.toBeNull()
+      if (typeof k !== "string") expect("when" in parseWhen(k.when), c.id).toBe(true)
+    }
+    if (c.when) expect("when" in parseWhen(c.when), c.id).toBe(true)
+  }
 })
 
-test("the agents commands open the chat, start a new one and stop the agent", () => {
-  expect(commandByTitle("Agents: Open Chat")).toEqual({ title: "Agents: Open Chat", keys: "Ctrl+Alt+I", action: { kind: "showView", view: "agents" } })
-  expect(commandByTitle("Agents: New Chat")?.action).toEqual({ kind: "agentsNew" })
-  expect(commandByTitle("Agents: Stop")?.action).toEqual({ kind: "agentsStop" })
+test("VS Code's ids run vstui's actions", () => {
+  const cases: [string, unknown][] = [
+    ["workbench.action.showCommands", { kind: "commandPalette" }],
+    ["workbench.action.quickOpen", { kind: "quickOpen" }],
+    ["workbench.action.files.save", { kind: "save" }],
+    ["workbench.action.files.saveAll", { kind: "saveAll" }],
+    ["workbench.action.closeActiveEditor", { kind: "closeTab" }],
+    ["workbench.action.nextEditor", { kind: "nextTab" }],
+    ["workbench.action.toggleSidebarVisibility", { kind: "toggleSidebar" }],
+    ["workbench.action.focusSideBar", { kind: "focusSideBar" }],
+    ["workbench.action.focusActiveEditorGroup", { kind: "focusEditor" }],
+    ["workbench.view.explorer", { kind: "showView", view: "explorer" }],
+    ["workbench.view.search", { kind: "showView", view: "search" }],
+    ["workbench.view.scm", { kind: "showView", view: "scm" }],
+    ["workbench.view.extensions", { kind: "showView", view: "extensions" }],
+    ["workbench.action.findInFiles", { kind: "showView", view: "search" }],
+    ["actions.find", { kind: "find" }],
+    ["editor.action.startFindReplaceAction", { kind: "replace" }],
+    ["editor.action.nextMatchFindAction", { kind: "findNext" }],
+    ["closeFindWidget", { kind: "closeFind" }],
+    ["undo", { kind: "command", command: { type: "undo" } }],
+    ["redo", { kind: "command", command: { type: "redo" } }],
+    ["editor.action.selectAll", { kind: "command", command: { type: "selectAll" } }],
+    ["editor.action.clipboardCopyAction", { kind: "copy", cut: false }],
+    ["editor.action.insertCursorAbove", { kind: "command", command: { type: "addCursorAbove" } }],
+    ["cursorWordLeftSelect", { kind: "command", command: { type: "move", motion: "wordLeft", extend: true } }],
+    ["cursorTop", { kind: "command", command: { type: "move", motion: "docStart", extend: false } }],
+    ["deleteLeft", { kind: "command", command: { type: "backspace" } }],
+    ["removeSecondaryCursors", { kind: "command", command: { type: "collapseCursors" } }],
+    ["workbench.action.openSettings", { kind: "showView", view: "settings" }],
+    ["workbench.action.openSettingsJson", { kind: "openSettingsFile", scope: "user" }],
+    ["workbench.action.openGlobalKeybindings", { kind: "openKeybindings" }],
+    ["workbench.action.openGlobalKeybindingsFile", { kind: "openKeybindingsFile" }],
+    ["workbench.action.selectTheme", { kind: "selectTheme" }],
+    ["workbench.action.quit", { kind: "quit" }],
+    ["type", { kind: "type" }],
+  ]
+  for (const [id, action] of cases) expect(commandSpec(id)?.action, id).toEqual(action as never)
 })
 
-test("the extensions commands", () => {
-  expect(commandByTitle("View: Show Extensions")).toEqual({ title: "View: Show Extensions", keys: "Ctrl+Shift+X", action: { kind: "showView", view: "extensions" } })
-  expect(commandByTitle("Extensions: Install from VSIX...")?.action).toEqual({ kind: "extensionsInstallVsix" })
-  expect(commandByTitle("Extensions: Show Installed Extensions")?.action).toEqual({ kind: "extensionsShowInstalled" })
-  expect(commandByTitle("Extensions: Enable Extension")?.action).toEqual({ kind: "extensionsPick", action: "enable" })
-  expect(commandByTitle("Extensions: Disable Extension")?.action).toEqual({ kind: "extensionsPick", action: "disable" })
-  expect(commandByTitle("Extensions: Uninstall Extension")?.action).toEqual({ kind: "extensionsPick", action: "uninstall" })
-  expect(commandByTitle("Output: Show Output Channel...")?.action).toEqual({ kind: "showOutput" })
+test("the preferences commands and their keys", () => {
+  expect(title("Preferences: Open Settings")).toMatchObject({ id: "workbench.action.openSettings", keys: ["ctrl+,"] })
+  expect(title("Preferences: Open Keyboard Shortcuts")).toMatchObject({ id: "workbench.action.openGlobalKeybindings", keys: ["ctrl+k ctrl+s"] })
+  expect(title("Preferences: Open Keyboard Shortcuts (JSON)")?.id).toBe("workbench.action.openGlobalKeybindingsFile")
+  expect(title("Preferences: Color Theme")).toMatchObject({ id: "workbench.action.selectTheme", keys: ["ctrl+k ctrl+t"] })
+  expect(title("Preferences: Open Workspace Settings (JSON)")?.action).toEqual({ kind: "openSettingsFile", scope: "workspace" })
 })
 
-test("extension commands join the palette by their own ids", () => {
-  const extra = [{ id: "ext:hello.say", title: "Hello: Say Hello", action: { kind: "extensionCommand" as const, command: "hello.say" } }]
-  const items = commandItems("say hello", extra)
+test("the agents, extensions and remote commands", () => {
+  expect(title("Agents: Open Chat")).toMatchObject({ keys: ["ctrl+alt+i"], action: { kind: "showView", view: "agents" } })
+  expect(title("Agents: New Chat")?.action).toEqual({ kind: "agentsNew" })
+  expect(title("Agents: Stop")?.action).toEqual({ kind: "agentsStop" })
+  expect(title("View: Show Extensions")).toMatchObject({ keys: ["ctrl+shift+x"], action: { kind: "showView", view: "extensions" } })
+  expect(title("Extensions: Install from VSIX...")?.action).toEqual({ kind: "extensionsInstallVsix" })
+  expect(title("Extensions: Show Installed Extensions")?.action).toEqual({ kind: "extensionsShowInstalled" })
+  expect(title("Extensions: Enable Extension")?.action).toEqual({ kind: "extensionsPick", action: "enable" })
+  expect(title("Extensions: Disable Extension")?.action).toEqual({ kind: "extensionsPick", action: "disable" })
+  expect(title("Extensions: Uninstall Extension")?.action).toEqual({ kind: "extensionsPick", action: "uninstall" })
+  expect(title("Output: Show Output Channel...")?.action).toEqual({ kind: "showOutput" })
+  expect(title("Remote-SSH: Connect to Host...")?.action).toEqual({ kind: "remoteConnect" })
+  expect(title("Remote-SSH: Reconnect")?.action).toEqual({ kind: "remoteReconnect" })
+  expect(title("Remote: Close Remote Connection")?.action).toEqual({ kind: "remoteClose" })
+  expect(title("View: Show Remote Explorer")?.action).toEqual({ kind: "showView", view: "remote" })
+})
+
+test("the palette lists commands with the keys it is given; extension commands by their own ids", () => {
+  const extra = [{ id: "hello.say", title: "Hello: Say Hello", action: { kind: "extensionCommand" as const, command: "hello.say" } }]
+  const items = commandItems("say hello", extra, () => undefined)
   expect(items[0]).toMatchObject({ id: "ext:hello.say", label: "Hello: Say Hello" })
   expect(commandById("ext:hello.say", extra)?.action).toEqual({ kind: "extensionCommand", command: "hello.say" })
-  expect(commandById("File: Save", extra)?.action).toEqual({ kind: "save" })
-})
-
-test("the remote commands connect, reconnect, close the connection and show the view", () => {
-  expect(commandByTitle("Remote-SSH: Connect to Host...")?.action).toEqual({ kind: "remoteConnect" })
-  expect(commandByTitle("Remote-SSH: Reconnect")?.action).toEqual({ kind: "remoteReconnect" })
-  expect(commandByTitle("Remote: Close Remote Connection")?.action).toEqual({ kind: "remoteClose" })
-  expect(commandByTitle("View: Show Remote Explorer")?.action).toEqual({ kind: "showView", view: "remote" })
+  expect(commandById("workbench.action.files.save", extra)?.action).toEqual({ kind: "save" })
+  const save = commandItems("file save", [], (id) => (id === "workbench.action.files.save" ? "Ctrl+E" : undefined))
+  expect(save[0]).toMatchObject({ id: "workbench.action.files.save", label: "File: Save", keys: "Ctrl+E" })
+  // Commands without a title of their own, such as cursor moves, are not listed.
+  expect(commandItems("type", [], () => undefined).some((i) => i.id === "type")).toBe(false)
+  expect(commandItems("cursor left", [], () => undefined).some((i) => i.id === "cursorLeft")).toBe(false)
 })

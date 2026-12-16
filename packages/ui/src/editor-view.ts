@@ -3,7 +3,7 @@
 import { Renderable, type MouseEvent, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
 import type { BufferState, CellRange, LineChange, RenderLine } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
-import { color, styleColor, theme } from "./theme"
+import { color, styleAttributes, styleColor, theme } from "./theme"
 
 export type EditorEvents = {
   click: (row: number, col: number, extend: boolean) => void
@@ -26,11 +26,11 @@ const WELCOME = [
 ]
 
 /** Gutter marks of lines that differ from the staged file (VS Code). */
-const CHANGE_MARKS: Record<LineChange, { glyph: string; color: string }> = {
-  added: { glyph: "▎", color: theme.gutterAdded },
-  modified: { glyph: "▎", color: theme.gutterModified },
-  removedBelow: { glyph: "▁", color: theme.gutterRemoved },
-  removedAbove: { glyph: "▔", color: theme.gutterRemoved },
+const CHANGE_MARKS: Record<LineChange, { glyph: string; color: "gutterAdded" | "gutterModified" | "gutterRemoved" }> = {
+  added: { glyph: "▎", color: "gutterAdded" },
+  modified: { glyph: "▎", color: "gutterModified" },
+  removedBelow: { glyph: "▁", color: "gutterRemoved" },
+  removedAbove: { glyph: "▔", color: "gutterRemoved" },
 }
 
 export class EditorView extends Renderable {
@@ -99,10 +99,10 @@ export class EditorView extends Renderable {
       fill(buf, this.x, y, this.width, 1, rowBg)
       if (this.lineNumbers) {
         const number = String(line.number).padStart(g - 2)
-        buf.drawText(number, this.x + 1, y, color(current ? theme.bright : theme.lineNumber), rowBg)
+        buf.drawText(number, this.x + 1, y, color(current ? theme.lineNumberActive : theme.lineNumber), rowBg)
       }
       const mark = line.change && this.changeMarks ? CHANGE_MARKS[line.change] : null
-      if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(mark.color), rowBg)
+      if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(theme[mark.color]), rowBg)
       this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
     })
 
@@ -125,19 +125,28 @@ export class EditorView extends Renderable {
     const match = color(theme.findMatch)
     for (const m of line.matches) fill(buf, x + m.start, y, Math.min(m.end, maxCells) - m.start, 1, match)
     for (const s of line.selections) fill(buf, x + s.start, y, Math.min(s.end, maxCells) - s.start, 1, selected)
+    const spanAt = (col: number) => line.spans.find((s) => s.start <= col && col < s.end)
+    const covers = (ranges: CellRange[], col: number) => ranges.some((r) => r.start <= col && col < r.end)
+    // A theme may give selected text a color of its own (high contrast).
+    const selectedFg = theme.selectionFg ? color(theme.selectionFg) : null
     const fgAt = (col: number) => {
-      const span = line.spans.find((s) => s.start <= col && col < s.end)
+      if (selectedFg && covers(line.selections, col)) return selectedFg
+      const span = spanAt(col)
       return span ? styleColor(span.style) : color(theme.fg)
     }
-    const covers = (ranges: CellRange[], col: number) => ranges.some((r) => r.start <= col && col < r.end)
+    const attrAt = (col: number) => {
+      const span = spanAt(col)
+      return span ? styleAttributes(span.style) : 0
+    }
     const bgAt = (col: number) => (covers(line.selections, col) ? selected : covers(line.matches, col) ? match : rowBg)
 
     let run = ""
     let runCol = 0
     let runFg: RGBA | null = null
     let runBg: RGBA | null = null
+    let runAttr = 0
     const flush = () => {
-      if (run && runFg && runBg) buf.drawText(run, x + runCol, y, runFg, runBg)
+      if (run && runFg && runBg) buf.drawText(run, x + runCol, y, runFg, runBg, runAttr)
       run = ""
     }
     let col = 0
@@ -145,11 +154,13 @@ export class EditorView extends Renderable {
       if (col >= maxCells) break
       const fg = fgAt(col)
       const bg = bgAt(col)
-      if (fg !== runFg || bg !== runBg) {
+      const attr = attrAt(col)
+      if (fg !== runFg || bg !== runBg || attr !== runAttr) {
         flush()
         runCol = col
         runFg = fg
         runBg = bg
+        runAttr = attr
       }
       run += ch
       col += width(ch)

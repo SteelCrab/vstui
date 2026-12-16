@@ -37,6 +37,10 @@ export type Prompt = {
   /** List the typed item first always: the text is the answer, the items
    * are suggestions. */
   typedFirst?: boolean
+  /** The id of the item selected at first. */
+  selected?: string
+  /** The query matches the detail too, after the label. */
+  searchDetail?: boolean
 }
 
 const FILES_PLACEHOLDER = "Go to file. Type > for commands."
@@ -120,6 +124,8 @@ export class PickerModel {
     this.prompt = prompt
     this.input.set(text)
     this.setItems(this.promptItems())
+    const first = this.items.findIndex((i) => i.id === prompt.selected)
+    if (first >= 0) this.selected = first
   }
 
   placeholder(): string {
@@ -134,9 +140,11 @@ export class PickerModel {
     const query = this.query()
     const matches = prompt.items.flatMap((item, order) => {
       const match = fuzzyMatch(query, item.label)
-      return match ? [{ item: { ...item, labelMatches: match.indices }, order, score: match.score }] : []
+      if (match) return [{ item: { ...item, labelMatches: match.indices }, order, score: match.score, inDetail: false }]
+      const detail = prompt.searchDetail && item.detail ? fuzzyMatch(query, item.detail) : null
+      return detail ? [{ item: { ...item, labelMatches: [], detailMatches: detail.indices }, order, score: detail.score, inDetail: true }] : []
     })
-    matches.sort((a, b) => b.score - a.score || a.order - b.order)
+    matches.sort((a, b) => Number(a.inDetail) - Number(b.inDetail) || b.score - a.score || a.order - b.order)
     const typed = prompt.typed?.(query) ?? null
     const listed = matches.map((m) => m.item)
     if (!typed || prompt.items.some((i) => i.label === query)) return listed
@@ -297,7 +305,7 @@ export class PickerView extends Renderable {
     const keysWidth = keys ? width(keys) + 2 : 0
     const room = this.width - 3 - keysWidth
     let x = this.x + 2
-    x += matched(buf, x, y, item.label, item.labelMatches, room, color(theme.bright), bg)
+    x += matched(buf, x, y, item.label, item.labelMatches, room, color(selected ? theme.listSelectionFg : theme.bright), bg)
     if (item.detail) matched(buf, x + 1, y, item.detail, item.detailMatches ?? [], this.x + 2 + room - x - 1, color(theme.dim), bg)
     if (keys) buf.drawText(keys, this.x + this.width - keysWidth, y, color(theme.dim), bg)
   }

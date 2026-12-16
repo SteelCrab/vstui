@@ -113,6 +113,8 @@ export class ActivityBar extends Renderable {
   /** The icon images, or null when the icons are glyphs only or the image
    * files cannot be read. */
   private readonly images: Record<ActivityItem, IconImage> | null = null
+  /** The theme colors the images have: they are tinted again for another theme. */
+  private tinted = ""
 
   constructor(
     ctx: RenderContext,
@@ -125,7 +127,7 @@ export class ActivityBar extends Renderable {
       if (item) onClick(item)
     }
     const items = Object.keys(icons.glyph) as ActivityItem[]
-    const colors = icons.images ? loadIconImages(items, theme.dim, theme.bright) : null
+    const colors = icons.images ? loadIconImages(items, theme.activityBarInactiveFg, theme.activityBarFg) : null
     if (!colors) return
     // Each image keeps its place on the lower two rows of its tile, the
     // settings one at the bottom; one without a source draws nothing. Showing
@@ -139,10 +141,31 @@ export class ActivityBar extends Renderable {
       images[item] = { view, colors: colors[item]! }
     }
     this.images = images
+    this.tinted = `${theme.activityBarInactiveFg} ${theme.activityBarFg}`
+  }
+
+  /** Tints the images again when the theme changed their colors. */
+  private retint(): void {
+    const tint = `${theme.activityBarInactiveFg} ${theme.activityBarFg}`
+    if (!this.images || tint === this.tinted) return
+    this.tinted = tint
+    const items = Object.keys(this.images) as ActivityItem[]
+    const colors = loadIconImages(items, theme.activityBarInactiveFg, theme.activityBarFg)
+    if (!colors) return
+    for (const item of items) {
+      const image = this.images[item]
+      const old = image.colors
+      // A shown image moves to its new source in renderSelf.
+      image.colors = colors[item]!
+      if (image.view.source === old.dim || image.view.source === old.bright) image.view.source = undefined
+      old.dim.dispose()
+      old.bright.dispose()
+    }
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    fill(buf, this.x, this.y, this.width, this.height, color(theme.panel))
+    this.retint()
+    fill(buf, this.x, this.y, this.width, this.height, color(theme.activityBar))
     // A terminal without Kitty graphics or Sixel would get the images in
     // coarse blocks: it gets the glyphs.
     const asImages = this.images !== null && this.images.explorer.view.effectiveProtocol !== "blocks"
@@ -157,17 +180,17 @@ export class ActivityBar extends Renderable {
       if (top === null) continue
       this.tile(buf, item, this.y + top, active, !asImages)
       const badge = item === "settings" ? "" : badgeText(this.badges[item] ?? 0)
-      if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), this.y + top + TILE - 1, color(theme.bright), color(theme.badge))
+      if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), this.y + top + TILE - 1, color(theme.badgeFg), color(theme.badge))
     }
   }
 
   /** One tile: the accent bar when active, and the icon glyph unless an
    * image shows it, bright when active, else dim. */
   private tile(buf: OptimizedBuffer, item: ActivityItem, top: number, active: boolean, glyph: boolean): void {
-    const bg = color(theme.panel)
-    if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.accent), bg)
+    const bg = color(theme.activityBar)
+    if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.activityBarActiveBorder), bg)
     if (!glyph) return
-    const fg = color(active ? theme.bright : theme.dim)
+    const fg = color(active ? theme.activityBarFg : theme.activityBarInactiveFg)
     buf.drawText(`${this.icons.glyph[item]} `, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), fg, bg)
   }
 
@@ -255,7 +278,7 @@ export class ExplorerView extends Renderable {
       const label = `${"  ".repeat(row.depth + 1)}${marker}${row.entry.name}`
       const kind = this.decorations.get(row.entry.path.normalize("NFC"))
       if (!kind) {
-        text(buf, this.x, y, label, w, color(selected ? theme.bright : theme.fg), rowBg)
+        text(buf, this.x, y, label, w, color(selected ? (this.hasFocus ? theme.listSelectionFg : theme.bright) : theme.fg), rowBg)
         continue
       }
       // A changed file: its kind's color and letter; a folder holding changes: a dot.
@@ -285,17 +308,17 @@ export class TabBar extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    fill(buf, this.x, this.y, this.width, 1, color(theme.panel))
+    fill(buf, this.x, this.y, this.width, 1, color(theme.tabsBg))
     this.hits = []
     let x = 0
     this.tabs.forEach((tab, i) => {
       const active = i === this.activeIndex
-      const bg = color(active ? theme.bg : theme.panel)
+      const bg = color(active ? theme.tabActiveBg : theme.tabInactiveBg)
       const label = ` ${fit(tab.title, 24)} `
       const w = 1 + width(label) + 2
       if (x + w > this.width) return
       fill(buf, this.x + x, this.y, w, 1, bg)
-      if (active) buf.drawText("▎", this.x + x, this.y, color(theme.accent), bg)
+      if (active) buf.drawText("▎", this.x + x, this.y, color(theme.tabBorderTop), bg)
       buf.drawText(label, this.x + x + 1, this.y, color(active ? theme.bright : theme.tabInactive), bg)
       const close = x + 1 + width(label)
       buf.drawText(tab.dirty ? "●" : "×", this.x + close, this.y, color(tab.dirty ? theme.bright : theme.dim), bg)
@@ -354,7 +377,8 @@ export class StatusBar extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.panel)
+    const bg = color(theme.statusBar)
+    const fgColor = color(theme.statusBarFg)
     fill(buf, this.x, this.y, this.width, 1, bg)
     this.hits = []
     const remote = this.remote ? ` ${this.remote} ` : ""
@@ -369,26 +393,26 @@ export class StatusBar extends Renderable {
     const rightWidth = width(rightText)
     let x = this.x
     if (remote) {
-      const [fg, back] = this.remoteActive ? [theme.bg, theme.accent] : [theme.bright, theme.panel]
+      const [fg, back] = this.remoteActive ? [theme.remoteFg, theme.remoteBg] : [theme.statusBarFg, theme.statusBar]
       x += text(buf, x, this.y, remote, this.width - rightWidth, color(fg), color(back), this.remoteActive)
     }
-    x += text(buf, x, this.y, workspace, this.width - rightWidth - (x - this.x), color(theme.bright), color(theme.treeSelectedFocused))
+    x += text(buf, x, this.y, workspace, this.width - rightWidth - (x - this.x), color(theme.listSelectionFg), color(theme.treeSelectedFocused))
     if (show.branch) {
       const room = () => this.width - rightWidth - (x - this.x) - 1
-      if (this.branch) x += 1 + text(buf, x + 1, this.y, this.branch, room() - 1, color(theme.fg), bg)
+      if (this.branch) x += 1 + text(buf, x + 1, this.y, this.branch, room() - 1, fgColor, bg)
       for (const item of this.extensionLeft) {
         const start = x - this.x
-        x += text(buf, x, this.y, ` ${item.text} `, room(), color(theme.fg), bg)
+        x += text(buf, x, this.y, ` ${item.text} `, room(), fgColor, bg)
         if (item.id) this.hits.push({ start, end: x - this.x, id: item.id })
       }
     }
     if (this.message) {
-      const fg = color(this.message.error ? theme.error : theme.fg)
+      const fg = this.message.error ? color(theme.error) : fgColor
       text(buf, x + 1, this.y, this.message.text, this.width - rightWidth - (x - this.x) - 2, fg, bg)
     }
     if (rightWidth >= this.width) return
     let rx = this.width - rightWidth
-    buf.drawText(rightText, this.x + rx, this.y, color(theme.fg), bg)
+    buf.drawText(rightText, this.x + rx, this.y, fgColor, bg)
     if (!show.right) return
     for (const item of this.extensionRight) {
       const w = width(` ${item.text} `)
