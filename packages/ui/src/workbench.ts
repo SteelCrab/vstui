@@ -82,6 +82,9 @@ import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-vie
 import { applyTheme, currentTheme } from "./theme"
 import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntries, shortcutItems } from "./workbench-keys"
 import { TerminalUi } from "./terminal-ui"
+import { SnippetsUi } from "./snippets-ui"
+import type { TaskTerminal, TaskTerminalSpec } from "./task-runner"
+import { TasksUi } from "./tasks-ui"
 import { WorkspaceTrust } from "./trust"
 
 export type Clipboard = { write: (text: string) => void }
@@ -104,6 +107,8 @@ export type WorkbenchOptions = {
   /** The server on this machine: SSH hosts, recent remote folders. By
    * default the window's own server. */
   local?: RpcClient
+  /** Runs tasks' programs. By default each runs in a terminal of the panel. */
+  taskTerminal?: TaskTerminal
 }
 
 /** A question the picker asks, and what its answer is for. */
@@ -129,18 +134,7 @@ const choice = (id: string, label: string, detail?: string): PickerItem => ({ id
 type Focus = "editor" | "sidebar" | "find" | "panel"
 
 /** A command for `Workbench.runInTerminal`, as tasks run them. */
-export type TaskTerminalSpec = {
-  command: string[]
-  name: string
-  cwd?: string
-  /** Over `terminal.integrated.env`; null removes a variable. */
-  env?: Record<string, string | null>
-  reveal?: "always" | "silent" | "never"
-  focus?: boolean
-  reuse?: boolean
-  /** Gets every piece of the command's output, in order, before `exited`. */
-  onOutput?: (data: string) => void
-}
+export type { TaskTerminalSpec }
 /** A place to go back to: a line and char of a file. */
 type Location = { path: string; line: number; col: number }
 type Confirm =
@@ -226,6 +220,8 @@ export class Workbench {
   private readonly panel: PanelView
   private panelOpen = false
   private readonly term: TerminalUi
+  private readonly tasks: TasksUi
+  private readonly snippets: SnippetsUi
   /** Where Go Back and Go Forward go. */
   private back: Location[] = []
   private forward: Location[] = []
@@ -450,6 +446,7 @@ export class Workbench {
       flash: (text, error) => this.flash(text, error),
       run: (task) => this.run(task),
       pick,
+      clipboard: () => this.clip?.text ?? "",
     })
     this.trust = new WorkspaceTrust(rpc, {
       run: (task) => this.run(task),
@@ -464,6 +461,34 @@ export class Workbench {
       flash: (text, error) => this.flash(text, error),
       empty: () => this.leaveEmptyTerminal(),
     })
+    // Tasks wait for the picker and for their programs: they run outside
+    // the input queue and change the window through it. A task's program
+    // runs in a terminal of the panel, whose output (every chunk) goes to
+    // the task's problem matchers.
+    const taskTerminal: TaskTerminal = options.taskTerminal ?? ((spec) => this.queued(() => this.runInTerminal(spec)))
+    this.tasks = new TasksUi(rpc, {
+      root,
+      pick: (request) => this.pick(request),
+      flash: (text, error) => this.run(async () => this.flash(text, error)),
+      terminal: taskTerminal,
+      showTerminal: (id) => this.run(async () => this.revealTerminal(id, true)),
+      activeBufferId: () => this.tabs[this.active]?.bufferId ?? null,
+      openAt: (path, line) => this.queued(() => this.openAt(path, line, 0, 0)),
+      changed: () => this.run(async () => {}),
+    })
+    this.snippets = new SnippetsUi(rpc, {
+      queued: (task) => this.queued(task),
+      tab: () => this.tabs[this.active] ?? null,
+      update: (state) => this.update(state),
+      pick: (request) => this.pick(request),
+      flash: (text, error) => this.flash(text, error),
+      clipboard: () => this.clip?.text ?? "",
+      openFile: (path) => this.openFile(path),
+      folderName: () => basename(this.root),
+      showCompletion: (bufferId, result, provider) => this.lang.showItems(bufferId, result, provider),
+    })
+    this.lang.providers.add(this.snippets.provider)
+    this.lang.alsoServes = (tab) => this.snippets.serves(tab)
     this.panel = new PanelView(renderer, {
       click: (row) =>
         click(async () => {
@@ -696,6 +721,8 @@ export class Workbench {
       changed: () =>
         this.run(async () => {
           this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])
+          // Extensions may bring snippets.
+          this.snippets.forget()
           // Their keys and themes come and go with them. Status and output
           // updates change neither: a chord waiting for its second key goes on.
           const keys = JSON.stringify(this.extensions?.keybindings() ?? [])
@@ -925,6 +952,7 @@ export class Workbench {
       renameOpen: this.lang.rename.open,
       hoverOpen: this.lang.hover.open,
       trusted: this.trust.trusted,
+      taskRunning: this.tasks.runner.running.size > 0,
       tab: this.tabs[this.active] ?? null,
       settings: this.settingsModel.state?.effective ?? {},
       extra: this.contexts,
@@ -976,6 +1004,16 @@ export class Workbench {
     if (action.kind === "type") {
       const text = (args as { text?: unknown } | null | undefined)?.text
       if (typeof text === "string" && text) await this.command({ type: "insert", text })
+      return
+    }
+    // Run Task with a task's label; Insert Snippet with a snippet or its
+    // name. Not awaited: they wait for the picker and for programs.
+    if (action.kind === "tasks" && action.command === "runTask" && typeof args === "string") {
+      void this.tasks.command("runTask", args).catch((e: unknown) => this.run(async () => this.flash(errorText(e), true)))
+      return
+    }
+    if (action.kind === "snippets" && action.command === "insert" && args !== undefined && args !== null) {
+      void this.snippets.command("insert", args)
       return
     }
     return this.onGlobal(action, confirm)
@@ -1535,6 +1573,15 @@ export class Workbench {
     return { id: entry.id, exited: this.term.exited(entry.id) }
   }
 
+  /** Runs a task by its label, for a debug configuration's
+   * `preLaunchTask`: true when it succeeded, or a watcher got ready; a
+   * task that runs already counts. Never await it inside the input queue
+   * (a key's or a command's task): the trust question, the input boxes and
+   * `runInTerminal` all wait for the queue, so it would never end. */
+  runTaskByLabel(label: string): Promise<boolean> {
+    return this.tasks.runTaskByLabel(label)
+  }
+
   /** Shows a terminal in the panel; with `focus`, it gets the keys. */
   revealTerminal(id: number, focus: boolean): void {
     if (!this.term.model.find(id)) return
@@ -2060,6 +2107,19 @@ export class Workbench {
         return this.onTerminal(action.command)
       case "manageTrust":
         return this.trust.manage()
+      case "tasks":
+        // Not awaited: tasks wait for the picker and their programs.
+        void this.tasks.command(action.command).catch((e: unknown) => this.run(async () => this.flash(errorText(e), true)))
+        return
+      case "snippets":
+        if (action.command === "insert" || action.command === "configure") return void this.snippets.command(action.command)
+        // No snippet has the word as its prefix: Tab indents.
+        if (action.command === "tabComplete") {
+          if (!(await this.snippets.tabComplete())) await this.onEditor({ kind: "command", command: { type: "tab" } })
+          return
+        }
+        if (this.focus !== "editor") this.focus = "editor"
+        return this.snippets.command(action.command)
       case "remoteConnect":
         return this.remoteConnect()
       case "remoteReconnect":
@@ -2308,6 +2368,7 @@ export class Workbench {
     if (!tab) return
     this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
     this.extensions?.saved(tab)
+    if (SnippetsUi.isSnippetFile(tab.path)) this.snippets.forget()
     this.flash(`Saved ${basename(tab.path)}`, false)
   }
 
@@ -2317,6 +2378,7 @@ export class Workbench {
     for (const tab of this.tabs.filter((t) => t.dirty && !t.isVirtual && !t.readOnly)) {
       this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
       this.extensions?.saved(tab)
+      if (SnippetsUi.isSnippetFile(tab.path)) this.snippets.forget()
     }
   }
 

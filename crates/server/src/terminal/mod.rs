@@ -54,6 +54,8 @@ struct Terminal {
     _waker: UnixStream,
     /// Runs a command, not a shell: it stays after the command ends.
     command: bool,
+    /// Its exit was sent.
+    exit_sent: bool,
 }
 
 impl Drop for Terminal {
@@ -128,7 +130,7 @@ impl Terminals {
         };
         thread::spawn(move || reader::read(reader));
         thread::spawn(move || reader::write(writer, input_rx));
-        let terminal = Terminal { emulator, input, master: resizer, process, _waker: waker, command: params.command.is_some() };
+        let terminal = Terminal { emulator, input, master: resizer, process, _waker: waker, command: params.command.is_some(), exit_sent: false };
         self.terminals.insert(id, terminal);
         self.send_screen(id);
         Ok(TerminalCreateResult { id, name })
@@ -165,9 +167,15 @@ impl Terminals {
         Ok(())
     }
 
-    /// Closes a terminal: its program is hung up.
+    /// Closes a terminal: its program is hung up. A program that had not
+    /// ended reports its exit now, with no code: who waits for it (a task,
+    /// say) learns that it ended, whoever closed it.
     pub fn kill(&mut self, id: u32) -> Result<(), String> {
-        self.terminals.remove(&id).map(drop).ok_or_else(|| unknown(id))
+        let terminal = self.terminals.remove(&id).ok_or_else(|| unknown(id))?;
+        if !terminal.exit_sent {
+            self.notes.push(Notification::TerminalExit(TerminalExitParams { id, code: None }));
+        }
+        Ok(())
     }
 
     /// Closes every terminal, as quitting does: their programs are hung up,
@@ -195,7 +203,8 @@ impl Terminals {
                 }
             }
             Output::Exited { id, code } => {
-                let Some(terminal) = self.terminals.get(&id) else { return };
+                let Some(terminal) = self.terminals.get_mut(&id) else { return };
+                terminal.exit_sent = true;
                 let command = terminal.command;
                 self.notes.push(Notification::TerminalExit(TerminalExitParams { id, code }));
                 // A shell's terminal closes with it; a command's stays.

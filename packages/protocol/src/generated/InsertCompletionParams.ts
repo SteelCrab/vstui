@@ -8,4 +8,8 @@ export type InsertCompletionParams = { bufferId: number, text: string,
  * `text` is a snippet: placeholders become their default text and the
  * cursor goes to `$0`, else to the end.
  */
-snippet: boolean, };
+snippet: boolean, 
+/**
+ * The clipboard text, for `$CLIPBOARD` in a snippet.
+ */
+clipboard?: string, };

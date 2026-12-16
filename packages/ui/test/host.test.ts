@@ -610,7 +610,7 @@ exports.activate = () => {
     await until(() => r!.port.flashes.includes("strict went"), "the command")
   })
 
-  test("a snippet completion goes in as text, with the cursor at its final tab stop", async () => {
+  test("a snippet completion goes in in snippet mode, its placeholder selected", async () => {
     r = await rig({
       files: { "a.rs": "fn main() { lo }\n" },
       before: (dir) =>
@@ -635,7 +635,11 @@ exports.activate = (context) => {
     const after = await provider.applyCompletion!(state.bufferId, list!.resultId, 0)
     const text = await r.server.client.call("buffer/text", { bufferId: state.bufferId, includeText: true })
     expect(text.text).toBe("fn main() { log(msg) }\n")
-    expect(after.cursorCol).toBe(21)
+    // `msg` is selected; Tab goes on to the final tab stop.
+    expect(after.cursorCol).toBe(20)
+    expect(after.snippet?.stop).toBe(0)
+    const next = await r.server.client.call("buffer/command", { bufferId: state.bufferId, command: { type: "nextTabstop" } })
+    expect([next.cursorCol, next.snippet]).toEqual([21, undefined])
   })
 
   test("disabling an extension takes its diagnostics away", async () => {

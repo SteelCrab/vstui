@@ -57,6 +57,14 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Bool(false),
         ),
         def(
+            "editor.tabCompletion",
+            "Tab Completion",
+            "Editor",
+            "Tab inserts the snippet whose prefix is the word before the cursor. \"on\" also accepts the selected suggestion; \"onlySnippets\" only inserts snippets.",
+            SettingKind::Enum { options: vec!["off".into(), "on".into(), "onlySnippets".into()] },
+            SettingValue::Text("off".into()),
+        ),
+        def(
             "files.trimTrailingWhitespace",
             "Trim Trailing Whitespace",
             "Files",
@@ -778,7 +786,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 30);
+        assert_eq!(state.schema.len(), 31);
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -850,6 +858,7 @@ mod tests {
                 "editor.insertSpaces",
                 "editor.lineNumbers",
                 "editor.formatOnSave",
+                "editor.tabCompletion",
                 "files.trimTrailingWhitespace",
                 "files.insertFinalNewline",
                 "files.exclude",

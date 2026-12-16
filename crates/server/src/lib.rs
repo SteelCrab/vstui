@@ -24,8 +24,11 @@ mod keybindings;
 mod language;
 mod remote;
 mod settings;
+mod snippets;
+mod tasks;
 mod terminal;
 mod trust;
+mod variables;
 mod watch;
 mod workspace;
 mod workspace_fs;
@@ -84,6 +87,7 @@ pub struct Server {
     agents: agents::Agents,
     language: Languages,
     terminals: terminal::Terminals,
+    snippets: snippets::Snippets,
     /// The id of the request being handled; a language request answers it
     /// later.
     request_id: u64,
@@ -135,6 +139,7 @@ impl Server {
             agents: agents::Agents::default(),
             language: Languages::new(Box::new(Processes::default())),
             terminals: terminal::Terminals::default(),
+            snippets: snippets::Snippets::default(),
             request_id: 0,
             trust: trust::Trust::default(),
             home: None,
@@ -345,17 +350,51 @@ impl Server {
             Request::TerminalKill(p) => self.terminals.kill(p.id).map_err(server_error).and_then(|_| json(Empty {})),
             Request::LanguagePosition(p) => self.doc(p.buffer_id).and_then(|(_, doc)| json(language::position_for_extensions(doc, p.at))),
             Request::LanguageDescribeLocations(p) => json(language::describe_locations(&p.locations, &self.docs)),
-            Request::LanguageInsertCompletion(p) => self
-                .doc(p.buffer_id)
+            Request::LanguageInsertCompletion(p) => {
+                let root = self.root.clone();
+                self.doc(p.buffer_id)
                 .map(|(id, doc)| {
-                    language::insert_completion(doc, &p);
+                    language::insert_completion(doc, &p, &root);
                     state(id, doc)
                 })
-                .and_then(json),
+                .and_then(json)
+            }
             Request::LanguageSetDiagnostics(p) => {
                 self.language.set_external_diagnostics(p, &mut self.docs);
                 json(Empty {})
             }
+            Request::SnippetsList(p) => {
+                let (config_dir, root) = (self.config_dir.clone(), self.root.clone());
+                let snippets = &self.snippets;
+                self.docs.get(&p.buffer_id).ok_or_else(|| unknown_buffer(p.buffer_id)).and_then(|doc| json(snippets.list(config_dir.as_deref(), &root, doc)))
+            }
+            Request::SnippetsCompletion(p) => {
+                let (config_dir, root) = (self.config_dir.clone(), self.root.clone());
+                let snippets = &self.snippets;
+                self.docs
+                    .get(&p.buffer_id)
+                    .ok_or_else(|| unknown_buffer(p.buffer_id))
+                    .and_then(|doc| json(snippets.completion(config_dir.as_deref(), &root, doc)))
+            }
+            Request::SnippetsInsert(p) => {
+                let root = self.root.clone();
+                self.doc(p.buffer_id)
+                    .map(|(id, doc)| {
+                        snippets::insert(doc, &p, &root);
+                        state(id, doc)
+                    })
+                    .and_then(json)
+            }
+            Request::SnippetsContribute(p) => {
+                self.snippets.contribute(p.files);
+                json(Empty {})
+            }
+            Request::SnippetsFile(p) => snippets::file(self.config_dir.as_deref(), &self.root, &p.target)
+                .map_err(|message| RpcError { code: RpcError::SERVER, message })
+                .and_then(|path| json(SnippetsFileResult { path: real_path(&path).display().to_string() })),
+            Request::TasksList(_) => json(tasks::list(&self.root)),
+            Request::TasksResolve(p) => self.tasks_resolve(p).and_then(json),
+            Request::TasksConfigure(p) => tasks::configure(&self.root, &p).map_err(server_error).and_then(json),
             Request::WorkspaceTrust(_) => json(self.current_trust()),
             Request::WorkspaceSetTrust(p) => self.set_trust(p.trusted, p.folder).and_then(json),
         };
@@ -709,6 +748,32 @@ impl Server {
         self.language.set_trust(state, self.trust.folders().to_vec(), &mut self.docs);
     }
 
+    /// A task's command. Tasks run programs of the folder, so an untrusted
+    /// folder runs none.
+    fn tasks_resolve(&mut self, p: TasksResolveParams) -> Result<TasksResolveResult, RpcError> {
+        if !self.current_trust().trusted {
+            return Err(server_error(tasks::RESTRICTED.to_string()));
+        }
+        let editor = p.buffer_id.and_then(|id| self.docs.get(&id)).filter(|d| !d.is_virtual());
+        let ctx = variables::VarContext {
+            workspace_folder: self.root.clone(),
+            file: editor.map(|d| d.path().to_path_buf()),
+            line: editor.map(|d| d.buffer().text().char_to_line(d.buffer().primary().head) as u32 + 1),
+            selected_text: editor.map(|d| {
+                let s = d.buffer().primary();
+                d.buffer().text().slice(s.start()..s.end()).to_string()
+            }),
+            env: std::env::vars().collect(),
+            cwd: std::env::current_dir().unwrap_or_else(|_| self.root.clone()),
+            home: self.home.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)),
+            settings: self.settings.state().effective.into_iter().filter_map(|(k, v)| Some((k, serde_json::to_value(v).ok()?))).collect(),
+            inputs: p.inputs,
+            commands: Default::default(),
+        };
+        let shell = tasks::shell(&self.settings.effective().terminal.shell);
+        tasks::resolve(&self.root, &p.label, &ctx, &shell).map_err(server_error)
+    }
+
     /// The trust as the list says now: another window may have changed it.
     fn current_trust(&mut self) -> TrustState {
         self.trust.reload();
@@ -910,6 +975,12 @@ fn state(id: u32, doc: &Document) -> BufferState {
         cursor_count: buffer.selections().len() as u32,
         find: doc.find_status().map(|f| FindStatus { match_count: f.count as u32, current: f.current.map(|c| c as u32), error: f.error }),
         problem: doc.problem_at_cursor().map(String::from),
+        snippet: doc.snippet_state().map(|s| SnippetMode {
+            stop: s.stop as u32,
+            has_prev: s.has_prev,
+            has_next: s.has_next,
+            choices: s.choices,
+        }),
         frame: Frame {
             top: frame.top as u32,
             left: frame.left as u32,
@@ -2513,6 +2584,27 @@ mod tests {
                 Err(e) => panic!("no change event for the user settings: {e}"),
             }
         }
+    }
+
+    #[test]
+    fn tasks_resolve_only_in_a_trusted_folder_with_the_active_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        write(&config.path().join("settings.json"), r#"{"security.workspace.trust.enabled": true}"#);
+        write(&root.path().join(".vscode/tasks.json"), r#"{"tasks": [{"label": "show", "type": "process", "command": "cat", "args": ["${relativeFile}:${lineNumber}"]}]}"#);
+        write(&root.path().join("a.txt"), "one\ntwo\n");
+        let mut server = Server::new(root.path().to_path_buf()).with_config_dir(config.path().to_path_buf());
+        server.initialize(InitializeParams { root: None }).unwrap();
+        let tasks: TasksListResult = serde_json::from_value(ok(&mut server, Request::TasksList(Empty {}))).unwrap();
+        assert_eq!(tasks.tasks[0].label, "show", "listing works in Restricted Mode");
+        let resolve = |buffer_id| Request::TasksResolve(TasksResolveParams { label: "show".into(), buffer_id, inputs: Default::default() });
+        let refused = server.handle(resolve(None)).0.unwrap_err();
+        assert_eq!(refused.message, tasks::RESTRICTED);
+        server.set_trust(true, None).unwrap();
+        let id = open(&mut server, &root.path().join("a.txt")).buffer_id;
+        command(&mut server, id, EditorCommand::Move { motion: MotionKind::Down, extend: false });
+        let result: TasksResolveResult = serde_json::from_value(ok(&mut server, resolve(Some(id)))).unwrap();
+        assert_eq!(result.command.unwrap().argv, ["cat", "a.txt:2"]);
     }
 
     #[test]

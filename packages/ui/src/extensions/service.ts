@@ -5,6 +5,8 @@
 
 import type { BufferState, CellPosition, CompletionEntry, LocationKind, SettingsResult, SettingsState } from "@vstui/protocol"
 import { spawn } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { resolve as resolvePath } from "node:path"
 import type { RpcClient } from "../rpc"
 import type { HostConnection, HostLauncher } from "./client"
 import type { GalleryExtension } from "./gallery"
@@ -97,6 +99,8 @@ export class ExtensionsService {
   /** The last version and cursor told to the host, by buffer id. */
   private readonly told = new Map<number, { version: number; cursor: string }>()
   private activeUri: string | null = null
+  /** The snippet files last sent to the server, as a key. */
+  private snippetFiles = ""
   private readonly runs = new Map<number, Running>()
   /** Extensions that hung a host of this window: they stay off. */
   private readonly unresponsive = new Set<string>()
@@ -321,12 +325,37 @@ export class ExtensionsService {
     this.state = state
     const enabled = state.extensions.filter((e) => e.enabled)
     for (const [id, item] of this.statusItems) if (!enabled.some((e) => e.key === item.extension)) this.statusItems.delete(id)
+    await this.contributeSnippets(enabled)
     if (JSON.stringify(enabled.map((e) => e.settings)) !== before) {
       const result = await this.rpc.call("settings/contribute", { settings: enabled.flatMap((e) => e.settings) })
       this.settingsChanged(result.state)
       await this.port.settingsChanged(result)
     }
     this.port.changed()
+  }
+
+  /** Sends the enabled extensions' snippet files (`contributes.snippets`)
+   * to the server when the list changed. */
+  private async contributeSnippets(enabled: ExtensionInfo[]): Promise<void> {
+    const entries = enabled.flatMap((e) =>
+      e.snippets.flatMap((s) => {
+        const entry = s as { language?: unknown; path?: unknown }
+        if (typeof entry?.path !== "string") return []
+        const language = typeof entry.language === "string" ? entry.language : undefined
+        return [{ extension: e.displayName || e.name, language, file: resolvePath(e.path, entry.path) }]
+      }),
+    )
+    const key = JSON.stringify(entries)
+    if (key === this.snippetFiles) return
+    this.snippetFiles = key
+    const files = entries.flatMap(({ extension, language, file }) => {
+      try {
+        return [{ extension, language, text: readFileSync(file, "utf8") }]
+      } catch {
+        return []
+      }
+    })
+    await this.rpc.call("snippets/contribute", { files }).catch(() => {})
   }
 
   // What happened in the workbench
@@ -398,7 +427,7 @@ export class ExtensionsService {
         this.completions.delete(resultId - COMPLETION_LISTS)
         return { resultId, items: answer.result.map(completionEntry), isIncomplete: false, prefix: answer.prefix }
       },
-      applyCompletion: (bufferId, resultId, index) => this.applyCompletion(bufferId, resultId, index),
+      applyCompletion: (bufferId, resultId, index, clipboard) => this.applyCompletion(bufferId, resultId, index, clipboard),
     }
   }
 
@@ -431,10 +460,11 @@ export class ExtensionsService {
 
   /** Puts an item of an extension's list in place of the word before the
    * cursor; the server turns a snippet into text. */
-  private async applyCompletion(bufferId: number, resultId: number, index: number): Promise<BufferState> {
+  private async applyCompletion(bufferId: number, resultId: number, index: number, clipboard?: string): Promise<BufferState> {
     const item = this.completions.get(resultId)?.[index]
     if (!item) throw new Error("The completion list is gone.")
-    return this.rpc.call("language/insertCompletion", { bufferId, text: item.insertText, snippet: item.snippet })
+    const params = { bufferId, text: item.insertText, snippet: item.snippet }
+    return this.rpc.call("language/insertCompletion", clipboard === undefined ? params : { ...params, clipboard })
   }
 
   /** A diagnostic collection's problems for a document, to the server,

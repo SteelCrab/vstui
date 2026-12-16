@@ -40,6 +40,9 @@ pub fn apply(doc: &mut Document, command: EditorCommand) {
         EditorCommand::Scroll { lines } => doc.scroll(lines as isize),
         EditorCommand::Resize { width, height } => doc.resize(width as usize, height as usize),
         EditorCommand::Select { line, start, end } => doc.select_in_line(line as usize, start as usize, end as usize),
+        EditorCommand::NextTabstop => doc.next_tabstop(),
+        EditorCommand::PrevTabstop => doc.prev_tabstop(),
+        EditorCommand::LeaveSnippet => doc.leave_snippet(),
     }
 }
 

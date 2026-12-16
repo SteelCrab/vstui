@@ -146,3 +146,18 @@ test("word deletes, insert line and the picker's and the terminal's commands", (
   expect(spec("workbench.action.closeQuickOpen").action).toEqual({ kind: "pickerKey", key: "escape" })
   expect(spec("workbench.action.terminal.sendSequence").action).toEqual({ kind: "terminalSend" })
 })
+
+test("Configure User Snippets finds Snippets: Configure Snippets", () => {
+  const labels = commandItems("configure user snippets", [], () => undefined).map((i) => i.label)
+  expect(labels[0]).toBe("Snippets: Configure Snippets")
+  expect(commandItems("configure snippets", [], () => undefined)[0]?.labelMatches.length).toBeGreaterThan(0)
+})
+
+test("the task and snippet commands, their keys and when clauses", () => {
+  const spec = (id: string) => commandSpec(id)!
+  expect(spec("workbench.action.tasks.build")).toMatchObject({ title: "Tasks: Run Build Task", keys: ["ctrl+shift+b"], action: { kind: "tasks", command: "build" } })
+  expect(spec("editor.action.insertSnippet").action).toEqual({ kind: "snippets", command: "insert" })
+  expect(spec("jumpToNextSnippetPlaceholder")).toMatchObject({ keys: ["tab"], when: "editorTextFocus && inSnippetMode && !suggestWidgetVisible && hasNextTabstop" })
+  expect(spec("jumpToPrevSnippetPlaceholder")).toMatchObject({ keys: ["shift+tab"], when: "editorTextFocus && inSnippetMode && !suggestWidgetVisible && hasPrevTabstop" })
+  expect(spec("leaveSnippet")).toMatchObject({ keys: ["escape", "shift+escape"], when: "editorTextFocus && inSnippetMode && !suggestWidgetVisible" })
+})

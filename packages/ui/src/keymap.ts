@@ -3,6 +3,8 @@
 
 import type { EditorCommand, SettingsScope } from "@vstui/protocol"
 import type { SidebarView } from "./panels"
+import type { SnippetCommand } from "./snippets-ui"
+import type { TaskCommand } from "./tasks-ui"
 
 /** The fields of OpenTUI's KeyEvent that the bindings read. */
 export type KeyInput = {
@@ -80,6 +82,8 @@ export type GlobalAction =
   | { kind: "pickerKey"; key: "down" | "up" | "return" | "escape" }
   /** `workbench.action.terminal.sendSequence`: `args.text` to the active terminal. */
   | { kind: "terminalSend" }
+  | { kind: "tasks"; command: TaskCommand }
+  | { kind: "snippets"; command: SnippetCommand }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }
