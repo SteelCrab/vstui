@@ -1,0 +1,77 @@
+// Workspace Trust, as in VS Code: language servers (and later tasks and
+// debugging) run code from the folder, so they start only once the person
+// trusts it. The server keeps the trusted folders; this asks the person.
+
+import type { TrustState } from "@vstui/protocol"
+import type { PickerItem } from "./picker"
+import type { RpcClient } from "./rpc"
+
+export const TRUST_QUESTION = "Do you trust the authors of the files in this folder? Language servers can run code from it."
+
+/** What the trust prompt needs from the workbench. */
+export interface TrustHost {
+  run(task: () => Promise<void>): void
+  pick(placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>): void
+  flash(text: string, error: boolean): void
+}
+
+const item = (label: string, index: number): PickerItem => ({ id: String(index), label, labelMatches: [] })
+
+export class WorkspaceTrust {
+  state: TrustState | null = null
+  /** The person was asked in this window: a server that waits for trust
+   * does not ask again. */
+  private asked = false
+
+  constructor(
+    private readonly rpc: RpcClient,
+    private readonly host: TrustHost,
+  ) {
+    rpc.on("workspace/trustRequired", (params) =>
+      host.run(async () => {
+        this.state = params
+        if (!this.asked) this.ask()
+      }),
+    )
+    rpc.on("workspace/trustChanged", (params) =>
+      host.run(async () => {
+        this.state = params
+      }),
+    )
+  }
+
+  async load(): Promise<void> {
+    this.state = await this.rpc.call("workspace/trust", {})
+  }
+
+  /** Code from the folder may not run: the status bar shows Restricted Mode. */
+  get restricted(): boolean {
+    return this.state !== null && !this.state.trusted
+  }
+
+  /** Asks whether to trust the folder. */
+  ask(): void {
+    this.asked = true
+    const items = [item("Yes, I trust the authors", 0), item("No, stay in Restricted Mode", 1)]
+    this.host.pick(TRUST_QUESTION, items, async (index) => {
+      if (index === 0) await this.set(true)
+    })
+  }
+
+  /** Workspaces: Manage Workspace Trust, and a click on Restricted Mode. */
+  manage(): void {
+    if (this.state && !this.state.enabled) {
+      this.host.flash("Workspace Trust is off (security.workspace.trust.enabled): every folder is trusted.", false)
+      return
+    }
+    if (this.restricted) return this.ask()
+    const items = [item("Keep trusting this folder", 0), item("Stop trusting this folder (Restricted Mode)", 1)]
+    this.host.pick("This folder is trusted. Language servers can run code from it.", items, async (index) => {
+      if (index === 1) await this.set(false)
+    })
+  }
+
+  private async set(trusted: boolean): Promise<void> {
+    this.state = await this.rpc.call("workspace/setTrust", { trusted })
+  }
+}

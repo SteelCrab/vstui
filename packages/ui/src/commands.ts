@@ -55,6 +55,7 @@ export const COMMANDS: Command[] = [
   { title: "Trigger Suggest", keys: "Ctrl+Space", action: language("suggest") },
   { title: "Show or Focus Hover", keys: "Ctrl+K Ctrl+I", action: language("hover") },
   { title: "Developer: Restart Language Server", action: language("restart") },
+  { title: "Workspaces: Manage Workspace Trust", action: { kind: "manageTrust" } },
   { title: "View: Toggle Panel", keys: "Ctrl+J", action: { kind: "togglePanel" } },
   { title: "View: Toggle Problems", keys: "Ctrl+Shift+M", action: { kind: "toggleProblems" } },
   { title: "Quit", keys: "Ctrl+Q", action: { kind: "quit" } },

@@ -168,6 +168,14 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::Object,
             SettingValue::Object(serde_json::Map::new()),
         )),
+        user_only(def(
+            "security.workspace.trust.enabled",
+            "Workspace Trust",
+            "Security",
+            "Ask before running code from a folder: language servers start only in trusted folders. When off, every folder is trusted.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        )),
     ]
 }
 
@@ -182,13 +190,8 @@ pub struct ServerConfig {
     pub root_markers: Vec<String>,
 }
 
-/// The language servers vstui knows without settings; none when
-/// `VSTUI_NO_DEFAULT_LANGUAGE_SERVERS` is set, as tests of the real binary
-/// do, so they never start a real server.
+/// The language servers vstui knows without settings.
 fn default_servers() -> BTreeMap<String, ServerConfig> {
-    if std::env::var_os("VSTUI_NO_DEFAULT_LANGUAGE_SERVERS").is_some() {
-        return BTreeMap::new();
-    }
     let server = |command: &[&str]| ServerConfig {
         command: command.iter().map(|c| c.to_string()).collect(),
         initialization_options: None,
@@ -368,6 +371,8 @@ pub struct Effective {
     pub associations: Vec<(String, String)>,
     /// The defaults with the user's entries over them.
     pub language_servers: BTreeMap<String, ServerConfig>,
+    /// `security.workspace.trust.enabled`.
+    pub trust_enabled: bool,
 }
 
 /// The `agents.*` settings.
@@ -390,6 +395,10 @@ pub struct AgentSettings {
 pub struct Settings {
     pub user: Option<SettingsLayer>,
     pub workspace: SettingsLayer,
+    /// `vstui.languageServers` starts from vstui's defaults. The binary
+    /// turns them on (see main.rs); tests leave them off, so no test
+    /// starts a real server.
+    pub default_language_servers: bool,
 }
 
 impl Settings {
@@ -439,7 +448,7 @@ impl Settings {
         };
         let associations =
             object("files.associations").into_iter().filter_map(|(glob, id)| Some((glob, id.as_str()?.to_string()))).collect();
-        let mut language_servers = default_servers();
+        let mut language_servers = if self.default_language_servers { default_servers() } else { BTreeMap::new() };
         for (id, value) in object("vstui.languageServers") {
             match server_config(&value) {
                 Some(Some(config)) => {
@@ -455,6 +464,7 @@ impl Settings {
             format_on_save: flag("editor.formatOnSave"),
             associations,
             language_servers,
+            trust_enabled: flag("security.workspace.trust.enabled"),
             tab_size: int("editor.tabSize"),
             insert_spaces: flag("editor.insertSpaces"),
             trim_trailing_whitespace: flag("files.trimTrailingWhitespace"),
@@ -548,6 +558,7 @@ mod tests {
         let settings = Settings {
             user: Some(read_layer(SettingsScope::User, &file(&user, r#"{"editor.tabSize": 2, "editor.insertSpaces": false}"#))),
             workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"editor.tabSize": 8}"#)),
+            ..Settings::default()
         };
         let e = settings.effective();
         assert_eq!((e.tab_size, e.insert_spaces, e.trim_trailing_whitespace), (8, false, false));
@@ -556,8 +567,8 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 18);
-        let no_user = Settings { user: None, workspace: settings.workspace.clone() };
+        assert_eq!(state.schema.len(), 19);
+        let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
     }
 
@@ -593,6 +604,7 @@ mod tests {
                 "agents.customCommand",
                 "agents.includeActiveFile",
                 "vstui.languageServers",
+                "security.workspace.trust.enabled",
             ]
         );
     }
@@ -618,6 +630,7 @@ mod tests {
             "agents.codex.sandbox",
             "agents.customCommand",
             "vstui.languageServers",
+            "security.workspace.trust.enabled",
         ];
         assert_eq!(user_only, expected);
     }
@@ -653,7 +666,8 @@ mod tests {
     fn agents_settings_apply() {
         let user = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let settings = Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")) };
+        let settings =
+            Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")), ..Settings::default() };
         let a = settings.effective().agents;
         assert_eq!(a.provider, "claude");
         assert_eq!(a.claude_path, "claude");
@@ -671,6 +685,7 @@ mod tests {
                 ),
             )),
             workspace: read_layer(SettingsScope::Workspace, &file(&work, r#"{"agents.includeActiveFile": false}"#)),
+            ..Settings::default()
         };
         let a = settings.effective().agents;
         assert_eq!((a.provider.as_str(), a.claude_path.as_str(), a.permission_mode.as_str()), ("custom", "/bin/fake", "plan"));
@@ -692,7 +707,10 @@ mod tests {
     fn language_settings_apply() {
         let user = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let none = Settings { user: None, workspace: read_layer(SettingsScope::Workspace, &work.path().join("none.json")) };
+        let workspace = read_layer(SettingsScope::Workspace, &work.path().join("none.json"));
+        let off = Settings { user: None, workspace: workspace.clone(), ..Settings::default() };
+        assert!(off.effective().language_servers.is_empty(), "the defaults are off unless the binary turns them on");
+        let none = Settings { user: None, workspace, default_language_servers: true };
         let e = none.effective();
         assert!(!e.format_on_save);
         assert!(e.associations.is_empty());
@@ -703,7 +721,8 @@ mod tests {
         let text = r#"{"editor.formatOnSave": true, "files.associations": {"*.inc": "cpp"},
             "vstui.languageServers": {"rust": {"command": ["ra", "--x"], "initializationOptions": {"a": 1}, "rootMarkers": ["Cargo.toml"]},
                 "python": null, "lua": {"command": ["lua-ls"]}}}"#;
-        let settings = Settings { user: Some(read_layer(SettingsScope::User, &file(&user, text))), workspace: none.workspace.clone() };
+        let user_layer = Some(read_layer(SettingsScope::User, &file(&user, text)));
+        let settings = Settings { user: user_layer, workspace: none.workspace.clone(), default_language_servers: true };
         assert_eq!(settings.user.as_ref().unwrap().errors, Vec::<String>::new());
         let e = settings.effective();
         assert!(e.format_on_save);

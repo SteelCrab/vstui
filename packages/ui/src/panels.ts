@@ -323,6 +323,8 @@ export function statusParts(
   return { branch: false, right: fits(false, true) }
 }
 
+const RESTRICTED = " Restricted Mode "
+
 export class StatusBar extends Renderable {
   workspace = ""
   /** The git branch with its icon; empty outside a repository. */
@@ -332,14 +334,22 @@ export class StatusBar extends Renderable {
   message: StatusMessage | null = null
   /** A dim note before the right items, such as a missing language server. */
   hint = ""
+  /** The folder is not trusted: "Restricted Mode" shows; a click asks. */
+  restricted = false
   rightItems: string[] = []
   private problemsAt: { start: number; end: number } | null = null
+  private restrictedAt: { start: number; end: number } | null = null
 
-  constructor(ctx: RenderContext, events: { problems: () => void } = { problems: () => {} }) {
+  constructor(
+    ctx: RenderContext,
+    events: { problems: () => void; trust: () => void } = { problems: () => {}, trust: () => {} },
+  ) {
     super(ctx, { height: 1, width: "100%" })
     this.onMouseDown = (e) => {
       const x = e.x - this.x
-      if (this.problemsAt && this.problemsAt.start <= x && x < this.problemsAt.end) events.problems()
+      const inside = (at: { start: number; end: number } | null) => !!at && at.start <= x && x < at.end
+      if (inside(this.problemsAt)) events.problems()
+      if (inside(this.restrictedAt)) events.trust()
     }
   }
 
@@ -350,11 +360,18 @@ export class StatusBar extends Renderable {
     const left = [this.branch, this.problems].filter((s) => s).join("  ")
     const hint = this.hint ? ` ${this.hint} ` : ""
     const allRight = hint + this.rightItems.map((s) => ` ${s} `).join("")
-    const show = statusParts(this.width, width(workspace), width(left), this.message ? width(this.message.text) : 0, width(allRight))
+    const lead = width(workspace) + (this.restricted ? width(RESTRICTED) : 0)
+    const show = statusParts(this.width, lead, width(left), this.message ? width(this.message.text) : 0, width(allRight))
     const rightText = show.right ? allRight : ""
     const rightWidth = width(rightText)
     let x = this.x
-    x += text(buf, x, this.y, workspace, this.width - rightWidth, color(theme.bright), color(theme.treeSelectedFocused))
+    this.restrictedAt = null
+    if (this.restricted) {
+      const used = text(buf, x, this.y, RESTRICTED, this.width - rightWidth, color(theme.bright), color(theme.warning))
+      this.restrictedAt = { start: 0, end: used }
+      x += used
+    }
+    x += text(buf, x, this.y, workspace, this.width - rightWidth - (x - this.x), color(theme.bright), color(theme.treeSelectedFocused))
     this.problemsAt = null
     if (show.branch) {
       if (this.branch) x += 1 + text(buf, x + 1, this.y, this.branch, this.width - rightWidth - (x - this.x) - 2, color(theme.fg), bg)

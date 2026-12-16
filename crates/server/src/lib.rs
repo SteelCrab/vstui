@@ -21,6 +21,7 @@ mod globs;
 mod jsonc;
 mod language;
 mod settings;
+mod trust;
 mod watch;
 mod workspace;
 
@@ -74,6 +75,8 @@ pub struct Server {
     /// The id of the request being handled; a language request answers it
     /// later.
     request_id: u64,
+    /// The trusted folders (Workspace Trust).
+    trust: trust::Trust,
 }
 
 /// The error `handle` returns for a request answered later: it is not
@@ -117,6 +120,7 @@ impl Server {
             agents: agents::Agents::default(),
             language: Languages::new(Box::new(Processes::default())),
             request_id: 0,
+            trust: trust::Trust::default(),
         };
         server.reload_settings();
         server
@@ -126,6 +130,7 @@ impl Server {
     /// watched.
     pub fn with_config_dir(mut self, dir: PathBuf) -> Self {
         self.config_dir = Some(real_path(&dir));
+        self.trust = trust::Trust::load(self.config_dir.as_deref());
         self.reload_settings();
         self
     }
@@ -136,6 +141,14 @@ impl Server {
     pub fn with_agent_launcher(mut self, launcher: PathBuf) -> Self {
         self.language.set_spawner(Box::new(Processes { launcher: Some(launcher.clone()) }));
         self.agents.launcher = Some(launcher);
+        self
+    }
+
+    /// Uses vstui's default language servers (rust-analyzer, clangd, …)
+    /// for languages the user settings leave out.
+    pub fn with_default_language_servers(mut self, on: bool) -> Self {
+        self.settings.default_language_servers = on;
+        self.reload_settings();
         self
     }
 
@@ -261,6 +274,8 @@ impl Server {
             }
             Request::LanguageSymbols(p) => self.ask(Ask::Symbols(p)),
             Request::LanguageRestart(p) => self.ask(Ask::Restart(p)),
+            Request::WorkspaceTrust(_) => json(self.trust_state()),
+            Request::WorkspaceSetTrust(p) => self.set_trust(p.trusted).and_then(json),
         };
         (result, flow)
     }
@@ -504,6 +519,7 @@ impl Server {
         self.settings = Settings {
             user: self.settings_path(SettingsScope::User).map(|p| settings::read_layer(SettingsScope::User, &p)),
             workspace: settings::read_layer(SettingsScope::Workspace, &self.root.join(".vstui").join("settings.json")),
+            default_language_servers: self.settings.default_language_servers,
         };
         let effective = self.settings.effective();
         let mut states = Vec::new();
@@ -527,7 +543,29 @@ impl Server {
             }
         }
         self.applied = Some(effective);
+        self.apply_trust();
         states
+    }
+
+    /// The workspace's trust, from `security.workspace.trust.enabled` and
+    /// the trusted folders.
+    fn trust_state(&self) -> TrustState {
+        let enabled = self.applied.as_ref().is_none_or(|a| a.trust_enabled);
+        TrustState { enabled, trusted: !enabled || self.trust.trusts(&self.root), folder: self.root.display().to_string() }
+    }
+
+    /// Lets language servers run, or stops them, as the trust says.
+    fn apply_trust(&mut self) {
+        let state = self.trust_state();
+        self.language.set_trust(state, &mut self.docs);
+    }
+
+    /// Trusts the workspace folder, or stops trusting it, for good.
+    fn set_trust(&mut self, trusted: bool) -> Result<TrustState, RpcError> {
+        let file = self.config_dir.as_ref().map_or_else(|| self.root.clone(), |d| d.join(trust::FILE_NAME));
+        self.trust.set(&self.root, trusted).map_err(|e| io_error(&file, e))?;
+        self.apply_trust();
+        Ok(self.trust_state())
     }
 
     /// Writes one setting to its file, then reads the settings again.

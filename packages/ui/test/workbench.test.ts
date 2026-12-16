@@ -1,7 +1,7 @@
 // End-to-end: the real server binary behind the real UI, on a test terminal.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { ImageRenderable, type Renderable } from "@opentui/core"
@@ -31,6 +31,8 @@ type Options = {
   files?: Record<string, string>
   /** The text of the user settings.json. */
   userSettings?: string
+  /** The workspace folder is trusted (Workspace Trust); the default. */
+  trusted?: boolean
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -58,6 +60,8 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   // Never the real user settings: every server gets its own folder.
   const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
   if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
+  // Tests run language servers without the trust prompt unless they test it.
+  if (options.trusted ?? true) writeFileSync(join(config, "trusted-folders.json"), JSON.stringify({ folders: [realpathSync(dir)] }))
   const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config })
   const { root } = await server.client.call("initialize", {})
   // Same as main.ts: Ctrl+C is copy, not exit.
@@ -884,7 +888,8 @@ describe("language features", () => {
   const editorText = (e: Env, frame: string) => frame.split("\n").map((r) => r.slice(ACTIVITY_WIDTH + 28)).join("\n")
 
   test("problems show in the editor, the status bar and the PROBLEMS panel; Enter goes to one", async () => {
-    const { t } = await start("fn main() {\n    let x = bad;\n}\n")
+    // Ctrl+J needs the Kitty protocol: elsewhere it is a line feed, as Shift+Enter may be.
+    const { t } = await start("fn main() {\n    let x = bad;\n}\n", true)
     await shows(t, "⊗ 1 ⚠ 0")
     t.mockInput.pressKey("j", { ctrl: true })
     const frame = await shows(t, "bad word")
@@ -975,5 +980,65 @@ describe("language features", () => {
     await shows(t, "The target word.")
     t.mockInput.pressEscape()
     await until(t, (f) => !f.includes("The target word."), "the hover closed")
+  })
+})
+
+describe("workspace trust", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  const userSettings = JSON.stringify({ "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } } })
+  const files = { "b.rs": "fn main() {\n    let x = bad;\n}\n" }
+  const size = { width: 100, height: 20 }
+  const QUESTION = "Do you trust the authors of the files in this folder?"
+  const statusRow = (f: string) => f.split("\n").at(-2) ?? ""
+  const trusted = (config: string) =>
+    existsSync(join(config, "trusted-folders.json")) ? JSON.parse(readFileSync(join(config, "trusted-folders.json"), "utf8")).folders : []
+
+  test("the first language server asks; yes starts it and is kept", async () => {
+    const { t, config, root } = await setup("b.rs", { files, userSettings, trusted: false, size })
+    const frame = await shows(t, QUESTION)
+    expect(frame).toContain("Yes, I trust the authors")
+    expect(frame).toContain("No, stay in Restricted Mode")
+    expect(statusRow(frame)).toContain("Restricted Mode")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running")
+    expect(trusted(config)).toEqual([root])
+  })
+
+  test("no keeps Restricted Mode; its status bar item asks again", async () => {
+    const { t, config } = await setup("b.rs", { files, userSettings, trusted: false, size })
+    await shows(t, QUESTION)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    let frame = await until(t, (f) => !f.includes(QUESTION), "the question closed")
+    expect(statusRow(frame)).toContain("Restricted Mode")
+    expect(frame).not.toContain("⊗ 1")
+    expect(trusted(config)).toEqual([])
+    const at = locate(frame, "Restricted Mode")
+    await t.mockMouse.click(at.x + 2, at.y)
+    await shows(t, QUESTION)
+    t.mockInput.pressEnter()
+    frame = await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running")
+  })
+
+  test("Workspaces: Manage Workspace Trust takes trust away and gives it back", async () => {
+    const { t, config, root } = await setup("b.rs", { files, userSettings, size })
+    await shows(t, "⊗ 1")
+    const palette = async () => {
+      t.mockInput.pressKey("F1")
+      await t.mockInput.typeText("manage workspace trust")
+      await shows(t, "Workspaces: Manage Workspace Trust")
+      t.mockInput.pressEnter()
+    }
+    await palette()
+    await shows(t, "Stop trusting this folder")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, (f) => statusRow(f).includes("Restricted Mode") && !f.includes("⊗ 1"), "Restricted Mode")
+    expect(trusted(config)).toEqual([])
+    await palette()
+    await shows(t, QUESTION)
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("⊗ 1") && !statusRow(f).includes("Restricted Mode"), "the server running again")
+    expect(trusted(config)).toEqual([root])
   })
 })

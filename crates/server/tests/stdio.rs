@@ -178,6 +178,21 @@ fn a_language_server_runs_without_the_editors_terminal() {
     call(&mut stdin, &mut stdout, 1, "initialize", json!({}));
     let opened = call(&mut stdin, &mut stdout, 2, "buffer/open", json!({"path": "a.rs", "width": 80, "height": 20}));
     let id = opened["bufferId"].clone();
+    // The folder is not trusted yet: the server waits.
+    let required = loop {
+        let mut line = String::new();
+        assert!(stdout.read_line(&mut line).unwrap() > 0, "the server closed its output");
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["method"] == "workspace/trustRequired" {
+            break v["params"].clone();
+        }
+    };
+    assert_eq!(required["trusted"], false);
+    assert!(!pid_file.exists(), "no language server before trust");
+    let trust = call(&mut stdin, &mut stdout, 5, "workspace/setTrust", json!({"trusted": true}));
+    assert_eq!(trust["trusted"], true);
+    let listed = std::fs::read_to_string(config.join("trusted-folders.json")).unwrap();
+    assert!(listed.contains(&serde_json::to_string(&dir.path().canonicalize().unwrap()).unwrap()));
     let problems = loop {
         let mut line = String::new();
         assert!(stdout.read_line(&mut line).unwrap() > 0, "the server closed its output");

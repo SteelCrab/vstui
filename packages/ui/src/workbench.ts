@@ -47,7 +47,7 @@ import {
   type SidebarView,
   type StatusMessage,
 } from "./panels"
-import { fileItem, filterItems, PICKER_WIDTH, PickerModel, PickerView, symbolItem, type PickerIntent } from "./picker"
+import { fileItem, filterItems, PICKER_WIDTH, PickerModel, PickerView, symbolItem, type PickerIntent, type PickerItem } from "./picker"
 import type { SymbolItem } from "@vstui/protocol"
 import type { RpcClient } from "./rpc"
 import {
@@ -62,6 +62,7 @@ import {
 } from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
+import { WorkspaceTrust } from "./trust"
 
 export type Clipboard = { write: (text: string) => void }
 
@@ -142,6 +143,7 @@ export class Workbench {
   /** The symbols the picker's `@` mode lists, and the buffer state they are of. */
   private symbols: { seq: number; bufferId: number; items: SymbolItem[] } | null = null
   private readonly lang: LanguageUi
+  private readonly trust: WorkspaceTrust
   private readonly panel: PanelView
   private panelOpen = false
   /** Ctrl+K was pressed; the next key completes the chord. */
@@ -283,19 +285,24 @@ export class Workbench {
         this.run(() => this.command({ type: "resize", width, height }))
       },
     })
-    this.status = new StatusBar(renderer, { problems: () => click(async () => this.showPanel("problems")) })
+    this.status = new StatusBar(renderer, {
+      problems: () => click(async () => this.showPanel("problems")),
+      trust: () => click(async () => this.trust.manage()),
+    })
+    const pick = (placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>) => {
+      this.lang.closeAll()
+      this.picker.showList(placeholder, items)
+      this.pickList = accept
+    }
     this.lang = new LanguageUi(renderer, rpc, root, {
       tab: () => this.tabs[this.active] ?? null,
       update: (state) => this.update(state),
       openAt: (path, line, start, end) => this.openAt(path, line, start, end),
       flash: (text, error) => this.flash(text, error),
       run: (task) => this.run(task),
-      pick: (placeholder, items, accept) => {
-        this.lang.closeAll()
-        this.picker.showList(placeholder, items)
-        this.pickList = accept
-      },
+      pick,
     })
+    this.trust = new WorkspaceTrust(rpc, { run: (task) => this.run(task), pick, flash: (text, error) => this.flash(text, error) })
     this.panel = new PanelView(renderer, {
       click: (row) =>
         click(async () => {
@@ -379,6 +386,7 @@ export class Workbench {
     this.renderer.keyInput.on("paste", (e: PasteEvent) => this.input(() => this.onPaste(e)))
     this.run(async () => {
       await this.applySettings(await this.rpc.call("settings/get", {}))
+      await this.trust.load()
       await this.tree.load()
       await this.refreshScm()
       if (openPath) await this.openFile(openPath)
@@ -930,6 +938,8 @@ export class Workbench {
         return this.togglePanel(null)
       case "toggleProblems":
         return this.togglePanel("problems")
+      case "manageTrust":
+        return this.trust.manage()
       case "chord":
         this.chord = true
         return this.flash("(Ctrl+K) was pressed. Waiting for second key of chord...", false)
@@ -1220,6 +1230,7 @@ export class Workbench {
     this.status.message = this.message ?? (tab?.problem ? { text: tab.problem, error: false } : null)
     this.status.problems = this.lang.statusProblems()
     this.status.hint = this.lang.statusHint(tab)
+    this.status.restricted = this.trust.restricted
     this.status.rightItems = tab
       ? [
           `Ln ${tab.cursorLine}, Col ${tab.cursorCol}`,

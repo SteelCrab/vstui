@@ -39,6 +39,7 @@ import type { ScmCommitParams } from "./ScmCommitParams";
 import type { ScmPaths } from "./ScmPaths";
 import type { ScmResult } from "./ScmResult";
 import type { ScmStatus } from "./ScmStatus";
+import type { SetTrustParams } from "./SetTrustParams";
 import type { SettingsChangedParams } from "./SettingsChangedParams";
 import type { SettingsFileParams } from "./SettingsFileParams";
 import type { SettingsFileResult } from "./SettingsFileResult";
@@ -46,6 +47,7 @@ import type { SettingsResult } from "./SettingsResult";
 import type { SettingsState } from "./SettingsState";
 import type { SettingsUpdateParams } from "./SettingsUpdateParams";
 import type { SymbolsResult } from "./SymbolsResult";
+import type { TrustState } from "./TrustState";
 import type { WorkspaceReplaceParams } from "./WorkspaceReplaceParams";
 import type { WorkspaceReplaceResult } from "./WorkspaceReplaceResult";
 import type { WorkspaceSearchParams } from "./WorkspaceSearchParams";
@@ -86,6 +88,8 @@ export interface Methods {
   "language/format": { params: BufferRef; result: BufferState };
   "language/symbols": { params: BufferRef; result: SymbolsResult };
   "language/restart": { params: LanguageRestartParams; result: Empty };
+  "workspace/trust": { params: Empty; result: TrustState };
+  "workspace/setTrust": { params: SetTrustParams; result: TrustState };
   "shutdown": { params: Empty; result: Empty };
 }
 
@@ -99,4 +103,6 @@ export interface Notifications {
   "language/status": LanguageStatusParams;
   "language/message": LanguageMessageParams;
   "language/edited": LanguageEditedParams;
+  "workspace/trustRequired": TrustState;
+  "workspace/trustChanged": TrustState;
 }

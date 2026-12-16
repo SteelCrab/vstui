@@ -8,8 +8,10 @@ use ts_rs::TS;
 
 pub mod bindings;
 mod language;
+mod trust;
 
 pub use language::*;
+pub use trust::*;
 
 /// Declares every method with its params and result types. This generates
 /// the [`Request`] enum and the TypeScript method map.
@@ -62,6 +64,8 @@ methods! {
     "language/format" => LanguageFormat(BufferRef) -> BufferState;
     "language/symbols" => LanguageSymbols(BufferRef) -> SymbolsResult;
     "language/restart" => LanguageRestart(LanguageRestartParams) -> Empty;
+    "workspace/trust" => WorkspaceTrust(Empty) -> TrustState;
+    "workspace/setTrust" => WorkspaceSetTrust(SetTrustParams) -> TrustState;
     "shutdown" => Shutdown(Empty) -> Empty;
 }
 
@@ -92,6 +96,8 @@ notifications! {
     "language/status" => LanguageStatus(LanguageStatusParams);
     "language/message" => LanguageMessage(LanguageMessageParams);
     "language/edited" => LanguageEdited(LanguageEditedParams);
+    "workspace/trustRequired" => WorkspaceTrustRequired(TrustState);
+    "workspace/trustChanged" => WorkspaceTrustChanged(TrustState);
 }
 
 /// A prompt for the agent. It starts a turn: the agent's process runs

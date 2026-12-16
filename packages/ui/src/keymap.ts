@@ -49,6 +49,8 @@ export type GlobalAction =
   | { kind: "language"; command: LanguageCommand }
   | { kind: "togglePanel" }
   | { kind: "toggleProblems" }
+  /** Workspaces: Manage Workspace Trust. */
+  | { kind: "manageTrust" }
   /** Ctrl+K: the next key completes a chord; see `chordAction`. */
   | { kind: "chord" }
 
@@ -72,8 +74,8 @@ export function globalAction(k: KeyInput): GlobalAction | null {
   if (k.name === "f1") return { kind: "commandPalette" }
   if (k.name === "f12") return language(k.shift ? "references" : "definition")
   if (k.name === "f2" && !k.shift) return language("rename")
-  // Ctrl+J arrives as a line feed without the Kitty keyboard protocol.
-  if (k.name === "linefeed") return { kind: "togglePanel" }
+  // Ctrl+J toggles the panel only where the terminal tells it from Enter
+  // (Kitty protocol): a line feed may also be Shift+Enter.
   // Shift+Alt+F needs the Kitty keyboard protocol: elsewhere it is ESC F.
   if (k.name === "f" && k.shift && (k.meta || k.option) && !k.ctrl) return language("format")
   if (!k.ctrl) return null

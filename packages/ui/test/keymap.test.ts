@@ -104,7 +104,8 @@ describe("language keys", () => {
     ["Ctrl+- goes back (legacy Ctrl+_)", key("_", { ctrl: true }), lang("back")],
     ["Ctrl+Shift+- goes forward (Kitty)", key("-", { ctrl: true, shift: true }), lang("forward")],
     ["Ctrl+J toggles the panel", key("j", { ctrl: true }), { kind: "togglePanel" }],
-    ["Ctrl+J toggles the panel (legacy line feed)", key("linefeed"), { kind: "togglePanel" }],
+    // Shift+Enter comes as a line feed in some terminals; it must not toggle the panel.
+    ["a line feed does nothing (Shift+Enter in some terminals)", key("linefeed"), null],
     ["Ctrl+Shift+M shows problems (Kitty)", key("m", { ctrl: true, shift: true }), { kind: "toggleProblems" }],
     ["Ctrl+K starts a chord", key("k", { ctrl: true }), { kind: "chord" }],
   ]
