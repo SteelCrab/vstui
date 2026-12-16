@@ -34,3 +34,10 @@ test("extension commands join the palette by their own ids", () => {
   expect(commandById("ext:hello.say", extra)?.action).toEqual({ kind: "extensionCommand", command: "hello.say" })
   expect(commandById("File: Save", extra)?.action).toEqual({ kind: "save" })
 })
+
+test("the remote commands connect, reconnect, close the connection and show the view", () => {
+  expect(commandByTitle("Remote-SSH: Connect to Host...")?.action).toEqual({ kind: "remoteConnect" })
+  expect(commandByTitle("Remote-SSH: Reconnect")?.action).toEqual({ kind: "remoteReconnect" })
+  expect(commandByTitle("Remote: Close Remote Connection")?.action).toEqual({ kind: "remoteClose" })
+  expect(commandByTitle("View: Show Remote Explorer")?.action).toEqual({ kind: "showView", view: "remote" })
+})

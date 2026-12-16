@@ -9,3 +9,7 @@ import { join } from "node:path"
 process.env.VSTUI_CONFIG_DIR = mkdtempSync(join(tmpdir(), "vstui-test-config-"))
 // Extensions too: no test reads or writes ~/.vstui/extensions.
 process.env.VSTUI_EXTENSIONS_DIR = mkdtempSync(join(tmpdir(), "vstui-test-extensions-"))
+
+// Nor the real home folder: a server reads ~/.ssh/config for Remote-SSH,
+// and HOME also places the default user settings.
+process.env.HOME = mkdtempSync(join(tmpdir(), "vstui-test-home-"))

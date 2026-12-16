@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { RpcClient, RpcFailure, spawnServer } from "../src/rpc"
+import { RpcClient, RpcFailure, spawnRpc, spawnServer } from "../src/rpc"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 
@@ -47,6 +47,31 @@ describe("RpcClient", () => {
     const call = client.call("shutdown", {})
     client.failAll(new Error("server exited"))
     expect(await call.catch((e) => e.message)).toBe("server exited")
+  })
+
+  test("after close, pending and later calls fail at once", async () => {
+    const sent: string[] = []
+    const client = new RpcClient((line) => sent.push(line))
+    const pending = client.call("shutdown", {})
+    client.close(new Error("gone"))
+    expect(await pending.catch((e) => e.message)).toBe("gone")
+    expect(await client.call("settings/get", {}).catch((e) => e.message)).toBe("gone")
+    expect(sent).toHaveLength(1)
+  })
+})
+
+describe("spawnRpc", () => {
+  test("runs any command, reports its exit, and closes the client", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vstui-rpc-"))
+    const log = join(dir, "log")
+    // Answers one request, then exits with 3; its stdin is a pipe, not the terminal.
+    const script = `read line; [ -t 0 ] && echo tty >&2; echo '{"jsonrpc":"2.0","id":1,"result":{"path":"x"}}'; echo bye >&2; exit 3`
+    const server = spawnRpc(["sh", "-c", script], { cwd: dir, logPath: log })
+    expect(await server.client.call("settings/file", { scope: "user" })).toEqual({ path: "x" })
+    expect(await server.exited).toBe(3)
+    expect(await server.client.call("settings/get", {}).catch((e) => e.message)).toContain("exited with code 3")
+    expect(readFileSync(log, "utf8")).toBe("bye\n")
+    await server.stop()
   })
 })
 

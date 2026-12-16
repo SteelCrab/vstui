@@ -1,6 +1,7 @@
 // JSON-RPC client for the vstui server: one JSON message per line.
 
 import type { Methods, Notifications } from "@vstui/protocol"
+import { basename } from "node:path"
 
 export class RpcFailure extends Error {
   constructor(
@@ -18,10 +19,13 @@ export class RpcClient {
   private readonly pending = new Map<number, Pending>()
   private readonly handlers = new Map<string, (params: unknown) => void>()
   private partial = ""
+  /** Set once the server is gone: every call fails with it. */
+  private closed: Error | null = null
 
   constructor(private readonly send: (line: string) => void) {}
 
   call<M extends keyof Methods>(method: M, params: Methods[M]["params"]): Promise<Methods[M]["result"]> {
+    if (this.closed) return Promise.reject(this.closed)
     const id = this.nextId++
     const result = new Promise<Methods[M]["result"]>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
@@ -51,6 +55,12 @@ export class RpcClient {
     this.pending.clear()
   }
 
+  /** Fails every pending call and every later one: the server is gone. */
+  close(error: Error): void {
+    this.closed = error
+    this.failAll(error)
+  }
+
   private dispatch(line: string): void {
     let msg: { id?: number; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string } }
     try {
@@ -74,35 +84,84 @@ export type ServerProcess = {
   client: RpcClient
   /** Asks the server to exit and waits for it. */
   stop: () => Promise<void>
+  /** Resolves with the exit code when the process ends. */
+  exited: Promise<number>
+  /** Ends the process at once. */
+  kill: () => void
+  pid: number
 }
+
+export type SpawnOptions = {
+  cwd: string
+  /** Gets the process's stderr. */
+  logPath: string
+  /** Adds to this process's environment. */
+  env?: Record<string, string>
+}
+
+/** How long `stop` waits for an answer to `shutdown`, then for the exit
+ * before it kills the process; a stopped process ignores anything else. */
+const STOP_MS = 3000
 
 /** Starts the server binary with `cwd` as its working folder. Its stderr goes
  * to `logPath`; `env` adds to this process's environment. */
 export function spawnServer(bin: string, cwd: string, logPath: string, env?: Record<string, string>): ServerProcess {
-  const proc = Bun.spawn([bin], {
-    cwd,
+  return spawnRpc([bin], { cwd, logPath, env })
+}
+
+/** Starts a command that speaks JSON-RPC on its stdin and stdout: the server,
+ * or ssh running it on another host. It runs in its own session with piped
+ * stdin, so it can neither read nor draw on the UI's terminal. */
+export function spawnRpc(argv: string[], options: SpawnOptions): ServerProcess {
+  const proc = Bun.spawn(argv, {
+    cwd: options.cwd,
     // Bun.spawn would pass the environment the process started with, not
     // later changes to process.env (the test preload makes one).
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...options.env },
     stdin: "pipe",
     stdout: "pipe",
-    stderr: Bun.file(logPath),
+    stderr: Bun.file(options.logPath),
+    detached: true,
   })
   const client = new RpcClient((line) => {
-    proc.stdin.write(line)
-    proc.stdin.flush()
+    try {
+      proc.stdin.write(line)
+      proc.stdin.flush()
+    } catch {
+      // The process is gone: its exit fails the call.
+    }
   })
 
   void (async () => {
     const decoder = new TextDecoder()
     for await (const chunk of proc.stdout) client.receive(decoder.decode(chunk, { stream: true }))
   })()
-  void proc.exited.then((code) => client.failAll(new Error(`vstui-server exited with code ${code}`)))
+  const exited = proc.exited.then((code) => {
+    client.close(new Error(`${basename(argv[0]!)} exited with code ${code}`))
+    return code
+  })
 
   const stop = async () => {
-    await client.call("shutdown", {}).catch(() => {})
-    proc.stdin.end()
-    await proc.exited
+    // A hung server or connection gets no answer: it is killed below.
+    await Promise.race([client.call("shutdown", {}).catch(() => {}), Bun.sleep(STOP_MS)])
+    try {
+      proc.stdin.end()
+    } catch {
+      // The process is gone already.
+    }
+    const timer = setTimeout(() => killGroup(proc.pid, "SIGKILL"), STOP_MS)
+    await exited
+    clearTimeout(timer)
   }
-  return { client, stop }
+  return { client, stop, exited, kill: () => killGroup(proc.pid, "SIGTERM"), pid: proc.pid }
+}
+
+/** Signals a process started with `detached` and everything it started:
+ * it leads its own process group. */
+export function killGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal)
+  } catch {
+    // Gone already.
+  }
 }

@@ -82,6 +82,13 @@ fn edit_and_save_over_stdio() {
     assert!(child.wait().unwrap().success());
 }
 
+#[test]
+fn version_flag_prints_the_version_and_exits() {
+    let out = Command::new(env!("CARGO_BIN_EXE_vstui-server")).arg("--version").stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("vstui-server {}\n", env!("CARGO_PKG_VERSION")));
+}
+
 /// Reads lines until the `agents/event` `done` of `turn`; returns the
 /// turn's text.
 fn agent_text(stdout: &mut BufReader<ChildStdout>, turn: u64) -> String {

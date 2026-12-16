@@ -7,6 +7,7 @@ import type {
   EditorCommand,
   FindAction,
   FsChangedParams,
+  RemoteFolder,
   ScmResult,
   ScmStatus,
   SettingsLayer,
@@ -25,6 +26,7 @@ import { formatKeybinding } from "./extensions/keybinding"
 import type { ExtensionInfo } from "./extensions/protocol"
 import { ExtensionsService, type PickRequest, type WorkbenchPort } from "./extensions/service"
 import { extensionsDir } from "./extensions/store"
+import { hostError, remotePathError, type LaunchTarget } from "./cli"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
 import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
@@ -43,7 +45,8 @@ import {
   type SidebarView,
   type StatusMessage,
 } from "./panels"
-import { fileItem, PICKER_WIDTH, PickerModel, PickerView, type PickerIntent } from "./picker"
+import { fileItem, PICKER_WIDTH, PickerModel, PickerView, type PickerIntent, type PickerItem, type Prompt } from "./picker"
+import { RemoteModel, RemoteView, type RemoteIntent } from "./remote-view"
 import type { RpcClient } from "./rpc"
 import {
   badgeCount,
@@ -70,7 +73,27 @@ export type WorkbenchOptions = {
    * By default: `VSTUI_EXTENSIONS_DIR` or ~/.vstui/extensions, and a host
    * process that logs to the temp folder. */
   extensions?: { dir: string; launcher: HostLauncher } | false
+  /** Asks the app to show another folder in this terminal: one on a remote
+   * host, or the local folder. Unsaved changes were saved or dropped first. */
+  onSwitch?: (target: LaunchTarget) => void
+  /** The folder this window shows on a remote host; absent for a local window. */
+  remote?: RemoteFolder | null
+  /** The server on this machine: SSH hosts, recent remote folders. By
+   * default the window's own server. */
+  local?: RpcClient
 }
+
+/** A question the picker asks, and what its answer is for. */
+type Asking =
+  | { kind: "host" }
+  | { kind: "folder"; host: string }
+  /** Unsaved changes before the window closes; `done(true)` goes on. */
+  | { kind: "leave"; done: (go: boolean) => void }
+  | { kind: "disconnected" }
+  | { kind: "remoteMenu" }
+
+/** A picker item that is a fixed choice. */
+const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
 
 type Focus = "editor" | "sidebar" | "find"
 type Confirm =
@@ -120,6 +143,10 @@ const BUILTIN_ACTIONS: Record<string, GlobalAction | EditorAction> = {
 }
 /** Ids that take arguments or do nothing in vstui. */
 const BUILTIN_OTHERS = ["setContext", "vscode.open", "workbench.action.quickOpen", "workbench.action.files.saveAll", "workbench.extensions.installExtension", "workbench.action.reloadWindow"]
+
+/** A task that runs this long waits on a server that stopped answering:
+ * Ctrl+Q then quits without waiting for it. */
+export const STALL_MS = 1000
 
 export class Workbench {
   private tabs: BufferState[] = []
@@ -176,9 +203,33 @@ export class Workbench {
   private readonly extensionsModel = new ExtensionsModel()
   private readonly extensionsView: ExtensionsView
   private extensionsTimer: ReturnType<typeof setTimeout> | null = null
+  /** Answers that wait on the queue; `destroy` ends them, as the queue then runs nothing. */
+  private readonly waiting = new Set<() => void>()
   /** Null when extensions are off. */
   private extensions: ExtensionsService | null = null
   private disposed = false
+  /** What the open prompt asks; see `ask`. */
+  private asking: Asking | null = null
+  private readonly remoteModel = new RemoteModel()
+  private readonly remoteView: RemoteView
+  /** The folder on a remote host this window shows; null when local. */
+  private readonly remote: RemoteFolder | null
+  private readonly local: RpcClient
+  /** The whole window, taken off the screen by `destroy`. */
+  private readonly window: BoxRenderable
+  private destroyed = false
+  /** Tasks queued or running; see `run`. */
+  private pending = 0
+  /** When the running task started. */
+  private taskStart = 0
+  /** Ctrl+Q was pressed once while a task stalled, with unsaved changes. */
+  private stalledQuit = false
+  private readonly onKeypress = (k: KeyEvent) => {
+    // Quit must work when a request never comes back: it does not queue.
+    if (globalAction(k)?.kind === "quit" && this.stalled()) return this.quitStalled()
+    this.input((confirm) => this.onKey(k, confirm))
+  }
+  private readonly onPasteEvent = (e: PasteEvent) => this.input(() => this.onPaste(e))
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -187,6 +238,9 @@ export class Workbench {
     private readonly options: WorkbenchOptions,
   ) {
     this.tree = new FileTree(root, async (path) => (await rpc.call("fs/list", { path })).entries)
+    this.remote = options.remote ?? null
+    this.local = options.local ?? rpc
+    this.remoteModel.current = this.remote
     this.clipboard = options.clipboard ?? { write: (text) => void renderer.copyToClipboardOSC52(text) }
 
     // A click outside the picker closes it, as focus moves to what was clicked.
@@ -317,6 +371,7 @@ export class Workbench {
           const item = this.extensions?.statusItems.get(id)
           if (item?.command) this.runExtensionCommand(item.command.command, item.command.args)
         }),
+      remote: () => click(() => this.remoteMenu()),
     })
     this.extensionsView = new ExtensionsView(renderer, this.extensionsModel, {
       focus: (field) =>
@@ -331,6 +386,19 @@ export class Workbench {
           this.extensionsModel.selected = index
         }),
     })
+    this.remoteView = new RemoteView(
+      renderer,
+      this.remoteModel,
+      {
+        row: (index) =>
+          click(async () => {
+            this.focus = "sidebar"
+            const intent = this.remoteModel.click(index)
+            if (intent) await this.onRemote(intent)
+          }),
+      },
+      this.icons.glyph.remote,
+    )
     this.explorer.tree = this.tree
     this.findWidget = new FindWidget(renderer, this.findModel, {
       toggle: (option) =>
@@ -366,12 +434,52 @@ export class Workbench {
     main.add(this.agentsView)
     main.add(this.settingsView)
     main.add(this.extensionsView)
+    main.add(this.remoteView)
     main.add(editorColumn)
-    const window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
-    window.add(main)
-    window.add(this.status)
-    window.add(this.pickerView)
-    renderer.root.add(window)
+    this.window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
+    this.window.add(main)
+    this.window.add(this.status)
+    this.window.add(this.pickerView)
+    renderer.root.add(this.window)
+  }
+
+  /** Takes the window off the screen and stops listening to keys and timers.
+   * The app calls it before it builds the window of another folder. */
+  destroy(): void {
+    this.destroyed = true
+    this.closePicker()
+    // The queue runs nothing more: what waits on it ends now.
+    for (const cancel of this.waiting) cancel()
+    this.waiting.clear()
+    if (this.extensionsTimer) clearTimeout(this.extensionsTimer)
+    this.renderer.keyInput.off("keypress", this.onKeypress)
+    this.renderer.keyInput.off("paste", this.onPasteEvent)
+    for (const timer of [this.searchTimer, this.scmTimer]) if (timer) clearTimeout(timer)
+    this.stopAgentsTimer()
+    this.renderer.root.remove(this.window)
+    this.window.destroyRecursively()
+    this.renderer.requestRender()
+  }
+
+  /** Shows a message from the app, such as connection progress. */
+  notify(text: string, error: boolean): void {
+    this.run(async () => this.flash(text, error))
+  }
+
+  /** The connection to the remote host dropped: says so and offers to
+   * reconnect. */
+  disconnected(): void {
+    this.run(async () => {
+      if (!this.remote) return
+      this.remoteModel.disconnected = true
+      this.remoteModel.reset()
+      const text = `Disconnected from ${this.remote.host}.`
+      this.flash(text, true)
+      this.ask(
+        { kind: "disconnected" },
+        { placeholder: `${text} Enter reconnects.`, items: [choice("reconnect", "Reconnect"), choice("close", "Close Remote Connection")] },
+      )
+    })
   }
 
   async start(openPath?: string): Promise<void> {
@@ -389,8 +497,8 @@ export class Workbench {
         this.scheduleScm()
       }),
     )
-    this.renderer.keyInput.on("keypress", (k: KeyEvent) => this.input((confirm) => this.onKey(k, confirm)))
-    this.renderer.keyInput.on("paste", (e: PasteEvent) => this.input(() => this.onPaste(e)))
+    this.renderer.keyInput.on("keypress", this.onKeypress)
+    this.renderer.keyInput.on("paste", this.onPasteEvent)
     this.run(async () => {
       await this.applySettings(await this.rpc.call("settings/get", {}))
       await this.tree.load()
@@ -407,7 +515,7 @@ export class Workbench {
       this.options.extensions === undefined
         ? { dir: extensionsDir(), launcher: processLauncher(join(tmpdir(), `vstui-extensions-${process.pid}.log`)) }
         : this.options.extensions
-    if (!options || this.disposed) return
+    if (!options || this.disposed || this.destroyed) return
     const service = new ExtensionsService(this.rpc, this.root, this.port(), { launcher: options.launcher, extensionsDir: options.dir })
     this.extensions = service
     this.run(async () => {
@@ -416,7 +524,8 @@ export class Workbench {
     })
   }
 
-  /** Stops the extension host: extensions get `deactivate`. */
+  /** Stops the extension host: extensions get `deactivate`. The owner of
+   * the window calls it when the window closes (the app, on a switch or quit). */
   async dispose(): Promise<void> {
     this.disposed = true
     this.closePicker()
@@ -460,39 +569,49 @@ export class Workbench {
 
   /** Runs `task` in the queue and gives back its result. */
   private queued<T>(task: () => Promise<T>): Promise<T> {
-    return new Promise<T>((resolve, reject) =>
+    return new Promise<T>((resolve, reject) => {
+      const cancel = () => reject(new Error("The window is closed."))
+      if (this.destroyed) return cancel()
+      this.waiting.add(cancel)
       this.run(async () => {
         try {
           resolve(await task())
         } catch (e) {
           reject(e)
+        } finally {
+          this.waiting.delete(cancel)
         }
-      }),
-    )
+      })
+    })
   }
 
   /** Shows an extension's picker after the ones before it. */
   private pick(request: PickRequest): Promise<number[] | string | null> {
     const answer = this.picks.then(
       () =>
-        new Promise<number[] | string | null>((resolve) =>
+        new Promise<number[] | string | null>((resolve) => {
+          const cancel = () => resolve(null)
+          if (this.destroyed || this.disposed) return cancel()
+          this.waiting.add(cancel)
           this.run(async () => {
-            if (this.disposed) return resolve(null)
+            this.waiting.delete(cancel)
             this.closePicker()
             if (request.kind === "items") this.picker.showChoices(request)
             else this.picker.showInput(request)
             this.pickDone = resolve
-          }),
-        ),
+          })
+        }),
     )
     this.picks = answer.catch(() => {})
     return answer
   }
 
-  /** Closes the picker; an extension's picker answers "closed". */
+  /** Closes the picker: an extension's picker answers "closed", and an
+   * open question gets no answer. */
   private closePicker(): void {
     this.picker.open = false
     this.picker.custom = null
+    this.dropAsking()
     const done = this.pickDone
     this.pickDone = null
     done?.(null)
@@ -547,10 +666,38 @@ export class Workbench {
    * that work after input that came later.
    */
   private run(task: () => Promise<void>): void {
+    this.pending++
     this.queue = this.queue
-      .then(task)
-      .catch((e: unknown) => this.flash(e instanceof Error ? e.message : String(e), true))
-      .finally(() => this.sync())
+      .then(() => {
+        this.taskStart = Date.now()
+        return this.destroyed ? undefined : task()
+      })
+      .catch((e: unknown) => {
+        // Every request fails once the connection is gone: say why once.
+        const gone = this.remote && this.remoteModel.disconnected
+        this.flash(gone ? `Disconnected from ${this.remote!.host}.` : e instanceof Error ? e.message : String(e), true)
+      })
+      .finally(() => {
+        if (--this.pending === 0) this.stalledQuit = false
+        this.sync()
+      })
+  }
+
+  /** A task has waited on the server for longer than `STALL_MS`. */
+  private stalled(): boolean {
+    return this.pending > 0 && Date.now() - this.taskStart > STALL_MS
+  }
+
+  /** Ctrl+Q while the server does not answer: nothing can be saved, so it
+   * quits, after a second press when changes are unsaved. */
+  private quitStalled(): void {
+    const dirty = this.tabs.filter((t) => t.dirty).length
+    if (dirty > 0 && !this.stalledQuit) {
+      this.stalledQuit = true
+      this.flash(`The server is not answering. Press Ctrl+Q again to quit; unsaved changes in ${plural(dirty, "file")} will be lost.`, true)
+      return this.sync()
+    }
+    this.options.onQuit()
   }
 
   /**
@@ -631,6 +778,11 @@ export class Workbench {
       if (intent) await this.onExtensions(intent, confirm)
       return
     }
+    if (this.sidebarView === "remote") {
+      const intent = this.remoteModel.key(k)
+      if (intent) await this.onRemote(intent)
+      return
+    }
     if (k.name === "escape") this.focus = "editor"
   }
 
@@ -653,7 +805,8 @@ export class Workbench {
         }
         return this.uninstallExtension(intent.id)
       case "details": {
-        const readme = ["README.md", "readme.md", "README"].map((name) => join(intent.info.path, name)).find((p) => existsSync(p))
+        // Extensions are on this machine; a remote window opens the remote host's files.
+        const readme = this.remote ? undefined : ["README.md", "readme.md", "README"].map((name) => join(intent.info.path, name)).find((p) => existsSync(p))
         if (readme) return this.openFile(readme)
         return this.flash(intent.info.description || `${intent.info.id} has no README.`, false)
       }
@@ -721,7 +874,8 @@ export class Workbench {
       })
       if (typeof typed !== "string" || !typed.trim()) return
       const path = typed.trim().replace(/^~(?=\/)/, process.env.HOME ?? "~")
-      const id = await service.installVsix(isAbsolute(path) ? path : resolve(this.root, path))
+      // The file is on this machine, also in a remote window.
+      const id = await service.installVsix(isAbsolute(path) ? path : resolve(this.remote ? process.cwd() : this.root, path))
       this.run(async () => this.flash(`Installed ${this.installedLabel(id)}`, false))
     })
   }
@@ -778,6 +932,163 @@ export class Workbench {
       keys: c.keys ? formatKeybinding(c.keys) : undefined,
       action: { kind: "extensionCommand", command: c.command },
     }))
+  }
+
+  /** What a key or click in the REMOTE view asks for. */
+  private async onRemote(intent: RemoteIntent): Promise<void> {
+    switch (intent.kind) {
+      case "close":
+        this.focus = "editor"
+        return
+      case "connect":
+        return this.remoteConnect()
+      case "host":
+        return this.askFolder(intent.host)
+      case "open":
+        return this.leave({ kind: "remote", ...intent.folder })
+      case "closeRemote":
+        return this.remoteClose()
+      case "reconnect":
+        return this.remoteReconnect()
+    }
+  }
+
+  /** Reads the SSH hosts and recent remote folders from this machine. */
+  private async refreshRemote(): Promise<void> {
+    const [hosts, recent] = await Promise.all([this.local.call("remote/hosts", {}), this.local.call("remote/recent", {})])
+    this.remoteModel.setHosts(hosts.hosts, hosts.configFile)
+    this.remoteModel.setRecent(recent.folders)
+  }
+
+  /** Opens a question in the picker. */
+  private ask(asking: Asking, prompt: Prompt, text = ""): void {
+    this.closePicker()
+    this.asking = asking
+    this.picker.ask(prompt, text)
+  }
+
+  /** Forgets the open question: a question about unsaved changes that got
+   * no answer means stay. */
+  private dropAsking(): void {
+    const asking = this.asking
+    this.asking = null
+    if (asking?.kind === "leave") asking.done(false)
+  }
+
+  /** Remote-SSH: Connect to Host...: a host of the SSH config, a recent
+   * folder, or a typed `user@host`. */
+  private async remoteConnect(): Promise<void> {
+    await this.refreshRemote()
+    const items = [
+      ...this.remoteModel.hosts.map((host) => choice(JSON.stringify({ host }), host)),
+      ...this.remoteModel.recent.map((f) => choice(JSON.stringify(f), `${f.path} [SSH: ${f.host}]`, "recent")),
+    ]
+    const typed = (text: string) => (text ? choice(JSON.stringify({ host: text }), text, "Connect to a new host") : null)
+    this.ask({ kind: "host" }, { placeholder: "Select a host, or type user@host", items, typed })
+  }
+
+  /** Asks for the folder to open on `host`; Enter on nothing opens the home folder. */
+  private async askFolder(host: string): Promise<void> {
+    const error = hostError(host)
+    if (error) return this.flash(error, true)
+    const items = this.remoteModel.recent.filter((f) => f.host === host).map((f) => choice(f.path, f.path, "recent"))
+    const typed = (text: string) => choice(text, text || "~", text ? "Open this folder" : "Open the home folder")
+    this.ask({ kind: "folder", host }, { placeholder: `Folder on ${host}. Enter opens the home folder.`, items, typed, typedFirst: true })
+  }
+
+  /** Switches the window to `target`, asking first about unsaved changes
+   * unless `force` (the server that holds them is gone). */
+  private leave(target: LaunchTarget, force = false): void {
+    if (force) return this.options.onSwitch?.(target)
+    this.askLeave((go) => {
+      if (go) this.options.onSwitch?.(target)
+    })
+  }
+
+  /** Asks Save All, Don't Save or Cancel when changes are unsaved; `done`
+   * hears whether to go on. It is not awaited: the answer is a later key. */
+  private askLeave(done: (go: boolean) => void): void {
+    const dirty = this.tabs.filter((t) => t.dirty).length
+    if (dirty === 0) return done(true)
+    this.ask(
+      { kind: "leave", done },
+      {
+        placeholder: `Save changes to ${plural(dirty, "file")} before leaving this window?`,
+        items: [choice("save", "Save All"), choice("discard", "Don't Save"), choice("cancel", "Cancel")],
+      },
+    )
+  }
+
+  /** Asks about unsaved changes right before the app closes this window:
+   * edits may have come in while the next folder was opening. Resolves
+   * true to close (after Save All or Don't Save), false to stay. */
+  confirmLeave(): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false)
+    return new Promise((resolve) =>
+      this.run(async () => {
+        // The server that holds the changes is gone: nothing can be saved.
+        if (this.remoteModel.disconnected) return resolve(true)
+        this.askLeave(resolve)
+      }),
+    )
+  }
+
+  /** Remote: Close Remote Connection: back to the local folder. */
+  private async remoteClose(): Promise<void> {
+    if (!this.remote) return this.flash("This window is not connected to a remote host.", false)
+    return this.leave({ kind: "local" }, this.remoteModel.disconnected)
+  }
+
+  /** Remote-SSH: Reconnect, after the connection dropped. */
+  private async remoteReconnect(): Promise<void> {
+    if (!this.remote) return this.flash("This window is not connected to a remote host.", false)
+    if (!this.remoteModel.disconnected) return this.flash(`Connected to ${this.remote.host}.`, false)
+    this.options.onSwitch?.({ kind: "remote", ...this.remote })
+  }
+
+  /** A click on the remote indicator: Connect to Host in a local window,
+   * the connection's commands in a remote one. */
+  private async remoteMenu(): Promise<void> {
+    if (!this.remote) return this.remoteConnect()
+    const items = [
+      ...(this.remoteModel.disconnected ? [choice("reconnect", "Reconnect")] : []),
+      choice("close", "Close Remote Connection"),
+      choice("connect", "Connect to Host..."),
+    ]
+    this.ask({ kind: "remoteMenu" }, { placeholder: `SSH: ${this.remote.host}`, items })
+  }
+
+  /** The answer to a question in the picker. */
+  private async onAnswer(asking: Asking, item: PickerItem): Promise<void> {
+    switch (asking.kind) {
+      case "host": {
+        const answer = JSON.parse(item.id) as { host: string; path?: string }
+        if (answer.path !== undefined) return this.leave({ kind: "remote", host: answer.host, path: answer.path })
+        return this.askFolder(answer.host)
+      }
+      case "folder": {
+        const error = remotePathError(item.id)
+        if (error) return this.flash(error, true)
+        return this.leave({ kind: "remote", host: asking.host, path: item.id })
+      }
+      case "leave":
+        if (item.id === "cancel") return asking.done(false)
+        if (item.id === "save") {
+          try {
+            for (const tab of this.tabs.filter((t) => t.dirty)) this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
+          } catch (e) {
+            asking.done(false)
+            throw e
+          }
+        }
+        return asking.done(true)
+      case "disconnected":
+      case "remoteMenu":
+        if (item.id === "reconnect") return this.remoteReconnect()
+        if (item.id === "close") return this.remoteClose()
+        if (item.id === "connect") return this.remoteConnect()
+        return
+    }
   }
 
   /** What a key in the agents view asks for. */
@@ -1068,6 +1379,7 @@ export class Workbench {
       this.scmModel.field = "message"
       await this.refreshScm()
     }
+    if (view === "remote") await this.refreshRemote()
   }
 
   private async onEditor(action: EditorAction): Promise<void> {
@@ -1159,6 +1471,12 @@ export class Workbench {
       case "agentsStop":
         await this.rpc.call("agents/stop", {})
         return
+      case "remoteConnect":
+        return this.remoteConnect()
+      case "remoteReconnect":
+        return this.remoteReconnect()
+      case "remoteClose":
+        return this.remoteClose()
       case "nextTab":
         return this.activate(this.active + 1)
       case "prevTab":
@@ -1217,13 +1535,17 @@ export class Workbench {
         this.closePicker()
         return
       case "change":
+        if (picker.mode === "prompt") return picker.setItems(picker.promptItems())
         if (picker.mode === "commands") return picker.setItems(commandItems(picker.query(), this.extensionCommands()))
         return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
       case "accept": {
         const item = picker.current()
         const mode = picker.mode
+        const asking = this.asking
         picker.open = false
+        this.asking = null
         if (!item) return
+        if (mode === "prompt") return asking ? this.onAnswer(asking, item) : undefined
         if (mode === "files") return this.openFile(join(this.root, item.id))
         const command = commandById(item.id, this.extensionCommands())
         if (!command) return
@@ -1392,7 +1714,6 @@ export class Workbench {
       this.confirm = { kind: "quit" }
       return this.flash(`Unsaved changes in ${dirty} file(s). Press Ctrl+Q again to quit without saving.`, true)
     }
-    await this.dispose()
     this.options.onQuit()
   }
 
@@ -1419,6 +1740,9 @@ export class Workbench {
 
   /** Copies state into the views and asks for a new frame. */
   private sync(): void {
+    if (this.destroyed) return
+    // The picker closed without an answer, for example by a click elsewhere.
+    if (!this.picker.open) this.dropAsking()
     const tab = this.tabs[this.active] ?? null
     this.editor.state = tab
     this.editor.hasFocus = this.focus === "editor" && !this.picker.open
@@ -1435,7 +1759,7 @@ export class Workbench {
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
     this.explorer.visible = this.sidebarOpen && this.sidebarView === "explorer"
     this.explorer.hasFocus = this.focus === "sidebar"
-    const built = ["explorer", "search", "scm", "agents", "settings", "extensions"].includes(this.sidebarView)
+    const built = ["explorer", "search", "scm", "agents", "settings", "remote", "extensions"].includes(this.sidebarView)
     this.extensionsView.visible = this.sidebarOpen && this.sidebarView === "extensions"
     this.extensionsView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.placeholder.visible = this.sidebarOpen && !built
@@ -1443,8 +1767,11 @@ export class Workbench {
     this.agentsView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.settingsView.visible = this.sidebarOpen && this.sidebarView === "settings"
     this.settingsView.hasFocus = this.focus === "sidebar" && !this.picker.open
+    this.remoteView.visible = this.sidebarOpen && this.sidebarView === "remote"
+    this.remoteView.hasFocus = this.focus === "sidebar" && !this.picker.open
     // Read back, `width` is the last layout's value, so keep the new one here.
-    for (const view of [this.explorer, this.placeholder, this.searchView, this.scmView, this.agentsView, this.settingsView, this.extensionsView]) {
+    const views = [this.explorer, this.placeholder, this.searchView, this.scmView, this.agentsView, this.settingsView, this.remoteView, this.extensionsView]
+    for (const view of views) {
       view.width = this.sidebarWidth
     }
     this.searchView.visible = this.sidebarOpen && this.sidebarView === "search"
@@ -1463,6 +1790,8 @@ export class Workbench {
     this.tabBar.tabs = this.tabs.map((t) => ({ title: basename(t.path), dirty: t.dirty }))
     this.tabBar.activeIndex = this.active
     this.status.workspace = basename(this.root)
+    this.status.remote = this.remote ? `SSH: ${this.remote.host}` : this.icons.glyph.remote
+    this.status.remoteActive = this.remote !== null
     this.status.message = this.message
     this.syncExtensions(tab)
     this.status.rightItems = tab

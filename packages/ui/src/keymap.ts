@@ -36,6 +36,9 @@ export type GlobalAction =
   | { kind: "extensionsPick"; action: "enable" | "disable" | "uninstall" }
   | { kind: "showOutput" }
   | { kind: "extensionCommand"; command: string }
+  | { kind: "remoteConnect" }
+  | { kind: "remoteReconnect" }
+  | { kind: "remoteClose" }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }

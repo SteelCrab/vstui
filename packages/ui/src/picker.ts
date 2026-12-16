@@ -27,6 +27,20 @@ export type CustomPick =
   | { kind: "choices"; title: string | null; placeholder: string | null; items: QuickPickItemData[]; many: boolean; checked: Set<number> }
   | { kind: "input"; title: string | null; prompt: string | null; placeholder: string | null; password: boolean; message: string | null }
 
+/** A question with its own answers, such as a host to connect to. */
+export type Prompt = {
+  placeholder: string
+  items: PickerItem[]
+  /** An item for the typed text; null when the text is no answer. It is
+   * listed after the items that match, or first when none do. */
+  typed?: (text: string) => PickerItem | null
+  /** List the typed item first always: the text is the answer, the items
+   * are suggestions. */
+  typedFirst?: boolean
+}
+
+const FILES_PLACEHOLDER = "Go to file. Type > for commands."
+
 export class PickerModel {
   open = false
   readonly input = new LineInput()
@@ -34,10 +48,13 @@ export class PickerModel {
   selected = 0
   /** Set while an extension's picker shows. */
   custom: CustomPick | null = null
+  /** The question the picker asks; null for quick open and the palette. */
+  prompt: Prompt | null = null
 
   show(text: string): void {
     this.open = true
     this.custom = null
+    this.prompt = null
     this.input.set(text)
     this.setItems([])
   }
@@ -96,14 +113,45 @@ export class PickerModel {
     return this.custom?.kind === "input" && this.custom.password ? "•".repeat([...this.input.text].length) : this.input.text
   }
 
+  /** Opens the picker on a question; `text` starts the input. */
+  ask(prompt: Prompt, text = ""): void {
+    this.open = true
+    this.custom = null
+    this.prompt = prompt
+    this.input.set(text)
+    this.setItems(this.promptItems())
+  }
+
+  placeholder(): string {
+    return this.prompt?.placeholder ?? FILES_PLACEHOLDER
+  }
+
+  /** The prompt's items that match the input, best first, and the typed
+   * item unless an item has the typed text as its label. */
+  promptItems(): PickerItem[] {
+    const prompt = this.prompt
+    if (!prompt) return []
+    const query = this.query()
+    const matches = prompt.items.flatMap((item, order) => {
+      const match = fuzzyMatch(query, item.label)
+      return match ? [{ item: { ...item, labelMatches: match.indices }, order, score: match.score }] : []
+    })
+    matches.sort((a, b) => b.score - a.score || a.order - b.order)
+    const typed = prompt.typed?.(query) ?? null
+    const listed = matches.map((m) => m.item)
+    if (!typed || prompt.items.some((i) => i.label === query)) return listed
+    return prompt.typedFirst || listed.length === 0 ? [typed, ...listed] : [...listed, typed]
+  }
+
   setItems(items: PickerItem[]): void {
     this.items = items
     this.selected = 0
   }
 
   /** A query that starts with `>` lists commands; any other lists files. */
-  get mode(): "files" | "commands" | "custom" {
+  get mode(): "files" | "commands" | "prompt" | "custom" {
     if (this.custom) return "custom"
+    if (this.prompt) return "prompt"
     return this.input.text.startsWith(">") ? "commands" : "files"
   }
 
@@ -236,7 +284,7 @@ export class PickerView extends Renderable {
     const custom = this.model.custom
     const view = this.model.input.view(w - 2)
     const shown = custom?.kind === "input" && custom.password ? "•".repeat([...view.text].length) : view.text
-    const placeholder = custom ? (custom.placeholder ?? "") : "Go to file. Type > for commands."
+    const placeholder = custom ? (custom.placeholder ?? "") : this.model.placeholder()
     if (shown) buf.drawText(shown, this.x + 2, y, color(theme.bright), fieldBg)
     else text(buf, this.x + 2, y, placeholder, w - 2, color(theme.faint), fieldBg)
     this._ctx.setCursorPosition(this.x + 2 + view.cursor + 1, y + 1, true)

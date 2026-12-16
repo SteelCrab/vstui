@@ -327,6 +327,11 @@ export function statusParts(
 export type StatusItem = { id: string | null; text: string }
 
 export class StatusBar extends Renderable {
+  /** The remote indicator at the left: `SSH: <host>` in a remote window,
+   * the remote icon in a local one. */
+  remote = ""
+  /** The window is connected to a remote host: the indicator is on the accent color. */
+  remoteActive = false
   workspace = ""
   /** The git branch with its icon; empty outside a repository. */
   branch = ""
@@ -338,10 +343,11 @@ export class StatusBar extends Renderable {
   /** Where each clickable item was drawn. */
   private hits: { start: number; end: number; id: string }[] = []
 
-  constructor(ctx: RenderContext, events: { click?: (id: string) => void } = {}) {
+  constructor(ctx: RenderContext, events: { click?: (id: string) => void; remote?: () => void } = {}) {
     super(ctx, { height: 1, width: "100%" })
     this.onMouseDown = (e) => {
       const x = e.x - this.x
+      if (e.button === 0 && this.remote && x < width(` ${this.remote} `)) return events.remote?.()
       const hit = this.hits.find((h) => h.start <= x && x < h.end)
       if (hit) events.click?.(hit.id)
     }
@@ -351,16 +357,22 @@ export class StatusBar extends Renderable {
     const bg = color(theme.panel)
     fill(buf, this.x, this.y, this.width, 1, bg)
     this.hits = []
+    const remote = this.remote ? ` ${this.remote} ` : ""
     const workspace = ` ${this.workspace} `
     const extLeft = this.extensionLeft.map((i) => ` ${i.text} `).join("")
     const extRight = this.extensionRight.map((i) => ` ${i.text} `).join("")
     const allRight = extRight + this.rightItems.map((s) => ` ${s} `).join("")
     const branch = this.branch + extLeft
-    const show = statusParts(this.width, width(workspace), width(branch), this.message ? width(this.message.text) : 0, width(allRight))
+    const left = width(remote) + width(workspace)
+    const show = statusParts(this.width, left, width(branch), this.message ? width(this.message.text) : 0, width(allRight))
     const rightText = show.right ? allRight : ""
     const rightWidth = width(rightText)
     let x = this.x
-    x += text(buf, x, this.y, workspace, this.width - rightWidth, color(theme.bright), color(theme.treeSelectedFocused))
+    if (remote) {
+      const [fg, back] = this.remoteActive ? [theme.bg, theme.accent] : [theme.bright, theme.panel]
+      x += text(buf, x, this.y, remote, this.width - rightWidth, color(fg), color(back), this.remoteActive)
+    }
+    x += text(buf, x, this.y, workspace, this.width - rightWidth - (x - this.x), color(theme.bright), color(theme.treeSelectedFocused))
     if (show.branch) {
       const room = () => this.width - rightWidth - (x - this.x) - 1
       if (this.branch) x += 1 + text(buf, x + 1, this.y, this.branch, room() - 1, color(theme.fg), bg)
