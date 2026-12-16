@@ -1,3 +1,7 @@
+export * from "./AgentEvent";
+export * from "./AgentsEventParams";
+export * from "./AgentsSendParams";
+export * from "./AgentsSendResult";
 export * from "./BufferRef";
 export * from "./BufferState";
 export * from "./CellRange";

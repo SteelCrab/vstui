@@ -653,6 +653,7 @@ version = "0.1.0"
 dependencies = [
  "globset",
  "ignore",
+ "libc",
  "notify-debouncer-mini",
  "nucleo-matcher",
  "serde",

@@ -3,4 +3,4 @@
 /**
  * What values a setting takes.
  */
-export type SettingKind = { "type": "boolean" } | { "type": "integer", min: number, max: number, } | { "type": "enum", options: Array<string>, } | { "type": "globs" };
+export type SettingKind = { "type": "boolean" } | { "type": "integer", min: number, max: number, } | { "type": "enum", options: Array<string>, } | { "type": "globs" } | { "type": "string" } | { "type": "stringList" };

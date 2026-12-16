@@ -222,17 +222,77 @@ describe("values", () => {
   })
 
   test("parseValue", () => {
-    expect(parseValue(tabSize, " 8 ")).toBe(8)
-    expect(parseValue(tabSize, "8.5")).toBe("Tab Size must be an integer from 1 to 16.")
-    expect(parseValue(tabSize, "")).toBe("Tab Size must be an integer from 1 to 16.")
-    expect(parseValue(exclude, "a,,b")).toEqual(["a", "b"])
-    expect(parseValue(exclude, "")).toEqual([])
+    expect(parseValue(tabSize, " 8 ")).toEqual({ value: 8 })
+    expect(parseValue(tabSize, "8.5")).toEqual({ error: "Tab Size must be an integer from 1 to 16." })
+    expect(parseValue(tabSize, "")).toEqual({ error: "Tab Size must be an integer from 1 to 16." })
+    expect(parseValue(exclude, "a,,b")).toEqual({ value: ["a", "b"] })
+    expect(parseValue(exclude, "")).toEqual({ value: [] })
   })
 
   test("wrap breaks at spaces and cuts long words", () => {
     expect(wrap("one two three", 7)).toEqual(["one two", "three"])
     expect(wrap("abcdefghij", 4)).toEqual(["abcd", "efgh", "ij"])
     expect(wrap("", 4)).toEqual([])
+  })
+})
+
+describe("string settings", () => {
+  const path: SettingSchema = {
+    key: "agents.claude.path",
+    title: "Claude Path",
+    group: "Agents",
+    description: "The Claude Code program.",
+    kind: { type: "string" },
+    default: "claude",
+  }
+  const command: SettingSchema = {
+    key: "agents.customCommand",
+    title: "Custom Command",
+    group: "Agents",
+    description: "The program and its arguments.",
+    kind: { type: "stringList" },
+    default: [],
+  }
+
+  function stringModel(): SettingsModel {
+    const m = new SettingsModel()
+    const effective = { "agents.claude.path": "claude", "agents.customCommand": [] }
+    m.setState({ schema: [path, command], user: layer("/u/settings.json"), workspace: layer("/w/settings.json"), effective })
+    m.field = "list"
+    return m
+  }
+
+  test("formatValue shows the text and counts the items", () => {
+    expect(formatValue(path, "claude")).toBe("claude")
+    expect(formatValue(path, "")).toBe('""')
+    expect(formatValue(command, [])).toBe("0 items")
+    expect(formatValue(command, ["sh", "-c"])).toBe("2 items")
+  })
+
+  test("parseValue trims text and splits a list at commas", () => {
+    expect(parseValue(path, " /opt/bin/claude ")).toEqual({ value: "/opt/bin/claude" })
+    expect(parseValue(path, "")).toEqual({ value: "" })
+    expect(parseValue(command, "sh, -c ,, ./agent.sh")).toEqual({ value: ["sh", "-c", "./agent.sh"] })
+  })
+
+  test("enter edits a string with its text; enter applies it", () => {
+    const m = stringModel()
+    select(m, "Claude Path")
+    expect(m.key(key("return"))).toBeNull()
+    expect(m.field).toBe("edit")
+    expect(m.edit.text).toBe("claude")
+    m.edit.set("/opt/claude")
+    expect(m.key(key("return"))).toEqual({ kind: "set", scope: "user", key: "agents.claude.path", value: "/opt/claude" })
+    expect(m.field).toBe("list")
+  })
+
+  test("a list of strings is edited as comma-separated text", () => {
+    const m = stringModel()
+    select(m, "Custom Command")
+    m.key(key("return"))
+    expect(m.edit.text).toBe("")
+    m.edit.set("sh, ./fake.sh")
+    expect(m.key(key("return"))).toEqual({ kind: "set", scope: "user", key: "agents.customCommand", value: ["sh", "./fake.sh"] })
   })
 })
 
@@ -324,6 +384,14 @@ describe("SettingsView", () => {
     v.width = 28
     await t.renderOnce()
     expect(t.captureCharFrame().split("\n")[3]).toContain("⚠ 1 error in settings.json")
+  })
+
+  test("a long text value is cut to half the row and keeps the title", async () => {
+    const long = { ...state(), schema: [{ ...SCHEMA[0]!, kind: { type: "string" as const }, default: "/a/very/long/path/to/the/program" }] }
+    long.effective = { "editor.tabSize": "/a/very/long/path/to/the/program" }
+    const { t } = await view(long)
+    const row = t.captureCharFrame().split("\n")[4]!
+    expect(row).toMatch(/^ {2}Tab Size\s+\/a\/very\/long\/…\s*$/)
   })
 
   test("clicks pick the scope, the search field, a row and a value", async () => {

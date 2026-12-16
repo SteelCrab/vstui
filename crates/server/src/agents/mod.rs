@@ -1,0 +1,251 @@
+//! The AGENTS view's chat: runs an agent CLI in the workspace, one turn
+//! at a time, and turns its output into `agents/event` notifications.
+
+use std::path::Path;
+use std::sync::mpsc::Sender;
+
+use vstui_core::document::Document;
+use vstui_protocol::{AgentEvent, AgentsEventParams, AgentsSendResult};
+
+use crate::Event;
+use crate::settings::AgentSettings;
+use process::{Format, Handle, Launch};
+
+mod claude;
+mod codex;
+mod process;
+// The fakes are `sh` scripts.
+#[cfg(all(test, unix))]
+mod tests;
+
+/// Output of a turn's agent, for the main loop.
+#[derive(Debug)]
+pub struct Output {
+    pub turn: u32,
+    pub parsed: Parsed,
+}
+
+/// The chat: the turn that runs, and the session that continues it.
+pub struct Agents {
+    next_turn: u32,
+    /// The first turn of the current chat: a session id from an earlier
+    /// turn belongs to a chat that was cleared.
+    chat_start: u32,
+    session: Option<String>,
+    running: Option<(u32, Handle)>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self { next_turn: 1, chat_start: 1, session: None, running: None }
+    }
+}
+
+impl Agents {
+    /// Starts a turn: runs the agent with `prompt`, the active file's
+    /// context before it. Refused while a turn runs.
+    pub fn send(
+        &mut self,
+        root: &Path,
+        settings: &AgentSettings,
+        prompt: &str,
+        file: Option<&ActiveFile>,
+        tx: Sender<Event>,
+    ) -> Result<AgentsSendResult, String> {
+        if self.running.is_some() {
+            return Err("The agent is still working. Stop it first with Escape or Agents: Stop.".into());
+        }
+        let turn = self.next_turn;
+        self.next_turn += 1;
+        let text = match file {
+            Some(file) => format!("{}\n\n{prompt}", file.preamble()),
+            None => prompt.to_string(),
+        };
+        match launch(settings, self.session.as_deref()) {
+            Ok(launch) => {
+                if let Some(handle) = process::start(launch, root, text, turn, tx) {
+                    self.running = Some((turn, handle));
+                }
+            }
+            Err(message) => {
+                for event in [AgentEvent::Error { message }, AgentEvent::Done { ok: false, stopped: false }] {
+                    let _ = tx.send(Event::Agent(Output { turn, parsed: Parsed::Event(event) }));
+                }
+            }
+        }
+        Ok(AgentsSendResult { turn, context: file.map(ActiveFile::label) })
+    }
+
+    /// Stops the running turn; a new one can start at once.
+    pub fn stop(&mut self) {
+        if let Some((_, handle)) = self.running.take() {
+            handle.stop();
+        }
+    }
+
+    /// Stops the running turn and forgets the session.
+    pub fn new_chat(&mut self) {
+        self.stop();
+        self.session = None;
+        self.chat_start = self.next_turn;
+    }
+
+    /// Keeps a session id; returns an event to send to the UI.
+    pub fn output(&mut self, output: Output) -> Option<AgentsEventParams> {
+        let Output { turn, parsed } = output;
+        match parsed {
+            Parsed::Session(id) => {
+                if turn >= self.chat_start {
+                    self.session = Some(id);
+                }
+                None
+            }
+            Parsed::Event(event) => {
+                if matches!(event, AgentEvent::Done { .. }) && self.running.as_ref().is_some_and(|(t, _)| *t == turn) {
+                    self.running = None;
+                }
+                Some(AgentsEventParams { turn, event })
+            }
+        }
+    }
+}
+
+impl Drop for Agents {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The program for the provider in the settings, or why there is none.
+fn launch(settings: &AgentSettings, session: Option<&str>) -> Result<Launch, String> {
+    let owned = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    match settings.provider.as_str() {
+        "codex" => {
+            let args = match session {
+                Some(id) => owned(&["exec", "resume", "--json", id, "-"]),
+                None => owned(&["exec", "--json", "-"]),
+            };
+            let path = &settings.codex_path;
+            let missing = format!("{path} was not found. Install Codex, or change agents.codex.path or agents.provider.");
+            Ok(Launch { program: path.clone(), args, format: Format::Codex, missing })
+        }
+        "custom" => {
+            let (program, args) =
+                settings.custom_command.split_first().ok_or("agents.customCommand is empty. Set it to a program and its arguments.")?;
+            let missing = format!("{program} was not found. Change agents.customCommand.");
+            Ok(Launch { program: program.clone(), args: args.to_vec(), format: Format::Plain, missing })
+        }
+        _ => {
+            let mut args = owned(&["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+            // "default" is Claude Code's own default: no flag.
+            if settings.permission_mode != "default" {
+                args.extend(["--permission-mode".to_string(), settings.permission_mode.clone()]);
+            }
+            if let Some(id) = session {
+                args.extend(["--resume".to_string(), id.to_string()]);
+            }
+            let path = &settings.claude_path;
+            let missing = format!("{path} was not found. Install Claude Code, or change agents.claude.path or agents.provider.");
+            Ok(Launch { program: path.clone(), args, format: Format::Claude, missing })
+        }
+    }
+}
+
+/// The editor's active file, told to the agent before the prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveFile {
+    /// Relative to the workspace when inside it.
+    pub path: String,
+    /// 1-based line of the cursor.
+    pub line: usize,
+    /// The selected text and its first and last 1-based lines.
+    pub selection: Option<(String, usize, usize)>,
+}
+
+impl ActiveFile {
+    /// The file, cursor and primary selection of `doc`.
+    pub fn of(root: &Path, doc: &Document) -> Self {
+        let buffer = doc.buffer();
+        let text = buffer.text();
+        let primary = buffer.primary();
+        let line_of = |pos: usize| text.char_to_line(pos) + 1;
+        let selection = (!primary.is_empty()).then(|| {
+            let (start, end) = (primary.start(), primary.end());
+            // A selection that ends at the start of a line does not take it.
+            let last = line_of(end.saturating_sub(1).max(start));
+            (text.slice(start..end).to_string(), line_of(start), last)
+        });
+        let path = shown_path(root, &doc.path().to_string_lossy());
+        Self { path, line: line_of(primary.head), selection }
+    }
+
+    /// `src/main.rs:12`, and ` (selection)` when text is selected.
+    pub fn label(&self) -> String {
+        let selected = if self.selection.is_some() { " (selection)" } else { "" };
+        format!("{}:{}{selected}", self.path, self.line)
+    }
+
+    /// The lines that go before the prompt.
+    fn preamble(&self) -> String {
+        let mut out = format!("The active file in the editor is {}, with the cursor on line {}.", self.path, self.line);
+        if let Some((text, first, last)) = &self.selection {
+            let lines = if first == last { format!("line {first}") } else { format!("lines {first} to {last}") };
+            let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
+            let newline = if text.ends_with('\n') { "" } else { "\n" };
+            out.push_str(&format!("\nThe selected text, on {lines}:\n{fence}\n{text}{newline}{fence}"));
+        }
+        out
+    }
+}
+
+fn longest_backtick_run(text: &str) -> usize {
+    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// What one line of an agent's output gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parsed {
+    /// The id that continues the conversation in the next turn.
+    Session(String),
+    Event(AgentEvent),
+}
+
+/// Starts a new paragraph when a message follows text with no tool line
+/// between them, so two messages do not run together.
+#[derive(Debug, Default)]
+struct Paragraphs {
+    /// Text was shown since the last tool line.
+    after_text: bool,
+    /// A new message started and has shown no text yet.
+    fresh: bool,
+}
+
+impl Paragraphs {
+    fn new_message(&mut self) {
+        self.fresh = true;
+    }
+
+    fn tool(&mut self) {
+        self.after_text = false;
+    }
+
+    /// The event for `text`, with a paragraph break when it starts a new
+    /// message after text. Empty text gives nothing.
+    fn add(&mut self, text: &str) -> Option<Parsed> {
+        if text.is_empty() {
+            return None;
+        }
+        let text = if self.fresh && self.after_text { format!("\n\n{text}") } else { text.to_string() };
+        self.fresh = false;
+        self.after_text = true;
+        Some(Parsed::Event(AgentEvent::Text { text }))
+    }
+}
+
+/// `path` relative to the workspace when it is inside it.
+fn shown_path(root: &Path, path: &str) -> String {
+    match Path::new(path).strip_prefix(root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+        _ => path.to_string(),
+    }
+}

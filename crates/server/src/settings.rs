@@ -86,7 +86,59 @@ pub fn schema() -> Vec<SettingSchema> {
             int(20, 80),
             SettingValue::Int(28),
         ),
+        def(
+            "agents.provider",
+            "Provider",
+            "Agents",
+            "The agent the AGENTS view runs: Claude Code, Codex, or the command in agents.customCommand.",
+            options(&["claude", "codex", "custom"]),
+            SettingValue::Text("claude".into()),
+        ),
+        def(
+            "agents.claude.path",
+            "Claude Path",
+            "Agents",
+            "The Claude Code program: a name on PATH or a full path.",
+            SettingKind::String,
+            SettingValue::Text("claude".into()),
+        ),
+        def(
+            "agents.claude.permissionMode",
+            "Claude Permission Mode",
+            "Agents",
+            "What Claude Code may do without asking. acceptEdits lets it edit files; default and plan refuse what needs a permission, as nobody can answer here.",
+            options(&["default", "acceptEdits", "plan", "bypassPermissions"]),
+            SettingValue::Text("acceptEdits".into()),
+        ),
+        def(
+            "agents.codex.path",
+            "Codex Path",
+            "Agents",
+            "The Codex program: a name on PATH or a full path.",
+            SettingKind::String,
+            SettingValue::Text("codex".into()),
+        ),
+        def(
+            "agents.customCommand",
+            "Custom Command",
+            "Agents",
+            "The program and its arguments for the custom provider. It gets the prompt on stdin; its output shows as it arrives.",
+            SettingKind::StringList,
+            SettingValue::List(Vec::new()),
+        ),
+        def(
+            "agents.includeActiveFile",
+            "Include Active File",
+            "Agents",
+            "Tell the agent which file is open, the cursor line, and the selected text.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
     ]
+}
+
+fn options(names: &[&str]) -> SettingKind {
+    SettingKind::Enum { options: names.iter().map(|n| n.to_string()).collect() }
 }
 
 /// The setting with `key`, if there is one.
@@ -121,6 +173,12 @@ pub fn validate(setting: &SettingSchema, value: &Value) -> Result<SettingValue, 
             PathFilter::excluding(&patterns).map_err(|e| format!("{key}: {e}"))?;
             Ok(SettingValue::List(patterns))
         }
+        SettingKind::String => value.as_str().map(|s| SettingValue::Text(s.into())).ok_or_else(|| format!("{key}: expected a string")),
+        SettingKind::StringList => value
+            .as_array()
+            .and_then(|items| items.iter().map(|i| i.as_str().map(String::from)).collect::<Option<Vec<_>>>())
+            .map(SettingValue::List)
+            .ok_or_else(|| format!("{key}: expected a list of strings")),
     }
 }
 
@@ -176,6 +234,19 @@ pub struct Effective {
     pub trim_trailing_whitespace: bool,
     pub insert_final_newline: bool,
     pub exclude: Vec<String>,
+    pub agents: AgentSettings,
+}
+
+/// The `agents.*` settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSettings {
+    /// `claude`, `codex` or `custom`.
+    pub provider: String,
+    pub claude_path: String,
+    pub permission_mode: String,
+    pub codex_path: String,
+    pub custom_command: Vec<String>,
+    pub include_active_file: bool,
 }
 
 /// The two layers: user settings, when the server has a folder for them,
@@ -210,16 +281,29 @@ impl Settings {
             _ => unreachable!("{k} is an integer setting"),
         };
         let flag = |k: &str| matches!(values.get(k), Some(SettingValue::Bool(true)));
-        let exclude = match values.get("files.exclude") {
-            Some(SettingValue::List(patterns)) => patterns.clone(),
-            _ => unreachable!("files.exclude is a globs setting"),
+        let text = |k: &str| match values.get(k) {
+            Some(SettingValue::Text(s)) => s.clone(),
+            _ => unreachable!("{k} is a text setting"),
+        };
+        let list = |k: &str| match values.get(k) {
+            Some(SettingValue::List(items)) => items.clone(),
+            _ => unreachable!("{k} is a list setting"),
+        };
+        let agents = AgentSettings {
+            provider: text("agents.provider"),
+            claude_path: text("agents.claude.path"),
+            permission_mode: text("agents.claude.permissionMode"),
+            codex_path: text("agents.codex.path"),
+            custom_command: list("agents.customCommand"),
+            include_active_file: flag("agents.includeActiveFile"),
         };
         Effective {
             tab_size: int("editor.tabSize"),
             insert_spaces: flag("editor.insertSpaces"),
             trim_trailing_whitespace: flag("files.trimTrailingWhitespace"),
             insert_final_newline: flag("files.insertFinalNewline"),
-            exclude,
+            exclude: list("files.exclude"),
+            agents,
         }
     }
 }
@@ -311,7 +395,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 8);
+        assert_eq!(state.schema.len(), 14);
         let no_user = Settings { user: None, workspace: settings.workspace.clone() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -338,6 +422,66 @@ mod tests {
                 "files.exclude",
                 "scm.diffDecorations",
                 "workbench.sideBar.width",
+                "agents.provider",
+                "agents.claude.path",
+                "agents.claude.permissionMode",
+                "agents.codex.path",
+                "agents.customCommand",
+                "agents.includeActiveFile",
+            ]
+        );
+    }
+
+    #[test]
+    fn string_and_string_list_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let layer = read_layer(&file(&dir, r#"{"agents.claude.path": "/opt/claude", "agents.customCommand": ["sh", "-c", "echo, hi"]}"#));
+        assert_eq!(layer.errors, Vec::<String>::new());
+        assert_eq!(layer.values.get("agents.claude.path"), Some(&SettingValue::Text("/opt/claude".into())));
+        assert_eq!(layer.values.get("agents.customCommand"), Some(&SettingValue::List(vec!["sh".into(), "-c".into(), "echo, hi".into()])));
+        let layer = read_layer(&file(&dir, r#"{"agents.claude.path": 1, "agents.customCommand": "sh", "agents.codex.path": ["x"]}"#));
+        assert!(layer.values.is_empty());
+        assert_eq!(
+            layer.errors,
+            [
+                "agents.claude.path: expected a string",
+                "agents.customCommand: expected a list of strings",
+                "agents.codex.path: expected a string",
+            ]
+        );
+        let layer = read_layer(&file(&dir, r#"{"agents.customCommand": ["sh", 2]}"#));
+        assert_eq!(layer.errors, ["agents.customCommand: expected a list of strings"]);
+    }
+
+    #[test]
+    fn agents_settings_apply() {
+        let user = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let settings = Settings { user: None, workspace: read_layer(&work.path().join("none.json")) };
+        let a = settings.effective().agents;
+        assert_eq!(a.provider, "claude");
+        assert_eq!(a.claude_path, "claude");
+        assert_eq!(a.permission_mode, "acceptEdits");
+        assert_eq!(a.codex_path, "codex");
+        assert!(a.custom_command.is_empty());
+        assert!(a.include_active_file);
+        let settings = Settings {
+            user: Some(read_layer(&file(
+                &user,
+                r#"{"agents.provider": "custom", "agents.customCommand": ["cat"], "agents.includeActiveFile": false, "agents.claude.permissionMode": "plan"}"#,
+            ))),
+            workspace: read_layer(&file(&work, r#"{"agents.claude.path": "/bin/fake"}"#)),
+        };
+        let a = settings.effective().agents;
+        assert_eq!((a.provider.as_str(), a.claude_path.as_str(), a.permission_mode.as_str()), ("custom", "/bin/fake", "plan"));
+        assert_eq!(a.custom_command, ["cat"]);
+        assert!(!a.include_active_file);
+        let layer = read_layer(&file(&work, r#"{"agents.provider": "copilot", "agents.claude.permissionMode": "yolo"}"#));
+        assert_eq!(
+            layer.errors,
+            [
+                "agents.provider: expected \"claude\", \"codex\" or \"custom\"",
+                "agents.claude.permissionMode: expected \"default\", \"acceptEdits\", \"plan\" or \"bypassPermissions\"",
             ]
         );
     }

@@ -28,6 +28,10 @@ pub fn generate() -> Vec<(String, String)> {
     let cfg = config();
     let mut files = files!(
         &cfg,
+        AgentEvent,
+        AgentsEventParams,
+        AgentsSendParams,
+        AgentsSendResult,
         BufferRef,
         BufferState,
         CellRange,

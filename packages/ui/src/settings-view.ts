@@ -35,6 +35,10 @@ export function formatValue(schema: SettingSchema, value: SettingValue): string 
       return value ? "✓" : "✗"
     case "globs":
       return plural(Array.isArray(value) ? value.length : 0, "glob")
+    case "stringList":
+      return plural(Array.isArray(value) ? value.length : 0, "item")
+    case "string":
+      return value === "" ? '""' : String(value)
     default:
       return String(value)
   }
@@ -46,20 +50,22 @@ function editText(value: SettingValue): string {
 }
 
 /** The value typed for a setting, or the message why it is not one. */
-export function parseValue(schema: SettingSchema, typed: string): SettingValue | string {
+export function parseValue(schema: SettingSchema, typed: string): { value: SettingValue } | { error: string } {
   const kind = schema.kind
-  if (kind.type === "globs") {
-    return typed
-      .split(",")
-      .map((p) => p.trim())
-      .filter((p) => p)
+  if (kind.type === "globs" || kind.type === "stringList") {
+    return {
+      value: typed
+        .split(",")
+        .map((p) => p.trim())
+        .filter((p) => p),
+    }
   }
   if (kind.type === "integer") {
     const n = /^\s*-?\d+\s*$/.test(typed) ? Number(typed) : NaN
-    if (Number.isInteger(n) && n >= kind.min && n <= kind.max) return n
-    return `${schema.title} must be an integer from ${kind.min} to ${kind.max}.`
+    if (Number.isInteger(n) && n >= kind.min && n <= kind.max) return { value: n }
+    return { error: `${schema.title} must be an integer from ${kind.min} to ${kind.max}.` }
   }
-  return typed
+  return { value: typed.trim() }
 }
 
 /** Lines of at most `max` cells, broken at spaces; a longer word is cut. */
@@ -93,7 +99,7 @@ export function wrap(s: string, max: number): string[] {
 
 export class SettingsModel {
   readonly query = new LineInput()
-  /** The value being typed for an integer or globs setting. */
+  /** The value being typed for an integer, text or list setting. */
   readonly edit = new LineInput()
   scope: SettingsScope = "user"
   field: SettingsField = "query"
@@ -154,8 +160,8 @@ export class SettingsModel {
     return this.listKey(k)
   }
 
-  /** Enter on the selected row: a boolean flips, an enum moves on, an
-   * integer or globs setting starts editing, the errors row opens the file. */
+  /** Enter on the selected row: a boolean flips, an enum moves on, other
+   * settings start editing, the errors row opens the file. */
   activate(): SettingsIntent | null {
     const row = this.current()
     if (row?.kind === "errors") return { kind: "openFile", scope: this.scope }
@@ -274,11 +280,10 @@ export class SettingsModel {
       this.edit.key(k)
       return null
     }
-    const value = parseValue(row.schema, this.edit.text)
-    // Only integer and globs settings are edited; a string is an error.
-    if (typeof value === "string") return { kind: "invalid", message: value }
+    const parsed = parseValue(row.schema, this.edit.text)
+    if ("error" in parsed) return { kind: "invalid", message: parsed.error }
     this.field = "list"
-    return this.set(row.schema, value)
+    return this.set(row.schema, parsed.value)
   }
 
   /** Indexes of the rows the selection can be on. */
@@ -413,7 +418,8 @@ export class SettingsView extends Renderable {
         text(buf, this.x + 1, y, `⚠ ${plural(row.count, "error")} in ${name}`, w - 1, color(theme.error), bg)
       } else {
         if (row.modified) buf.drawText("▎", this.x, y, color(theme.accent), bg)
-        const value = formatValue(row.schema, row.value)
+        // A long text takes at most half the row; the title keeps the rest.
+        const value = fit(formatValue(row.schema, row.value), Math.max(1, Math.floor((w - 3) / 2)))
         const valueStart = w - 1 - width(value)
         text(buf, this.x + 2, y, row.schema.title, Math.max(0, valueStart - 3), color(theme.fg), bg)
         buf.drawText(value, this.x + valueStart, y, color(row.modified ? theme.bright : theme.dim), bg)
