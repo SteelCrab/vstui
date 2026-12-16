@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { spawnServer, type ServerProcess } from "../src/rpc"
+import { ACTIVITY_WIDTH, iconSet } from "../src/panels"
 import { Workbench } from "../src/workbench"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
@@ -357,6 +358,19 @@ describe("workbench", () => {
     expect(tabRow.split("notes.txt").length - 1).toBe(1)
   })
 
+  test("the activity bar draws each icon four cells wide on the lower two rows of its tile", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    const rows = (await shows(t, "EXPLORER")).split("\n")
+    const art = iconSet(undefined).art!
+    const at = (top: number) => [rows[top + 1]!.slice(1, 5), rows[top + 2]!.slice(1, 5)]
+    expect(at(0)).toEqual([...art.explorer])
+    expect(at(3)).toEqual([...art.search])
+    expect(at(6)).toEqual([...art.scm])
+    // Settings takes the bottom tile, above the status bar.
+    expect(at(20)).toEqual([...art.settings])
+    expect(rows[1]![0]).toBe("▌")
+  })
+
   test("clicking the explorer icon hides and shows the sidebar", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
     await shows(t, "EXPLORER")
@@ -449,8 +463,8 @@ describe("workbench", () => {
     t.mockInput.pressTab()
     await t.mockInput.typeText("bye")
     await t.mockMouse.click(60, 5)
-    // The ⇊ button sits after the 16-cell replace field: 5 (activity bar) + 1 + 16 + 1.
-    await t.mockMouse.click(23, 2)
+    // The ⇊ button sits after the 16-cell replace field: the activity bar + 1 + 16 + 1.
+    await t.mockMouse.click(ACTIVITY_WIDTH + 18, 2)
     await shows(t, "Press Enter again")
     t.mockInput.pressEnter()
     await shows(t, "Replaced 1 match in 1 file")
@@ -574,7 +588,7 @@ describe("source control", () => {
     const frame = await shows(t, "notes.txt")
     // The file row: discard and stage sit before the letter at the right edge.
     const row = locate(frame, "notes.txt").y
-    await t.mockMouse.click(5 + 21, row)
+    await t.mockMouse.click(ACTIVITY_WIDTH + 21, row)
     await shows(t, "Press Delete again to discard changes in notes.txt.")
     t.mockInput.pressBackspace()
     await shows(t, "No changes")
@@ -593,8 +607,8 @@ describe("source control", () => {
     writeFileSync(join(root, "notes.txt"), "bye\n")
     writeFileSync(join(root, "new.txt"), "n\n")
     const frame = await until(t, (f) => /notes\.txt +M/.test(f) && /new\.txt +U/.test(f), "explorer letters")
-    // The source control tile is rows 6 to 8; its badge sits in the bottom row.
-    expect(frame.split("\n")[8]!.slice(0, 5)).toContain("2")
+    // The source control tile is rows 6 to 8; its badge sits at the right of the icon's bottom row.
+    expect(frame.split("\n")[8]![ACTIVITY_WIDTH - 1]).toBe("2")
   })
 
   test("a folder without a repository offers to initialize one", async () => {

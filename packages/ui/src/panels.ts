@@ -7,8 +7,8 @@ import { fill, fit, text, width } from "./draw"
 import { changeColor, changeLetter } from "./scm-view"
 import { color, theme } from "./theme"
 
-/** Wide enough for an icon drawn two cells wide, with a margin on each side. */
-export const ACTIVITY_WIDTH = 5
+/** The accent bar, an icon four cells wide, and a margin. */
+export const ACTIVITY_WIDTH = 6
 export const SIDEBAR_WIDTH = 28
 
 export type SidebarView = "explorer" | "search" | "scm" | "agents" | "remote" | "extensions"
@@ -27,8 +27,9 @@ export const VIEW_TITLES: Record<SidebarView, string> = {
 }
 
 /** VS Code's own icons (codicons) as a Nerd Font has them, and plain
- * symbols for terminals without a Nerd Font. */
-const ICONS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
+ * symbols for terminals without a Nerd Font. A terminal draws such a glyph
+ * in one cell, so it is small: the activity bar draws `ART` instead. */
+const GLYPHS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
   nerd: {
     explorer: "\ueaf0",
     search: "\uea6d",
@@ -41,15 +42,71 @@ const ICONS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
   unicode: { explorer: "▤", search: "⌕", scm: "⑂", agents: "✦", remote: "⇄", extensions: "⊞", settings: "⚙" },
 }
 
-/** The icons for `VSTUI_ICONS`: `unicode` for plain symbols, else codicons. */
-export function iconSet(env: string | undefined): Record<ActivityItem, string> {
-  return env === "unicode" ? ICONS.unicode : ICONS.nerd
+/** The activity bar icons as 8×8 dot bitmaps (`#` a dot), after VS Code's. */
+const BITMAPS: Record<ActivityItem, string[]> = {
+  // prettier-ignore
+  explorer: [".####...", ".#..##..", ".#..#.#.", ".#..####", ".#.....#", ".#.....#", ".#.....#", ".#######"],
+  // prettier-ignore
+  search: [".####...", "#....#..", "#....#..", "#....#..", "#....#..", ".#####..", ".....##.", "......##"],
+  // prettier-ignore
+  scm: ["##...##.", "##...##.", ".#....#.", ".#....#.", ".#...#..", ".####...", "##......", "##......"],
+  // prettier-ignore
+  agents: ["...#....", "...#....", "..###...", "#######.", "..###...", "...#....", "...#....", "........"],
+  // prettier-ignore
+  remote: ["########", "#......#", "#......#", "#......#", "########", "...##...", "..####..", "........"],
+  // prettier-ignore
+  extensions: [".....###", "###..###", "###..###", "###.....", "........", "###.###.", "###.###.", "###.###."],
+  // prettier-ignore
+  settings: ["...##...", ".######.", ".##..##.", "###..###", "###..###", ".##..##.", ".######.", "...##..."],
 }
 
-/** Rows per icon tile. */
+/** Braille dot bits by column and row in a cell (2×4 dots). */
+const DOT_BITS = [
+  [0x01, 0x02, 0x04, 0x40],
+  [0x08, 0x10, 0x20, 0x80],
+]
+
+/** An 8×8 bitmap as two lines of four braille cells: an icon a terminal
+ * draws four cells wide whatever its font, where an icon glyph gets one. */
+export function braille(bitmap: string[]): [string, string] {
+  const line = (top: number) => {
+    let out = ""
+    for (let cx = 0; cx < 8; cx += 2) {
+      let bits = 0
+      for (let dx = 0; dx < 2; dx++) {
+        for (let dy = 0; dy < 4; dy++) if (bitmap[top + dy]?.[cx + dx] === "#") bits |= DOT_BITS[dx]![dy]!
+      }
+      out += String.fromCodePoint(0x2800 + bits)
+    }
+    return out
+  }
+  return [line(0), line(4)]
+}
+
+const ART = Object.fromEntries(Object.entries(BITMAPS).map(([item, bitmap]) => [item, braille(bitmap)])) as Record<
+  ActivityItem,
+  [string, string]
+>
+
+export interface Icons {
+  /** One-cell icons, as the status bar's branch takes. */
+  glyph: Record<ActivityItem, string>
+  /** The activity bar's icons drawn in dots; null draws `glyph` there. */
+  art: Record<ActivityItem, [string, string]> | null
+}
+
+/** The icons for `VSTUI_ICONS`: `nerd` for one-cell codicons, `unicode`
+ * for plain symbols; else icons drawn in dots, and codicons in the status bar. */
+export function iconSet(env: string | undefined): Icons {
+  if (env === "unicode") return { glyph: GLYPHS.unicode, art: null }
+  if (env === "nerd") return { glyph: GLYPHS.nerd, art: null }
+  return { glyph: GLYPHS.nerd, art: ART }
+}
+
+/** Rows per icon tile: a blank row, then the icon's two. */
 const TILE = 3
-/** Column of the icon in its tile. A space follows it, so terminals that
- * draw a Nerd Font icon two cells wide (Rio, Ghostty) have room for it. */
+/** Column of a one-cell icon in its tile. A space follows it, so terminals
+ * that draw a Nerd Font icon two cells wide (Rio, Ghostty) have room for it. */
 const ICON_COLUMN = 2
 
 /** View tiles that fit above the settings tile. */
@@ -79,7 +136,7 @@ export class ActivityBar extends Renderable {
 
   constructor(
     ctx: RenderContext,
-    private readonly icons: Record<ActivityItem, string>,
+    private readonly icons: Icons,
     onClick: (item: ActivityItem) => void,
   ) {
     super(ctx, { width: ACTIVITY_WIDTH, height: "100%" })
@@ -93,18 +150,24 @@ export class ActivityBar extends Renderable {
     fill(buf, this.x, this.y, this.width, this.height, color(theme.panel))
     SIDEBAR_VIEWS.slice(0, viewTiles(this.height)).forEach((view, i) => {
       const top = this.y + i * TILE
-      this.tile(buf, this.icons[view], top, view === this.active)
+      this.tile(buf, view, top, view === this.active)
       const badge = badgeText(this.badges[view] ?? 0)
       if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), top + TILE - 1, color(theme.bright), color(theme.badge))
     })
-    if (this.height >= TILE * 2) this.tile(buf, this.icons.settings, this.y + this.height - TILE, false)
+    if (this.height >= TILE * 2) this.tile(buf, "settings", this.y + this.height - TILE, false)
   }
 
   /** One icon in a tile: bright with the accent bar when active, else dim. */
-  private tile(buf: OptimizedBuffer, icon: string, top: number, active: boolean): void {
+  private tile(buf: OptimizedBuffer, item: ActivityItem, top: number, active: boolean): void {
     const bg = color(theme.panel)
+    const fg = color(active ? theme.bright : theme.dim)
     if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.accent), bg)
-    buf.drawText(`${icon} `, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), color(active ? theme.bright : theme.dim), bg)
+    const art = this.icons.art?.[item]
+    if (!art) {
+      buf.drawText(`${this.icons.glyph[item]} `, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), fg, bg)
+      return
+    }
+    art.forEach((line, i) => buf.drawText(line, this.x + 1, top + 1 + i, fg, bg))
   }
 }
 

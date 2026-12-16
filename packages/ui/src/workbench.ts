@@ -17,6 +17,7 @@ import {
   TabBar,
   VIEW_TITLES,
   type ActivityItem,
+  type Icons,
   type SidebarView,
   type StatusMessage,
 } from "./panels"
@@ -41,7 +42,7 @@ export type WorkbenchOptions = {
   /** The system clipboard. By default copies go to the terminal with OSC 52. */
   clipboard?: Clipboard
   /** Activity bar icons; see `iconSet`. */
-  icons?: Record<ActivityItem, string>
+  icons?: Icons
 }
 
 type Focus = "editor" | "sidebar" | "find"
@@ -86,7 +87,7 @@ export class Workbench {
   private scmTimer: ReturnType<typeof setTimeout> | null = null
   /** The status the explorer's decorations come from. */
   private decorated: ScmStatus | null = null
-  private readonly icons: Record<ActivityItem, string>
+  private readonly icons: Icons
   private readonly tabBar: TabBar
   private readonly editor: EditorView
   private readonly status: StatusBar
@@ -811,7 +812,7 @@ export class Workbench {
       this.explorer.decorations = decorations(scm)
     }
     this.activity.badges = { scm: badgeCount(scm) }
-    this.status.branch = scm?.repo ? branchLabel(scm.repo, this.icons.scm) : ""
+    this.status.branch = scm?.repo ? branchLabel(scm.repo, this.icons.glyph.scm) : ""
     this.placeholder.title = VIEW_TITLES[this.sidebarView]
     this.activity.active = this.sidebarOpen ? this.sidebarView : null
     this.tabBar.tabs = this.tabs.map((t) => ({ title: basename(t.path), dirty: t.dirty }))

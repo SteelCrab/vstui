@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { activityItemAt, badgeText, iconSet, statusParts } from "../src/panels"
+import { activityItemAt, badgeText, braille, iconSet, statusParts } from "../src/panels"
 
 describe("activityItemAt", () => {
   const cases: [number, number, string | null][] = [
@@ -29,20 +29,40 @@ describe("activityItemAt", () => {
   }
 })
 
+describe("braille", () => {
+  const blank = "........"
+  test("a full 8×8 bitmap fills every dot", () =>
+    expect(braille(Array(8).fill("########"))).toEqual(["⣿⣿⣿⣿", "⣿⣿⣿⣿"]))
+  test("the top left dot", () => expect(braille(["#.......", ...Array(7).fill(blank)])).toEqual(["⠁⠀⠀⠀", "⠀⠀⠀⠀"]))
+  test("a cell's bottom right dot", () =>
+    expect(braille([blank, blank, blank, ".#......", ...Array(4).fill(blank)])).toEqual(["⢀⠀⠀⠀", "⠀⠀⠀⠀"]))
+  test("the bottom right dot", () => expect(braille([...Array(7).fill(blank), ".......#"])).toEqual(["⠀⠀⠀⠀", "⠀⠀⠀⢀"]))
+})
+
 describe("iconSet", () => {
-  test("codicons by default", () => {
+  const codicons = ["\ueaf0", "\uea6d", "\uea68", "\ueb08", "\ueb39", "\ueae6", "\ueb51"]
+
+  test("icons drawn in dots by default, four cells wide and two rows tall", () => {
     const icons = iconSet(undefined)
-    expect(icons.explorer).toBe("")
-    expect(icons.search).toBe("")
-    expect(icons.scm).toBe("")
-    expect(icons.agents).toBe("")
-    expect(icons.remote).toBe("")
-    expect(icons.extensions).toBe("")
-    expect(icons.settings).toBe("")
+    for (const art of Object.values(icons.art!)) {
+      expect(art).toHaveLength(2)
+      for (const line of art) expect([...line]).toHaveLength(4)
+    }
+    // The shapes shown and approved.
+    expect(icons.art!.scm).toEqual(["⢻⠀⠘⡇", "⣼⠒⠊⠀"])
+    expect(icons.art!.settings).toEqual(["⣰⡞⢳⣆", "⠹⢧⡼⠏"])
+    // The status bar still takes one-cell icons.
+    expect(Object.values(icons.glyph)).toEqual(codicons)
+  })
+
+  test("one-cell codicons with nerd", () => {
+    expect(iconSet("nerd").art).toBeNull()
+    expect(Object.values(iconSet("nerd").glyph)).toEqual(codicons)
   })
 
   test("plain symbols for terminals without a Nerd Font", () => {
-    expect(Object.values(iconSet("unicode"))).toEqual(["▤", "⌕", "⑂", "✦", "⇄", "⊞", "⚙"])
+    expect(iconSet("unicode").art).toBeNull()
+    expect(Object.values(iconSet("unicode").glyph)).toEqual(["▤", "⌕", "⑂", "✦", "⇄", "⊞", "⚙"])
   })
 })
 
