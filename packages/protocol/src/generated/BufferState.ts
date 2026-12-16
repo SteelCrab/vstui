@@ -5,7 +5,13 @@ import type { Frame } from "./Frame";
 /**
  * Everything the UI needs to draw one buffer.
  */
-export type BufferState = { bufferId: number, path: string, language?: string, dirty: boolean, 
+export type BufferState = { bufferId: number, 
+/**
+ * Grows with every state the server makes. A state with a smaller
+ * number than the one shown is older: a notification can reach the UI
+ * after a newer reply.
+ */
+seq: number, path: string, language?: string, dirty: boolean, 
 /**
  * Primary cursor, 1-based, for the status bar.
  */

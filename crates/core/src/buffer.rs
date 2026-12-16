@@ -267,7 +267,8 @@ impl Buffer {
     /// line break. Otherwise the selected texts are joined with `\n`.
     pub fn copy_text(&self) -> (String, bool) {
         if !self.selections.iter().all(Selection::is_empty) {
-            let parts: Vec<String> = self.selections.iter().map(|s| self.text.slice(s.start()..s.end()).into()).collect();
+            let parts: Vec<String> =
+                self.selections.iter().filter(|s| !s.is_empty()).map(|s| self.text.slice(s.start()..s.end()).into()).collect();
             return (parts.join("\n"), false);
         }
         let text = self
@@ -298,6 +299,14 @@ impl Buffer {
                 _ => runs.push((line, line)),
             }
         }
+        // Each run's cursor keeps the column of the first cursor in it.
+        let columns: Vec<usize> = runs
+            .iter()
+            .map(|&(first, _)| {
+                let head = self.selections.iter().find(|s| self.text.char_to_line(s.head) == first).map_or(0, |s| s.head);
+                head - self.text.line_to_char(first)
+            })
+            .collect();
         let changes = runs
             .into_iter()
             .map(|(first, end)| {
@@ -310,7 +319,15 @@ impl Buffer {
                 Change { start, end: stop, text: String::new() }
             })
             .collect();
-        self.edit(changes, EditKind::Other);
+        self.edit_placing(changes, EditKind::Other, |b, ends| {
+            ends.iter()
+                .zip(&columns)
+                .map(|(&end, &column)| {
+                    let line = b.text.char_to_line(end);
+                    Selection::cursor(b.text.line_to_char(line) + column.min(b.line_len(line)))
+                })
+                .collect()
+        });
     }
 
     /// Pastes clipboard text. When there are several cursors and as many
@@ -320,22 +337,38 @@ impl Buffer {
         let pieces: Vec<&str> = if linewise { text.split_inclusive('\n').collect() } else { text.split('\n').collect() };
         let spread = self.selections.len() > 1 && pieces.len() == self.selections.len();
         let mut offsets = Vec::with_capacity(self.selections.len());
-        let changes = self
-            .selections
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let piece = if spread { pieces[i] } else { text }.to_string();
-                if linewise && s.is_empty() {
-                    let line_start = self.text.line_to_char(self.text.char_to_line(s.head));
-                    offsets.push(s.head - line_start);
-                    Change { start: line_start, end: line_start, text: piece }
-                } else {
-                    offsets.push(0);
-                    Change { start: s.start(), end: s.end(), text: piece }
-                }
-            })
-            .collect();
+        // The line above which change `i` puts whole lines, if it does.
+        let mut lines: Vec<Option<usize>> = Vec::with_capacity(self.selections.len());
+        let mut changes: Vec<Change> = Vec::with_capacity(self.selections.len());
+        for (i, s) in self.selections.iter().enumerate() {
+            let piece = if spread { pieces[i] } else { text }.to_string();
+            if linewise && s.is_empty() {
+                let line = self.text.char_to_line(s.head);
+                let line_start = self.text.line_to_char(line);
+                // Without spreading, a line gets the text once, however many cursors it has.
+                let piece = if !spread && lines.last() == Some(&Some(line)) { String::new() } else { piece };
+                offsets.push(s.head - line_start);
+                lines.push(Some(line));
+                changes.push(Change { start: line_start, end: line_start, text: piece });
+            } else {
+                offsets.push(0);
+                lines.push(None);
+                changes.push(Change { start: s.start(), end: s.end(), text: piece });
+            }
+        }
+        // A cursor skips the text that later changes put above the same line,
+        // so it stays on its own line.
+        let mut later = 0;
+        for i in (0..changes.len()).rev() {
+            if lines[i].is_some() && lines.get(i + 1) == Some(&lines[i]) {
+                offsets[i] += later;
+            } else {
+                later = 0;
+            }
+            if lines[i].is_some() {
+                later += changes[i].text.chars().count();
+            }
+        }
         self.edit_with_offsets(changes, EditKind::Other, &offsets);
     }
 
@@ -372,11 +405,10 @@ impl Buffer {
                 start + (pos - start).min(inserted)
             }
         };
-        let selections = self.selections.iter().map(|s| Selection { anchor: map(s.anchor), head: map(s.head) }).collect();
-        let primary = self.primary;
+        let selections: Vec<Selection> =
+            self.selections.iter().map(|s| Selection { anchor: map(s.anchor), head: map(s.head) }).collect();
         let text = new[start..new_end].iter().collect();
-        self.edit(vec![Change { start, end: old_end, text }], EditKind::Other);
-        self.set_selections(selections, primary);
+        self.edit_placing(vec![Change { start, end: old_end, text }], EditKind::Other, |_, _| selections);
         self.mark_saved();
     }
 
@@ -600,14 +632,23 @@ impl Buffer {
     /// Like [`Buffer::edit`], but cursor `i` lands `offsets[i]` chars after
     /// the end of the text that change `i` inserted.
     fn edit_with_offsets(&mut self, changes: Vec<Change>, kind: EditKind, offsets: &[usize]) {
+        self.edit_placing(changes, kind, |_, ends| {
+            ends.into_iter().zip(offsets).map(|(end, offset)| Selection::cursor(end + offset)).collect()
+        });
+    }
+
+    /// Applies changes, then sets the selections that `place` returns. It
+    /// gets the new text and the end of each inserted text. Undo and redo
+    /// restore the selections from before and after.
+    fn edit_placing(&mut self, changes: Vec<Change>, kind: EditKind, place: impl FnOnce(&Self, Vec<usize>) -> Vec<Selection>) {
         if changes.iter().all(|c| c.start == c.end && c.text.is_empty()) {
             return;
         }
         let before = (self.selections.clone(), self.primary);
         let (records, ends) = self.apply_raw(&changes);
-        let primary = self.primary.min(ends.len() - 1);
-        let cursors = ends.into_iter().zip(offsets).map(|(end, offset)| Selection::cursor(end + offset)).collect();
-        self.normalize_selections(cursors, primary);
+        let selections = place(self, ends);
+        let primary = self.primary.min(selections.len() - 1);
+        self.normalize_selections(selections, primary);
         let after = (self.selections.clone(), self.primary);
         self.history.record(kind, Transaction { changes: records, before, after });
     }
@@ -1055,17 +1096,17 @@ pub(crate) mod tests {
 
     #[test]
     fn cut_line_keeps_next() {
-        assert_eq!(after("abc\nd|ef\nghi", Buffer::cut), "abc\n|ghi");
+        assert_eq!(after("abc\nd|ef\nghi", Buffer::cut), "abc\ng|hi");
     }
 
     #[test]
     fn cut_last_line_eats_newline_before() {
-        assert_eq!(after("abc\nd|ef", Buffer::cut), "abc|");
+        assert_eq!(after("abc\nd|ef", Buffer::cut), "a|bc");
     }
 
     #[test]
     fn cut_adjacent_lines_with_last_line() {
-        assert_eq!(after("abc\nd|ef\ng|hi", Buffer::cut), "abc|");
+        assert_eq!(after("abc\nd|ef\ng|hi", Buffer::cut), "a|bc");
     }
 
     #[test]

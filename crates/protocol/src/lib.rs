@@ -305,6 +305,10 @@ pub struct FindStatus {
 #[serde(rename_all = "camelCase")]
 pub struct BufferState {
     pub buffer_id: u32,
+    /// Grows with every state the server makes. A state with a smaller
+    /// number than the one shown is older: a notification can reach the UI
+    /// after a newer reply.
+    pub seq: u32,
     pub path: String,
     #[ts(optional)]
     pub language: Option<String>,

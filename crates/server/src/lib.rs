@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 
 use serde_json::Value;
 use vstui_core::buffer::Buffer;
@@ -36,7 +36,7 @@ pub struct Server {
     files: FileIndex,
     /// Where watcher events go; `None` means the folder is not watched.
     events: Option<Sender<Event>>,
-    watcher: Option<watch::Watcher>,
+    watcher: Option<watch::Watching>,
 }
 
 /// What the main loop does after a request.
@@ -124,11 +124,7 @@ impl Server {
         self.root = root.canonicalize().map_err(|e| io_error(&root, e))?;
         self.files.set_root(self.root.clone());
         if let Some(events) = &self.events {
-            self.watcher = None;
-            match watch::start(&self.root, events.clone()) {
-                Ok(watcher) => self.watcher = Some(watcher),
-                Err(e) => eprintln!("cannot watch {}: {e}", self.root.display()),
-            }
+            self.watcher = Some(watch::start(self.root.clone(), events.clone()));
         }
         Ok(InitializeResult { root: self.root.display().to_string(), server_version: env!("CARGO_PKG_VERSION").into() })
     }
@@ -170,12 +166,16 @@ fn real_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Numbers the states, in the order the server makes them.
+static STATE_SEQ: AtomicU32 = AtomicU32::new(1);
+
 fn state(id: u32, doc: &Document) -> BufferState {
     let buffer = doc.buffer();
     let head = buffer.primary().head;
     let frame = doc.frame();
     BufferState {
         buffer_id: id,
+        seq: STATE_SEQ.fetch_add(1, Ordering::Relaxed),
         path: doc.path().display().to_string(),
         language: doc.lang().map(|l| l.name().to_string()),
         dirty: buffer.is_dirty(),
@@ -233,12 +233,13 @@ fn unknown_buffer(id: u32) -> RpcError {
 
 /// Reads one JSON request per line and writes one response per line until
 /// `shutdown` or end of input. Nothing is watched.
-pub fn run(server: &mut Server, input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
-    let (tx, rx) = mpsc::channel();
-    thread::scope(|s| {
-        s.spawn(move || read_requests(input, tx));
-        serve(server, rx, output)
-    })
+pub fn run(server: &mut Server, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    for line in input.lines() {
+        if step(server, Event::Request(line?), &mut output)? == Flow::Exit {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Sends each input line as `Event::Request`, then `Event::Closed`.
@@ -256,19 +257,24 @@ pub fn read_requests(input: impl BufRead, tx: Sender<Event>) {
 /// each file change. Stops after `shutdown` or when the input closes.
 pub fn serve(server: &mut Server, events: Receiver<Event>, mut output: impl Write) -> io::Result<()> {
     for event in events {
-        let (line, flow) = match event {
-            Event::Request(line) if line.trim().is_empty() => continue,
-            Event::Request(line) => reply_to(server, &line),
-            Event::FsChanged(paths) => (notification(Notification::FsChanged(server.fs_changed(&paths))), Flow::Continue),
-            Event::Closed => break,
-        };
-        writeln!(output, "{line}")?;
-        output.flush()?;
-        if flow == Flow::Exit {
+        if step(server, event, &mut output)? == Flow::Exit {
             break;
         }
     }
     Ok(())
+}
+
+/// Handles one event and writes what it produces.
+fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Result<Flow> {
+    let (line, flow) = match event {
+        Event::Request(line) if line.trim().is_empty() => return Ok(Flow::Continue),
+        Event::Request(line) => reply_to(server, &line),
+        Event::FsChanged(paths) => (notification(Notification::FsChanged(server.fs_changed(&paths))), Flow::Continue),
+        Event::Closed => return Ok(Flow::Exit),
+    };
+    writeln!(output, "{line}")?;
+    output.flush()?;
+    Ok(flow)
 }
 
 fn notification(notification: Notification) -> String {

@@ -102,6 +102,13 @@ impl Document {
     /// Runs an edit or cursor change, then updates the syntax tree and
     /// scrolls the view to the primary cursor.
     pub fn edit(&mut self, f: impl FnOnce(&mut Buffer)) {
+        self.apply(f);
+        self.view.scroll_to_cursor(&self.buffer);
+    }
+
+    /// Runs an edit and updates the syntax tree and matches. The view does
+    /// not follow the cursor.
+    fn apply(&mut self, f: impl FnOnce(&mut Buffer)) {
         f(&mut self.buffer);
         let edits = self.buffer.take_edits();
         if let Some(syntax) = &mut self.syntax {
@@ -110,7 +117,6 @@ impl Document {
         if let Some(find) = self.find.as_mut().filter(|_| !edits.is_empty()) {
             find.refresh(self.buffer.text());
         }
-        self.view.scroll_to_cursor(&self.buffer);
     }
 
     /// Starts or changes the find query and selects the first match that
@@ -195,8 +201,11 @@ impl Document {
     }
 
     /// Takes new content from disk; see [`Buffer::reload`].
+    /// The view stays where it is, so a file that grows outside (a log)
+    /// does not pull the view to the cursor.
     pub fn reload(&mut self, content: &str) {
-        self.edit(|b| b.reload(content));
+        self.apply(|b| b.reload(content));
+        self.view.scroll_by(&self.buffer, 0);
         self.disk = Some(fingerprint(content.as_bytes()));
     }
 

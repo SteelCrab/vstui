@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "bin": { "vstui": "src/main.ts" },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@opentui/core": "0.9.18",
     "@vstui/protocol": "workspace:*"

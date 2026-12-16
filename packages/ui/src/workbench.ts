@@ -57,19 +57,25 @@ export class Workbench {
     this.tree = new FileTree(root, async (path) => (await rpc.call("fs/list", { path })).entries)
     this.clipboard = options.clipboard ?? { write: (text) => void renderer.copyToClipboardOSC52(text) }
 
-    this.activity = new ActivityBar(renderer, () => this.input(async () => this.toggleSidebar()))
-    this.explorer = new ExplorerView(renderer, (row) => this.input(() => this.clickTreeRow(row)))
+    // A click outside the picker closes it, as focus moves to what was clicked.
+    const click = (task: (confirm: Confirm | null) => Promise<void>) =>
+      this.input(async (confirm) => {
+        this.picker.open = false
+        await task(confirm)
+      })
+    this.activity = new ActivityBar(renderer, () => click(async () => this.toggleSidebar()))
+    this.explorer = new ExplorerView(renderer, (row) => click(() => this.clickTreeRow(row)))
     this.tabBar = new TabBar(renderer, {
-      select: (i) => this.input(() => this.activate(i)),
+      select: (i) => click(() => this.activate(i)),
       close: (i) =>
-        this.input(async (confirm) => {
+        click(async (confirm) => {
           await this.activate(i)
           await this.closeTab(confirm)
         }),
     })
     this.editor = new EditorView(renderer, {
       click: (row, col, extend) =>
-        this.input(async () => {
+        click(async () => {
           this.focus = "editor"
           await this.command({ type: "click", row, col, extend })
         }),
@@ -295,14 +301,19 @@ export class Workbench {
     if (intent === "close") {
       this.findModel.open = false
       this.focus = "editor"
-      if (tab?.find) await this.find(tab, { type: "close" })
+      // Other tabs may still hold matches from before a tab switch.
+      for (const t of this.tabs.filter((t) => t.find)) await this.find(t, { type: "close" })
       return
     }
     if (!tab || (intent !== "search" && !this.findModel.find.text)) return
     const query = this.findModel.query()
     const replacement = this.findModel.replace.text
     // This tab may not have the query yet, for example after a tab switch.
-    if (intent !== "search" && !tab.find) await this.find(tab, { type: "search", query })
+    if (intent !== "search" && !tab.find) {
+      await this.find(tab, { type: "search", query })
+      // The search selects the first match from the cursor on: that is "next".
+      if (intent === "next") return
+    }
     const actions: Record<Exclude<FindIntent, "close">, FindAction> = {
       search: { type: "search", query },
       next: { type: "next" },
@@ -380,9 +391,11 @@ export class Workbench {
     this.focus = "editor"
   }
 
+  /** Shows a new state of an open buffer. An older one is dropped: a file
+   * change notification can arrive after a newer reply. */
   private update(state: BufferState): void {
     const i = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
-    if (i >= 0) this.tabs[i] = state
+    if (i >= 0 && state.seq >= this.tabs[i]!.seq) this.tabs[i] = state
   }
 
   /** Makes another tab active. The index wraps around. */

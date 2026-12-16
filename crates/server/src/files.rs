@@ -13,14 +13,16 @@ const MAX_FILES: usize = 200_000;
 
 pub struct FileIndex {
     root: PathBuf,
-    /// Relative paths, sorted. Walked on first use and after `invalidate`.
+    /// Relative paths, sorted. Walked on first use.
     files: Option<Vec<String>>,
+    /// Files changed since the walk; see [`FileIndex::invalidate`].
+    stale: bool,
     matcher: Matcher,
 }
 
 impl FileIndex {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, files: None, matcher: Matcher::new(Config::DEFAULT.match_paths()) }
+        Self { root, files: None, stale: false, matcher: Matcher::new(Config::DEFAULT.match_paths()) }
     }
 
     pub fn set_root(&mut self, root: PathBuf) {
@@ -28,12 +30,18 @@ impl FileIndex {
         self.files = None;
     }
 
-    /// Forgets the list; the next search walks the folder again.
+    /// Marks the list old. The next search with an empty query, which quick
+    /// open sends when it opens, walks the folder again. Typing does not:
+    /// during a build, files change all the time.
     pub fn invalidate(&mut self) {
-        self.files = None;
+        self.stale = true;
     }
 
     pub fn search(&mut self, query: &str, limit: usize) -> FilesSearchResult {
+        if self.stale && query.trim().is_empty() {
+            self.files = None;
+            self.stale = false;
+        }
         let files = self.files.get_or_insert_with(|| walk(&self.root));
         if query.trim().is_empty() {
             let items = files.iter().take(limit).map(|path| FileMatch { path: path.clone(), indices: Vec::new() }).collect();
