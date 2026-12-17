@@ -1140,7 +1140,7 @@ fn a_pre_launch_task_runs_first_then_the_adapter_starts() {
     let (mut h, _config) = harness(handler(|_, _| None));
     let launch = json!({"version": "0.2.0", "configurations": [
         {"type": "fake", "request": "launch", "name": "Run", "preLaunchTask": "build ${input:mode}", "postDebugTask": "clean ${workspaceFolderBasename}",
-         "program": "${workspaceFolder}/a.out"},
+         "preRestartTask": "save ${input:mode}", "postRestartTask": "${defaultBuildTask}", "program": "${workspaceFolder}/a.out"},
         {"type": "fake", "request": "launch", "name": "Default", "preLaunchTask": "${defaultBuildTask}"},
     ], "inputs": [{"id": "mode", "type": "promptString", "description": "Mode"}]});
     std::fs::write(h.root().join(".vscode/launch.json"), launch.to_string()).unwrap();
@@ -1149,8 +1149,17 @@ fn a_pre_launch_task_runs_first_then_the_adapter_starts() {
     let start = |done: bool| json!({"index": 0, "name": "Run", "bufferId": null, "inputs": {"mode": "fast"}, "preLaunchTaskDone": done});
     assert_eq!(h.request("debug/start", start(false)), json!({"kind": "preLaunchTask", "label": "build fast"}));
     assert!(h.started.lock().unwrap().is_empty(), "no adapter before the task ran");
-    assert_eq!(h.request("debug/start", start(true)), json!({"kind": "started", "postDebugTask": format!("clean {folder}")}));
+    // The restart tasks too, for the UI's Restart.
+    assert_eq!(
+        h.request("debug/start", start(true)),
+        json!({"kind": "started", "postDebugTask": format!("clean {folder}"), "preRestartTask": "save fast", "postRestartTask": "${defaultBuildTask}"})
+    );
     h.wait_for_command("launch");
+    // The adapter gets none of the four.
+    let arguments = h.arguments("launch");
+    for key in ["preLaunchTask", "postDebugTask", "preRestartTask", "postRestartTask"] {
+        assert!(arguments.get(key).is_none(), "{key} went to the adapter");
+    }
     h.request("debug/stop", json!({}));
     h.wait_end();
     // ${defaultBuildTask} is the UI's to find.

@@ -69,6 +69,14 @@ pub enum DebugStartResult {
         #[ts(optional)]
         #[serde(default, rename = "postDebugTask", skip_serializing_if = "Option::is_none")]
         post_debug_task: Option<String>,
+        /// `preRestartTask` and `postRestartTask`, resolved the same way:
+        /// the UI's Restart runs them, as VS Code's.
+        #[ts(optional)]
+        #[serde(default, rename = "preRestartTask", skip_serializing_if = "Option::is_none")]
+        pre_restart_task: Option<String>,
+        #[ts(optional)]
+        #[serde(default, rename = "postRestartTask", skip_serializing_if = "Option::is_none")]
+        post_restart_task: Option<String>,
     },
     /// Run this task (the `preLaunchTask`, its variables resolved;
     /// `${defaultBuildTask}` as it is), then start again with

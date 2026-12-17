@@ -9,4 +9,9 @@ export type DebugStartResult = { "kind": "started",
  * The configuration's `postDebugTask`, its variables resolved: the
  * UI runs it when the session ends.
  */
-postDebugTask?: string, } | { "kind": "preLaunchTask", label: string, } | { "kind": "needsInputs", inputs: Array<VariableInput>, } | { "kind": "untrusted" };
+postDebugTask?: string, 
+/**
+ * `preRestartTask` and `postRestartTask`, resolved the same way:
+ * the UI's Restart runs them, as VS Code's.
+ */
+preRestartTask?: string, postRestartTask?: string, } | { "kind": "preLaunchTask", label: string, } | { "kind": "needsInputs", inputs: Array<VariableInput>, } | { "kind": "untrusted" };

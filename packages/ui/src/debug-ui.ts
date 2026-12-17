@@ -55,6 +55,9 @@ export interface DebugHost {
   showProblems(): void
 }
 
+/** A session's tasks, their variables resolved. */
+type SessionTasks = { preLaunch: string | null; postDebug: string | null; preRestart: string | null; postRestart: string | null }
+
 /** `debug.onTaskErrors`, as VS Code. */
 type OnTaskErrors = "debugAnyway" | "showErrors" | "prompt" | "abort"
 
@@ -111,9 +114,9 @@ export class DebugUi {
   readonly model = new DebugViewModel()
   readonly console = new DebugConsoleModel()
   readonly consoleContent = new DebugConsoleContent(this.console)
-  /** The tasks of the session that runs: its `preLaunchTask` runs again
-   * on Restart, its `postDebugTask` when it ends. */
-  private tasks: { preLaunch: string | null; postDebug: string | null } | null = null
+  /** The tasks of the session that runs: Restart runs them (see
+   * `restartTasks`), and its `postDebugTask` runs when it ends. */
+  private tasks: SessionTasks | null = null
 
   constructor(
     private readonly rpc: RpcClient,
@@ -201,14 +204,29 @@ export class DebugUi {
   private afterSession(): void {
     const label = this.tasks?.postDebug
     this.tasks = null
-    if (!label) return
-    void this.host.runTask(label).then((result) => {
-      if (result.kind === "notFound") this.host.run(async () => this.host.flash(`Could not find the task '${label}'.`, true))
-    })
+    if (label) void this.runUnjudged(label)
   }
 
-  /** Runs a `preLaunchTask` and judges it as VS Code's debug task runner
-   * does: true to launch. An exit code of 0 is success; errors from its
+  /** Runs a task whose outcome does not stop anything: a missing one
+   * flashes, a failed one too (the task runner says it). */
+  private async runUnjudged(label: string): Promise<void> {
+    const result = await this.host.runTask(label)
+    if (result.kind === "notFound") this.host.run(async () => this.host.flash(`Could not find the task '${label}'.`, true))
+  }
+
+  /** Restart's tasks, in the order of VS Code's restartSession: the
+   * preRestartTask and postDebugTask run, each after the last ended; then
+   * the preLaunchTask and postRestartTask are judged as a launch judges its
+   * preLaunchTask, and one that does not succeed stops the restart. Called
+   * outside the queue. */
+  private async restartTasks(tasks: SessionTasks): Promise<boolean> {
+    for (const label of [tasks.preRestart, tasks.postDebug]) if (label) await this.runUnjudged(label)
+    for (const label of [tasks.preLaunch, tasks.postRestart]) if (label && !(await this.preLaunch(label))) return false
+    return true
+  }
+
+  /** Runs a `preLaunchTask` (or Restart's `postRestartTask`) and judges
+   * it as VS Code's debug task runner does: true to go on. An exit code of 0 is success; errors from its
    * problem matchers, a failing code or an end without one follow
    * `debug.onTaskErrors`. Called outside the queue. */
   private async preLaunch(label: string): Promise<boolean> {
@@ -269,11 +287,11 @@ export class DebugUi {
         await this.rpc.call("debug/stop", {})
         return
       case "restart": {
-        // As VS Code, the preLaunchTask runs again first; outside the
-        // queue, as the task waits for it.
-        const label = this.tasks?.preLaunch
-        if (!label) return void (await this.rpc.call("debug/restart", {}))
-        void this.preLaunch(label)
+        // The session's tasks run first (see `restartTasks`); outside the
+        // queue, as a task waits for it.
+        const tasks = this.tasks
+        if (!tasks || Object.values(tasks).every((label) => !label)) return void (await this.rpc.call("debug/restart", {}))
+        void this.restartTasks(tasks)
           .then(async (go) => void (go && (await this.rpc.call("debug/restart", {}))))
           .catch((e: unknown) => this.host.run(async () => this.host.flash(e instanceof Error ? e.message : String(e), true)))
         return
@@ -363,7 +381,12 @@ export class DebugUi {
       const params: DebugStartParams = { index, name: config.name, bufferId, inputs, preLaunchTaskDone: preLaunch !== null }
       const result: DebugStartResult = await this.rpc.call("debug/start", params)
       if (result.kind === "started") {
-        this.tasks = { preLaunch, postDebug: result.postDebugTask ?? null }
+        this.tasks = {
+          preLaunch,
+          postDebug: result.postDebugTask ?? null,
+          preRestart: result.preRestartTask ?? null,
+          postRestart: result.postRestartTask ?? null,
+        }
         return this.host.run(async () => this.host.showConsole(false))
       }
       if (result.kind === "untrusted") {

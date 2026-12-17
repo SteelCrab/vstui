@@ -884,7 +884,11 @@ impl Server {
             params,
         };
         self.debug.start(launch)?;
-        Ok(DebugStartResult::Started { post_debug_task: tasks.post_debug })
+        Ok(DebugStartResult::Started {
+            post_debug_task: tasks.post_debug,
+            pre_restart_task: tasks.pre_restart,
+            post_restart_task: tasks.post_restart,
+        })
     }
 
     /// The adapter of a debug type, with its program found. With port 0
@@ -970,10 +974,13 @@ fn launch_paths(arguments: &mut Value, root: &Path, debug_type: &str) {
     object.insert("cwd".into(), json!(cwd.display().to_string()));
 }
 
-/// A configuration's `preLaunchTask` and `postDebugTask`, resolved.
+/// A configuration's tasks (`preLaunchTask`, `postDebugTask`,
+/// `preRestartTask`, `postRestartTask`), resolved.
 struct TaskLabels {
     pre_launch: Option<String>,
     post_debug: Option<String>,
+    pre_restart: Option<String>,
+    post_restart: Option<String>,
 }
 
 /// Takes the task labels out of a configuration and resolves them, as VS
@@ -988,7 +995,12 @@ fn task_labels(value: &mut Value, ctx: &variables::VarContext) -> Result<TaskLab
             Some(label) => variables::substitute(label, ctx).map(Some),
         }
     };
-    Ok(TaskLabels { pre_launch: take("preLaunchTask")?, post_debug: take("postDebugTask")? })
+    Ok(TaskLabels {
+        pre_launch: take("preLaunchTask")?,
+        post_debug: take("postDebugTask")?,
+        pre_restart: take("preRestartTask")?,
+        post_restart: take("postRestartTask")?,
+    })
 }
 
 const DEFAULT_BUILD_TASK: &str = "${defaultBuildTask}";

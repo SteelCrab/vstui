@@ -2528,24 +2528,27 @@ describe("debugging", () => {
     expect(t.captureCharFrame()).not.toContain("already active")
   })
 
-  test("postDebugTask runs after the session ends; Restart runs the preLaunchTask again", async () => {
-    const tasks = [
-      { label: "build", type: "shell", command: "echo run >> runs.txt" },
-      { label: "clean", type: "shell", command: "echo cleaned-$((40+2))" },
-    ]
-    const { t, root } = await setup("main.c", { size: tall, files: withTasks(tasks, { preLaunchTask: "build", postDebugTask: "clean" }), userSettings: settings })
+  test("postDebugTask runs after the session ends; Restart runs VS Code's tasks in order, then restarts", async () => {
+    const step = (label: string) => ({ label, type: "shell", command: `echo ${label} >> order.txt` })
+    const tasks = [step("preLaunch"), step("postDebug"), step("preRestart"), step("postRestart")]
+    const fields = { preLaunchTask: "preLaunch", postDebugTask: "postDebug", preRestartTask: "preRestart", postRestartTask: "postRestart" }
+    const { t, root } = await setup("main.c", { size: tall, files: withTasks(tasks, fields), userSettings: settings })
+    const order = () => (existsSync(join(root, "order.txt")) ? readFileSync(join(root, "order.txt"), "utf8").trim().split("\n") : [])
     await shows(t, "int count = 0;")
     t.mockInput.pressKey("F9")
     t.mockInput.pressKey("F5")
     await shows(t, "PAUSED ON BREAKPO")
-    expect(readFileSync(join(root, "runs.txt"), "utf8")).toBe("run\n")
+    expect(order()).toEqual(["preLaunch"])
+    // Restart as VS Code's restartSession: each task after the last one ended.
     t.mockInput.pressKey("F5", { ctrl: true, shift: true })
-    await until(t, () => existsSync(join(root, "runs.txt")) && readFileSync(join(root, "runs.txt"), "utf8") === "run\nrun\n", "the preLaunchTask ran again")
+    const restarted = ["preLaunch", "preRestart", "postDebug", "preLaunch", "postRestart"]
+    await until(t, () => order().length === restarted.length, "the restart tasks")
+    expect(order()).toEqual(restarted)
     await shows(t, "PAUSED ON BREAKPO")
-    expect(t.captureCharFrame()).not.toContain("cleaned-42")
     t.mockInput.pressKey("F5", { shift: true })
     await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
-    await shows(t, "cleaned-42")
+    await until(t, () => order().length === restarted.length + 1, "the postDebugTask")
+    expect(order()).toEqual([...restarted, "postDebug"])
   })
 
   test("without launch.json, F5 makes one with examples", async () => {
