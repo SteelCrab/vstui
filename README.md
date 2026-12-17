@@ -1,0 +1,236 @@
+# vstui
+
+A code editor for the terminal that works like VS Code: the same commands, keys, settings files and themes.
+
+**English** · [한국어](docs/readme/README.ko.md) · [日本語](docs/readme/README.ja.md) · [简体中文](docs/readme/README.zh-CN.md) · [繁體中文](docs/readme/README.zh-TW.md) · [Deutsch](docs/readme/README.de.md) · [Français](docs/readme/README.fr.md) · [Español](docs/readme/README.es.md) · [Italiano](docs/readme/README.it.md) · [Português (Brasil)](docs/readme/README.pt-BR.md) · [Русский](docs/readme/README.ru.md) · [Türkçe](docs/readme/README.tr.md) · [Polski](docs/readme/README.pl.md) · [Čeština](docs/readme/README.cs.md) · [Magyar](docs/readme/README.hu.md)
+
+![vstui with the explorer, a Rust file in the editor and the status bar](docs/images/editor.svg)
+
+## Features
+
+- **Workbench**: explorer, editor tabs, Go to File (Ctrl+P), the Command Palette (Ctrl+Shift+P, F1) and a status bar. The mouse works too.
+- **Editing**: multiple cursors, undo and redo, find and replace in a file (case, whole word, regular expressions), search and replace across files.
+- **Syntax highlighting** with tree-sitter for Rust, TypeScript, JavaScript and JSON.
+- **Language features** from language servers (LSP): hover, completion, go to definition, references, rename, formatting, symbols and problems. vstui starts rust-analyzer, typescript-language-server, pyright, gopls, clangd and vscode-json-language-server when they are on your PATH. You can add others.
+- **Source Control** with git: changes, stage, unstage, discard, commit, the branch in the status bar and change marks in the editor gutter.
+- **Integrated terminal** in the panel, with several terminals.
+- **Run and Debug** with debug adapters (DAP) and `launch.json`: breakpoints, stepping, call stack, variables, watch and the debug console. Defaults: lldb-dap, debugpy and dlv.
+- **Tasks** from `tasks.json` (Run Task, Run Build Task) with problem matchers such as `$tsc` and `$rustc`.
+- **Snippets** in VS Code's format, for the user and for the workspace.
+- **Settings** in a settings view and in `settings.json`, for the user and the workspace (`.vscode/settings.json` too).
+- **Keyboard shortcuts** in `keybindings.json` with `when` clauses, and a Keyboard Shortcuts editor.
+- **Color themes**: Dark Modern, Light Modern, Dark+, Light+, Dark (Visual Studio), Light (Visual Studio), Dark High Contrast, and themes from extensions.
+- **Extensions** from Open VSX or a VSIX file. vstui runs VS Code extensions with a subset of the `vscode` API (commands, settings, status bar items, output channels and language providers). Webviews, tree views and custom editors are not supported.
+- **Remote-SSH**: open a folder on another machine. vstui installs its server there.
+- **Workspace Trust**: nothing from a folder runs before you trust it. Language servers wait, and tasks and debug sessions ask first.
+- **Agents view**: chat with a coding agent that runs as a command-line program (setting `agents.provider`).
+- **Markdown preview** (Ctrl+Shift+V, Ctrl+K V), with `markdown.*` settings.
+
+## Requirements
+
+- macOS or Linux.
+- [Bun](https://bun.sh) (CI tests with Bun 1.4.5).
+- [Rust](https://www.rust-lang.org/tools/install), stable toolchain (the crates use edition 2024).
+- git, for Source Control.
+- ssh, for Remote-SSH.
+- A terminal with true color. Recommended:
+  - The **Kitty keyboard protocol** (Ghostty, Kitty, WezTerm, foot, …). Keys such as Ctrl+Shift+P, Ctrl+, and Ctrl+\` need it. Without it, press F1: the Command Palette runs every command.
+  - **Kitty graphics or Sixel**, for the activity bar icons and the images of the Markdown preview. Other terminals get one-cell icons.
+  - A **Nerd Font**, for the icons in the status bar. Without one, set `VSTUI_ICONS=unicode`.
+- Optional: language servers and debug adapters on your PATH.
+
+## Installation
+
+Build from source:
+
+```sh
+git clone https://github.com/SteelCrab/vstui.git
+cd vstui
+bun install
+cargo build --release -p vstui-server
+```
+
+To get a `vstui` command, link the UI package:
+
+```sh
+cd packages/ui
+bun link
+```
+
+This puts `vstui` in Bun's global bin folder (`~/.bun/bin` by default; `bun pm bin -g` prints it). That folder must be on your PATH. To remove the command, run `bun unlink` in `packages/ui`.
+
+## Running
+
+```sh
+vstui                    # the current folder
+vstui ~/projects/app     # a folder
+vstui src/main.rs        # a file and its folder
+vstui --help
+```
+
+Without `bun link`, run the entry file from the repository folder:
+
+```sh
+bun packages/ui/src/main.ts [folder | file]
+```
+
+A file that does not exist yet is created when you save it.
+
+The UI starts the server `vstui-server`. It looks for it in this order: `$VSTUI_SERVER`, `target/debug/vstui-server`, `target/release/vstui-server` (in the repository). When both builds exist, the debug build is used.
+
+### A folder on another machine (Remote-SSH)
+
+```sh
+vstui --remote ssh-remote+devbox ~/projects/app
+vstui --remote ssh-remote+dev@192.0.2.10 /srv/app
+vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
+```
+
+- The host is what `ssh` takes: `user@host` or a `Host` of your SSH config.
+- ssh must log in without a password prompt (a key or an SSH agent).
+- Without a remote folder, the remote home folder opens.
+- vstui copies its `vstui-server` to `~/.vstui/bin/vstui-server` on the host when it is missing or has another version. This works when the host has the same OS and CPU type as your machine. Otherwise, put a matching build at that path (setting `remote.SSH.serverPath`).
+- In the app, use **Remote-SSH: Connect to Host...** in the Command Palette, or click the remote icon at the left of the status bar.
+
+## Usage
+
+vstui uses VS Code's command names and its default keys for Linux and Windows, with Ctrl. If your terminal sends the Cmd key (Kitty keyboard protocol), Cmd works in place of Ctrl. Every command is in the Command Palette: press F1 or Ctrl+Shift+P and type part of its name.
+
+| Task | Keys | Command in the palette |
+| --- | --- | --- |
+| Open a file by name | Ctrl+P | Go to File |
+| Run any command | Ctrl+Shift+P, F1 | Show All Commands |
+| Save | Ctrl+S | File: Save |
+| Close the editor | Ctrl+W | View: Close Editor |
+| Next or previous editor | Ctrl+PageDown, Ctrl+PageUp | View: Next Editor, View: Previous Editor |
+| Find, replace in the file | Ctrl+F, Ctrl+H | Find, Replace |
+| Search in all files | Ctrl+Shift+F | Search: Find in Files |
+| Explorer | Ctrl+Shift+E | View: Show Explorer |
+| Source Control | Ctrl+Shift+G | View: Show Source Control |
+| Show or hide the sidebar | Ctrl+B | View: Toggle Sidebar |
+| Move between the sidebar and the editor | Ctrl+E | View: Focus into Primary Side Bar |
+| Terminal | Ctrl+\` | View: Toggle Terminal |
+| New terminal | Ctrl+Shift+\` | Terminal: Create New Terminal |
+| Problems | Ctrl+Shift+M | View: Toggle Problems |
+| Go to definition, references | F12, Shift+F12 | Go to Definition, Go to References |
+| Rename a symbol | F2 | Rename Symbol |
+| Show completions | Ctrl+Space | Trigger Suggest |
+| Format the file | Shift+Alt+F | Format Document |
+| Add a cursor above or below | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Start debugging, continue | F5 | Debug: Start Debugging, Debug: Continue |
+| Toggle a breakpoint | F9 | Debug: Toggle Breakpoint |
+| Step over, into, out | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |
+| Stop debugging | Shift+F5 | Debug: Stop |
+| Run the build task, any task | Ctrl+Shift+B | Tasks: Run Build Task, Tasks: Run Task |
+| Settings | Ctrl+, | Preferences: Open Settings |
+| Keyboard shortcuts | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
+| Color theme | Ctrl+K Ctrl+T | Preferences: Color Theme |
+| Markdown preview, preview to the side | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Extensions | Ctrl+Shift+X | View: Show Extensions |
+| Agents | Ctrl+Alt+I | Agents: Open Chat |
+| Quit | Ctrl+Q | Quit |
+
+In Go to File, type `>` for commands and `@` for the symbols of the file.
+
+## Configuration
+
+vstui reads VS Code's file formats (JSON with comments).
+
+| File | Where |
+| --- | --- |
+| User settings | `~/.config/vstui/settings.json` |
+| Keyboard shortcuts | `~/.config/vstui/keybindings.json` |
+| User snippets | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
+| Trusted folders | `~/.config/vstui/trusted-folders.json` |
+| Workspace settings | `.vscode/settings.json`, `.vstui/settings.json` (this one wins when both exist) |
+| Tasks | `.vscode/tasks.json`, `.vstui/tasks.json` |
+| Launch configurations | `.vscode/launch.json`, `.vstui/launch.json` |
+| Workspace snippets | `.vscode/*.code-snippets` |
+| Extensions | `~/.vstui/extensions/` |
+
+The user folder is `$VSTUI_CONFIG_DIR`, else `$XDG_CONFIG_HOME/vstui`, else `~/.config/vstui`.
+
+An example `settings.json`:
+
+```jsonc
+{
+  "editor.tabSize": 2,
+  "files.trimTrailingWhitespace": true,
+  "workbench.colorTheme": "Light Modern",
+  "terminal.integrated.shell": "/bin/zsh",
+  // Use another server for Python.
+  "vstui.languageServers": {
+    "python": { "command": ["pylsp"] }
+  }
+}
+```
+
+Settings that choose a program to run (language servers, debug adapters, the terminal shell, ssh, agents) or change a safety setting work only in the user settings. A cloned repository cannot set them.
+
+Environment variables:
+
+| Variable | Use |
+| --- | --- |
+| `VSTUI_SERVER` | The path of the `vstui-server` binary. |
+| `VSTUI_ICONS` | `nerd`: one-cell Nerd Font icons. `unicode`: plain symbols. By default the activity bar shows icon images where the terminal can draw them. |
+| `VSTUI_CONFIG_DIR` | The folder of the user `settings.json` (default `~/.config/vstui`). |
+| `VSTUI_EXTENSIONS_DIR` | The folder of the installed extensions (default `~/.vstui/extensions`). |
+
+## Screenshots
+
+The Command Palette (Ctrl+Shift+P):
+
+![The Command Palette with the commands that match "toggle" and their keys](docs/images/command-palette.svg)
+
+Search across files (Ctrl+Shift+F):
+
+![The search view with the matches of "counts" in five files](docs/images/search.svg)
+
+Source Control (Ctrl+Shift+G), with change marks in the gutter:
+
+![The Source Control view with a staged file, two changes and a commit message](docs/images/source-control.svg)
+
+The integrated terminal (Ctrl+\`):
+
+![A terminal under the editor that shows git log and ls](docs/images/terminal.svg)
+
+The Markdown preview to the side (Ctrl+K V):
+
+![A README in the editor and its preview to the side, with a code block, a table and a task list](docs/images/markdown-preview.svg)
+
+Settings with the Light Modern theme (Ctrl+,):
+
+![The settings view filtered to editor settings, with the Light Modern theme](docs/images/settings-light.svg)
+
+## Development
+
+```sh
+bun run dev              # builds the debug server, then opens the repository folder in vstui
+bun run dev ~/project    # the same, with another folder
+```
+
+The checks that CI runs:
+
+```sh
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build -p vstui-server
+cargo test --workspace
+bun run typecheck
+bun test packages/ui
+```
+
+The UI tests start the debug server, so build it first. `bun run test` runs the build and both test suites.
+
+To make the screenshots in `docs/images` again from the real app, run `bun run screenshots`. It uses a sample project in a temp folder and never reads your own settings.
+
+Project layout:
+
+- `crates/core`: text buffer, documents, undo, syntax highlighting, search and diff.
+- `crates/protocol`: the JSON-RPC types of the server and the UI.
+- `crates/server`: the `vstui-server` binary (files, git, settings, language servers, terminals, debug adapters, tasks).
+- `packages/ui`: the terminal UI (Bun and [OpenTUI](https://github.com/anomalyco/opentui)).
+- `packages/protocol`: the TypeScript types made from `crates/protocol`.
+
+## License
+
+MIT. The activity bar icons are [Codicons](packages/ui/assets/icons/README.md) (CC BY 4.0). The built-in color themes come from VS Code ([MIT](packages/ui/themes/LICENSE.txt)).
