@@ -670,5 +670,16 @@
 	"Env": "Env",
 	"Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.": "Környezeti változók a terminálokhoz, például {\"EDITOR\": \"vim\"}. A null eltávolít egy változót.",
 	"Scrollback": "Visszagörgetés",
-	"The lines a terminal keeps above its screen.": "A terminál által a képernyő felett tartott sorok száma."
+	"The lines a terminal keeps above its screen.": "A terminál által a képernyő felett tartott sorok száma.",
+	"recently used": "legutóbb használt",
+	"other commands": "további parancsok",
+	"the clause nests too deep": "a kifejezés túl mélyen egymásba ágyazott",
+	"the clause is too long": "a kifejezés túl hosszú",
+	"Do you want to clear the history of recently used commands?": "Törli a legutóbb használt parancsok előzményeit?",
+	"This action is irreversible!": "Ez a művelet nem vonható vissza!",
+	"Clear Command History": "Parancselőzmények törlése",
+	"Command Palette: History": "Parancspaletta: Előzmények",
+	"Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.": "Meghatározza, hogy hány legutóbb használt parancs maradjon meg a parancspaletta előzményeiben. A parancselőzmények letiltásához állítsa 0-ra.",
+	"Command Palette: Preserve Input": "Parancspaletta: Bevitel megőrzése",
+	"Controls whether the last typed input to the command palette should be restored when opening it the next time.": "Meghatározza, hogy a parancspalettába utoljára beírt szöveg visszaálljon-e a paletta következő megnyitásakor."
 }

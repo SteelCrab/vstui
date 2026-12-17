@@ -68,6 +68,8 @@ methods! {
     "remote/recent" => RemoteRecent(Empty) -> RemoteRecentResult;
     "remote/addRecent" => RemoteAddRecent(RemoteFolder) -> RemoteRecentResult;
     "remote/settings" => RemoteSettings(Empty) -> RemoteSshSettings;
+    "commandHistory/trim" => CommandHistoryTrim(CommandHistoryTrimParams) -> CommandHistory;
+    "commandHistory/add" => CommandHistoryAdd(CommandHistoryAddParams) -> CommandHistory;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
     "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
@@ -205,6 +207,30 @@ pub struct RemoteHostsResult {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteRecentResult {
     pub folders: Vec<RemoteFolder>,
+}
+
+/// The commands run from the Command Palette, most recent first: VS Code's
+/// "recently used" commands, by id.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandHistory {
+    pub commands: Vec<String>,
+}
+
+/// Reads the command history, keeping at most `limit` commands
+/// (`workbench.commandPalette.history`): a longer list is cut, 0 empties it.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandHistoryTrimParams {
+    pub limit: u32,
+}
+
+/// Puts `command` first in the command history, keeping at most `limit`.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandHistoryAddParams {
+    pub command: String,
+    pub limit: u32,
 }
 
 /// The `remote.SSH.*` settings of this machine's user settings.

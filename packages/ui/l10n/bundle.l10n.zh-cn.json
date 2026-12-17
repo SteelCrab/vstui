@@ -670,5 +670,16 @@
 	"Env": "环境变量",
 	"Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.": "终端的环境变量，例如 {\"EDITOR\": \"vim\"}。null 会移除变量。",
 	"Scrollback": "回滚",
-	"The lines a terminal keeps above its screen.": "终端在其屏幕上方保留的行数。"
+	"The lines a terminal keeps above its screen.": "终端在其屏幕上方保留的行数。",
+	"recently used": "最近使用",
+	"other commands": "其他命令",
+	"the clause nests too deep": "子句嵌套过深",
+	"the clause is too long": "子句过长",
+	"Do you want to clear the history of recently used commands?": "是否要清除最近使用的命令的历史记录?",
+	"This action is irreversible!": "此操作不可逆!",
+	"Clear Command History": "清除命令历史记录",
+	"Command Palette: History": "命令面板: 历史记录",
+	"Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.": "控制命令面板中保留最近使用命令的数量。设置为 0 时禁用命令历史功能。",
+	"Command Palette: Preserve Input": "命令面板: 保留输入",
+	"Controls whether the last typed input to the command palette should be restored when opening it the next time.": "控制是否在下次打开命令面板时恢复上一次输入的内容。"
 }

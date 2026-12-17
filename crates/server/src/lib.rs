@@ -13,6 +13,7 @@ use vstui_core::document::{DiskChange, Document};
 use vstui_protocol::*;
 
 mod agents;
+mod command_history;
 mod commands;
 mod debug;
 mod documents;
@@ -290,6 +291,12 @@ impl Server {
                 .map_err(|message| RpcError { code: RpcError::SERVER, message })
                 .and_then(|folders| json(RemoteRecentResult { folders })),
             Request::RemoteSettings(_) => json(self.remote_settings()),
+            Request::CommandHistoryTrim(p) => command_history::trim(self.config_dir.as_deref(), p.limit)
+                .map_err(|message| RpcError { code: RpcError::SERVER, message })
+                .and_then(|commands| json(CommandHistory { commands })),
+            Request::CommandHistoryAdd(p) => command_history::add(self.config_dir.as_deref(), &p.command, p.limit)
+                .map_err(|message| RpcError { code: RpcError::SERVER, message })
+                .and_then(|commands| json(CommandHistory { commands })),
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 if doc.read_only && documents::edits_text(&p.command) {
@@ -2689,5 +2696,21 @@ mod tests {
         assert!(config.path().join("recent-remotes.json").exists());
         let (_root, mut bare) = setup();
         assert!(bare.handle(Request::RemoteAddRecent(RemoteFolder { host: "h".into(), path: "/".into() })).0.is_err());
+    }
+
+    #[test]
+    fn the_command_history_lives_in_the_user_settings_folder() {
+        let config = tempfile::tempdir().unwrap();
+        let (root, server) = setup();
+        let mut server = server.with_config_dir(config.path().to_path_buf());
+        let add = |command: &str| Request::CommandHistoryAdd(CommandHistoryAddParams { command: command.into(), limit: 50 });
+        ok(&mut server, add("workbench.action.files.save"));
+        let added: CommandHistory = serde_json::from_value(ok(&mut server, add("workbench.action.quickOpen"))).unwrap();
+        assert_eq!(added.commands, ["workbench.action.quickOpen", "workbench.action.files.save"]);
+        let read: CommandHistory =
+            serde_json::from_value(ok(&mut server, Request::CommandHistoryTrim(CommandHistoryTrimParams { limit: 1 }))).unwrap();
+        assert_eq!(read.commands, ["workbench.action.quickOpen"]);
+        assert!(config.path().join("command-history.json").exists());
+        assert!(!root.path().join("command-history.json").exists());
     }
 }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { processLauncher, type HostConnection } from "../src/extensions/client"
+import { evaluate } from "../src/when"
 import { rig, start, until, writeExtension, type Rig } from "./extension-harness"
 import { fakeGallery } from "./fake-gallery"
 import { processInfo, running } from "./process"
@@ -337,6 +338,40 @@ exports.activate = () => {
     await until(() => r!.port.flashes.length > 0, "the message")
     expect(r.port.flashes).toEqual(["from a process 1.95.0"])
     expect(readFileSync(join(r.config, "host.log"), "utf8")).toContain("noise on stdout")
+  })
+
+  test("a manifest's bad when clauses: the command shows, and the host's log gets one line for each", async () => {
+    r = await rig({
+      launcher: (dir) => processLauncher(join(dir, "host.log")),
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: {
+            activationEvents: ["onStartupFinished"],
+            contributes: {
+              commands: [
+                { command: "hello.say", title: "Say Hello", category: "Hello" },
+                { command: "hello.huge", title: "Huge", category: "Hello", enablement: "!".repeat(5000) + "x" },
+              ],
+              menus: { commandPalette: [{ command: "hello.say", when: "editorLangId ==" }] },
+            },
+          },
+        }),
+    })
+    await start(r)
+    const clauses = r.service.paletteClauses()
+    for (const command of ["hello.say", "hello.huge"]) {
+      const when = clauses.get(command)
+      expect(!when || evaluate(when, () => undefined), command).toBe(true)
+    }
+    // Read again (disable, enable): still one line each.
+    await r.service.setEnabled("test.hello", false)
+    await r.service.setEnabled("test.hello", true)
+    const log = readFileSync(join(r.config, "host.log"), "utf8").split("\n")
+    const lines = log.filter((l) => l.startsWith("Extension 'test.hello':"))
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain('contributes.commands: hello.huge: enablement "!!!')
+    expect(lines[0]).toContain("the clause nests too deep")
+    expect(lines[1]).toContain('menus.commandPalette: hello.say: when "editorLangId ==": expected a value after')
   })
 
   test("a host that dies is started again once", async () => {

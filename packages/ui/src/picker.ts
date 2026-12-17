@@ -21,6 +21,9 @@ export type PickerItem = {
   detail?: string
   detailMatches?: number[]
   keys?: string
+  /** The label of the group the item starts, at the end of its row, as
+   * VS Code's separators in the palette: "recently used". */
+  group?: string
 }
 
 export type PickerIntent = "change" | "accept" | "close"
@@ -415,19 +418,32 @@ export class PickerView extends Renderable {
     const placeholder = custom ? (custom.placeholder ?? "") : this.model.placeholder()
     if (shown) buf.drawText(shown, this.x + 2, y, color(theme.bright), fieldBg)
     else text(buf, this.x + 2, y, placeholder, w - 2, color(theme.faint), fieldBg)
+    // The selected text, such as the palette's last input (preserveInput).
+    const sel = view.selection
+    if (shown && sel) {
+      let cell = 0
+      for (const ch of shown) {
+        if (cell >= sel.start && cell < sel.end) buf.drawText(ch, this.x + 2 + cell, y, color(theme.selectionFg || theme.bright), color(theme.selection))
+        cell += width(ch)
+      }
+    }
     this._ctx.setCursorPosition(this.x + 2 + view.cursor + 1, y + 1, true)
   }
 
   private drawItem(buf: OptimizedBuffer, y: number, item: PickerItem, selected: boolean): void {
     const bg = color(selected ? theme.treeSelectedFocused : theme.widget)
     fill(buf, this.x, y, this.width, 1, bg)
+    // At the end of the row: the keys, then the group's label.
     const keys = item.keys ?? ""
+    const group = item.group ?? ""
+    const groupWidth = group ? width(group) + 2 : 0
     const keysWidth = keys ? width(keys) + 2 : 0
-    const room = this.width - 3 - keysWidth
+    const room = this.width - 3 - keysWidth - groupWidth
     let x = this.x + 2
     x += matched(buf, x, y, item.label, item.labelMatches, room, color(selected ? theme.listSelectionFg : theme.bright), bg)
     if (item.detail) matched(buf, x + 1, y, item.detail, item.detailMatches ?? [], this.x + 2 + room - x - 1, color(theme.dim), bg)
-    if (keys) buf.drawText(keys, this.x + this.width - keysWidth, y, color(theme.dim), bg)
+    if (keys) buf.drawText(keys, this.x + this.width - groupWidth - keysWidth, y, color(theme.dim), bg)
+    if (group) buf.drawText(group, this.x + this.width - groupWidth, y, color(selected ? theme.listSelectionFg : theme.accent), bg)
   }
 }
 

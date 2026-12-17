@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
+import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import type { KeyInput } from "../src/keymap"
-import { fileItem, filterItems, PickerModel, symbolItem, type PickerItem } from "../src/picker"
+import { fileItem, filterItems, PICKER_WIDTH, PickerModel, PickerView, symbolItem, type PickerItem } from "../src/picker"
 
 function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
   return { name, sequence: name.length === 1 ? name : "", ctrl: false, shift: false, meta: false, option: false, ...mods }
@@ -243,5 +244,34 @@ describe("PickerModel prompts", () => {
     }
     p.input.set("ctrl+k ctrl+t")
     expect(p.promptItems().map((i) => i.id)).toEqual(["4"])
+  })
+})
+
+describe("PickerView", () => {
+  let t: TestRendererSetup | null = null
+  afterEach(() => {
+    t?.renderer.destroy()
+    t = null
+  })
+
+  test("a group's label ends the row of its first item, after the keys", async () => {
+    t = await createTestRenderer({ width: PICKER_WIDTH, height: 8 })
+    const model = new PickerModel()
+    model.show(">")
+    model.setItems([
+      { id: "1", label: "File: Save", labelMatches: [], keys: "Ctrl+S", group: "recently used" },
+      { id: "2", label: "Go to File", labelMatches: [], keys: "Ctrl+P" },
+      { id: "3", label: "Show All Commands", labelMatches: [], group: "other commands" },
+    ])
+    model.open = true
+    const view = new PickerView(t.renderer, model, { accept: () => {} })
+    view.visible = true
+    view.height = view.rows()
+    t.renderer.root.add(view)
+    await t.renderOnce()
+    const rows = t.captureCharFrame().split("\n")
+    expect(rows[2]).toMatch(/File: Save +Ctrl\+S  recently used  $/)
+    expect(rows[3]).toMatch(/Go to File +Ctrl\+P  $/)
+    expect(rows[4]).toMatch(/Show All Commands +other commands  $/)
   })
 })

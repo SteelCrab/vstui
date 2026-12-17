@@ -1408,6 +1408,70 @@ exports.activate = (context) => {
     await shows(t, "Echo none")
   })
 
+  test("menus.commandPalette and enablement: hidden commands are not listed but run by their keys while enabled; executeCommand runs them", async () => {
+    const e = await setup("a.rs", {
+      size: tall,
+      extensions: true,
+      installed: (dir) =>
+        writeExtension(dir, {
+          name: "zq",
+          manifest: {
+            activationEvents: ["*"],
+            contributes: {
+              commands: [
+                { command: "zq.secret", title: "Zq: Secret" },
+                { command: "zq.gated", title: "Zq: Gated", enablement: "zq.ready" },
+                { command: "zq.on", title: "Zq: On" },
+                { command: "zq.call", title: "Zq: Call" },
+              ],
+              menus: { commandPalette: [{ command: "zq.secret", when: "false" }] },
+              keybindings: [
+                { key: "alt+k", command: "zq.secret" },
+                { key: "alt+u", command: "zq.gated" },
+              ],
+            },
+          },
+          main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  const say = (text) => () => vscode.window.showInformationMessage(text)
+  context.subscriptions.push(vscode.commands.registerCommand("zq.secret", say("SecretRan")))
+  context.subscriptions.push(vscode.commands.registerCommand("zq.gated", (from) => vscode.window.showInformationMessage("GatedRan " + (from ?? "key"))))
+  context.subscriptions.push(vscode.commands.registerCommand("zq.on", () => vscode.commands.executeCommand("setContext", "zq.ready", true)))
+  context.subscriptions.push(vscode.commands.registerCommand("zq.call", () => vscode.commands.executeCommand("zq.gated", "call")))
+  vscode.window.showInformationMessage("ZqReady")
+}`,
+        }),
+    })
+    const { t } = e
+    await shows(t, "ZqReady")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("zq")
+    await shows(t, "Zq: On")
+    let frame = await shows(t, ">zq")
+    expect(frame).not.toContain("Zq: Secret")
+    expect(frame).not.toContain("Zq: Gated")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes(">zq"), "the palette closed")
+    // Its key runs the hidden command; the disabled one's key does nothing.
+    t.mockInput.pressKey("k", { meta: true })
+    await shows(t, "SecretRan")
+    t.mockInput.pressKey("u", { meta: true })
+    await Bun.sleep(300)
+    expect(await shows(t, "fn main")).not.toContain("GatedRan")
+    // executeCommand runs it while disabled, as VS Code.
+    await palette(t, "zq call", "Zq: Call")
+    await shows(t, "GatedRan call")
+    await palette(t, "zq on", "Zq: On")
+    await Bun.sleep(100)
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("zq")
+    await shows(t, "Zq: Gated")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes(">zq"), "the palette closed")
+    t.mockInput.pressKey("u", { meta: true })
+    await shows(t, "GatedRan key")
+  })
+
   test("an extension's theme applies; a file it includes from outside its folder is refused with a message", async () => {
     const e = await setup("long.txt", {
       size: { width: 120, height: 24 },
@@ -1686,10 +1750,16 @@ describe("remote", () => {
     expect(switches).toEqual([{ kind: "local" }])
   })
 
-  test("Close Remote Connection in a local window says it is local", async () => {
-    const { t, switches } = await setup(undefined, { size: tall })
+  test("a local window's palette has no Close Remote Connection; by its key it says the window is local", async () => {
+    const keybindings = '[{ "key": "ctrl+g", "command": "workbench.action.remote.close" }]'
+    const { t, switches } = await setup(undefined, { size: tall, keybindings })
     await shows(t, "EXPLORER")
-    await palette(t, "Remote: Close Remote Connection")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("Close Remote Connection")
+    await shows(t, "No results")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("No results"), "the palette closed")
+    t.mockInput.pressKey("g", { ctrl: true })
     await shows(t, "not connected to a remote host")
     expect(switches).toEqual([])
   })
@@ -3023,11 +3093,14 @@ describe("markdown preview", () => {
     await shows(t, "# Project")
   })
 
-  test("Markdown: Open Preview from the palette, without the Kitty keyboard; a text file has no preview", async () => {
+  test("Markdown: Open Preview from the palette, without the Kitty keyboard; a text file's palette has none", async () => {
     const { t } = await setup("notes.txt", { files, size })
     await shows(t, "hello")
-    await palette(t, "Markdown: Open Preview")
-    await shows(t, "notes.txt is not a Markdown file.")
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("Markdown: Open Preview")
+    await shows(t, "No results")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("No results"), "the palette closed")
     t.mockInput.pressKey("p", { ctrl: true })
     await t.mockInput.typeText("README")
     t.mockInput.pressEnter()
@@ -3461,5 +3534,126 @@ describe("markdown preview", () => {
     await t.mockInput.typeText("usage")
     t.mockInput.pressEnter()
     await shows(t, "Ln 65,")
+  })
+})
+
+describe("command palette", () => {
+  const size = { width: 100, height: 24 }
+  const files = { "README.md": "# Project\n\nSome text.\n" }
+
+  /** Opens the palette and types `query`. */
+  async function search(t: TestRendererSetup, query: string): Promise<string> {
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText(query)
+    return shows(t, `>${query}`)
+  }
+
+  /** Closes the palette. */
+  async function close(t: TestRendererSetup): Promise<void> {
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("> ") && !f.split("\n")[1]?.includes(">"), "the palette closed")
+  }
+
+  /** Runs a command from the palette by its title. */
+  async function run(t: TestRendererSetup, title: string): Promise<void> {
+    await search(t, title)
+    await until(t, (f) => (f.split("\n")[2] ?? "").includes(title), `${title} first`)
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes(`>${title}`), "the palette closed")
+  }
+
+  /** The palette's item rows, without the query line, once it shows `first` first. */
+  async function rows(t: TestRendererSetup, first: string): Promise<string[]> {
+    const frame = await until(t, (f) => (f.split("\n")[1] ?? "").includes(">") && (f.split("\n")[2] ?? "").includes(first), `${first} first`)
+    return frame.split("\n").slice(2, 12)
+  }
+
+  test("Toggle Preview Locking only with a Markdown preview active; there it runs", async () => {
+    const { t } = await setup(undefined, { files, size })
+    await shows(t, "EXPLORER")
+    await search(t, "toggle preview lock")
+    await shows(t, "No results")
+    await close(t)
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("README")
+    t.mockInput.pressEnter()
+    await shows(t, "# Project")
+    // A Markdown editor: its preview can open; the preview's commands wait for it.
+    await search(t, "toggle preview lock")
+    await shows(t, "No results")
+    await close(t)
+    await run(t, "Markdown: Open Preview")
+    await shows(t, "Preview README.md")
+    await search(t, "toggle preview lock")
+    await shows(t, "Markdown: Toggle Preview Locking")
+    t.mockInput.pressEnter()
+    await shows(t, "[Preview] README.md")
+  })
+
+  test("Debug: Continue is not listed without a debug session; Start Debugging is", async () => {
+    const { t } = await setup("a.rs", { size })
+    await shows(t, "fn main")
+    await search(t, "Debug: Continue")
+    await shows(t, "No results")
+    await close(t)
+    await search(t, "Debug: Start Debugging")
+    await until(t, (f) => (f.split("\n")[2] ?? "").includes("Debug: Start Debugging"), "Start Debugging")
+  })
+
+  test("recently used commands come first; Clear Command History empties the list", async () => {
+    const { t, config } = await setup("a.rs", { size })
+    await shows(t, "fn main")
+    await run(t, "View: Toggle Panel")
+    await shows(t, "PROBLEMS")
+    await run(t, "View: Toggle Sidebar")
+    await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
+    t.mockInput.pressKey("F1")
+    let list = await rows(t, "View: Toggle Sidebar")
+    expect(list[0]).toMatch(/View: Toggle Sidebar +Ctrl\+B {2}recently used/)
+    expect(list[1]).toContain("View: Toggle Panel")
+    expect(list[1]).not.toContain("recently used")
+    expect(list[2]).toContain("other commands")
+    expect(JSON.parse(readFileSync(join(config, "command-history.json"), "utf8"))).toEqual([
+      "workbench.action.toggleSidebarVisibility",
+      "workbench.action.togglePanel",
+    ])
+    // While typing, the order is the match order, without labels.
+    await t.mockInput.typeText("toggle panel")
+    expect((await rows(t, "View: Toggle Panel")).join("\n")).not.toContain("recently used")
+    await close(t)
+    await run(t, "Clear Command History")
+    await shows(t, "Do you want to clear the history of recently used commands?")
+    await shows(t, "This action is irreversible!")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes("Do you want to clear"), "the question answered")
+    t.mockInput.pressKey("F1")
+    list = await rows(t, "Go to File")
+    expect(list.join("\n")).not.toContain("recently used")
+    expect(list.join("\n")).not.toContain("other commands")
+    expect(JSON.parse(readFileSync(join(config, "command-history.json"), "utf8"))).toEqual([])
+  })
+
+  test("workbench.commandPalette.history 0 keeps no history", async () => {
+    const { t, config } = await setup("a.rs", { size, userSettings: '{ "workbench.commandPalette.history": 0 }' })
+    await shows(t, "fn main")
+    await run(t, "View: Toggle Panel")
+    await shows(t, "PROBLEMS")
+    t.mockInput.pressKey("F1")
+    expect((await rows(t, "Go to File")).join("\n")).not.toContain("recently used")
+    expect(existsSync(join(config, "command-history.json"))).toBe(false)
+  })
+
+  test("workbench.commandPalette.preserveInput: the palette opens on the last input, selected", async () => {
+    const { t } = await setup("a.rs", { size, userSettings: '{ "workbench.commandPalette.preserveInput": true }' })
+    await shows(t, "fn main")
+    await run(t, "View: Toggle Panel")
+    await shows(t, "PROBLEMS")
+    t.mockInput.pressKey("F1")
+    await shows(t, ">View: Toggle Panel")
+    // Typing replaces the selected filter; the > stays.
+    await t.mockInput.typeText("toggle sidebar")
+    await shows(t, ">toggle sidebar")
+    await close(t)
   })
 })

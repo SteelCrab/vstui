@@ -24,6 +24,7 @@ function ext(name: string, more: Partial<ExtensionInfo> = {}): ExtensionInfo {
     activationError: null,
     restricted: false,
     commands: [],
+    commandPalette: [],
     keybindings: [],
     settings: [],
     languages: [],

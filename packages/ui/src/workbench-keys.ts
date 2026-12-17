@@ -35,6 +35,12 @@ export type ContextSource = {
   tab: BufferState | null
   /** The active editor is a Markdown preview (then `tab` is null). */
   preview?: { locked: boolean } | null
+  /** Any editor is open, in any group (`editorIsOpen`). */
+  editorOpen?: boolean
+  /** Go Back and Go Forward have somewhere to go. */
+  navigate?: { back: boolean; forward: boolean }
+  /** The window shows a folder on a remote host (`remoteName`). */
+  remote?: boolean
   /** The effective settings, for `config.*` keys. */
   settings: Record<string, unknown>
   /** Keys that extensions set with the `setContext` command. */
@@ -85,6 +91,10 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     editorReadonly: s.tab?.readOnly ?? false,
     // The server's language id (VS Code's, with files.associations).
     editorLangId: s.tab ? (s.tab.language ?? "plaintext") : undefined,
+    // The active editor, by VS Code's editor ids.
+    editorIsOpen: s.editorOpen ?? false,
+    activeEditor: s.tab ? (s.tab.isVirtual ? "workbench.editors.textResourceEditor" : "workbench.editors.files.textFileEditor") : s.preview ? "WebviewEditor" : undefined,
+    resourceLangId: s.tab ? (s.tab.language ?? "plaintext") : undefined,
     resourceFilename: s.tab ? name : undefined,
     resourceExtname: s.tab ? (dot > 0 ? name.slice(dot) : "") : undefined,
     sideBarVisible: s.sidebarOpen,
@@ -104,6 +114,11 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     renameInputVisible: s.renameOpen,
     editorHoverVisible: s.hoverOpen,
     isWorkspaceTrusted: s.trusted,
+    // A window shows one folder; a remote one is VS Code's Remote-SSH's.
+    workspaceFolderCount: 1,
+    remoteName: s.remote ? "ssh-remote" : "",
+    canNavigateBack: s.navigate?.back ?? false,
+    canNavigateForward: s.navigate?.forward ?? false,
     // Snippet mode of the active editor.
     inSnippetMode: editorFocus && Boolean(s.tab?.snippet),
     hasNextTabstop: editorFocus && Boolean(s.tab?.snippet?.hasNext),

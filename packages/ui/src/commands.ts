@@ -6,11 +6,12 @@
 import type { MotionKind } from "@vstui/protocol"
 import { DEBUG_COMMANDS } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
-import { translate } from "./l10n"
+import { t, translate } from "./l10n"
 import type { EditorAction, GlobalAction, LanguageCommand, MarkdownCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 import type { SnippetCommand } from "./snippets-ui"
 import type { TaskCommand } from "./tasks-ui"
+import { evaluate, parseWhen, type When } from "./when"
 
 export type Action = GlobalAction | EditorAction
 
@@ -29,12 +30,24 @@ export type CommandSpec = {
   when?: string
   /** Other names the palette finds the command by. */
   aliases?: string[]
+  /** When the palette lists the command, as VS Code's `menus.commandPalette`
+   * entry for it and its precondition (the palette leaves out disabled
+   * commands); always without one. `"false"` keeps it out of the palette
+   * for good: its keys and `executeCommand` still run it. */
+  palette?: string
   action: Action
 }
 
 /** A command the palette lists, with its title in the display language
- * and in English when that differs. Extension commands come with their own ids. */
-export type Command = { id: string; title: string; english?: string; aliases?: string[]; action: Action }
+ * and in English when that differs. Extension commands come with their own
+ * ids, and `when` the palette lists them (always without one). */
+export type Command = { id: string; title: string; english?: string; aliases?: string[]; when?: When; action: Action }
+
+/** What the palette lists commands by, besides their titles: the context
+ * keys as they were before it opened (VS Code evaluates against the part
+ * under the quick input, such as the active editor), and the commands run
+ * from it, most recent first. */
+export type PaletteState = { context: (key: string) => unknown; recent: readonly string[] }
 
 type EditorCommandType =
   | "undo"
@@ -54,12 +67,19 @@ const editor = (type: EditorCommandType): EditorAction => ({ kind: "command", co
 const move = (motion: MotionKind, extend: boolean): EditorAction => ({ kind: "command", command: { type: "move", motion, extend } })
 
 const TEXT = "editorTextFocus"
+/** VS Code lists an editor action in the palette only while a text editor
+ * is active (its quick access asks the active code editor): `editorLangId`
+ * is set only then. */
+const TEXT_EDITOR = "editorLangId"
+/** An editor action that edits, with `EditorContextKeys.writable` as its precondition. */
+const WRITABLE_EDITOR = "editorLangId && !editorReadonly"
 const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
 const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
 const tasks = (command: TaskCommand): GlobalAction => ({ kind: "tasks", command })
 const snippets = (command: SnippetCommand): GlobalAction => ({ kind: "snippets", command })
 const markdown = (command: MarkdownCommand): GlobalAction => ({ kind: "markdown", command })
 const MARKDOWN_EDITOR = "editorLangId == markdown"
+const MARKDOWN_PREVIEW = "activeWebviewPanelId == 'markdown.preview'"
 /** Snippet mode's keys; the open completion list takes its keys first. */
 const SNIPPET_MODE = "editorTextFocus && inSnippetMode && !suggestWidgetVisible"
 
@@ -74,6 +94,7 @@ function cursor(id: string, motion: MotionKind, keys: string[]): CommandSpec[] {
 export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.quickOpen", title: "Go to File", keys: ["ctrl+p"], action: { kind: "quickOpen" } },
   { id: "workbench.action.showCommands", title: "Show All Commands", keys: ["ctrl+shift+p", "f1"], action: { kind: "commandPalette" } },
+  { id: "workbench.action.clearCommandHistory", title: "Clear Command History", action: { kind: "clearCommandHistory" } },
   { id: "workbench.action.files.save", title: "File: Save", keys: ["ctrl+s"], action: { kind: "save" } },
   { id: "workbench.action.files.saveAll", title: "File: Save All", action: { kind: "saveAll" } },
   { id: "workbench.action.closeActiveEditor", title: "View: Close Editor", keys: ["ctrl+w"], action: { kind: "closeTab" } },
@@ -130,13 +151,16 @@ export const COMMANDS: CommandSpec[] = [
   { id: "vstui.extensions.uninstall", title: "Extensions: Uninstall Extension", action: { kind: "extensionsPick", action: "uninstall" } },
   { id: "workbench.action.showOutputChannels", title: "Output: Show Output Channel...", action: { kind: "showOutput" } },
   { id: "opensshremotes.openEmptyWindowInCurrentWindow", title: "Remote-SSH: Connect to Host...", action: { kind: "remoteConnect" } },
-  { id: "workbench.action.remote.reconnect", title: "Remote-SSH: Reconnect", action: { kind: "remoteReconnect" } },
-  { id: "workbench.action.remote.close", title: "Remote: Close Remote Connection", action: { kind: "remoteClose" } },
+  // In a remote window only; VS Code's Close Remote Connection has `remoteName` as its precondition.
+  { id: "workbench.action.remote.reconnect", title: "Remote-SSH: Reconnect", palette: "remoteName", action: { kind: "remoteReconnect" } },
+  { id: "workbench.action.remote.close", title: "Remote: Close Remote Connection", palette: "remoteName", action: { kind: "remoteClose" } },
   { id: "workbench.view.remote", title: "View: Show Remote Explorer", action: { kind: "showView", view: "remote" } },
-  { id: "actions.find", title: "Find", keys: ["ctrl+f"], action: { kind: "find" } },
-  { id: "editor.action.startFindReplaceAction", title: "Replace", keys: ["ctrl+h"], action: { kind: "replace" } },
-  { id: "editor.action.nextMatchFindAction", title: "Find Next", keys: ["f3"], action: { kind: "findNext" } },
-  { id: "editor.action.previousMatchFindAction", title: "Find Previous", keys: ["shift+f3"], action: { kind: "findPrevious" } },
+  { id: "actions.find", title: "Find", keys: ["ctrl+f"], palette: TEXT_EDITOR, action: { kind: "find" } },
+  { id: "editor.action.startFindReplaceAction", title: "Replace", keys: ["ctrl+h"], palette: TEXT_EDITOR, action: { kind: "replace" } },
+  { id: "editor.action.nextMatchFindAction", title: "Find Next", keys: ["f3"], palette: TEXT_EDITOR, action: { kind: "findNext" } },
+  { id: "editor.action.previousMatchFindAction", title: "Find Previous", keys: ["shift+f3"], palette: TEXT_EDITOR, action: { kind: "findPrevious" } },
+  // Undo, Redo, Select All and the clipboard are VS Code's commands of the
+  // palette with no condition: they act on the focused editor or field.
   { id: "undo", title: "Edit: Undo", keys: ["ctrl+z"], when: TEXT, action: editor("undo") },
   { id: "redo", title: "Edit: Redo", keys: ["ctrl+y", "ctrl+shift+z"], when: TEXT, action: editor("redo") },
   { id: "editor.action.selectAll", title: "Edit: Select All", keys: ["ctrl+a"], when: TEXT, action: editor("selectAll") },
@@ -148,6 +172,7 @@ export const COMMANDS: CommandSpec[] = [
     title: "Edit: Add Cursor Above",
     keys: ["ctrl+alt+up", "shift+alt+up"],
     when: TEXT,
+    palette: TEXT_EDITOR,
     action: editor("addCursorAbove"),
   },
   {
@@ -155,6 +180,7 @@ export const COMMANDS: CommandSpec[] = [
     title: "Edit: Add Cursor Below",
     keys: ["ctrl+alt+down", "shift+alt+down"],
     when: TEXT,
+    palette: TEXT_EDITOR,
     action: editor("addCursorBelow"),
   },
   ...cursor("cursorLeft", "left", ["left"]),
@@ -176,28 +202,49 @@ export const COMMANDS: CommandSpec[] = [
   { id: "deleteWordLeft", keys: ["ctrl+backspace", "alt+backspace"], when: TEXT, action: editor("deleteWordLeft") },
   { id: "deleteWordRight", keys: ["ctrl+delete", "alt+delete"], when: TEXT, action: editor("deleteWordRight") },
   // Ctrl+Enter needs the Kitty keyboard protocol; elsewhere it is Enter.
-  { id: "editor.action.insertLineAfter", title: "Insert Line Below", keys: ["ctrl+enter"], when: TEXT, action: editor("insertLineAfter") },
-  { id: "editor.action.insertLineBefore", title: "Insert Line Above", keys: ["ctrl+shift+enter"], when: TEXT, action: editor("insertLineBefore") },
+  {
+    id: "editor.action.insertLineAfter",
+    title: "Insert Line Below",
+    keys: ["ctrl+enter"],
+    when: TEXT,
+    palette: WRITABLE_EDITOR,
+    action: editor("insertLineAfter"),
+  },
+  {
+    id: "editor.action.insertLineBefore",
+    title: "Insert Line Above",
+    keys: ["ctrl+shift+enter"],
+    when: TEXT,
+    palette: WRITABLE_EDITOR,
+    action: editor("insertLineBefore"),
+  },
   { id: "tab", keys: ["tab"], when: TEXT, action: editor("tab") },
   { id: "removeSecondaryCursors", keys: ["escape"], when: TEXT, action: editor("collapseCursors") },
   // After removeSecondaryCursors: Escape closes the find widget first.
   { id: "closeFindWidget", keys: ["escape"], when: "editorFocus && findWidgetVisible", action: { kind: "closeFind" } },
   { id: "type", action: { kind: "type" } },
   // Language features (stage 4). Their keys act on the editor's text.
-  { id: "editor.action.revealDefinition", title: "Go to Definition", keys: ["f12"], when: TEXT, action: language("definition") },
-  { id: "editor.action.goToTypeDefinition", title: "Go to Type Definition", action: language("typeDefinition") },
-  { id: "editor.action.goToImplementation", title: "Go to Implementations", action: language("implementation") },
-  { id: "editor.action.goToReferences", title: "Go to References", keys: ["shift+f12"], when: TEXT, action: language("references") },
+  { id: "editor.action.revealDefinition", title: "Go to Definition", keys: ["f12"], when: TEXT, palette: TEXT_EDITOR, action: language("definition") },
+  { id: "editor.action.goToTypeDefinition", title: "Go to Type Definition", palette: TEXT_EDITOR, action: language("typeDefinition") },
+  { id: "editor.action.goToImplementation", title: "Go to Implementations", palette: TEXT_EDITOR, action: language("implementation") },
+  { id: "editor.action.goToReferences", title: "Go to References", keys: ["shift+f12"], when: TEXT, palette: TEXT_EDITOR, action: language("references") },
   // Ctrl+Shift+O, Ctrl+Shift+- and Shift+Alt+F need the Kitty keyboard
   // protocol; without it Ctrl+- arrives as Ctrl+_.
   { id: "workbench.action.gotoSymbol", title: "Go to Symbol in Editor...", keys: ["ctrl+shift+o"], action: language("symbols") },
-  { id: "workbench.action.navigateBack", title: "Go Back", keys: ["ctrl+-", "ctrl+_"], action: language("back") },
-  { id: "workbench.action.navigateForward", title: "Go Forward", keys: ["ctrl+shift+-"], action: language("forward") },
-  { id: "editor.action.rename", title: "Rename Symbol", keys: ["f2"], when: TEXT, action: language("rename") },
-  { id: "editor.action.formatDocument", title: "Format Document", keys: ["shift+alt+f"], when: TEXT, action: language("format") },
-  { id: "editor.action.triggerSuggest", title: "Trigger Suggest", keys: ["ctrl+space"], when: TEXT, action: language("suggest") },
+  { id: "workbench.action.navigateBack", title: "Go Back", keys: ["ctrl+-", "ctrl+_"], palette: "canNavigateBack", action: language("back") },
+  { id: "workbench.action.navigateForward", title: "Go Forward", keys: ["ctrl+shift+-"], palette: "canNavigateForward", action: language("forward") },
+  { id: "editor.action.rename", title: "Rename Symbol", keys: ["f2"], when: TEXT, palette: WRITABLE_EDITOR, action: language("rename") },
+  { id: "editor.action.formatDocument", title: "Format Document", keys: ["shift+alt+f"], when: TEXT, palette: WRITABLE_EDITOR, action: language("format") },
+  { id: "editor.action.triggerSuggest", title: "Trigger Suggest", keys: ["ctrl+space"], when: TEXT, palette: WRITABLE_EDITOR, action: language("suggest") },
   // Without the Kitty keyboard protocol Ctrl+I arrives as Tab.
-  { id: "editor.action.showHover", title: "Show or Focus Hover", keys: ["ctrl+k ctrl+i", "ctrl+k tab"], when: TEXT, action: language("hover") },
+  {
+    id: "editor.action.showHover",
+    title: "Show or Focus Hover",
+    keys: ["ctrl+k ctrl+i", "ctrl+k tab"],
+    when: TEXT,
+    palette: TEXT_EDITOR,
+    action: language("hover"),
+  },
   { id: "vstui.languageServer.restart", title: "Developer: Restart Language Server", action: language("restart") },
   { id: "workbench.trust.manage", title: "Workspaces: Manage Workspace Trust", action: { kind: "manageTrust" } },
   // The panel and the terminal (stage 5). Ctrl+` needs the Kitty keyboard
@@ -206,14 +253,18 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.actions.view.problems", title: "View: Toggle Problems", keys: ["ctrl+shift+m"], action: { kind: "toggleProblems" } },
   { id: "workbench.action.terminal.toggleTerminal", title: "View: Toggle Terminal", keys: ["ctrl+`"], action: { kind: "toggleTerminal" } },
   { id: "workbench.action.terminal.new", title: "Terminal: Create New Terminal", keys: ["ctrl+shift+`", "ctrl+shift+~"], action: { kind: "newTerminal" } },
-  { id: "workbench.action.terminal.kill", title: "Terminal: Kill the Active Terminal Instance", action: terminal("kill") },
-  { id: "workbench.action.terminal.focusNext", title: "Terminal: Focus Next Terminal", action: terminal("next") },
-  { id: "workbench.action.terminal.focusPrevious", title: "Terminal: Focus Previous Terminal", action: terminal("previous") },
-  { id: "workbench.action.terminal.clear", title: "Terminal: Clear", action: terminal("clear") },
-  { id: "workbench.action.terminal.rename", title: "Terminal: Rename", action: terminal("rename") },
+  // The commands on a terminal: VS Code's precondition, `terminalAvailable`,
+  // holds wherever a shell can start; vstui lists them with a terminal open.
+  { id: "workbench.action.terminal.kill", title: "Terminal: Kill the Active Terminal Instance", palette: "terminalIsOpen", action: terminal("kill") },
+  { id: "workbench.action.terminal.focusNext", title: "Terminal: Focus Next Terminal", palette: "terminalIsOpen", action: terminal("next") },
+  { id: "workbench.action.terminal.focusPrevious", title: "Terminal: Focus Previous Terminal", palette: "terminalIsOpen", action: terminal("previous") },
+  { id: "workbench.action.terminal.clear", title: "Terminal: Clear", palette: "terminalIsOpen", action: terminal("clear") },
+  { id: "workbench.action.terminal.rename", title: "Terminal: Rename", palette: "terminalIsOpen", action: terminal("rename") },
+  // For keybindings.json with its text: not in VS Code's palette (`f1: false`).
   {
     id: "workbench.action.terminal.sendSequence",
     title: "Terminal: Send Custom Sequence to Terminal",
+    palette: "false",
     action: { kind: "terminalSend" },
   },
   // Tasks (stage 8). Ctrl+Shift+B needs the Kitty keyboard protocol;
@@ -221,16 +272,17 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.tasks.runTask", title: "Tasks: Run Task", action: tasks("runTask") },
   { id: "workbench.action.tasks.build", title: "Tasks: Run Build Task", keys: ["ctrl+shift+b"], when: "taskCommandsRegistered", action: tasks("build") },
   { id: "workbench.action.tasks.test", title: "Tasks: Run Test Task", action: tasks("test") },
-  { id: "workbench.action.tasks.terminate", title: "Tasks: Terminate Task", action: tasks("terminate") },
-  { id: "workbench.action.tasks.restartTask", title: "Tasks: Restart Running Task", action: tasks("restart") },
+  // With a task running, as VS Code's palette entries of task.contribution.
+  { id: "workbench.action.tasks.terminate", title: "Tasks: Terminate Task", palette: "taskRunning", action: tasks("terminate") },
+  { id: "workbench.action.tasks.restartTask", title: "Tasks: Restart Running Task", palette: "taskRunning", action: tasks("restart") },
   { id: "workbench.action.tasks.reRunTask", title: "Tasks: Rerun Last Task", action: tasks("rerun") },
-  { id: "workbench.action.tasks.showTasks", title: "Tasks: Show Running Tasks", action: tasks("showRunning") },
+  { id: "workbench.action.tasks.showTasks", title: "Tasks: Show Running Tasks", palette: "taskRunning", action: tasks("showRunning") },
   { id: "workbench.action.tasks.configureTaskRunner", title: "Tasks: Configure Task", action: tasks("configure") },
   { id: "workbench.action.tasks.configureDefaultBuildTask", title: "Tasks: Configure Default Build Task", action: tasks("configureDefaultBuild") },
   { id: "workbench.action.tasks.configureDefaultTestTask", title: "Tasks: Configure Default Test Task", action: tasks("configureDefaultTest") },
   // Snippets (stage 8). Snippet mode's keys come after `tab` and Escape's
   // other commands: they win where their `when` holds.
-  { id: "editor.action.insertSnippet", title: "Snippets: Insert Snippet", action: snippets("insert") },
+  { id: "editor.action.insertSnippet", title: "Snippets: Insert Snippet", palette: WRITABLE_EDITOR, action: snippets("insert") },
   // VS Code's earlier name is still found.
   {
     id: "workbench.action.openSnippets",
@@ -257,18 +309,38 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.closeQuickOpen", when: "inQuickOpen", action: { kind: "pickerKey", key: "escape" } },
   // The Markdown preview (stage 9). Ctrl+Shift+V needs the Kitty keyboard
   // protocol: elsewhere it arrives as Ctrl+V. Ctrl+K V again, also from the
-  // preview, closes the side preview.
-  { id: "markdown.showPreview", title: "Markdown: Open Preview", keys: [{ key: "ctrl+shift+v", when: MARKDOWN_EDITOR }], action: markdown("showPreview") },
+  // preview, closes the side preview. In the palette as the
+  // `menus.commandPalette` of VS Code's markdown-language-features (without
+  // its notebook and custom editor parts).
+  {
+    id: "markdown.showPreview",
+    title: "Markdown: Open Preview",
+    keys: [{ key: "ctrl+shift+v", when: MARKDOWN_EDITOR }],
+    palette: MARKDOWN_EDITOR,
+    action: markdown("showPreview"),
+  },
   {
     id: "markdown.showPreviewToSide",
     title: "Markdown: Open Preview to the Side",
     keys: [{ key: "ctrl+k v", when: `${MARKDOWN_EDITOR} || markdownPreviewFocus` }],
+    palette: MARKDOWN_EDITOR,
     action: markdown("showPreviewToSide"),
   },
-  { id: "markdown.showLockedPreviewToSide", title: "Markdown: Open Locked Preview to the Side", action: markdown("showLockedPreviewToSide") },
-  { id: "markdown.showSource", title: "Markdown: Show Source", keys: [{ key: "ctrl+shift+v", when: "markdownPreviewFocus" }], action: markdown("showSource") },
-  { id: "markdown.preview.toggleLock", title: "Markdown: Toggle Preview Locking", action: markdown("toggleLock") },
-  { id: "markdown.preview.refresh", title: "Markdown: Refresh Preview", action: markdown("refresh") },
+  {
+    id: "markdown.showLockedPreviewToSide",
+    title: "Markdown: Open Locked Preview to the Side",
+    palette: MARKDOWN_EDITOR,
+    action: markdown("showLockedPreviewToSide"),
+  },
+  {
+    id: "markdown.showSource",
+    title: "Markdown: Show Source",
+    keys: [{ key: "ctrl+shift+v", when: "markdownPreviewFocus" }],
+    palette: MARKDOWN_PREVIEW,
+    action: markdown("showSource"),
+  },
+  { id: "markdown.preview.toggleLock", title: "Markdown: Toggle Preview Locking", palette: MARKDOWN_PREVIEW, action: markdown("toggleLock") },
+  { id: "markdown.preview.refresh", title: "Markdown: Refresh Preview", palette: `${MARKDOWN_EDITOR} || ${MARKDOWN_PREVIEW}`, action: markdown("refresh") },
   { id: "workbench.action.quit", title: "Quit", keys: ["ctrl+q"], action: { kind: "quit" } },
   // Run and Debug (stage 7). Last: in a debug session Ctrl+K Ctrl+I shows
   // the debug hover, as the later binding wins.
@@ -294,19 +366,56 @@ export function localTitle(title: string): string {
   return titleParts(title).map(translate).join(": ")
 }
 
-/** Built-in commands with a title, then `extra` (the extensions'). */
-function listed(extra: Command[]): { itemId: string; command: Command }[] {
+/** The registry's palette clauses, parsed. A clause that does not parse
+ * (a test catches it) lists its command. */
+const PALETTE_WHEN = new Map(
+  COMMANDS.flatMap((c) => {
+    const parsed = c.palette ? parseWhen(c.palette) : null
+    return parsed && "when" in parsed ? [[c.id, parsed.when] as const] : []
+  }),
+)
+
+type Entry = { itemId: string; command: Command }
+
+/** Built-in commands with a title, then `extra` (the extensions'); with a
+ * context, only those the palette lists there. */
+function listed(extra: Command[], context?: (key: string) => unknown): Entry[] {
   const builtin = COMMANDS.flatMap((c) =>
-    c.title ? [{ itemId: c.id, command: { id: c.id, title: localTitle(c.title), english: c.title, aliases: c.aliases, action: c.action } }] : [],
+    c.title
+      ? [{ itemId: c.id, command: { id: c.id, title: localTitle(c.title), english: c.title, aliases: c.aliases, when: PALETTE_WHEN.get(c.id), action: c.action } }]
+      : [],
   )
-  return [...builtin, ...extra.map((command) => ({ itemId: `ext:${command.id}`, command }))]
+  const all = [...builtin, ...extra.map((command) => ({ itemId: `ext:${command.id}`, command }))]
+  return context ? all.filter(({ command }) => !command.when || evaluate(command.when, context)) : all
 }
 
 /** Commands that match the query, best first, with the key `keyLabel` gives
  * each. A translated command is found by its English title too, which
- * shows as its detail (VS Code's command alias). */
-export function commandItems(query: string, extra: Command[], keyLabel: (id: string) => string | undefined): PickerItem[] {
-  return listed(extra)
+ * shows as its detail (VS Code's command alias). With `palette`, only the
+ * commands its context lists; without a query, its recently used commands
+ * come first, most recent first, then the others, each part labelled on
+ * its first item as VS Code's separators. */
+export function commandItems(query: string, extra: Command[], keyLabel: (id: string) => string | undefined, palette?: PaletteState): PickerItem[] {
+  const entries = listed(extra, palette?.context)
+  const item = ({ itemId, command }: Entry, group?: string): PickerItem => {
+    const detail = command.english && command.english !== command.title ? command.english : undefined
+    return { id: itemId, label: command.title, labelMatches: [], detail, detailMatches: [], keys: keyLabel(command.id), group }
+  }
+  if (!query.trim() && palette?.recent.length) {
+    // A built-in command comes before an extension's of the same id.
+    const byId = new Map<string, Entry>()
+    for (const entry of entries) if (!byId.has(entry.command.id)) byId.set(entry.command.id, entry)
+    const recent = palette.recent.flatMap((id) => byId.get(id) ?? [])
+    if (recent.length > 0) {
+      const used = new Set(recent)
+      const others = entries.filter((e) => !used.has(e))
+      return [
+        ...recent.map((e, i) => item(e, i === 0 ? t("recently used") : undefined)),
+        ...others.map((e, i) => item(e, i === 0 ? t("other commands") : undefined)),
+      ]
+    }
+  }
+  return entries
     .flatMap((entry, order) => {
       const { title, english, aliases } = entry.command
       const detail = english && english !== title ? english : undefined

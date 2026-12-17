@@ -120,6 +120,24 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::String,
             SettingValue::Text("Dark Modern".into()),
         ),
+        // User-only: the history is the user's own, in the user settings
+        // folder, and a cloned repository must not erase it with a 0.
+        user_only(def(
+            "workbench.commandPalette.history",
+            "Command Palette: History",
+            "Workbench",
+            "Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.",
+            int(0, 1000),
+            SettingValue::Int(50),
+        )),
+        def(
+            "workbench.commandPalette.preserveInput",
+            "Command Palette: Preserve Input",
+            "Workbench",
+            "Controls whether the last typed input to the command palette should be restored when opening it the next time.",
+            SettingKind::Boolean,
+            SettingValue::Bool(false),
+        ),
         user_only(def(
             "agents.provider",
             "Provider",
@@ -904,7 +922,9 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 43);
+        assert_eq!(state.schema.len(), 45);
+        assert_eq!(state.effective.get("workbench.commandPalette.history"), Some(&SettingValue::Int(50)));
+        assert_eq!(state.effective.get("workbench.commandPalette.preserveInput"), Some(&SettingValue::Bool(false)));
         let on_errors = state.schema.iter().find(|d| d.key == "debug.onTaskErrors").expect("debug.onTaskErrors");
         assert_eq!(on_errors.default, SettingValue::Text("prompt".into()));
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
@@ -986,6 +1006,8 @@ mod tests {
                 "scm.diffDecorations",
                 "workbench.sideBar.width",
                 "workbench.colorTheme",
+                "workbench.commandPalette.history",
+                "workbench.commandPalette.preserveInput",
                 "agents.provider",
                 "agents.claude.path",
                 "agents.claude.permissionMode",
@@ -1060,6 +1082,7 @@ mod tests {
         assert_eq!((layer.values.len(), layer.errors.len()), (7, 0));
         let user_only: Vec<String> = schema().into_iter().filter(|s| s.user_only).map(|s| s.key).collect();
         let expected = [
+            "workbench.commandPalette.history",
             "agents.provider",
             "agents.claude.path",
             "agents.claude.permissionMode",

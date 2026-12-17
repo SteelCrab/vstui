@@ -93,6 +93,25 @@ describe("context keys", () => {
     expect(contextKeys(source())("activeWebviewPanelId")).toBeUndefined()
   })
 
+  test("the active editor's keys: editorIsOpen, activeEditor, resourceLangId", () => {
+    const file = contextKeys(source({ editorOpen: true }))
+    expect([file("editorIsOpen"), file("activeEditor"), file("resourceLangId")]).toEqual([true, "workbench.editors.files.textFileEditor", "rust"])
+    const output = contextKeys(source({ editorOpen: true, tab: { ...tab, isVirtual: true } as BufferState }))
+    expect(output("activeEditor")).toBe("workbench.editors.textResourceEditor")
+    const preview = contextKeys(source({ editorOpen: true, tab: null, preview: { locked: false } }))
+    expect([preview("editorIsOpen"), preview("activeEditor"), preview("resourceLangId")]).toEqual([true, "WebviewEditor", undefined])
+    // The welcome page: no editor at all.
+    const none = contextKeys(source({ tab: null }))
+    expect([none("editorIsOpen"), none("activeEditor"), none("resourceLangId")]).toEqual([false, undefined, undefined])
+  })
+
+  test("the window's keys: one workspace folder, remoteName, Go Back and Go Forward", () => {
+    const local = contextKeys(source())
+    expect([local("workspaceFolderCount"), local("remoteName"), local("canNavigateBack"), local("canNavigateForward")]).toEqual([1, "", false, false])
+    const remote = contextKeys(source({ remote: true, navigate: { back: true, forward: false } }))
+    expect([remote("remoteName"), remote("canNavigateBack"), remote("canNavigateForward")]).toEqual(["ssh-remote", true, false])
+  })
+
   test("no editor has focus on the welcome page", () => {
     const get = contextKeys(source({ tab: null }))
     expect([get("editorTextFocus"), get("editorFocus"), get("textInputFocus"), get("editorLangId")]).toEqual([false, false, false, undefined])
@@ -167,6 +186,12 @@ describe("keyboard shortcuts", () => {
     expect(items.find((i) => i.label === "Hello: Say")).toMatchObject({ keys: "Alt+H", detail: "hello.say  Extension" })
     expect(items.find((i) => i.label === "Preferences: Open User Settings (JSON)")?.keys).toBeUndefined()
     expect(items.some((i) => i.label === "cursorLeft" && i.keys === "Left")).toBe(true)
+  })
+
+  test("the list has every command, also those the palette leaves out", () => {
+    expect(items.some((i) => i.label === "Terminal: Send Custom Sequence to Terminal")).toBe(true)
+    expect(items.some((i) => i.label === "Markdown: Toggle Preview Locking")).toBe(true)
+    expect(items.some((i) => i.label === "Debug: Continue" && i.keys === "F5")).toBe(true)
   })
 
   test("a recorded key replaces the one of the row: the old one is removed first", () => {

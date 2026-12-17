@@ -28,34 +28,51 @@ export type DebugIntent =
   | "configure"
 
 const STOPPED = "debugState == 'stopped'"
+/** The palette's clauses, as VS Code's debug.contribution registers its
+ * palette items: a `when` and the command's precondition (the palette
+ * leaves out disabled commands). */
+const STARTABLE = "debugState != 'initializing'"
+const IN_DEBUG = "inDebugMode"
+const PAUSED = `inDebugMode && ${STOPPED}`
+/** Editor actions: in the palette with a text editor active (see commands.ts). */
+const TEXT_EDITOR = "editorLangId"
 
-/** A registry entry that runs `intent`. */
-function debug(id: string, title: string, intent: DebugIntent, keys?: CommandSpec["keys"]): CommandSpec {
-  return { id, title, keys, action: { kind: "debug", intent } }
+/** A registry entry that runs `intent`; `palette` as `CommandSpec.palette`. */
+function debug(id: string, title: string, intent: DebugIntent, keys?: CommandSpec["keys"], palette?: string): CommandSpec {
+  return { id, title, keys, palette, action: { kind: "debug", intent } }
 }
 
 export const DEBUG_COMMANDS: CommandSpec[] = [
-  debug("workbench.action.debug.start", "Debug: Start Debugging", "start", [{ key: "f5", when: "!inDebugMode" }]),
-  debug("workbench.action.debug.selectandstart", "Debug: Select and Start Debugging", "selectAndStart"),
-  debug("workbench.action.debug.continue", "Debug: Continue", "continue", [{ key: "f5", when: STOPPED }]),
-  debug("workbench.action.debug.pause", "Debug: Pause", "pause", [{ key: "f6", when: "debugState == 'running'" }]),
-  debug("workbench.action.debug.stepOver", "Debug: Step Over", "stepOver", [{ key: "f10", when: STOPPED }]),
-  debug("workbench.action.debug.stepInto", "Debug: Step Into", "stepInto", [{ key: "f11", when: STOPPED }]),
-  debug("workbench.action.debug.stepOut", "Debug: Step Out", "stepOut", [{ key: "shift+f11", when: STOPPED }]),
-  debug("workbench.action.debug.restart", "Debug: Restart", "restart", [{ key: "ctrl+shift+f5", when: "inDebugMode" }]),
-  debug("workbench.action.debug.stop", "Debug: Stop", "stop", [{ key: "shift+f5", when: "inDebugMode" }]),
-  debug("editor.debug.action.toggleBreakpoint", "Debug: Toggle Breakpoint", "toggleBreakpoint", [{ key: "f9", when: "editorTextFocus" }]),
-  debug("editor.debug.action.conditionalBreakpoint", "Debug: Add Conditional Breakpoint...", "conditionalBreakpoint"),
-  debug("editor.debug.action.addLogPoint", "Debug: Add Logpoint...", "logPoint"),
-  debug("workbench.debug.viewlet.action.removeAllBreakpoints", "Debug: Remove All Breakpoints", "removeAllBreakpoints"),
-  debug("workbench.debug.viewlet.action.enableAllBreakpoints", "Debug: Enable All Breakpoints", "enableAllBreakpoints"),
-  debug("workbench.debug.viewlet.action.disableAllBreakpoints", "Debug: Disable All Breakpoints", "disableAllBreakpoints"),
-  debug("editor.debug.action.selectionToWatch", "Debug: Add to Watch", "addToWatch"),
+  debug("workbench.action.debug.start", "Debug: Start Debugging", "start", [{ key: "f5", when: "!inDebugMode" }], STARTABLE),
+  debug("workbench.action.debug.selectandstart", "Debug: Select and Start Debugging", "selectAndStart", undefined, STARTABLE),
+  debug("workbench.action.debug.continue", "Debug: Continue", "continue", [{ key: "f5", when: STOPPED }], PAUSED),
+  debug("workbench.action.debug.pause", "Debug: Pause", "pause", [{ key: "f6", when: "debugState == 'running'" }], "inDebugMode && debugState == 'running'"),
+  debug("workbench.action.debug.stepOver", "Debug: Step Over", "stepOver", [{ key: "f10", when: STOPPED }], PAUSED),
+  debug("workbench.action.debug.stepInto", "Debug: Step Into", "stepInto", [{ key: "f11", when: STOPPED }], PAUSED),
+  debug("workbench.action.debug.stepOut", "Debug: Step Out", "stepOut", [{ key: "shift+f11", when: STOPPED }], PAUSED),
+  // VS Code lists Restart always and starts a session without one; vstui
+  // restarts a session only.
+  debug("workbench.action.debug.restart", "Debug: Restart", "restart", [{ key: "ctrl+shift+f5", when: "inDebugMode" }], IN_DEBUG),
+  debug("workbench.action.debug.stop", "Debug: Stop", "stop", [{ key: "shift+f5", when: "inDebugMode" }], IN_DEBUG),
+  debug("editor.debug.action.toggleBreakpoint", "Debug: Toggle Breakpoint", "toggleBreakpoint", [{ key: "f9", when: "editorTextFocus" }], TEXT_EDITOR),
+  debug("editor.debug.action.conditionalBreakpoint", "Debug: Add Conditional Breakpoint...", "conditionalBreakpoint", undefined, TEXT_EDITOR),
+  debug("editor.debug.action.addLogPoint", "Debug: Add Logpoint...", "logPoint", undefined, TEXT_EDITOR),
+  // With breakpoints only: VS Code's precondition `breakpointsExist`.
+  debug("workbench.debug.viewlet.action.removeAllBreakpoints", "Debug: Remove All Breakpoints", "removeAllBreakpoints", undefined, "breakpointsExist"),
+  debug("workbench.debug.viewlet.action.enableAllBreakpoints", "Debug: Enable All Breakpoints", "enableAllBreakpoints", undefined, "breakpointsExist"),
+  debug("workbench.debug.viewlet.action.disableAllBreakpoints", "Debug: Disable All Breakpoints", "disableAllBreakpoints", undefined, "breakpointsExist"),
+  debug("editor.debug.action.selectionToWatch", "Debug: Add to Watch", "addToWatch", undefined, `${TEXT_EDITOR} && inDebugMode`),
   // Without the Kitty keyboard protocol Ctrl+I arrives as Tab.
-  debug("editor.debug.action.showDebugHover", "Debug: Show Hover", "showHover", [
-    { key: "ctrl+k ctrl+i", when: "editorTextFocus && inDebugMode" },
-    { key: "ctrl+k tab", when: "editorTextFocus && inDebugMode" },
-  ]),
+  debug(
+    "editor.debug.action.showDebugHover",
+    "Debug: Show Hover",
+    "showHover",
+    [
+      { key: "ctrl+k ctrl+i", when: "editorTextFocus && inDebugMode" },
+      { key: "ctrl+k tab", when: "editorTextFocus && inDebugMode" },
+    ],
+    `${TEXT_EDITOR} && inDebugMode`,
+  ),
   debug("workbench.view.debug", "View: Show Run and Debug", "showView", ["ctrl+shift+d"]),
   debug("workbench.debug.action.toggleRepl", "View: Toggle Debug Console", "toggleRepl", ["ctrl+shift+y"]),
   debug("workbench.action.debug.configure", "Debug: Open launch.json", "configure"),

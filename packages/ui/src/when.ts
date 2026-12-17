@@ -16,6 +16,12 @@ export type When =
   | { type: "regex"; key: string; regex: RegExp }
   | { type: "in"; key: string; list: string; negate: boolean }
 
+/** The longest clause read, and how deep `(` and `!` may nest in one: a
+ * clause from an extension's manifest is data, and must not hang the
+ * window or overflow the stack. VS Code's own clauses are far smaller. */
+export const MAX_WHEN_LENGTH = 10_000
+export const MAX_WHEN_DEPTH = 64
+
 type Token = { kind: "op"; text: string } | { kind: "word"; text: string } | { kind: "string"; text: string } | { kind: "regex"; regex: RegExp }
 
 const OPS = ["===", "!==", "==", "!=", "=~", "<=", ">=", "&&", "||", "<", ">", "!", "(", ")"]
@@ -63,7 +69,17 @@ function tokenize(text: string): Token[] {
 
 class Parser {
   private at = 0
+  /** The `(` and `!` around the token read now. */
+  private depth = 0
   constructor(private readonly tokens: Token[]) {}
+
+  /** Parses what one more `(` or `!` encloses. */
+  private nested(parse: () => When): When {
+    if (++this.depth > MAX_WHEN_DEPTH) throw new Error(t("the clause nests too deep"))
+    const expr = parse()
+    this.depth--
+    return expr
+  }
 
   parse(): When {
     const expr = this.or()
@@ -98,7 +114,7 @@ class Parser {
   private unary(): When {
     if (this.peek("!")) {
       this.at++
-      return { type: "not", expr: this.unary() }
+      return { type: "not", expr: this.nested(() => this.unary()) }
     }
     return this.primary()
   }
@@ -107,7 +123,7 @@ class Parser {
     const tok = this.tokens[this.at++]
     if (!tok) throw new Error(t("the clause ends too soon"))
     if (tok.kind === "op" && tok.text === "(") {
-      const expr = this.or()
+      const expr = this.nested(() => this.or())
       if (!this.peek(")")) throw new Error(t("a ( is not closed"))
       this.at++
       return expr
@@ -178,6 +194,7 @@ function describe(tok: Token): string {
 
 /** A clause, or why it is not one. */
 export function parseWhen(text: string): { when: When } | { error: string } {
+  if (text.length > MAX_WHEN_LENGTH) return { error: t("the clause is too long") }
   try {
     return { when: new Parser(tokenize(text)).parse() }
   } catch (e) {
