@@ -298,7 +298,7 @@ mod tests {
             tap: false,
         };
         std::thread::spawn(move || read(reader));
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let code = loop {
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(Event::Terminal(Output::Exited { code, .. })) => break code,

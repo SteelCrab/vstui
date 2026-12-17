@@ -109,9 +109,9 @@ impl Harness {
         }
     }
 
-    /// Handles events until `done`, or fails after a few seconds.
+    /// Handles events until `done`, or fails after `WAIT`.
     fn until(&mut self, done: impl Fn(&Harness) -> bool, what: &str) {
-        self.until_in(Duration::from_secs(10), done, what);
+        self.until_in(WAIT, done, what);
     }
 
     /// Handles events until `done`, or fails after `time`.
@@ -148,6 +148,10 @@ impl Harness {
         self.exits.iter().find(|e| e.id == id).map(|e| e.code)
     }
 }
+
+/// How long a test waits for what it expects: long enough for a slow,
+/// loaded CI machine; a test that passes does not wait it out.
+const WAIT: Duration = Duration::from_secs(30);
 
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
@@ -226,7 +230,7 @@ fn kill_ends_the_shell_and_forgets_the_terminal() {
     let pid = h.terminals.pid(id).unwrap();
     assert!(alive(pid));
     h.terminals.kill(id).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -252,7 +256,7 @@ fn shutdown_ends_every_shell() {
     let ids = [h.shell(), h.shell()];
     let pids: Vec<u32> = ids.iter().map(|id| h.terminals.pid(*id).unwrap()).collect();
     h.terminals.shutdown();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while pids.iter().any(|p| alive(*p)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -270,11 +274,12 @@ fn a_shell_that_exits_with_a_background_job_reports_its_exit() {
     h.until(|h| job_row(h).is_some(), "the job's pid");
     let job: u32 = job_row(&h).unwrap()["job=".len()..].trim_end().parse().unwrap();
     let start = Instant::now();
-    h.until_in(Duration::from_secs(5), |h| h.exit_of(id).is_some(), "the exit");
+    h.until(|h| h.exit_of(id).is_some(), "the exit");
     let took = start.elapsed();
     // SAFETY: only the job this test started gets the signal.
     unsafe { libc::kill(job as libc::pid_t, libc::SIGKILL) };
-    assert!(took < Duration::from_secs(2), "the exit took {took:?}");
+    // Without the fix the exit comes when the job ends, after 30 s.
+    assert!(took < Duration::from_secs(10), "the exit took {took:?}");
     assert_eq!(h.exit_of(id), Some(Some(6)));
 }
 
@@ -287,7 +292,7 @@ fn shutdown_kills_programs_that_ignore_hangup() {
     h.terminals.shutdown();
     // Quitting ends the server right after: the program must be dead by now
     // (the reading thread reaps it at once).
-    let deadline = Instant::now() + Duration::from_millis(300);
+    let deadline = Instant::now() + Duration::from_secs(2);
     while alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -502,7 +507,7 @@ fn a_command_terminal_reads_on_after_its_command_exits() {
     let id = h.create(params(Some(&["/bin/sh", "-c", job])));
     h.until(|h| h.exit_of(id).is_some(), "the exit");
     let marker = h.dir.path().join("marker");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while !marker.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }

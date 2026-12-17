@@ -163,7 +163,7 @@ export async function start(r: Rig): Promise<void> {
 }
 
 /** Waits until `pred` holds. */
-export async function until(pred: () => boolean, what: string, ms = 3000): Promise<void> {
+export async function until(pred: () => boolean, what: string, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) {
     if (pred()) return

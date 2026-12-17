@@ -197,7 +197,8 @@ describe("connectRemote", () => {
       signal: controller.signal,
     }).catch((e: unknown) => e)
     expect((err as Error).message).toBe("Cancelled the connection to box.")
-    expect(Date.now() - started).toBeLessThan(3000)
+    // Waiting for ssh would take 10 s.
+    expect(Date.now() - started).toBeLessThan(5000)
   })
 
   test("a missing ssh program names the setting", async () => {

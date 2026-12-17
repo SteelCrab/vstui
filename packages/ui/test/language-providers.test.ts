@@ -44,11 +44,12 @@ test("providers are asked for completions at once; the list keeps their order", 
     },
   })
   const p = new LanguageProviders()
-  p.add(slow("a", 150))
-  p.add(slow("b", 150))
+  p.add(slow("a", 1000))
+  p.add(slow("b", 1000))
   const asked = Date.now()
   const set = await p.completion(tab, null)
-  expect(Date.now() - asked).toBeLessThan(280)
+  // Together: 1 s; one after the other: 2 s.
+  expect(Date.now() - asked).toBeLessThan(1800)
   expect(started).toEqual(["a", "b"])
   expect(set.result.items.map((i) => i.label)).toEqual(["a", "b"])
 })

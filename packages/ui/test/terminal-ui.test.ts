@@ -32,7 +32,7 @@ async function setup(): Promise<{ ui: TerminalUi; flashes: string[] }> {
 }
 
 async function until(check: () => boolean, what: string): Promise<void> {
-  const end = Date.now() + 5000
+  const end = Date.now() + 10_000
   while (!check()) {
     if (Date.now() > end) throw new Error(`never saw ${what}`)
     await Bun.sleep(10)

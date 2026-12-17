@@ -226,14 +226,15 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut transport = Processes::default().spawn(Path::new("/bin/sh"), &["-c".into(), script], dir.path(), 1, tx).unwrap();
         loop {
-            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
                 Event::Language(Incoming::Closed { .. }) => break,
                 _ => continue,
             }
         }
         let child: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
         transport.stop();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // The child sleeps 30 s: it is still there after 10 s unless killed.
+        let deadline = Instant::now() + Duration::from_secs(10);
         while alive(child) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }

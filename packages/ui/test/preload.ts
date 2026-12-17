@@ -5,7 +5,7 @@
 // one configures a fake in `vstui.languageServers`. Workspace Trust is off
 // in these settings, so no test gets a trust prompt it does not expect.
 
-import { afterAll } from "bun:test"
+import { afterAll, setDefaultTimeout } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { removeTempDirs, tempDir } from "./temp"
@@ -13,6 +13,11 @@ import { removeTempDirs, tempDir } from "./temp"
 // bun test has no exit event: a hook of the preload runs once, after the
 // last test of the run, and removes the temp folders of every test file.
 afterAll(removeTempDirs)
+
+// Many tests wait on real servers, shells and extension hosts: bun's 5 s
+// per test is too short on a slow, loaded CI machine. A test that passes
+// does not wait it out.
+setDefaultTimeout(30_000)
 
 process.env.VSTUI_CONFIG_DIR = tempDir("vstui-test-config-")
 writeFileSync(join(process.env.VSTUI_CONFIG_DIR, "settings.json"), JSON.stringify({ "security.workspace.trust.enabled": false }))

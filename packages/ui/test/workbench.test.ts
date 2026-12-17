@@ -145,9 +145,10 @@ afterEach(async () => {
   env = null
 })
 
-/** Renders until the screen matches, or fails after a timeout. */
+/** Renders until the screen matches, or fails after 10 s (room for a slow,
+ * loaded CI machine; a test that passes does not wait it out). */
 async function until(t: TestRendererSetup, pred: (frame: string) => boolean, what: string): Promise<string> {
-  const deadline = Date.now() + 3000
+  const deadline = Date.now() + 10_000
   let frame = ""
   while (Date.now() < deadline) {
     await t.renderOnce()
@@ -2503,7 +2504,7 @@ describe("debugging", () => {
       type: "shell",
       isBackground: true,
       problemMatcher: "$tsc-watch",
-      command: "echo '12:00:00 - Starting compilation in watch mode...'; sleep 1.5; echo '12:00:02 - Found 0 errors. Watching for file changes.'; sleep 300",
+      command: "echo '12:00:00 - Starting compilation in watch mode...'; sleep 3; echo '12:00:03 - Found 0 errors. Watching for file changes.'; sleep 300",
     }
     const { t } = await setup("main.c", { size: tall, files: withTasks([watcher]), userSettings: settings })
     await shows(t, "int count = 0;")
@@ -2517,15 +2518,16 @@ describe("debugging", () => {
     await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
     expect(debugging(t.captureCharFrame())).toBe(false)
     await shows(t, "PAUSED ON BREAKPO")
-    // Not before the watcher said its run ended, 1.5 s after it started.
-    expect(Date.now() - first).toBeGreaterThanOrEqual(1400)
+    // Not before the watcher said its run ended, 3 s after it started.
+    expect(Date.now() - first).toBeGreaterThanOrEqual(2900)
     t.mockInput.pressKey("F5", { shift: true })
     await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
     // The watcher still runs and is ready: no wait, no second watcher.
     const again = Date.now()
     t.mockInput.pressKey("F5")
     await shows(t, "PAUSED ON BREAKPO")
-    expect(Date.now() - again).toBeLessThan(1500)
+    // Waiting for a watcher's run would take 3 s.
+    expect(Date.now() - again).toBeLessThan(2500)
     expect(t.captureCharFrame()).not.toContain("already active")
   })
 
@@ -2681,7 +2683,7 @@ describe("tasks", () => {
       version: "2.0.0",
       tasks: [
         { label: "watch", type: "shell", command: "sleep 300", isBackground: true },
-        { label: "build", type: "shell", command: "sleep 0.5" },
+        { label: "build", type: "shell", command: "sleep 2" },
       ],
     })
     const { t, wb } = await setup(undefined, { files: { ".vscode/tasks.json": tasks }, size, kitty: true })
@@ -2690,7 +2692,7 @@ describe("tasks", () => {
     expect(await wb.runTaskByLabel("watch")).toBe(true)
     expect(await wb.runTaskByLabel("watch")).toBe(true)
     const build = wb.runTaskByLabel("build")
-    await Bun.sleep(100)
+    await Bun.sleep(500)
     expect(await wb.runTaskByLabel("build")).toBe(true)
     expect(await build).toBe(true)
     expect(t.captureCharFrame()).not.toContain("already active")

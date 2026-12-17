@@ -7,7 +7,7 @@ import { closeSync, openSync, writeFileSync, writeSync } from "node:fs"
 import { join } from "node:path"
 import { tempDir } from "./temp"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(60_000)
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 const MAIN = join(import.meta.dir, "../src/main.ts")
@@ -67,12 +67,20 @@ function descendants(root: number): Proc[] {
   return found
 }
 
-async function until(check: () => boolean, what: string, ms = 10_000): Promise<void> {
+async function until(check: () => boolean, what: string, ms = 20_000): Promise<void> {
   const end = Date.now() + ms
   while (!check()) {
     if (Date.now() > end) throw new Error(`never saw ${what}`)
     await Bun.sleep(25)
   }
+}
+
+/** Whether `check` holds within `ms`. */
+async function within(check: () => boolean, ms: number): Promise<boolean> {
+  return until(check, "", ms).then(
+    () => true,
+    () => false,
+  )
 }
 
 /** Starts the UI on a folder with one file, opens the integrated terminal,
@@ -108,14 +116,25 @@ async function startUi(fifo = false): Promise<Ui> {
   const fd = fifo ? openSync(input, "w") : -1
   const send = (text: string) => (fifo ? writeSync(fd, text) : terminal.write(text))
   await until(() => screen.includes("hello.txt"), "the explorer")
-  // The command palette: F1, then the command.
-  send("\x1bOP")
-  await Bun.sleep(300)
-  send("View: Toggle Terminal")
-  await Bun.sleep(300)
-  send("\r")
-  // The shell of the integrated terminal, /bin/sh, is a child of a server.
-  await until(() => descendants(proc.pid).some((p) => p.name === "sh"), "the shell of the integrated terminal")
+  // The shell of the integrated terminal, /bin/sh (dash or bash), is a
+  // child of a server.
+  const shell = () => descendants(proc.pid).some((p) => ["sh", "dash", "bash"].includes(p.name))
+  // The command palette: F1, then the command. The test cannot see when
+  // the palette is ready on a slow machine: it tries again if no shell came.
+  for (let attempt = 0; attempt < 3 && !shell(); attempt++) {
+    if (attempt > 0) {
+      // Escape closes what the last attempt opened.
+      send("\x1b")
+      await Bun.sleep(300)
+    }
+    send("\x1bOP")
+    await Bun.sleep(500)
+    send("View: Toggle Terminal")
+    await Bun.sleep(500)
+    send("\r")
+    await within(shell, 5000)
+  }
+  if (!shell()) throw new Error("no shell in the integrated terminal")
   left = descendants(proc.pid).map((p) => p.pid)
   return { proc, terminal, endInput: () => closeSync(fd) }
 }

@@ -437,7 +437,13 @@ mod tests {
         assert_eq!(run("a\n\tb", &keep).text, "a\n\t\tb");
     }
 
-    /// Expands a hostile body and fails when it takes 100 ms or more. The
+    /// The time a hostile body may take. These bodies take up to 50 ms in a
+    /// debug build here and 150 ms on CI; the bugs they guard against took
+    /// 4.7 s to 93 s, or crashed. A slower or loaded machine stays well
+    /// under the limit, a quadratic algorithm far over it.
+    const QUICK: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// Expands a hostile body and fails when it takes `QUICK` or more. The
     /// best of three runs counts: other tests running at the same time
     /// slow one run, a slow algorithm every run.
     fn quick(snippet: &str) -> Expanded {
@@ -447,11 +453,11 @@ mod tests {
             let start = std::time::Instant::now();
             e = Some(expand(&parse(snippet), &vars(), &flat()));
             best = best.min(start.elapsed());
-            if best < std::time::Duration::from_millis(100) {
+            if best < QUICK {
                 break;
             }
         }
-        assert!(best < std::time::Duration::from_millis(100), "{best:?} for a body of {} chars", snippet.len());
+        assert!(best < QUICK, "{best:?} for a body of {} chars", snippet.len());
         e.unwrap()
     }
 
