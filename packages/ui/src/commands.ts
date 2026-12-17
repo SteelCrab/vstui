@@ -6,7 +6,7 @@
 import type { MotionKind } from "@vstui/protocol"
 import { DEBUG_COMMANDS } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
-import type { EditorAction, GlobalAction, LanguageCommand, TerminalCommand } from "./keymap"
+import type { EditorAction, GlobalAction, LanguageCommand, MarkdownCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 import type { SnippetCommand } from "./snippets-ui"
 import type { TaskCommand } from "./tasks-ui"
@@ -54,6 +54,8 @@ const language = (command: LanguageCommand): GlobalAction => ({ kind: "language"
 const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
 const tasks = (command: TaskCommand): GlobalAction => ({ kind: "tasks", command })
 const snippets = (command: SnippetCommand): GlobalAction => ({ kind: "snippets", command })
+const markdown = (command: MarkdownCommand): GlobalAction => ({ kind: "markdown", command })
+const MARKDOWN_EDITOR = "editorLangId == markdown"
 /** Snippet mode's keys; the open completion list takes its keys first. */
 const SNIPPET_MODE = "editorTextFocus && inSnippetMode && !suggestWidgetVisible"
 
@@ -87,7 +89,8 @@ export const COMMANDS: CommandSpec[] = [
     keys: [{ key: "ctrl+e", when: "sideBarFocus" }],
     action: { kind: "focusEditor" },
   },
-  { id: "workbench.action.focusFirstEditorGroup", title: "View: Focus First Editor Group", keys: ["ctrl+1"], action: { kind: "focusEditor" } },
+  { id: "workbench.action.focusFirstEditorGroup", title: "View: Focus First Editor Group", keys: ["ctrl+1"], action: { kind: "focusGroup", index: 0 } },
+  { id: "workbench.action.focusSecondEditorGroup", title: "View: Focus Second Editor Group", keys: ["ctrl+2"], action: { kind: "focusGroup", index: 1 } },
   { id: "workbench.view.explorer", title: "View: Show Explorer", keys: ["ctrl+shift+e"], action: { kind: "showView", view: "explorer" } },
   { id: "workbench.view.search", title: "View: Show Search", keys: ["ctrl+shift+f"], action: { kind: "showView", view: "search" } },
   { id: "workbench.view.scm", title: "View: Show Source Control", keys: ["ctrl+shift+g"], action: { kind: "showView", view: "scm" } },
@@ -247,6 +250,20 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.quickOpenSelectPrevious", when: "inQuickOpen", action: { kind: "pickerKey", key: "up" } },
   { id: "workbench.action.acceptSelectedQuickOpenItem", when: "inQuickOpen", action: { kind: "pickerKey", key: "return" } },
   { id: "workbench.action.closeQuickOpen", when: "inQuickOpen", action: { kind: "pickerKey", key: "escape" } },
+  // The Markdown preview (stage 9). Ctrl+Shift+V needs the Kitty keyboard
+  // protocol: elsewhere it arrives as Ctrl+V. Ctrl+K V again, also from the
+  // preview, closes the side preview.
+  { id: "markdown.showPreview", title: "Markdown: Open Preview", keys: [{ key: "ctrl+shift+v", when: MARKDOWN_EDITOR }], action: markdown("showPreview") },
+  {
+    id: "markdown.showPreviewToSide",
+    title: "Markdown: Open Preview to the Side",
+    keys: [{ key: "ctrl+k v", when: `${MARKDOWN_EDITOR} || markdownPreviewFocus` }],
+    action: markdown("showPreviewToSide"),
+  },
+  { id: "markdown.showLockedPreviewToSide", title: "Markdown: Open Locked Preview to the Side", action: markdown("showLockedPreviewToSide") },
+  { id: "markdown.showSource", title: "Markdown: Show Source", keys: [{ key: "ctrl+shift+v", when: "markdownPreviewFocus" }], action: markdown("showSource") },
+  { id: "markdown.preview.toggleLock", title: "Markdown: Toggle Preview Locking", action: markdown("toggleLock") },
+  { id: "markdown.preview.refresh", title: "Markdown: Refresh Preview", action: markdown("refresh") },
   { id: "workbench.action.quit", title: "Quit", keys: ["ctrl+q"], action: { kind: "quit" } },
   // Run and Debug (stage 7). Last: in a debug session Ctrl+K Ctrl+I shows
   // the debug hover, as the later binding wins.

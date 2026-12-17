@@ -364,6 +364,8 @@ export type Tab = { title: string; dirty: boolean }
 export class TabBar extends Renderable {
   tabs: Tab[] = []
   activeIndex = -1
+  /** Its editor group has the focus: the active tab shows the accent mark. */
+  groupFocused = true
   private hits: { start: number; end: number; close: number }[] = []
 
   constructor(ctx: RenderContext, events: { select: (i: number) => void; close: (i: number) => void }) {
@@ -388,7 +390,7 @@ export class TabBar extends Renderable {
       const w = 1 + width(label) + 2
       if (x + w > this.width) return
       fill(buf, this.x + x, this.y, w, 1, bg)
-      if (active) buf.drawText("▎", this.x + x, this.y, color(theme.tabBorderTop), bg)
+      if (active && this.groupFocused) buf.drawText("▎", this.x + x, this.y, color(theme.tabBorderTop), bg)
       buf.drawText(label, this.x + x + 1, this.y, color(active ? theme.bright : theme.tabInactive), bg)
       const close = x + 1 + width(label)
       buf.drawText(tab.dirty ? "●" : "×", this.x + close, this.y, color(tab.dirty ? theme.bright : theme.dim), bg)

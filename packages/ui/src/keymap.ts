@@ -37,6 +37,9 @@ export type LanguageCommand =
 /** Commands on the active terminal. */
 export type TerminalCommand = "kill" | "next" | "previous" | "clear" | "rename"
 
+/** The Markdown preview's commands (VS Code's `markdown.*`). */
+export type MarkdownCommand = "showPreview" | "showPreviewToSide" | "showLockedPreviewToSide" | "showSource" | "toggleLock" | "refresh"
+
 export type GlobalAction =
   | { kind: "save" }
   | { kind: "closeTab" }
@@ -87,6 +90,9 @@ export type GlobalAction =
   | { kind: "debug"; intent: DebugIntent }
   | { kind: "tasks"; command: TaskCommand }
   | { kind: "snippets"; command: SnippetCommand }
+  | { kind: "markdown"; command: MarkdownCommand }
+  /** Focuses an editor group: 0 the first, 1 the side one. */
+  | { kind: "focusGroup"; index: number }
 
 export type EditorAction =
   | { kind: "command"; command: EditorCommand }

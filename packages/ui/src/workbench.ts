@@ -43,14 +43,31 @@ import type { ExtensionInfo } from "./extensions/protocol"
 import { ExtensionsService, type PickRequest, type WorkbenchPort } from "./extensions/service"
 import { extensionsDir } from "./extensions/store"
 import { hostError, remotePathError, type LaunchTarget } from "./cli"
+import { EditorGroup } from "./editor-group"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
 import { FIND_WIDTH, FindModel, FindWidget, type FindIntent } from "./find-widget"
 import { compileBindings, defaultBindings, KeyResolver, keyLabelOf, type Binding } from "./keybindings"
-import { editorAction, explorerAction, type EditorAction, type ExplorerAction, type GlobalAction, type KeyInput, type LanguageCommand, type TerminalCommand } from "./keymap"
+import {
+  editorAction,
+  explorerAction,
+  type EditorAction,
+  type ExplorerAction,
+  type GlobalAction,
+  type KeyInput,
+  type LanguageCommand,
+  type MarkdownCommand,
+  type TerminalCommand,
+} from "./keymap"
 import { chordLabel, chordOf, sameChord } from "./keys"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
+import { markdownProvider, markdownSymbols, readMarkdownText } from "./markdown-language"
+import { isMarkdownPath, lineFragment, resolveLink, slugMatches } from "./markdown-links"
+import { DOUBLE_CLICK_MS, MarkdownPreview, PreviewView } from "./markdown-preview"
+import { lineForRow, markdownHeadings } from "./markdown-render"
+import { MarkdownUi } from "./markdown-ui"
+import { openWithSystem } from "./open-external"
 import { PanelView } from "./panel"
 import {
   ActivityBar,
@@ -84,7 +101,7 @@ import {
 } from "./scm-view"
 import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
-import { applyTheme, currentTheme } from "./theme"
+import { applyTheme, color, currentTheme, theme } from "./theme"
 import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntries, shortcutItems } from "./workbench-keys"
 import { TerminalUi } from "./terminal-ui"
 import { SnippetsUi } from "./snippets-ui"
@@ -114,6 +131,9 @@ export type WorkbenchOptions = {
   local?: RpcClient
   /** Runs tasks' programs. By default each runs in a terminal of the panel. */
   taskTerminal?: TaskTerminal
+  /** Opens a web or mail link the user chose to open from a Markdown
+   * preview; false when it could not. By default the system's opener. */
+  openExternal?: (url: string) => boolean
 }
 
 /** A question the picker asks, and what its answer is for. */
@@ -132,6 +152,8 @@ type Asking =
   | { kind: "record"; row: string; recorder: KeyRecorder }
   /** Terminal: Rename; an empty name gives the terminal its own back. */
   | { kind: "renameTerminal" }
+  /** A link of a Markdown preview to a web site or a mail address. */
+  | { kind: "openExternal"; url: string }
 
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
@@ -168,9 +190,30 @@ const DEFAULT_THEME = "Dark Modern"
  * Ctrl+Q then quits without waiting for it. */
 export const STALL_MS = 1000
 
+/** Which editor group: the main one, or the side one of Open Preview to the Side. */
+type GroupName = "main" | "side"
+
 export class Workbench {
+  /** The open buffers. Their tabs are in the main editor group. */
   private tabs: BufferState[] = []
-  private active = -1
+  /** The editor groups. The side group shows Markdown previews. */
+  private readonly main = new EditorGroup()
+  private side: EditorGroup | null = null
+  /** The group the editor focus is in. */
+  private activeGroup: GroupName = "main"
+  private readonly markdown: MarkdownUi
+  /** The main group's preview, shown when a preview is its active tab. */
+  private readonly mainPreview: PreviewView
+  private readonly sideColumn: BoxRenderable
+  private readonly sideTabBar: TabBar
+  private readonly sidePreview: PreviewView
+  /** The text area of each group's preview view, once drawn. */
+  private readonly previewSize: Record<GroupName, { width: number; height: number } | null> = { main: null, side: null }
+  /** Whether the terminal drew images when the previews were laid out. */
+  private previewImages = false
+  /** The buffer of the active text editor when unlocked previews last
+   * followed it; they follow again when another one becomes active. */
+  private followed: number | null = null
   private focus: Focus = "editor"
   private sidebarOpen = true
   private sidebarView: SidebarView = "explorer"
@@ -287,6 +330,9 @@ export class Workbench {
   private readonly onKeypress = (k: KeyEvent) => {
     // Quit must work when a request never comes back: it does not queue.
     if (this.isQuitKey(k) && this.stalled()) return this.quitStalled()
+    // A key between two presses: they are no double click.
+    this.mainPreview.forgetPress()
+    this.sidePreview.forgetPress()
     this.input((confirm) => this.onKey(k, confirm))
   }
   private readonly onPasteEvent = (e: PasteEvent) => this.input(() => this.onPaste(e))
@@ -312,6 +358,9 @@ export class Workbench {
       this.input(async (confirm) => {
         this.closePicker()
         await task(confirm)
+        // A picker the click opened, such as the question about a web link,
+        // is not answered by the second press of a double click.
+        if (this.picker.open) this.pickerView.ignorePressesUntil = performance.now() + DOUBLE_CLICK_MS
       })
     this.icons = options.icons ?? iconSet(undefined)
     this.activity = new ActivityBar(renderer, this.icons, (item) =>
@@ -409,30 +458,34 @@ export class Workbench {
           if (intent) await this.onSettings(intent)
         }),
     })
-    this.tabBar = new TabBar(renderer, {
-      select: (i) => click(() => this.activate(i)),
-      close: (i) =>
-        click(async (confirm) => {
-          await this.activate(i)
-          await this.closeTab(confirm)
-        }),
-    })
+    const tabBar = (group: GroupName) =>
+      new TabBar(renderer, {
+        select: (i) => click(() => this.activateIn(group, i)),
+        close: (i) =>
+          click(async (confirm) => {
+            await this.activateIn(group, i)
+            await this.closeTab(confirm)
+          }),
+      })
+    this.tabBar = tabBar("main")
+    this.sideTabBar = tabBar("side")
     this.editor = new EditorView(renderer, {
       click: (row, col, extend) =>
         click(async () => {
           this.focus = "editor"
+          this.activeGroup = "main"
           await this.command({ type: "click", row, col, extend })
         }),
-      scroll: (lines) => this.input(() => this.command({ type: "scroll", lines })),
+      scroll: (lines) => this.input(() => this.command({ type: "scroll", lines }, this.mainTab())),
       hover: (cell) => this.lang.mouseAt(cell),
       definition: () => this.input(() => this.lang.command("definition")),
       resize: (width, height) => {
         this.textSize = { width, height }
-        this.run(() => this.command({ type: "resize", width, height }))
+        this.run(() => this.command({ type: "resize", width, height }, this.mainTab()))
       },
       gutter: (row) =>
         click(async () => {
-          const tab = this.tabs[this.active]
+          const tab = this.mainTab()
           const line = tab?.frame.lines[row]
           if (tab && line) await this.debug.gutterClick(tab, line.number)
         }),
@@ -453,8 +506,34 @@ export class Workbench {
       this.picker.showList(placeholder, items)
       this.pickList = accept
     }
+    const previewView = (group: GroupName) =>
+      new PreviewView(renderer, {
+        click: (row, col, ctrl) => click(() => this.previewClick(group, row, col, ctrl)),
+        doubleClick: (row, col) => this.input(() => this.previewDoubleClick(group, row, col)),
+        scroll: (lines) =>
+          this.input(async () => {
+            const p = this.groupNamed(group)?.preview()
+            if (p?.scrollTo(p.scroll + lines)) await this.previewScrolled(p)
+          }),
+        resize: (width, height) =>
+          this.run(async () => {
+            this.previewSize[group] = { width, height }
+            for (const p of this.groupNamed(group)?.previews() ?? []) p.resize(width, height)
+          }),
+      })
+    this.mainPreview = previewView("main")
+    this.mainPreview.visible = false
+    this.sidePreview = previewView("side")
+    this.markdown = new MarkdownUi({
+      rpc,
+      root,
+      run: (task) => this.run(task),
+      settings: () => this.settingsModel.state?.effective ?? {},
+      buffer: (path) => this.tabs.find((t) => t.path === path),
+      images: () => ({ enabled: this.mainPreview.imagesEnabled(), cellAspect: this.mainPreview.cellAspect() }),
+    })
     this.lang = new LanguageUi(renderer, rpc, root, {
-      tab: () => this.tabs[this.active] ?? null,
+      tab: () => this.activeTab() ?? null,
       update: (state) => this.update(state),
       openAt: (path, line, start, end) => this.openAt(path, line, start, end),
       flash: (text, error) => this.flash(text, error),
@@ -480,7 +559,7 @@ export class Workbench {
       flash: (text, error) => this.flash(text, error),
       pick,
       ask: (request) => this.pick(request),
-      tab: () => this.tabs[this.active] ?? null,
+      tab: () => this.activeTab() ?? null,
       openAt: (path, line, start, end) => this.openAt(path, line, start, end),
       openFile: (path) => this.openFile(path),
       showConsole: (focus) => {
@@ -500,6 +579,8 @@ export class Workbench {
       showProblems: () => this.showPanel("problems"),
     })
     this.lang.providers.add(this.debug.hoverProvider())
+    // Go to Definition on links of Markdown files.
+    this.lang.providers.add(markdownProvider(rpc, root))
     this.debugView = new DebugView(renderer, this.debug.model, {
       row: (index, col) =>
         click(async () => {
@@ -520,13 +601,13 @@ export class Workbench {
       flash: (text, error) => this.run(async () => this.flash(text, error)),
       terminal: taskTerminal,
       showTerminal: (id) => this.run(async () => this.revealTerminal(id, true)),
-      activeBufferId: () => this.tabs[this.active]?.bufferId ?? null,
+      activeBufferId: () => this.activeTab()?.bufferId ?? null,
       openAt: (path, line) => this.queued(() => this.openAt(path, line, 0, 0)),
       changed: () => this.run(async () => {}),
     })
     this.snippets = new SnippetsUi(rpc, {
       queued: (task) => this.queued(task),
-      tab: () => this.tabs[this.active] ?? null,
+      tab: () => this.activeTab() ?? null,
       update: (state) => this.update(state),
       pick: (request) => this.pick(request),
       flash: (text, error) => this.flash(text, error),
@@ -614,10 +695,21 @@ export class Workbench {
         }),
     })
 
+    // The editor groups side by side: the main one, and the side one of
+    // Open Preview to the Side, each half wide.
+    const mainColumn = new BoxRenderable(renderer, { flexDirection: "column", flexGrow: 1, flexBasis: 0 })
+    mainColumn.add(this.tabBar)
+    mainColumn.add(this.editor)
+    mainColumn.add(this.mainPreview)
+    mainColumn.add(this.findWidget)
+    this.sideColumn = new BoxRenderable(renderer, { flexDirection: "column", flexGrow: 1, flexBasis: 0, border: ["left"], visible: false })
+    this.sideColumn.add(this.sideTabBar)
+    this.sideColumn.add(this.sidePreview)
+    const groups = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
+    groups.add(mainColumn)
+    groups.add(this.sideColumn)
     const editorColumn = new BoxRenderable(renderer, { flexDirection: "column", flexGrow: 1 })
-    editorColumn.add(this.tabBar)
-    editorColumn.add(this.editor)
-    editorColumn.add(this.findWidget)
+    editorColumn.add(groups)
     editorColumn.add(this.panel)
     editorColumn.add(this.debugToolbar)
     const main = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
@@ -647,6 +739,7 @@ export class Workbench {
   destroy(): void {
     this.destroyed = true
     this.term.dispose()
+    this.markdown.dispose()
     this.closePicker()
     this.lang.closeAll()
     // The queue runs nothing more: what waits on it ends now.
@@ -756,13 +849,12 @@ export class Workbench {
       tabs: () => this.tabs,
       update: (state) => this.update(state),
       showBuffer: async (state, preserveFocus) => {
-        const i = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
-        if (i >= 0) this.active = i
-        else {
+        if (!this.tabs.some((t) => t.bufferId === state.bufferId)) {
           this.tabs.push(state)
-          this.active = this.tabs.length - 1
           this.extensions?.opened(state)
         }
+        this.main.showBuffer(state.bufferId)
+        this.activeGroup = "main"
         if (!preserveFocus) this.focus = "editor"
       },
       clipboardRead: () => this.clip?.text ?? "",
@@ -909,6 +1001,9 @@ export class Workbench {
       })
       .finally(() => {
         if (--this.pending === 0) this.stalledQuit = false
+        // The main editor is changed only by tasks: after each, unlocked
+        // previews follow it.
+        this.followActiveEditor()
         this.sync()
       })
   }
@@ -977,6 +1072,8 @@ export class Workbench {
       if (intent) await this.onFind(intent)
       return
     }
+    const preview = this.activePreview()
+    if (preview) return this.onPreviewKey(preview, k)
     const action = editorAction(k)
     if (action) await this.onEditor(action)
   }
@@ -1002,7 +1099,7 @@ export class Workbench {
       sidebarOpen: this.sidebarOpen,
       sidebarView: this.sidebarView,
       sidebarTextInput: this.sidebarTextInput(),
-      findOpen: this.findModel.open && this.tabs[this.active] !== undefined,
+      findOpen: this.findModel.open && this.activeTab() !== undefined,
       panelOpen: this.panelOpen,
       panelView: this.panel.active()?.id ?? null,
       terminalCount: this.term.model.list.length,
@@ -1011,7 +1108,8 @@ export class Workbench {
       hoverOpen: this.lang.hover.open,
       trusted: this.trust.trusted,
       taskRunning: this.tasks.runner.running.size > 0,
-      tab: this.tabs[this.active] ?? null,
+      tab: this.activeTab() ?? null,
+      preview: this.activePreview(),
       settings: this.settingsModel.state?.effective ?? {},
       extra: this.contexts,
       platform: process.platform,
@@ -1327,7 +1425,7 @@ export class Workbench {
 
   /** Where the cursor is. */
   private here(): Location | null {
-    const tab = this.tabs[this.active]
+    const tab = this.activeTab()
     return tab ? { path: tab.path, line: tab.cursorLine - 1, col: tab.cursorCol - 1 } : null
   }
 
@@ -1757,6 +1855,8 @@ export class Workbench {
         return
       case "renameTerminal":
         return this.term.rename(item.id)
+      case "openExternal":
+        return this.openExternal(asking.url, item.id)
       case "disconnected":
       case "remoteMenu":
         if (item.id === "reconnect") return this.remoteReconnect()
@@ -1783,7 +1883,7 @@ export class Workbench {
   /** Sends a prompt with the active editor; the server refuses it while a
    * turn runs, and the prompt stays in the input. */
   private async agentsSend(prompt: string): Promise<void> {
-    const tab = this.tabs[this.active]
+    const tab = this.activeTab()
     const result = await this.rpc.call("agents/send", { prompt, bufferId: tab?.bufferId ?? null })
     this.agentsModel.begin(result.turn, prompt, result.context, Date.now())
     this.agentsModel.input.set("")
@@ -2025,6 +2125,7 @@ export class Workbench {
     this.settingsErrors = new Set(errors)
     if (fresh) this.flash(fresh, true)
     this.applyColorTheme()
+    this.markdown.settingsChanged()
     const exclude = JSON.stringify(value["files.exclude"] ?? [])
     if (exclude !== this.exclude) {
       const first = this.exclude === ""
@@ -2091,7 +2192,7 @@ export class Workbench {
 
   /** Copies, or cuts, to the system clipboard and to `clip`. */
   private async copy(cut: boolean): Promise<void> {
-    const tab = this.tabs[this.active]
+    const tab = this.activeTab()
     if (!tab) return
     const result = await this.rpc.call("buffer/copy", { bufferId: tab.bufferId, cut })
     this.update(result.state)
@@ -2177,6 +2278,14 @@ export class Workbench {
       case "focusEditor":
         this.focus = "editor"
         return
+      case "focusGroup":
+        if (action.index > 0 && !this.side) return
+        this.activeGroup = action.index > 0 ? "side" : "main"
+        this.focus = "editor"
+        this.lang.closeAll()
+        return
+      case "markdown":
+        return this.onMarkdown(action.command)
       case "saveAll":
         return this.saveAll()
       case "closeFind":
@@ -2239,9 +2348,9 @@ export class Workbench {
       case "terminalSend":
         return
       case "nextTab":
-        return this.activate(this.active + 1)
+        return this.activate(this.group().active + 1)
       case "prevTab":
-        return this.activate(this.active - 1)
+        return this.activate(this.group().active - 1)
       case "find":
         return this.openFind(false)
       case "replace":
@@ -2282,11 +2391,15 @@ export class Workbench {
 
   /** The symbols of the active editor, asked for once per state. */
   private async editorSymbols(): Promise<SymbolItem[]> {
-    const tab = this.tabs[this.active]
+    const tab = this.activeTab()
     if (!tab) return []
     if (this.symbols?.bufferId !== tab.bufferId || this.symbols.seq !== tab.seq) {
-      const { symbols } = await this.rpc.call("language/symbols", { bufferId: tab.bufferId })
-      this.symbols = { seq: tab.seq, bufferId: tab.bufferId, items: symbols }
+      const markdown = tab.language === "markdown"
+      // Markdown's symbols are its headings, as VS Code's Markdown extension gives them.
+      const server = this.rpc.call("language/symbols", { bufferId: tab.bufferId })
+      const symbols = markdown ? await server.then((r) => r.symbols, () => []) : (await server).symbols
+      const items = markdown && symbols.length === 0 ? markdownSymbols(await this.readText(tab.path)) : symbols
+      this.symbols = { seq: tab.seq, bufferId: tab.bufferId, items }
     }
     return this.symbols.items
   }
@@ -2329,7 +2442,7 @@ export class Workbench {
         if (mode === "list") return this.pickList?.(Number(item.id))
         if (mode === "symbols") {
           const symbol = this.symbols?.items[Number(item.id)]
-          const tab = this.tabs[this.active]
+          const tab = this.activeTab()
           if (symbol && tab) await this.openAt(tab.path, symbol.line, symbol.start, symbol.end)
           return
         }
@@ -2341,7 +2454,7 @@ export class Workbench {
   }
 
   private async openFind(replace: boolean): Promise<void> {
-    if (!this.tabs[this.active]) return
+    if (!this.activeTab()) return
     this.findModel.show(replace)
     this.focus = "find"
     if (this.findModel.find.text) await this.onFind("search")
@@ -2349,7 +2462,7 @@ export class Workbench {
 
   /** Runs a find bar request on the active tab. */
   private async onFind(intent: FindIntent): Promise<void> {
-    const tab = this.tabs[this.active]
+    const tab = this.activeTab()
     if (intent === "close") {
       this.findModel.open = false
       this.focus = "editor"
@@ -2403,6 +2516,7 @@ export class Workbench {
   private async onFsChanged(params: FsChangedParams): Promise<void> {
     await this.tree.refresh(params.paths)
     for (const state of params.buffers) this.update(state)
+    await this.markdown.filesChanged(params.paths)
     this.extensions?.filesChanged(params.paths)
     this.reportConflicts(params.conflicts)
     this.scheduleScm()
@@ -2424,9 +2538,8 @@ export class Workbench {
     await this.onExplorer({ kind: "activate" })
   }
 
-  /** Sends a command to the active tab. */
-  private async command(command: EditorCommand): Promise<void> {
-    const tab = this.tabs[this.active]
+  /** Sends a command to a buffer: by default the active editor's. */
+  private async command(command: EditorCommand, tab = this.activeTab()): Promise<void> {
     if (!tab) return
     this.update(await this.rpc.call("buffer/command", { bufferId: tab.bufferId, command }))
     this.lang.afterCommand(command)
@@ -2434,22 +2547,21 @@ export class Workbench {
 
   /** Opens a file in a tab, or shows its tab if it is open already. */
   private async openFile(path: string): Promise<void> {
-    const existing = this.tabs.findIndex((t) => t.path === path)
-    if (existing >= 0) {
-      this.active = existing
-    } else {
+    let id = this.tabs.find((t) => t.path === path)?.bufferId
+    if (id === undefined) {
       const state = await this.rpc.call("buffer/open", { path, ...this.textSize })
       // Another name for an open file (a symlink) gets the same buffer back.
       const same = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
-      if (same >= 0) {
-        this.tabs[same] = state
-        this.active = same
-      } else {
+      if (same >= 0) this.tabs[same] = state
+      else {
         this.tabs.push(state)
-        this.active = this.tabs.length - 1
         this.extensions?.opened(state)
       }
+      id = state.bufferId
     }
+    // Files open in the main group: the side one holds previews.
+    this.main.showBuffer(id)
+    this.activeGroup = "main"
     this.focus = "editor"
   }
 
@@ -2459,21 +2571,30 @@ export class Workbench {
     const i = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
     if (i < 0 || state.seq < this.tabs[i]!.seq) return
     this.tabs[i] = state
-    this.extensions?.updated(state, i === this.active)
+    this.extensions?.updated(state, state.bufferId === this.activeTab()?.bufferId)
+    this.markdown.bufferChanged(state)
   }
 
-  /** Makes another tab active. The index wraps around. */
+  /** Makes another tab of the active group active. The index wraps around. */
   private async activate(index: number): Promise<void> {
-    if (this.tabs.length === 0) return
+    const group = this.group()
+    if (group.entries.length === 0) return
     this.lang.closeAll()
-    this.active = (index + this.tabs.length) % this.tabs.length
+    group.activate(index)
     this.focus = "editor"
     // The tab may have been drawn at another size.
-    await this.command({ type: "resize", ...this.textSize })
+    if (group === this.main) await this.command({ type: "resize", ...this.textSize }, this.mainTab())
+  }
+
+  /** Makes a tab of a group active, and the group too. */
+  private async activateIn(group: GroupName, index: number): Promise<void> {
+    if (group === "side" && !this.side) return
+    this.activeGroup = group
+    await this.activate(index)
   }
 
   private async save(): Promise<void> {
-    const tab = this.tabs[this.active]
+    const tab = this.activeTab()
     if (!tab) return
     this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
     this.extensions?.saved(tab)
@@ -2492,7 +2613,9 @@ export class Workbench {
   }
 
   private async closeTab(confirm: Confirm | null): Promise<void> {
-    const tab = this.tabs[this.active]
+    const preview = this.activePreview()
+    if (preview) return this.closePreview(preview)
+    const tab = this.activeTab()
     if (!tab) return
     const confirmed = confirm?.kind === "close" && confirm.bufferId === tab.bufferId
     if (tab.dirty && !confirmed) {
@@ -2501,9 +2624,305 @@ export class Workbench {
     }
     await this.rpc.call("buffer/close", { bufferId: tab.bufferId })
     this.tabs = this.tabs.filter((t) => t.bufferId !== tab.bufferId)
+    this.main.removeBuffer(tab.bufferId)
     this.extensions?.closed(tab)
-    this.active = Math.min(this.active, this.tabs.length - 1)
     this.message = null
+    // Its previews stay open, and show the file as it is saved.
+    for (const p of this.markdown.previews) if (p.resource === tab.path) await this.markdown.load(p)
+  }
+
+  // --- Editor groups ---
+
+  private groupNamed(name: GroupName): EditorGroup | null {
+    return name === "side" ? this.side : this.main
+  }
+
+  /** The group with the editor focus. */
+  private group(): EditorGroup {
+    return (this.activeGroup === "side" ? this.side : null) ?? this.main
+  }
+
+  private buffer(id: number | null): BufferState | undefined {
+    return id === null ? undefined : this.tabs.find((t) => t.bufferId === id)
+  }
+
+  /** The active editor's buffer; none when the active editor is a preview. */
+  private activeTab(): BufferState | undefined {
+    return this.buffer(this.group().bufferId())
+  }
+
+  /** The buffer the main group's editor shows. */
+  private mainTab(): BufferState | undefined {
+    return this.buffer(this.main.bufferId())
+  }
+
+  /** The active editor when it is a Markdown preview. */
+  private activePreview(): MarkdownPreview | null {
+    return this.group().preview()
+  }
+
+  // --- Markdown preview ---
+
+  private async onMarkdown(command: MarkdownCommand): Promise<void> {
+    switch (command) {
+      case "showPreview":
+        return this.showPreview()
+      case "showPreviewToSide":
+        return this.showPreviewToSide(false)
+      case "showLockedPreviewToSide":
+        return this.showPreviewToSide(true)
+      case "showSource":
+        return this.showSource()
+      case "toggleLock":
+        return this.toggleLock()
+      case "refresh":
+        for (const p of this.markdown.previews) await this.markdown.load(p)
+        return
+    }
+  }
+
+  /** The active editor's buffer when it is a Markdown file; else says why not. */
+  private markdownSource(): BufferState | null {
+    const tab = this.activeTab()
+    if (tab && (tab.language === "markdown" || isMarkdownPath(tab.path))) return tab
+    this.flash(tab ? `${basename(tab.path)} is not a Markdown file.` : "Open a Markdown file to preview it.", false)
+    return null
+  }
+
+  /** A new preview of a buffer, at the editor's place. */
+  private newPreview(tab: BufferState, locked: boolean, group: GroupName): MarkdownPreview {
+    const p = this.markdown.create(tab.path, locked)
+    // Until the view is drawn: the editor's size, or half of it at the side.
+    const size = this.previewSize[group] ?? {
+      width: Math.max(1, group === "main" ? this.editor.width - 2 : Math.floor((this.editor.width - 1) / 2) - 2),
+      height: Math.max(1, this.editor.height),
+    }
+    p.resize(size.width, size.height)
+    p.pendingLine = tab.frame.top
+    p.editorTop = tab.frame.top
+    p.cursorLine = this.markdown.enabled("markEditorSelection") ? tab.cursorLine - 1 : -1
+    return p
+  }
+
+  /** Markdown: Open Preview: the preview replaces the editor in its group, in a tab after it. */
+  private async showPreview(): Promise<void> {
+    const tab = this.markdownSource()
+    if (!tab) return
+    this.activeGroup = "main"
+    this.focus = "editor"
+    this.lang.closeAll()
+    // As in VS Code, the group's unlocked preview shows this file now.
+    const open = this.main.previews().find((p) => !p.locked)
+    if (open) {
+      this.main.activate(this.main.findPreview(open))
+      if (open.resource !== tab.path) await this.markdown.retarget(open, tab.path)
+      return
+    }
+    const p = this.newPreview(tab, false, "main")
+    this.main.addPreview(p)
+    await this.markdown.load(p)
+  }
+
+  /** Markdown: Open Preview to the Side, and its locked form: the preview
+   * opens in the side group and the focus stays on the source. Ctrl+K V
+   * again closes the side group's preview. */
+  private async showPreviewToSide(locked: boolean): Promise<void> {
+    const shown = this.side?.preview()
+    // The side preview closes: an unlocked one, or any that has the focus.
+    if (!locked && this.side && shown && (!shown.locked || this.activePreview() === shown)) {
+      this.side.removePreview(shown)
+      this.markdown.close(shown)
+      if (this.side.entries.length === 0) this.side = null
+      this.activeGroup = "main"
+      this.focus = "editor"
+      return
+    }
+    const tab = this.markdownSource()
+    if (!tab) return
+    this.side ??= new EditorGroup()
+    const side = this.side
+    const same = side.previews().find((p) => p.locked === locked && (!locked || p.resource === tab.path))
+    if (same) {
+      side.activate(side.findPreview(same))
+      if (same.resource !== tab.path) await this.markdown.retarget(same, tab.path)
+    } else {
+      const p = this.newPreview(tab, locked, "side")
+      side.addPreview(p)
+      await this.markdown.load(p)
+    }
+    this.activeGroup = "main"
+    this.focus = "editor"
+  }
+
+  /** Markdown: Show Source: the preview's file in the main group, at the preview's place. */
+  private async showSource(): Promise<void> {
+    const p = this.activePreview()
+    if (!p) return this.flash("No Markdown preview has the focus.", false)
+    const line = p.topLine()
+    await this.openFile(p.resource)
+    const tab = this.activeTab()
+    if (tab) await this.command({ type: "scroll", lines: line - tab.frame.top }, tab)
+  }
+
+  /** Closes a preview's tab; an empty side group goes away. */
+  private closePreview(p: MarkdownPreview): void {
+    const side = this.side
+    if (side && side.findPreview(p) >= 0) {
+      side.removePreview(p)
+      if (side.entries.length === 0) {
+        this.side = null
+        this.activeGroup = "main"
+      }
+    } else this.main.removePreview(p)
+    this.markdown.close(p)
+    this.message = null
+  }
+
+  /** Markdown: Toggle Preview Locking, of the focused preview or else the
+   * side one. As in VS Code, a preview that becomes like another of its
+   * group (both unlocked, or both locked to one file) closes that one. */
+  private toggleLock(): void {
+    const p = this.activePreview() ?? this.side?.preview()
+    if (!p) return this.flash("No Markdown preview is open.", false)
+    p.locked = !p.locked
+    const group = this.side && this.side.findPreview(p) >= 0 ? this.side : this.main
+    for (const other of group.previews()) {
+      if (other !== p && other.locked === p.locked && (!p.locked || other.resource === p.resource)) this.closePreview(other)
+    }
+  }
+
+  /** Unlocked previews show the active Markdown editor, as VS Code's
+   * dynamic previews do: when another text editor becomes active, not
+   * while a preview shows a file its links led to. */
+  private followActiveEditor(): void {
+    const tab = this.mainTab()
+    const id = tab?.bufferId ?? null
+    if (id === this.followed) return
+    this.followed = id
+    if (!tab || (tab.language !== "markdown" && !isMarkdownPath(tab.path))) return
+    for (const p of this.markdown.previews) {
+      if (p.locked || p.resource === tab.path) continue
+      p.resource = tab.path
+      p.editorTop = tab.frame.top
+      p.pendingLine = tab.frame.top
+      this.run(() => this.markdown.retarget(p, tab.path))
+    }
+  }
+
+  /** A key for the focused preview. */
+  private async onPreviewKey(p: MarkdownPreview, k: KeyInput): Promise<void> {
+    const intent = p.key(k)
+    if (intent?.kind === "scrolled") return this.previewScrolled(p)
+    if (intent?.kind === "follow") return this.followLink(p, intent.link, intent.ctrl)
+  }
+
+  /** The preview scrolled: the editor next to it scrolls to the same place
+   * (`markdown.preview.scrollEditorWithPreview`). */
+  private async previewScrolled(p: MarkdownPreview): Promise<void> {
+    const tab = this.mainTab()
+    if (!tab || tab.path !== p.resource || this.main.preview() || !this.markdown.enabled("scrollEditorWithPreview")) return
+    const line = p.topLine()
+    if (line === tab.frame.top) return
+    // The editor's state that this scroll brings does not scroll the preview back.
+    p.expectTop = line
+    await this.command({ type: "scroll", lines: line - tab.frame.top }, tab)
+    p.expectTop = null
+  }
+
+  private async previewClick(group: GroupName, row: number, col: number, ctrl: boolean): Promise<void> {
+    const p = this.groupNamed(group)?.preview()
+    if (!p) return
+    this.activeGroup = group
+    this.focus = "editor"
+    this.lang.closeAll()
+    const link = p.linkAt(row, col)
+    if (link < 0) return
+    p.focusedLink = link
+    await this.followLink(p, link, ctrl)
+  }
+
+  /** `markdown.preview.doubleClickToSwitchToEditor`: the source at the line
+   * of the row. A double click on a link only follows the link. */
+  private async previewDoubleClick(group: GroupName, row: number, col: number): Promise<void> {
+    const p = this.groupNamed(group)?.preview()
+    if (!p || !this.markdown.enabled("doubleClickToSwitchToEditor") || p.linkAt(row, col) >= 0) return
+    const line = lineForRow(p.doc, p.scroll + row)
+    await this.openAt(p.resource, line, 0, 0)
+  }
+
+  /** Follows a link of a preview. Ctrl opens a Markdown file in the editor. */
+  private async followLink(p: MarkdownPreview, index: number, ctrl: boolean): Promise<void> {
+    const href = p.doc.links[index]?.href
+    if (href === undefined) return
+    const target = resolveLink(href, p.resource, this.root)
+    switch (target.kind) {
+      case "anchor": {
+        const line = lineFragment(target.fragment)
+        if (line) p.revealLine(line.line)
+        else if (!p.revealFragment(target.fragment)) return this.flash(`No heading '${target.fragment}' in ${basename(p.resource)}.`, false)
+        return this.previewScrolled(p)
+      }
+      case "markdown":
+      case "file": {
+        if (!(await this.isFile(target.path))) return this.flash(`${target.path} was not found.`, true)
+        // A locked preview keeps its file.
+        if (target.kind === "markdown" && !ctrl && !p.locked && this.markdown.openLinksInPreview()) {
+          if (target.fragment) p.pendingFragment = target.fragment
+          return this.markdown.retarget(p, target.path)
+        }
+        return this.openLink(target.path, target.fragment)
+      }
+      case "external":
+        this.ask(
+          { kind: "openExternal", url: target.url },
+          {
+            placeholder: "Do you want vstui to open the external website?",
+            items: [choice("open", "Open", target.url), choice("copy", "Copy", target.url), choice("cancel", "Cancel")],
+          },
+        )
+        return
+      case "refused":
+        return this.flash(target.reason, true)
+    }
+  }
+
+  /** Opens a linked file in the editor: at `#L12`, or at the heading a fragment names. */
+  private async openLink(path: string, fragment: string | null): Promise<void> {
+    const at = fragment ? lineFragment(fragment) : null
+    if (at) return this.openAt(path, at.line, at.col, at.col)
+    if (fragment && isMarkdownPath(path)) {
+      const heading = markdownHeadings(await this.readText(path)).find((h) => slugMatches(h.slug, fragment))
+      if (heading) return this.openAt(path, heading.line, 0, 0)
+    }
+    await this.openFile(path)
+  }
+
+  /** A file's text, for its headings: its open buffer's, or else the
+   * file's (not a huge one's). */
+  private async readText(path: string): Promise<string> {
+    return (await readMarkdownText(this.rpc, path, this.tabs.find((t) => t.path === path)?.bufferId)) ?? ""
+  }
+
+  private async isFile(path: string): Promise<boolean> {
+    if (this.tabs.some((t) => t.path === path)) return true
+    return this.rpc.call("fs/stat", { path }).then(
+      (s) => s.isFile,
+      () => false,
+    )
+  }
+
+  /** The answer to "Do you want vstui to open the external website?". */
+  private openExternal(url: string, answer: string): void {
+    if (answer === "copy") {
+      this.clip = { text: url, linewise: false }
+      this.clipboard.write(url)
+      return this.flash(`Copied ${url}`, false)
+    }
+    if (answer !== "open") return
+    const failed = () => this.flash(`Could not open ${url}`, true)
+    // An opener that fails to start tells so after this returned.
+    const open = this.options.openExternal ?? ((link: string) => openWithSystem(link, { failed: () => this.run(async () => failed()) }))
+    if (!open(url)) failed()
   }
 
   private async quit(confirm: Confirm | null): Promise<void> {
@@ -2541,10 +2960,35 @@ export class Workbench {
     if (this.destroyed) return
     // The picker closed without an answer, for example by a click elsewhere.
     if (!this.picker.open) this.dropAsking()
-    const tab = this.tabs[this.active] ?? null
-    this.editor.state = tab
-    this.editor.hasFocus = this.focus === "editor" && !this.picker.open
-    this.findWidget.visible = this.findModel.open && tab !== null
+    const tab = this.activeTab() ?? null
+    const editorTab = this.mainTab() ?? null
+    const mainPreview = this.main.preview()
+    const groupFocused = (group: GroupName) => this.focus === "editor" && !this.picker.open && this.activeGroup === group
+    this.editor.state = editorTab
+    this.editor.visible = mainPreview === null
+    this.mainPreview.visible = mainPreview !== null
+    this.mainPreview.preview = mainPreview
+    this.mainPreview.hasFocus = groupFocused("main")
+    this.sideColumn.visible = this.side !== null
+    this.sideColumn.borderColor = color(theme.border)
+    this.sidePreview.preview = this.side?.preview() ?? null
+    this.sidePreview.hasFocus = groupFocused("side")
+    const entries = (group: EditorGroup) =>
+      group.entries.map((e) => {
+        if (e.kind === "preview") return { title: e.preview.title(), dirty: false }
+        const t = this.buffer(e.bufferId)
+        return { title: t ? basename(t.path) : "", dirty: t?.dirty ?? false }
+      })
+    this.sideTabBar.tabs = this.side ? entries(this.side) : []
+    this.sideTabBar.activeIndex = this.side?.active ?? -1
+    this.sideTabBar.groupFocused = this.activeGroup === "side"
+    this.tabBar.groupFocused = this.activeGroup === "main" || !this.side
+    const images = this.mainPreview.imagesEnabled()
+    if (images !== this.previewImages) {
+      this.previewImages = images
+      this.markdown.relayoutAll()
+    }
+    this.findWidget.visible = this.findModel.open && editorTab !== null && mainPreview === null
     this.findWidget.hasFocus = this.focus === "find" && !this.picker.open
     this.pickerView.visible = this.picker.open
     // Read back, `width` is the last layout's value, so keep the new one here.
@@ -2552,7 +2996,7 @@ export class Workbench {
     this.pickerView.width = pickerWidth
     this.pickerView.left = Math.max(0, Math.floor((this.renderer.width - pickerWidth) / 2))
     this.pickerView.height = this.pickerView.rows()
-    this.findWidget.status = tab?.find ?? null
+    this.findWidget.status = editorTab?.find ?? null
     this.findWidget.height = this.findWidget.rows()
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
     this.explorer.visible = this.sidebarOpen && this.sidebarView === "explorer"
@@ -2587,8 +3031,8 @@ export class Workbench {
     this.status.branch = scm?.repo ? branchLabel(scm.repo, this.icons.glyph.scm) : ""
     this.placeholder.title = VIEW_TITLES[this.sidebarView]
     this.activity.active = this.sidebarOpen ? this.sidebarView : null
-    this.tabBar.tabs = this.tabs.map((t) => ({ title: basename(t.path), dirty: t.dirty }))
-    this.tabBar.activeIndex = this.active
+    this.tabBar.tabs = entries(this.main)
+    this.tabBar.activeIndex = this.main.active
     this.status.workspace = basename(this.root)
     this.status.remote = this.remote ? `SSH: ${this.remote.host}` : this.icons.glyph.remote
     this.status.remoteActive = this.remote !== null
@@ -2614,7 +3058,7 @@ export class Workbench {
     this.panel.visible = this.panelOpen
     this.panel.hasFocus = this.focus === "panel" && !this.picker.open
     if (this.focus === "panel" && !this.panelOpen) this.focus = "editor"
-    const editorFocused = this.focus === "editor" && !this.picker.open
+    const editorFocused = groupFocused("main") && mainPreview === null
     const gutter = this.editor.gutter()
     const area = { x: this.editor.x + gutter, y: this.editor.y, width: this.editor.textArea().width, height: this.editor.height }
     const primary = tab?.frame.cursors.find((c) => c.primary)

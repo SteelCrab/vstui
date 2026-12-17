@@ -161,3 +161,23 @@ test("the task and snippet commands, their keys and when clauses", () => {
   expect(spec("jumpToPrevSnippetPlaceholder")).toMatchObject({ keys: ["shift+tab"], when: "editorTextFocus && inSnippetMode && !suggestWidgetVisible && hasPrevTabstop" })
   expect(spec("leaveSnippet")).toMatchObject({ keys: ["escape", "shift+escape"], when: "editorTextFocus && inSnippetMode && !suggestWidgetVisible" })
 })
+
+test("the Markdown preview commands have VS Code's ids, titles and keys", () => {
+  const spec = (id: string) => commandSpec(id)!
+  const md = "editorLangId == markdown"
+  expect(spec("markdown.showPreview")).toMatchObject({ title: "Markdown: Open Preview", keys: [{ key: "ctrl+shift+v", when: md }], action: { kind: "markdown", command: "showPreview" } })
+  expect(spec("markdown.showPreviewToSide")).toMatchObject({
+    title: "Markdown: Open Preview to the Side",
+    keys: [{ key: "ctrl+k v", when: `${md} || markdownPreviewFocus` }],
+    action: { kind: "markdown", command: "showPreviewToSide" },
+  })
+  expect(spec("markdown.showLockedPreviewToSide")).toMatchObject({ title: "Markdown: Open Locked Preview to the Side", action: { kind: "markdown", command: "showLockedPreviewToSide" } })
+  expect(spec("markdown.showSource")).toMatchObject({ title: "Markdown: Show Source", keys: [{ key: "ctrl+shift+v", when: "markdownPreviewFocus" }] })
+  expect(spec("markdown.preview.toggleLock")).toMatchObject({ title: "Markdown: Toggle Preview Locking", action: { kind: "markdown", command: "toggleLock" } })
+  expect(spec("markdown.preview.refresh")).toMatchObject({ title: "Markdown: Refresh Preview", action: { kind: "markdown", command: "refresh" } })
+})
+
+test("Ctrl+1 and Ctrl+2 focus the first and the second editor group", () => {
+  expect(commandSpec("workbench.action.focusFirstEditorGroup")).toMatchObject({ title: "View: Focus First Editor Group", keys: ["ctrl+1"], action: { kind: "focusGroup", index: 0 } })
+  expect(commandSpec("workbench.action.focusSecondEditorGroup")).toMatchObject({ title: "View: Focus Second Editor Group", keys: ["ctrl+2"], action: { kind: "focusGroup", index: 1 } })
+})

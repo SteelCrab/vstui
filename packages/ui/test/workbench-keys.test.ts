@@ -83,6 +83,16 @@ describe("context keys", () => {
     expect(tabCommand({ tab: at("x log", 5), settings: on, suggestOpen: true })).toBe("tab")
   })
 
+  test("a focused Markdown preview: markdownPreviewFocus and its webview id, and no text editor", () => {
+    const get = contextKeys(source({ tab: null, preview: { locked: false } }))
+    expect([get("markdownPreviewFocus"), get("activeWebviewPanelId"), get("editorTextFocus"), get("editorLangId")]).toEqual([true, "markdown.preview", false, undefined])
+    const sidebar = contextKeys(source({ tab: null, preview: { locked: true }, focus: "sidebar" }))
+    expect([sidebar("markdownPreviewFocus"), sidebar("activeWebviewPanelId")]).toEqual([false, "markdown.preview"])
+    expect(contextKeys(source({ tab: null, preview: { locked: false }, pickerOpen: true }))("markdownPreviewFocus")).toBe(false)
+    expect(contextKeys(source())("markdownPreviewFocus")).toBe(false)
+    expect(contextKeys(source())("activeWebviewPanelId")).toBeUndefined()
+  })
+
   test("no editor has focus on the welcome page", () => {
     const get = contextKeys(source({ tab: null }))
     expect([get("editorTextFocus"), get("editorFocus"), get("textInputFocus"), get("editorLangId")]).toEqual([false, false, false, undefined])

@@ -4,7 +4,6 @@
 // installed extensions, status bar items and output channels.
 
 import type { BufferState, CellPosition, CompletionEntry, LocationKind, SettingsResult, SettingsState } from "@vstui/protocol"
-import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { resolve as resolvePath } from "node:path"
 import type { RpcClient } from "../rpc"
@@ -21,6 +20,7 @@ import {
   type RunKind, type HostNotifications, type ExtensionInfo, type HostState, type QuickPickItemData, type StatusItemData,
 } from "./protocol"
 import { Uri } from "./vscode/types"
+import { openWithSystem } from "../open-external"
 
 /** What the workbench shows for a host request that waits for the person. */
 export type PickRequest =
@@ -712,18 +712,4 @@ function completionEntry(item: CompletionData): CompletionEntry {
 
 function cursorKey(state: BufferState): string {
   return `${state.cursorLine}:${state.cursorCol}:${state.cursorCount}`
-}
-
-/** Opens a web or mail link with the system's opener, in a session of its own. */
-function openWithSystem(uri: string): boolean {
-  if (!/^(https?|mailto):/i.test(uri)) return false
-  const opener = process.platform === "darwin" ? "open" : "xdg-open"
-  try {
-    const child = spawn(opener, [uri], { detached: true, stdio: "ignore" })
-    child.on("error", () => {})
-    child.unref()
-    return true
-  } catch {
-    return false
-  }
 }

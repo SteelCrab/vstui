@@ -70,6 +70,20 @@ describe("theme files", () => {
     expect(dark.activityBar).toBe("#333333")
   })
 
+  test("the Markdown preview's text colors come from VS Code's ids, with VS Code's defaults", () => {
+    const modern = (label: string) => loadTheme(builtinThemes().find((t) => t.label === label)!).colors
+    const dark = modern("Dark Modern")
+    expect([dark.textLink, dark.textLinkActive, dark.textBlockQuoteBg, dark.textBlockQuoteBorder]).toEqual(["#4daafc", "#4daafc", "#2b2b2b", "#616161"])
+    expect([dark.textCodeBlockBg, dark.textPreformatFg, dark.textPreformatBg, dark.textSeparator]).toEqual(["#2b2b2b", "#d0d0d0", "#3c3c3c", "#21262d"])
+    const light = modern("Light Modern")
+    expect([light.textLink, light.textBlockQuoteBg, light.textCodeBlockBg, light.textPreformatFg]).toEqual(["#005fb8", "#f8f8f8", "#f8f8f8", "#3b3b3b"])
+    // #0000001F over white.
+    expect(light.textPreformatBg).toBe("#e0e0e0")
+    const d = dir({ "t.json": { colors: { "editor.background": "#000000" } } })
+    const plain = loadTheme({ id: "t", label: "T", uiTheme: "vs-dark", path: join(d, "t.json") }).colors
+    expect([plain.textLink, plain.textPreformatFg, plain.textBlockQuoteBorder]).toEqual(["#3794ff", "#d7ba7d", "#003d66"])
+  })
+
   test("colors with alpha are blended over what they are drawn on", () => {
     const d = dir({ "t.json": { colors: { "editor.background": "#000000", "editor.lineHighlightBackground": "#ffffff80", "activityBar.background": "#ff0000", "activityBar.inactiveForeground": "#0000ff00" } } })
     const c = loadTheme({ id: "t", label: "T", uiTheme: "vs-dark", path: join(d, "t.json") }).colors

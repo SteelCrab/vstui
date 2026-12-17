@@ -9,10 +9,12 @@
   },
   "dependencies": {
     "@opentui/core": "0.9.18",
-    "@vstui/protocol": "workspace:*"
+    "@vstui/protocol": "workspace:*",
+    "markdown-it": "^14"
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "@types/markdown-it": "^14",
     "typescript": "^5"
   }
 }

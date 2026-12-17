@@ -64,6 +64,8 @@ type Options = {
   taskTerminal?: TaskTerminal
   /** Requests the server never answers; the start is not awaited. */
   hangs?: string[]
+  /** Opens a web link from a Markdown preview instead of the system's opener. */
+  openExternal?: (url: string) => boolean
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -130,6 +132,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     remote: options.remote ? { ...options.remote, path: root } : null,
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
     taskTerminal: options.taskTerminal,
+    openExternal: options.openExternal,
   })
   const started = e.wb.start(open ? join(root, open) : undefined)
   if (!options.hangs) await started
@@ -2875,5 +2878,541 @@ describe("snippets", () => {
     t.mockInput.pressTab()
     await t.mockInput.typeText("b")
     await until(t, (f) => /console\.log\(a\s+b, value\);/.test(f), "a tab inserted, not a jump")
+  })
+})
+
+describe("markdown preview", () => {
+  const size = { width: 120, height: 30 }
+  const paragraphs = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} of the text.\n`)
+  // Line 0 the title, line 2 the links, Paragraph n on line 2n + 2, Usage on line 64.
+  const README = [
+    "# Project",
+    "",
+    "Read the [guide](docs/guide.md), see [usage](#usage), visit [the site](https://example.com) or [run it](command:workbench.action.quit).",
+    "",
+    ...paragraphs,
+    "## Usage",
+    "",
+    "Run `vstui` in a folder.",
+    "",
+    "```rust",
+    "fn main() {}",
+    "```",
+    "",
+  ].join("\n")
+  const GUIDE = "# Guide\n\nThe guide's text.\n\n## Setup\n\nSet it up.\n\n[back](../README.md#usage)\n"
+  const files = { "README.md": README, "docs/guide.md": GUIDE, "other.md": "# Other\n\nAnother file.\n" }
+
+  /** Runs a palette command by its title. */
+  async function palette(t: TestRendererSetup, title: string): Promise<void> {
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText(title)
+    await shows(t, title)
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes(`> ${title}`), "the palette closed")
+  }
+
+  /** The column of the side group's left border, from its tab bar row;
+   * -1 while there is none. */
+  function sideColumn(frame: string): number {
+    const row = frame.split("\n")[0] ?? ""
+    const preview = row.indexOf("Preview")
+    return preview < 0 ? -1 : row.lastIndexOf("│", preview)
+  }
+
+  /** The text of each row left and right of the side group's border. */
+  function halves(frame: string): { left: string[]; right: string[] } {
+    const x = sideColumn(frame)
+    const rows = frame.split("\n")
+    if (x < 0) return { left: rows, right: [] }
+    return { left: rows.map((r) => r.slice(0, x)), right: rows.map((r) => r.slice(x + 1)) }
+  }
+
+  /** Clicks the first place `text` shows in the side group, `dx` cells into it. */
+  async function clickSide(t: TestRendererSetup, text: string, dx = 1): Promise<void> {
+    const frame = await until(t, (f) => halves(f).right.some((r) => r.includes(text)), `${text} in the side group`)
+    const at = locate(halves(frame).right.join("\n"), text)
+    await t.mockMouse.click(sideColumn(frame) + 1 + at.x + dx, at.y)
+  }
+
+  /** The color of a cell of the screen, as `#rrggbb`. */
+  function cellColor(t: TestRendererSetup, at: { x: number; y: number }, which: "fg" | "bg"): string {
+    let x = 0
+    for (const span of t.captureSpans().lines[at.y]!.spans) {
+      if (at.x < x + span.width) {
+        const [r, g, b] = span[which].toInts()
+        return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`
+      }
+      x += span.width
+    }
+    throw new Error(`no cell at ${at.x}, ${at.y}`)
+  }
+
+  /** The screen position of the first place `text` shows in the side group. */
+  function sideAt(t: TestRendererSetup, text: string): { x: number; y: number } {
+    const frame = t.captureCharFrame()
+    const at = locate(halves(frame).right.join("\n"), text)
+    return { x: sideColumn(frame) + 1 + at.x, y: at.y }
+  }
+
+  /** Clicks the first place `text` shows, `dx` cells into it. */
+  async function clickText(t: TestRendererSetup, text: string, dx = 1): Promise<void> {
+    const at = locate(await shows(t, text), text)
+    await t.mockMouse.click(at.x + dx, at.y)
+  }
+
+  test("Ctrl+Shift+V opens a Markdown preview in place; Ctrl+Shift+V there shows the source again", async () => {
+    const { t } = await setup("README.md", { files, size, kitty: true })
+    await shows(t, "# Project")
+    t.mockInput.pressKey("v", { ctrl: true, shift: true })
+    const frame = await shows(t, "Preview README.md")
+    expect(frame).not.toContain("# Project")
+    expect(frame).toContain("Project")
+    expect(frame).toContain("────────")
+    expect(frame).toContain("Read the guide, see usage, visit the site or run it.")
+    // Both tabs: the source and its preview after it.
+    expect(frame).toMatch(/README\.md.*Preview README\.md/)
+    t.mockInput.pressKey("v", { ctrl: true, shift: true })
+    await shows(t, "# Project")
+  })
+
+  test("Markdown: Open Preview from the palette, without the Kitty keyboard; a text file has no preview", async () => {
+    const { t } = await setup("notes.txt", { files, size })
+    await shows(t, "hello")
+    await palette(t, "Markdown: Open Preview")
+    await shows(t, "notes.txt is not a Markdown file.")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("README")
+    t.mockInput.pressEnter()
+    await shows(t, "# Project")
+    await palette(t, "Markdown: Open Preview")
+    await shows(t, "Preview README.md")
+    await until(t, (f) => !f.includes("# Project"), "the preview in place of the editor")
+  })
+
+  test("the preview shows unsaved edits as they are typed", async () => {
+    const { t, root } = await setup("README.md", { files, size })
+    await shows(t, "# Project")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await shows(t, "Preview README.md")
+    await t.mockInput.typeText("Fresh words ")
+    // In the editor at once; in the preview after the update delay.
+    await shows(t, "Fresh words # Project")
+    await until(t, (f) => halves(f).right.some((r) => r.includes("Fresh words # Project")), "the edit in the preview")
+    expect(readFileSync(join(root, "README.md"), "utf8")).toBe(README)
+  })
+
+  test("Ctrl+K V opens the preview to the side, scrolls with the editor both ways, and Ctrl+K V again closes it", async () => {
+    const { t } = await setup("README.md", { files, size, kitty: true })
+    await shows(t, "# Project")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    let frame = await until(t, (f) => f.includes("Preview README.md") && f.includes("Paragraph 3 of"), "the side preview")
+    // The source keeps the focus: typing goes to the editor.
+    const { left, right } = halves(frame)
+    expect(left.some((r) => r.includes("# Project"))).toBe(true)
+    expect(right.some((r) => r.includes("Project") && !r.includes("#"))).toBe(true)
+    // The editor scrolls: the preview shows the same paragraph at its top.
+    const editor = locate(frame, "Paragraph 3 of")
+    for (let i = 0; i < 4; i++) await t.mockMouse.scroll(editor.x, editor.y, "down")
+    frame = await until(
+      t,
+      (f) => {
+        const top = /Paragraph \d+ of/.exec(halves(f).left[1] ?? "")?.[0]
+        return top !== undefined && (halves(f).right[1] ?? "").includes(top)
+      },
+      "the preview at the editor's top paragraph",
+    )
+    expect(halves(frame).right.some((r) => r.includes("Project"))).toBe(false)
+    // The preview scrolls to its end (Ctrl+2 focuses it): the editor follows,
+    // and the preview stays at its end.
+    t.mockInput.pressKey("2", { ctrl: true })
+    t.mockInput.pressKey("END")
+    frame = await until(t, (f) => halves(f).left.some((r) => r.includes("## Usage")), "the editor at the preview's place")
+    await Bun.sleep(400)
+    frame = await until(t, (f) => halves(f).right.some((r) => r.includes("fn main() {}")), "the preview still at its end")
+    // Ctrl+K V again, from the editor, closes the side preview.
+    t.mockInput.pressKey("1", { ctrl: true })
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await until(t, (f) => !f.includes("Preview README.md"), "the side preview closed")
+  })
+
+  test("Ctrl+K V in the focused side preview closes it, and Ctrl+W closes a preview's tab", async () => {
+    const { t } = await setup("README.md", { files, size, kitty: true })
+    await shows(t, "# Project")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await shows(t, "Preview README.md")
+    t.mockInput.pressKey("2", { ctrl: true })
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await until(t, (f) => !f.includes("Preview README.md"), "the side preview closed")
+    await shows(t, "# Project")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await shows(t, "Preview README.md")
+    // A click focuses the preview.
+    await clickSide(t, "Paragraph 2 of", 0)
+    t.mockInput.pressKey("w", { ctrl: true })
+    await until(t, (f) => !f.includes("Preview README.md"), "the preview tab closed")
+    await shows(t, "# Project")
+    // A focused locked preview closes too.
+    await palette(t, "Markdown: Open Locked Preview to the Side")
+    await shows(t, "[Preview] README.md")
+    t.mockInput.pressKey("2", { ctrl: true })
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await until(t, (f) => !f.includes("[Preview] README.md"), "the locked preview closed")
+  })
+
+  test("the side preview wraps its text to its width, again when the sidebar hides or the window resizes", async () => {
+    const { t } = await setup("README.md", { files, size })
+    await shows(t, "# Project")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    const wraps = (row: string) => (f: string) => halves(f).right.some((r) => r.trimEnd() === ` ${row}`)
+    await until(t, wraps("Read the guide, see usage, visit the"), "the text wrapped to the side group")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, wraps("Read the guide, see usage, visit the site or run it."), "one row in a wider side group")
+    t.resize(70, 30)
+    await until(t, wraps("Read the guide, see usage,"), "the text wrapped to a narrow window")
+  })
+
+  test("a press soon after a click asked about a web link does not answer the question", async () => {
+    const opened: string[] = []
+    const doc = "Line one  \n[the site](https://example.com) now and then.\n"
+    const { t } = await setup("site.md", { files: { "site.md": doc }, size, openExternal: (url) => opened.push(url) > 0 })
+    await shows(t, "[the site]")
+    await palette(t, "Markdown: Open Preview")
+    const frame = await until(t, (f) => f.includes("Preview site.md") && !f.includes("[the site]"), "the preview")
+    const at = locate(frame, "the site")
+    await t.mockMouse.click(at.x + 1, at.y)
+    // The question's items cover the link: the second press of a double
+    // click lands on Open.
+    const asked = await shows(t, "Do you want vstui to open the external website?")
+    expect(asked.split("\n")[at.y]).toContain("Open")
+    await t.mockMouse.click(at.x + 1, at.y)
+    // Keys come after the press: once Escape closed the question, the press was handled.
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("Do you want vstui"), "the question closed")
+    expect(opened).toEqual([])
+    // A double click asks once, and its second press answers nothing.
+    await t.mockMouse.doubleClick(at.x + 1, at.y)
+    await shows(t, "Do you want vstui to open the external website?")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("Do you want vstui"), "the question closed")
+    expect(opened).toEqual([])
+    // Past the double click time, a click on Open answers.
+    await Bun.sleep(700)
+    await t.mockMouse.click(at.x + 1, at.y)
+    await shows(t, "Do you want vstui to open the external website?")
+    await Bun.sleep(700)
+    await t.mockMouse.click(at.x + 1, at.y)
+    await until(t, () => opened.length === 1, "the opener")
+    expect(opened).toEqual(["https://example.com"])
+  })
+
+  test("a double click on a Markdown link follows it once and opens no source", async () => {
+    const docs = { "a.md": "# A\n\nGo [to b](b.md) now.\n", "b.md": "# B\n\nGo [to c](c.md) now.\n", "c.md": "# C\n\nThe end.\n" }
+    const { t } = await setup("a.md", { files: docs, size })
+    await shows(t, "Go [to b](b.md)")
+    await palette(t, "Markdown: Open Preview")
+    const frame = await until(t, (f) => f.includes("Preview a.md") && !f.includes("Go [to b]"), "the preview")
+    const at = locate(frame, "to b")
+    await t.mockMouse.doubleClick(at.x + 1, at.y)
+    await shows(t, "Preview b.md")
+    // Keys come after the presses: once the palette shows, both were handled.
+    t.mockInput.pressKey("F1")
+    await shows(t, "> ")
+    t.mockInput.pressEscape()
+    const after = await until(t, (f) => f.includes("Go to c now."), "b.md in the preview")
+    expect(after).not.toContain("Go [to c](c.md)")
+    expect(after).not.toContain("The end.")
+    expect(after).toContain("Preview b.md")
+  })
+
+  test("a double click in the preview opens the source at that line", async () => {
+    const { t } = await setup("README.md", { files, size })
+    await shows(t, "# Project")
+    await palette(t, "Markdown: Open Preview")
+    const frame = await until(t, (f) => f.includes("Preview README.md") && !f.includes("# Project"), "the preview")
+    const at = locate(frame, "Paragraph 3 of")
+    await t.mockMouse.doubleClick(at.x + 2, at.y)
+    // Paragraph 3 is on line 8.
+    await shows(t, "Ln 9, Col 1")
+    await shows(t, "# Project")
+  })
+
+  test("links: a Markdown file opens in the preview, an anchor scrolls to its heading, a command link is refused", async () => {
+    const e = await setup("README.md", { files, size })
+    const { t } = e
+    await shows(t, "# Project")
+    await palette(t, "Markdown: Open Preview")
+    await until(t, (f) => f.includes("Preview README.md") && !f.includes("# Project"), "the preview")
+    await clickText(t, "guide,")
+    await shows(t, "Preview guide.md")
+    await shows(t, "The guide's text.")
+    // Back to README at its Usage heading.
+    await clickText(t, "back")
+    let frame = await shows(t, "Preview README.md")
+    frame = await until(t, (f) => !f.includes("Paragraph 3 of") && f.includes("Usage"), "README at Usage")
+    // The anchor of the same document.
+    t.mockInput.pressKey("HOME")
+    await shows(t, "Paragraph 3 of")
+    await clickText(t, "usage,")
+    frame = await until(t, (f) => !f.includes("Paragraph 3 of") && f.includes("Run vstui in a folder."), "the Usage heading")
+    t.mockInput.pressKey("HOME")
+    await clickText(t, "run it")
+    await shows(t, "vstui does not open command: links from a Markdown preview.")
+    expect(e.quits).toBe(0)
+  })
+
+  test("a web link asks first: Open runs the opener with the URL, Copy copies it, Cancel does nothing", async () => {
+    const opened: string[] = []
+    const e = await setup("README.md", { files, size, openExternal: (url) => opened.push(url) > 0 })
+    const { t } = e
+    await shows(t, "# Project")
+    await palette(t, "Markdown: Open Preview")
+    await until(t, (f) => f.includes("Preview README.md") && !f.includes("# Project"), "the preview")
+    await clickText(t, "the site")
+    await shows(t, "Do you want vstui to open the external website?")
+    t.mockInput.pressEnter()
+    await until(t, () => opened.length === 1, "the opener")
+    expect(opened).toEqual(["https://example.com"])
+    await clickText(t, "the site")
+    await shows(t, "Do you want vstui to open the external website?")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Copied https://example.com")
+    expect(e.copied).toContain("https://example.com")
+    await clickText(t, "the site")
+    await shows(t, "Do you want vstui to open the external website?")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes("Do you want vstui"), "the question closed")
+    // The clicked link has the focus: Tab moves on, Shift+Tab back, and
+    // Enter follows it: the question again.
+    t.mockInput.pressTab()
+    t.mockInput.pressTab({ shift: true })
+    t.mockInput.pressEnter()
+    await shows(t, "Do you want vstui to open the external website?")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("Do you want vstui"), "the question closed")
+    expect(opened).toEqual(["https://example.com"])
+  })
+
+  test("an unlocked side preview follows the active Markdown editor and its own links; a locked one keeps its file", async () => {
+    const { t } = await setup("README.md", { files, size })
+    await shows(t, "# Project")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await shows(t, "Preview README.md")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("other.md")
+    t.mockInput.pressEnter()
+    await shows(t, "# Other")
+    await shows(t, "Preview other.md")
+    // A text file is no Markdown editor: the preview keeps its file.
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("notes.txt")
+    t.mockInput.pressEnter()
+    await shows(t, "hello")
+    await shows(t, "Preview other.md")
+    // A link in the side preview: the preview shows its file, and stays.
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("README.md")
+    t.mockInput.pressEnter()
+    await shows(t, "Preview README.md")
+    await clickSide(t, "guide,")
+    await shows(t, "Preview guide.md")
+    await Bun.sleep(400)
+    expect(await shows(t, "Preview guide.md")).toContain("The guide's text.")
+    // Locked, it keeps its file when another Markdown editor is active.
+    await palette(t, "Markdown: Toggle Preview Locking")
+    await shows(t, "[Preview] guide.md")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("other.md")
+    t.mockInput.pressEnter()
+    await shows(t, "# Other")
+    await Bun.sleep(400)
+    expect(await shows(t, "[Preview] guide.md")).toContain("The guide's text.")
+    // Closing the source of a preview does not close the preview.
+    t.mockInput.pressKey("w", { ctrl: true })
+    await until(t, (f) => !f.includes("# Other"), "other.md closed")
+    expect(await shows(t, "[Preview] guide.md")).toContain("The guide's text.")
+  })
+
+  test("Markdown: Open Locked Preview to the Side, and Show Source from the preview", async () => {
+    const { t } = await setup("README.md", { files, size, kitty: true })
+    await shows(t, "# Project")
+    await palette(t, "Markdown: Open Locked Preview to the Side")
+    await shows(t, "[Preview] README.md")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("other.md")
+    t.mockInput.pressEnter()
+    await shows(t, "# Other")
+    await Bun.sleep(400)
+    const frame = await shows(t, "[Preview] README.md")
+    expect(halves(frame).right.join("\n")).toContain("Paragraph 3 of")
+    expect(halves(frame).right.join("\n")).not.toContain("Another file.")
+    // Show Source opens the preview's file at the preview's place.
+    t.mockInput.pressKey("2", { ctrl: true })
+    t.mockInput.pressKey("END")
+    await palette(t, "Markdown: Show Source")
+    await until(t, (f) => halves(f).left.some((r) => r.includes("## Usage")), "README at the preview's place")
+  })
+
+  test("the preview takes the Markdown colors of Dark Modern and Light Modern", async () => {
+    const doc = "# Colors\n\nA [link](other.md) and `inline` code.\n\n> Quoted text\n\n```\nplain block\n```\n"
+    const { t } = await setup("colors.md", { files: { ...files, "colors.md": doc }, size })
+    await shows(t, "# Colors")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await until(t, (f) => halves(f).right.some((r) => r.includes("plain block")), "the side preview")
+    // Dark Modern's textLink.foreground, editor.foreground, textPreformat.*,
+    // textBlockQuote.background and textCodeBlock.background.
+    const colors = () => [
+      cellColor(t, sideAt(t, "link"), "fg"),
+      cellColor(t, sideAt(t, "A "), "fg"),
+      cellColor(t, sideAt(t, "A "), "bg"),
+      cellColor(t, sideAt(t, "inline"), "fg"),
+      cellColor(t, sideAt(t, "inline"), "bg"),
+      cellColor(t, sideAt(t, "Quoted"), "bg"),
+      cellColor(t, sideAt(t, "plain block"), "bg"),
+    ]
+    /** The colors once the preview shows; the picker may cover it a while. */
+    const shown = () => {
+      try {
+        return colors()
+      } catch {
+        return []
+      }
+    }
+    await until(t, () => shown()[0] === "#4daafc", "Dark Modern's link color")
+    expect(colors()).toEqual(["#4daafc", "#cccccc", "#1f1f1f", "#d0d0d0", "#3c3c3c", "#2b2b2b", "#2b2b2b"])
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+    await t.mockInput.typeText("light modern")
+    t.mockInput.pressEnter()
+    await until(t, () => shown()[0] === "#005fb8" && !t.captureCharFrame().includes("Select Color Theme"), "Light Modern's link color")
+    // textPreformat.background is #0000001F on the white editor.
+    expect(colors()).toEqual(["#005fb8", "#3b3b3b", "#ffffff", "#3b3b3b", "#e0e0e0", "#f8f8f8", "#f8f8f8"])
+  })
+
+  test("keybindings.json moves Markdown: Open Preview to another key", async () => {
+    const keybindings = JSON.stringify([
+      { key: "ctrl+shift+v", command: "-markdown.showPreview" },
+      { key: "f7", command: "markdown.showPreview", when: "editorLangId == markdown" },
+    ])
+    const { t } = await setup("README.md", { files, size, kitty: true, keybindings })
+    await shows(t, "# Project")
+    t.mockInput.pressKey("v", { ctrl: true, shift: true })
+    // Keys are handled in order: once the palette shows what was typed in
+    // it, Ctrl+Shift+V was handled.
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("handled")
+    const frame = await shows(t, "handled")
+    expect(frame).not.toContain("Preview README.md")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("handled") && f.includes("# Project"), "the palette closed, and the source still there")
+    // The new key opens the preview in place of the source.
+    t.mockInput.pressKey("F7")
+    await until(t, (f) => f.includes("Preview README.md") && !f.includes("# Project") && f.includes("Paragraph 1 of"), "the preview by F7")
+  })
+
+  test("with Kitty graphics a local image draws inline; an image outside the workspace shows its text", async () => {
+    const outside = tempDir("vstui-outside-")
+    const png = readFileSync(join(import.meta.dir, "../assets/icons/explorer.png"))
+    writeFileSync(join(outside, "secret.png"), png)
+    const doc = "# Pictures\n\n![icon](img/icon.png)\n\nBetween.\n\n![secret](secret.png)\n\n![web](https://example.com/a.png)\n"
+    const { t, root } = await setup(undefined, { files: { "pics.md": doc }, size })
+    mkdirSync(join(root, "img"))
+    writeFileSync(join(root, "img/icon.png"), png)
+    symlinkSync(join(outside, "secret.png"), join(root, "secret.png"))
+    await shows(t, "EXPLORER")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("pics.md")
+    t.mockInput.pressEnter()
+    await shows(t, "# Pictures")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await shows(t, "Preview pics.md")
+    const images = () => {
+      const found: ImageRenderable[] = []
+      const walk = (node: Renderable) => {
+        // The activity bar's icons are images too: only the preview's count.
+        if (node instanceof ImageRenderable && node.source !== undefined && node.x > 40) found.push(node)
+        for (const child of node.getChildren()) walk(child as Renderable)
+      }
+      walk(t.renderer.root)
+      return found
+    }
+    const frame = await until(t, (f) => images().length === 1 && f.includes("Between."), "the image inline")
+    const image = images()[0]!
+    const between = locate(frame, "Between.")
+    expect(image.y).toBeLessThan(between.y)
+    expect(image.height).toBeGreaterThan(1)
+    expect(frame).toContain("[image: secret] secret.png")
+    expect(frame).toContain("[image: web] https://example.com/a.png")
+  })
+
+  test("a hostile document opens in the preview, and the window stays responsive", async () => {
+    // Deep nesting last: markdown-it (as in VS Code) drops what is deeper
+    // than its nesting limit.
+    const hostile = [
+      "# Hostile",
+      "$a ".repeat(100_000),
+      `|${" h |".repeat(40)}\n|${"-|".repeat(40)}\n${`|${" cell |".repeat(40)}\n`.repeat(3000)}`,
+      "![a](b.png) ".repeat(5000),
+      "word ".repeat(100_000),
+      `<div>\n${"<b x\n<a 'y\n".repeat(15_000)}`,
+      `${"> ".repeat(20_000)}deep`,
+      `${"- ".repeat(20_000)}deep`,
+    ].join("\n\n")
+    const { t } = await setup(undefined, { files: { "hostile.md": hostile }, size })
+    await shows(t, "EXPLORER")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("hostile.md")
+    t.mockInput.pressEnter()
+    await shows(t, "hostile.md")
+    // It shows soon (about 0.3 s here; a slow CI machine has ten times that).
+    const opening = performance.now()
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await until(t, (f) => halves(f).right.some((r) => r.includes("Hostile")), "the preview")
+    expect(performance.now() - opening).toBeLessThan(3000)
+    // A key after it is answered soon: the preview did not freeze the window.
+    const start = performance.now()
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
+    expect(performance.now() - start).toBeLessThan(2000)
+  })
+
+  test("Go to Definition on a relative link opens the linked file at its heading", async () => {
+    const doc = "# Links\n\nSee [the setup](docs/guide.md#setup) first.\n"
+    const { t } = await setup("links.md", { files: { ...files, "links.md": doc }, size })
+    await shows(t, "See [the setup]")
+    await clickText(t, "the setup", 2)
+    await shows(t, "Ln 3")
+    t.mockInput.pressKey("F12")
+    await shows(t, "Set it up.")
+    // ## Setup is line 5 of guide.md.
+    await shows(t, "Ln 5, Col 1")
+  })
+
+  test("Go to Symbol in Editor lists a Markdown file's headings", async () => {
+    const { t } = await setup("README.md", { files, size, kitty: true })
+    await shows(t, "# Project")
+    t.mockInput.pressKey("o", { ctrl: true, shift: true })
+    await shows(t, "# Project")
+    await shows(t, "## Usage")
+    await t.mockInput.typeText("usage")
+    t.mockInput.pressEnter()
+    await shows(t, "Ln 65,")
   })
 })
