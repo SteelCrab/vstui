@@ -59,6 +59,8 @@ import type { FsReadFileResult } from "./FsReadFileResult";
 import type { FsRenameParams } from "./FsRenameParams";
 import type { FsStatResult } from "./FsStatResult";
 import type { FsWriteFileParams } from "./FsWriteFileParams";
+import type { HighlightParams } from "./HighlightParams";
+import type { HighlightResult } from "./HighlightResult";
 import type { HoverParams } from "./HoverParams";
 import type { HoverResult } from "./HoverResult";
 import type { InitializeParams } from "./InitializeParams";
@@ -78,6 +80,8 @@ import type { LocationsResult } from "./LocationsResult";
 import type { OpenParams } from "./OpenParams";
 import type { OpenVirtualParams } from "./OpenVirtualParams";
 import type { PrepareRenameResult } from "./PrepareRenameResult";
+import type { PreviewImageParams } from "./PreviewImageParams";
+import type { PreviewImageResult } from "./PreviewImageResult";
 import type { RemoteFolder } from "./RemoteFolder";
 import type { RemoteHostsResult } from "./RemoteHostsResult";
 import type { RemoteRecentResult } from "./RemoteRecentResult";
@@ -221,6 +225,8 @@ export interface Methods {
   "tasks/list": { params: Empty; result: TasksListResult };
   "tasks/resolve": { params: TasksResolveParams; result: TasksResolveResult };
   "tasks/configure": { params: TasksConfigureParams; result: TasksConfigureResult };
+  "syntax/highlight": { params: HighlightParams; result: HighlightResult };
+  "markdown/image": { params: PreviewImageParams; result: PreviewImageResult };
   "shutdown": { params: Empty; result: Empty };
 }
 

@@ -9,6 +9,7 @@ use ts_rs::TS;
 pub mod bindings;
 mod debug;
 mod language;
+mod markdown;
 mod snippets;
 mod tasks;
 mod terminal;
@@ -17,6 +18,7 @@ mod variables;
 
 pub use debug::*;
 pub use language::*;
+pub use markdown::*;
 pub use snippets::*;
 pub use tasks::*;
 pub use terminal::*;
@@ -135,6 +137,8 @@ methods! {
     "tasks/list" => TasksList(Empty) -> TasksListResult;
     "tasks/resolve" => TasksResolve(TasksResolveParams) -> TasksResolveResult;
     "tasks/configure" => TasksConfigure(TasksConfigureParams) -> TasksConfigureResult;
+    "syntax/highlight" => SyntaxHighlight(HighlightParams) -> HighlightResult;
+    "markdown/image" => MarkdownImage(PreviewImageParams) -> PreviewImageResult;
     "shutdown" => Shutdown(Empty) -> Empty;
 }
 

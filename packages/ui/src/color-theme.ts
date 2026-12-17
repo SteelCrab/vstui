@@ -123,6 +123,15 @@ const FIELDS = [
   ["suggestSelectedBg", ["editorSuggestWidget.selectedBackground", "quickInputList.focusBackground", "list.activeSelectionBackground"], ["#04395E", "#0060C0", "#0F4A85"], "suggestBg"],
   ["suggestSelectedFg", ["editorSuggestWidget.selectedForeground", "quickInputList.focusForeground", "list.activeSelectionForeground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "suggestSelectedBg"],
   ["suggestHighlight", ["editorSuggestWidget.highlightForeground", "list.highlightForeground"], ["#2AAAFF", "#0066BF", "#F38518"], "suggestBg"],
+  // The Markdown preview.
+  ["textLink", ["textLink.foreground"], ["#3794FF", "#006AB1", "#21A6FF"]],
+  ["textLinkActive", ["textLink.activeForeground"], ["#3794FF", "#006AB1", "#21A6FF"]],
+  ["textBlockQuoteBg", ["textBlockQuote.background"], ["#222222", "#F2F2F2", "@bg"]],
+  ["textBlockQuoteBorder", ["textBlockQuote.border"], ["#007ACC80", "#007ACC80", "#FFFFFF"]],
+  ["textCodeBlockBg", ["textCodeBlock.background"], ["#0A0A0A66", "#DCDCDC66", "#000000"]],
+  ["textPreformatFg", ["textPreformat.foreground"], ["#D7BA7D", "#A31515", "#FFFFFF"]],
+  ["textPreformatBg", ["textPreformat.background"], ["#FFFFFF1A", "#0000001A", "#FFFFFF1A"]],
+  ["textSeparator", ["textSeparator.foreground"], ["#FFFFFF2E", "#0000002E", "#FFFFFF"]],
   // The panel: PROBLEMS and TERMINAL.
   ["panelBg", ["panel.background"], ["@bg", "@bg", "@bg"]],
   ["panelBorder", ["panel.border", "contrastBorder"], ["#80808059", "#80808059", "#6FC3DF"], "panelBg"],
@@ -189,6 +198,8 @@ const CAPTURE_SCOPES: Record<string, string[]> = {
   "function.method": ["entity.name.function.member", "entity.name.function"],
   keyword: ["keyword"],
   label: ["entity.name.label"],
+  // The Markdown preview's headings.
+  "markup.heading": ["markup.heading"],
   module: ["entity.name.namespace"],
   number: ["constant.numeric"],
   operator: ["keyword.operator"],

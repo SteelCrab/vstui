@@ -32,6 +32,8 @@ export type ContextSource = {
   /** A task runs (`taskRunning`). */
   taskRunning?: boolean
   tab: BufferState | null
+  /** The active editor is a Markdown preview (then `tab` is null). */
+  preview?: { locked: boolean } | null
   /** The effective settings, for `config.*` keys. */
   settings: Record<string, unknown>
   /** Keys that extensions set with the `setContext` command. */
@@ -110,6 +112,9 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     // vstui's task commands are there from the start.
     taskCommandsRegistered: true,
     findWidgetVisible: s.findOpen,
+    // The Markdown preview, as VS Code's Markdown extension and webviews set them.
+    markdownPreviewFocus: !s.pickerOpen && s.focus === "editor" && Boolean(s.preview),
+    activeWebviewPanelId: s.preview ? "markdown.preview" : undefined,
     inQuickOpen: s.pickerOpen,
     isLinux: s.platform === "linux",
     isMac: s.platform === "darwin",

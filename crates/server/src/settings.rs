@@ -201,6 +201,86 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::Enum { options: vec!["debugAnyway".into(), "showErrors".into(), "prompt".into(), "abort".into()] },
             SettingValue::Text("prompt".into()),
         ),
+        def(
+            "markdown.preview.breaks",
+            "Breaks",
+            "Markdown",
+            "A line break in a paragraph breaks the line in the Markdown preview.",
+            SettingKind::Boolean,
+            SettingValue::Bool(false),
+        ),
+        def(
+            "markdown.preview.linkify",
+            "Linkify",
+            "Markdown",
+            "Text that looks like a URL becomes a link in the Markdown preview.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "markdown.preview.typographer",
+            "Typographer",
+            "Markdown",
+            "Smart quotes and dashes in the Markdown preview.",
+            SettingKind::Boolean,
+            SettingValue::Bool(false),
+        ),
+        def(
+            "markdown.preview.scrollPreviewWithEditor",
+            "Scroll Preview With Editor",
+            "Markdown",
+            "Scrolling the Markdown editor scrolls the preview to the same place.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "markdown.preview.scrollEditorWithPreview",
+            "Scroll Editor With Preview",
+            "Markdown",
+            "Scrolling the Markdown preview scrolls the editor to the same place.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "markdown.preview.markEditorSelection",
+            "Mark Editor Selection",
+            "Markdown",
+            "Mark the block of the editor's cursor line in the Markdown preview.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "markdown.preview.doubleClickToSwitchToEditor",
+            "Double Click To Switch To Editor",
+            "Markdown",
+            "A double click in the Markdown preview opens the editor at that line.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "markdown.preview.openMarkdownLinks",
+            "Open Markdown Links",
+            "Markdown",
+            "Where a link to another Markdown file opens from the preview: \"inPreview\" shows it in the preview, \"inEditor\" opens it in an editor.",
+            SettingKind::Enum { options: vec!["inPreview".into(), "inEditor".into()] },
+            SettingValue::Text("inPreview".into()),
+        ),
+        def(
+            "markdown.previewFrontMatter",
+            "Preview Front Matter",
+            "Markdown",
+            "How the Markdown preview shows YAML front matter: \"hide\" leaves it out, \"show\" shows it as a code block.",
+            SettingKind::Enum { options: vec!["hide".into(), "show".into()] },
+            SettingValue::Text("hide".into()),
+        ),
+        def(
+            "markdown.math.enabled",
+            "Math",
+            "Markdown",
+            "Show $…$ and $$…$$ math in the Markdown preview in a style of its own (as TeX source).",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
         user_only(def(
             "security.workspace.trust.enabled",
             "Workspace Trust",
@@ -824,7 +904,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 33);
+        assert_eq!(state.schema.len(), 43);
         let on_errors = state.schema.iter().find(|d| d.key == "debug.onTaskErrors").expect("debug.onTaskErrors");
         assert_eq!(on_errors.default, SettingValue::Text("prompt".into()));
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
@@ -916,6 +996,16 @@ mod tests {
                 "vstui.languageServers",
                 "vstui.debugAdapters",
                 "debug.onTaskErrors",
+                "markdown.preview.breaks",
+                "markdown.preview.linkify",
+                "markdown.preview.typographer",
+                "markdown.preview.scrollPreviewWithEditor",
+                "markdown.preview.scrollEditorWithPreview",
+                "markdown.preview.markEditorSelection",
+                "markdown.preview.doubleClickToSwitchToEditor",
+                "markdown.preview.openMarkdownLinks",
+                "markdown.previewFrontMatter",
+                "markdown.math.enabled",
                 "security.workspace.trust.enabled",
                 "remote.SSH.path",
                 "remote.SSH.configFile",

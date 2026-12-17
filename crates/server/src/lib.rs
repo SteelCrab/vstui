@@ -23,6 +23,7 @@ mod globs;
 mod jsonc;
 mod keybindings;
 mod language;
+mod preview;
 mod remote;
 mod settings;
 mod snippets;
@@ -412,6 +413,8 @@ impl Server {
             Request::TasksList(_) => json(tasks::list(&self.root)),
             Request::TasksResolve(p) => self.tasks_resolve(p).and_then(json),
             Request::TasksConfigure(p) => tasks::configure(&self.root, &p).map_err(server_error).and_then(json),
+            Request::SyntaxHighlight(p) => json(preview::highlight(&p)),
+            Request::MarkdownImage(p) => preview::image(&self.root, &p).and_then(json),
             Request::WorkspaceTrust(_) => json(self.current_trust()),
             Request::WorkspaceSetTrust(p) => self.set_trust(p.trusted, p.folder).and_then(json),
             other => self.debug_request(other),
@@ -1293,6 +1296,25 @@ mod tests {
         assert_eq!((changed.buffers[0].buffer_id, changed.buffers[0].frame.lines[0].text.as_str()), (id, "two"));
         assert!(!changed.buffers[0].dirty);
         assert!(changed.conflicts.is_empty());
+    }
+
+    #[test]
+    fn markdown_preview_highlights_fenced_code_and_reads_images_of_the_workspace_only() {
+        let (dir, mut server) = setup();
+        let v = ok(&mut server, Request::SyntaxHighlight(HighlightParams { language: "rust".into(), text: "fn main() {}".into() }));
+        let result: HighlightResult = serde_json::from_value(v).unwrap();
+        assert!(result.lines[0].iter().any(|s| s.style == "keyword"), "{result:?}");
+        // An image of the workspace, for a document in another of its folders.
+        write(&dir.path().join("img/a.png"), "png");
+        let document = dir.path().join("docs/README.md").display().to_string();
+        let image = |path: &Path| PreviewImageParams { path: path.display().to_string(), document: document.clone() };
+        let v = ok(&mut server, Request::MarkdownImage(image(&dir.path().join("img/a.png"))));
+        let result: PreviewImageResult = serde_json::from_value(v).unwrap();
+        assert_eq!(result.data, "cG5n");
+        let other = tempfile::tempdir().unwrap();
+        write(&other.path().join("b.png"), "secret");
+        let refused = server.handle(Request::MarkdownImage(image(&other.path().join("b.png")))).0.unwrap_err();
+        assert!(refused.message.contains("outside the workspace"), "{}", refused.message);
     }
 
     #[test]
