@@ -5,6 +5,7 @@ import type { ChangeKind } from "@vstui/protocol"
 import { bakeIconImages, canvasSize, loadIconMasks, type IconImages, type Mask } from "./activity-icons"
 import type { FileTree } from "./file-tree"
 import { fill, fit, text, width } from "./draw"
+import { t, upper } from "./l10n"
 import { changeColor, changeLetter } from "./scm-view"
 import { color, theme } from "./theme"
 
@@ -19,15 +20,9 @@ export type ActivityItem = SidebarView
 /** The views in activity bar order, from the top; the gear is not one. */
 export const SIDEBAR_VIEWS: SidebarView[] = ["explorer", "search", "scm", "debug", "agents", "remote", "extensions"]
 
-export const VIEW_TITLES: Record<SidebarView, string> = {
-  explorer: "EXPLORER",
-  search: "SEARCH",
-  scm: "SOURCE CONTROL",
-  debug: "RUN AND DEBUG",
-  agents: "AGENTS",
-  remote: "REMOTE",
-  extensions: "EXTENSIONS",
-  settings: "SETTINGS",
+/** A view's title, upper case as VS Code shows it, in the display language. */
+export function viewTitle(view: SidebarView): string {
+  return upper(view === "remote" ? t("Remote") : viewName(view))
 }
 
 /** VS Code's own icons (codicons) as a Nerd Font has them, and plain
@@ -76,16 +71,26 @@ const ICON_COLUMN = 2
 /** Row of a one-cell icon in its tile: the middle one. */
 const GLYPH_ROW = Math.floor(TILE / 2)
 
-/** The names of the views, as the More list shows them. */
-export const VIEW_NAMES: Record<SidebarView, string> = {
-  explorer: "Explorer",
-  search: "Search",
-  scm: "Source Control",
-  debug: "Run and Debug",
-  agents: "Agents",
-  remote: "Remote Explorer",
-  extensions: "Extensions",
-  settings: "Settings",
+/** A view's name, as the More list shows it, in the display language. */
+export function viewName(view: SidebarView): string {
+  switch (view) {
+    case "explorer":
+      return t("Explorer")
+    case "search":
+      return t("Search")
+    case "scm":
+      return t("Source Control")
+    case "debug":
+      return t("Run and Debug")
+    case "agents":
+      return t("Agents")
+    case "remote":
+      return t("Remote Explorer")
+    case "extensions":
+      return t("Extensions")
+    case "settings":
+      return t("Settings")
+  }
 }
 
 /** What a tile of the bar is: a view, More (the views that do not fit),
@@ -287,7 +292,7 @@ export class PlaceholderView extends Renderable {
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
     text(buf, this.x + 1, this.y, this.title, w - 1, color(theme.fg), bg, true)
-    text(buf, this.x + 1, this.y + 2, "Coming in a later stage.", w - 1, color(theme.dim), bg)
+    text(buf, this.x + 1, this.y + 2, t("Coming in a later stage."), w - 1, color(theme.dim), bg)
   }
 }
 
@@ -322,7 +327,7 @@ export class ExplorerView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, "EXPLORER", w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, viewTitle("explorer"), w - 1, color(theme.fg), bg, true)
     const tree = this.tree
     if (!tree) return
     const name = tree.root.split("/").filter(Boolean).pop() ?? tree.root
@@ -418,7 +423,6 @@ export function statusParts(
   return { branch: false, right: fits(false, true) }
 }
 
-const RESTRICTED = " Restricted Mode "
 const PROBLEMS = Symbol("problems")
 const TRUST = Symbol("trust")
 
@@ -475,7 +479,7 @@ export class StatusBar extends Renderable {
     fill(buf, this.x, this.y, this.width, 1, bg)
     this.hits = []
     const remote = this.remote ? ` ${this.remote} ` : ""
-    const restricted = this.restricted ? RESTRICTED : ""
+    const restricted = this.restricted ? ` ${t("Restricted Mode")} ` : ""
     const workspace = ` ${this.workspace} `
     const debug = this.debugging ? ` ▷ ${this.debugging} ` : ""
     const extLeft = debug + this.extensionLeft.map((i) => ` ${i.text} `).join("")

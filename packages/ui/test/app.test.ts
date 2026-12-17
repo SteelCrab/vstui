@@ -8,6 +8,7 @@ import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testin
 import { App, type AppOptions } from "../src/app"
 import { killGroup } from "../src/rpc"
 import { processLauncher, type HostConnection } from "../src/extensions/client"
+import { currentLocale, setMessages } from "../src/l10n"
 import { STALL_MS } from "../src/workbench"
 import type { LaunchTarget } from "../src/cli"
 import { writeExtension } from "./extension-harness"
@@ -29,6 +30,7 @@ afterEach(async () => {
   await env.t.dispose()
   env = null
   removeFakes()
+  setMessages("en", {})
 })
 
 async function setup(
@@ -58,6 +60,7 @@ async function setup(
     onQuit: () => void e.quits++,
     clipboard: { write: () => {} },
     extensions,
+    argvFile: join(config, "argv.json"),
   })
   env = e
   await e.app.start(target)
@@ -148,6 +151,31 @@ describe("app", () => {
     t.mockInput.pressEnter()
     await shows(t, "local.txt")
     expect(readFileSync(join(remote, "hello.txt"), "utf8")).toBe("!hi there\n")
+  })
+
+  test("Configure Display Language in a remote window restarts on the same host and folder, with its tabs", async () => {
+    const { t, app, ssh, remote, config } = await setup({ kind: "remote", host: "box", path: "~/proj" })
+    await shows(t, "SSH: box")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("hello")
+    await shows(t, "hello.txt")
+    t.mockInput.pressEnter()
+    await shows(t, "hi there")
+    const connections = ssh.calls().length
+    await palette(t, "Configure Display Language")
+    await shows(t, "한국어 (ko)")
+    await t.mockInput.typeText("ko")
+    await until(t, (f) => f.includes("한국어 (ko)") && !f.includes("English (en)"), "Korean selected")
+    t.mockInput.pressEnter()
+    await shows(t, "vstui needs to restart")
+    t.mockInput.pressEnter()
+    const korean = JSON.parse(readFileSync(join(import.meta.dir, "../l10n/bundle.l10n.ko.json"), "utf8")) as Record<string, string>
+    await until(t, (f) => f.includes(korean["Explorer"]!.toUpperCase()) && f.includes("hi there") && f.includes("SSH: box"), "the Korean remote window")
+    expect(currentLocale()).toBe("ko")
+    expect(app.current!.target).toEqual({ kind: "remote", host: "box", path: remote })
+    // A new connection, as VS Code reloads a remote window.
+    expect(ssh.calls().length).toBeGreaterThan(connections)
+    expect(JSON.parse(readFileSync(join(config, "argv.json"), "utf8"))).toEqual({ locale: "ko" })
   })
 
   test("closing the connection returns to the folder vstui opened", async () => {

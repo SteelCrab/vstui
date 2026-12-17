@@ -3,10 +3,12 @@
 // picker, and the task runner behind them.
 
 import type { TaskInfo, VariableInput } from "@vstui/protocol"
+import { localTitle } from "./commands"
 import type { PickRequest } from "./extensions/service"
+import { t } from "./l10n"
 import type { RpcClient } from "./rpc"
 import { TaskRunner, type TaskOutcome, type TaskTerminal } from "./task-runner"
-import { TRUST_QUESTION } from "./trust"
+import { trustQuestion } from "./trust"
 
 export type TaskCommand =
   | "runTask"
@@ -91,14 +93,14 @@ export class TasksUi {
       case "test":
         return this.runGroup(command)
       case "terminate":
-        return this.pickRunning("Select a task to terminate", (label) => this.runner.terminate(label), true)
+        return this.pickRunning(t("Select a task to terminate"), (label) => this.runner.terminate(label), true)
       case "restart":
-        return this.pickRunning("Select the task to restart", async (label) => void this.runner.restart(label), false)
+        return this.pickRunning(t("Select the task to restart"), async (label) => void this.runner.restart(label), false)
       case "rerun":
-        if (!this.runner.last) return this.host.flash("There is no task to rerun. Run one with Tasks: Run Task.", false)
+        if (!this.runner.last) return this.host.flash(t("There is no task to rerun. Run one with {0}.", localTitle("Tasks: Run Task")), false)
         return void (await this.runChecked(this.runner.last))
       case "showRunning":
-        return this.pickRunning("Select the task to show its output", async (label) => {
+        return this.pickRunning(t("Select the task to show its output"), async (label) => {
           const run = this.runner.running.get(label)
           if (run) this.host.showTerminal(run.terminalId)
         }, false)
@@ -141,11 +143,11 @@ export class TasksUi {
     const trust = await this.rpc.call("workspace/trust", {}).catch(() => null)
     if (trust && !trust.trusted) {
       const answer = await this.host.pick(
-        items([{ label: "Manage Workspace Trust" }, { label: "Cancel" }], "Tasks are disabled in Restricted Mode. Trust this folder to run them."),
+        items([{ label: t("Manage Workspace Trust") }, { label: t("Cancel") }], t("Tasks are disabled in Restricted Mode. Trust this folder to run them.")),
       )
       if (!Array.isArray(answer) || answer[0] !== 0) return null
       // The trust question; once the folder is trusted the task runs.
-      const yes = await this.host.pick(items([{ label: "Yes, I trust the authors" }, { label: "No, stay in Restricted Mode" }], TRUST_QUESTION))
+      const yes = await this.host.pick(items([{ label: t("Yes, I trust the authors") }, { label: t("No, stay in Restricted Mode") }], trustQuestion()))
       if (!Array.isArray(yes) || yes[0] !== 0) return null
       const state = await this.rpc.call("workspace/setTrust", { trusted: true })
       if (!state.trusted) return null
@@ -180,8 +182,8 @@ export class TasksUi {
   private async pickAndRun(): Promise<void> {
     const tasks = (await this.tasks())?.filter((t) => !t.hide)
     if (!tasks) return
-    if (tasks.length === 0) return this.host.flash("No tasks found. Tasks: Configure Task creates a tasks.json file.", false)
-    const task = await this.pickTask(tasks, "Select the task to run")
+    if (tasks.length === 0) return this.host.flash(t("No tasks found. {0} creates a tasks.json file.", localTitle("Tasks: Configure Task")), false)
+    const task = await this.pickTask(tasks, t("Select the task to run"))
     if (task) await this.runChecked(task.label)
   }
 
@@ -194,18 +196,21 @@ export class TasksUi {
     const preferred = inGroup.find((t) => t.group?.isDefault)
     if (preferred) return void (await this.runChecked(preferred.label))
     if (inGroup.length === 0) {
-      const command = group === "build" ? "Tasks: Configure Default Build Task" : "Tasks: Configure Default Test Task"
-      return this.host.flash(`No ${group} task to run found. ${command} picks one.`, false)
+      const message =
+        group === "build"
+          ? t("No build task to run found. {0} picks one.", localTitle("Tasks: Configure Default Build Task"))
+          : t("No test task to run found. {0} picks one.", localTitle("Tasks: Configure Default Test Task"))
+      return this.host.flash(message, false)
     }
-    const task = await this.pickTask(inGroup, `Select the ${group} task to run`)
+    const task = await this.pickTask(inGroup, group === "build" ? t("Select the build task to run") : t("Select the test task to run"))
     if (task) await this.runChecked(task.label)
   }
 
   private async pickRunning(placeholder: string, act: (label: string) => Promise<void>, all: boolean): Promise<void> {
     const labels = [...this.runner.running.keys()]
-    if (labels.length === 0) return this.host.flash("There are no running tasks.", false)
+    if (labels.length === 0) return this.host.flash(t("There are no running tasks."), false)
     if (labels.length === 1) return act(labels[0]!)
-    const choices = all ? ["All Running Tasks", ...labels] : labels
+    const choices = all ? [t("All Running Tasks"), ...labels] : labels
     const answer = await this.host.pick(items(choices.map((label) => ({ label })), placeholder))
     if (!Array.isArray(answer) || answer[0] === undefined) return
     const chosen = choices[answer[0]]!
@@ -221,12 +226,17 @@ export class TasksUi {
   private async configure(group: "build" | "test" | null): Promise<void> {
     const tasks = await this.tasks()
     if (!tasks) return
-    const template = group === null ? [{ label: "Create tasks.json file from template", description: "Others", detail: "An example of a shell task" }] : []
+    const template = group === null ? [{ label: t("Create tasks.json file from template"), description: t("Others"), detail: t("An example of a shell task") }] : []
     const choices = [...template, ...tasks.map((t) => ({ label: t.label, description: t.source, detail: t.detail ?? undefined }))]
     if (choices.length === 0) {
-      return this.host.flash(`No tasks found. Tasks: Configure Task creates a tasks.json file first.`, false)
+      return this.host.flash(t("No tasks found. {0} creates a tasks.json file first.", localTitle("Tasks: Configure Task")), false)
     }
-    const placeholder = group === null ? "Select a task to configure" : `Select the task to be used as the default ${group} task`
+    const placeholder =
+      group === null
+        ? t("Select a task to configure")
+        : group === "build"
+          ? t("Select the task to be used as the default build task")
+          : t("Select the task to be used as the default test task")
     const answer = await this.host.pick(items(choices, placeholder))
     if (!Array.isArray(answer) || answer[0] === undefined) return
     const index = answer[0] - template.length
@@ -246,7 +256,7 @@ export class TasksUi {
       const answer = await this.host.pick(
         items(
           input.options.map((o) => ({ label: o.label, description: o.label === o.value ? undefined : o.value, picked: o.value === input.default })),
-          input.description || `Select a value for ${input.id}`,
+          input.description || t("Select a value for {0}", input.id),
         ),
       )
       return Array.isArray(answer) && answer[0] !== undefined ? (input.options[answer[0]]?.value ?? null) : null
@@ -257,7 +267,7 @@ export class TasksUi {
     const answer = await this.host.pick({
       kind: "input",
       title: null,
-      prompt: fallback ? `${input.description || input.id} (Enter: ${fallback})` : input.description || null,
+      prompt: fallback ? t("{0} (Enter: {1})", input.description || input.id, fallback) : input.description || null,
       placeholder: fallback || null,
       value: "",
       password: input.password,

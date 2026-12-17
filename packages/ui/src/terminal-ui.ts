@@ -4,6 +4,7 @@
 import type { TerminalExitParams } from "@vstui/protocol"
 import { PANEL_HEIGHT } from "./panel"
 import type { KeyInput } from "./keymap"
+import { t } from "./l10n"
 import type { RpcClient } from "./rpc"
 import { TerminalContent, TerminalModel, type TerminalEntry } from "./terminal"
 import { encodeKey, encodePaste, encodeWheel } from "./terminal-keys"
@@ -210,7 +211,7 @@ export class TerminalUi {
     this.model.remove(entry.id)
     if (this.model.list.length === 0) this.host.empty()
     if (params.code !== 0 && params.code !== null) {
-      this.host.flash(`The terminal process "${entry.name}" terminated with exit code: ${params.code}.`, true)
+      this.host.flash(t('The terminal process "{0}" terminated with exit code: {1}.', entry.name, params.code), true)
     }
   }
 }

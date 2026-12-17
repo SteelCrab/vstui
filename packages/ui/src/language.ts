@@ -16,6 +16,7 @@ import { CompletionModel, CompletionWidget, isWordChar } from "./completion"
 import { HoverModel, HoverWidget, type Cell } from "./hover"
 import { LanguageProviders, serverProvider, type CompletionSet, type LanguageProvider } from "./language-providers"
 import type { KeyInput, LanguageCommand } from "./keymap"
+import { plural, t } from "./l10n"
 import type { PickerItem } from "./picker"
 import { ProblemsContent, ProblemsModel, statusProblems } from "./problems"
 import { RENAME_WIDTH, RenameModel, RenameWidget } from "./rename"
@@ -45,12 +46,20 @@ export interface LanguageHost {
   clipboard?(): string
 }
 
-const NOT_FOUND: Record<LocationKind, string> = {
-  definition: "No definition found",
-  declaration: "No declaration found",
-  typeDefinition: "No type definition found",
-  implementation: "No implementation found",
-  references: "No references found",
+/** What Go to Definition and the like say when nothing is found. */
+function notFound(kind: LocationKind): string {
+  switch (kind) {
+    case "definition":
+      return t("No definition found")
+    case "declaration":
+      return t("No declaration found")
+    case "typeDefinition":
+      return t("No type definition found")
+    case "implementation":
+      return t("No implementation found")
+    case "references":
+      return t("No references found")
+  }
 }
 
 export class LanguageUi {
@@ -277,7 +286,7 @@ export class LanguageUi {
         return
       case "restart":
         await this.rpc.call("language/restart", { bufferId: tab?.bufferId ?? null })
-        this.host.flash("Restarting language servers…", false)
+        this.host.flash(t("Restarting language servers…"), false)
         return
       case "symbols":
       case "back":
@@ -293,9 +302,9 @@ export class LanguageUi {
     void this.providers.locations(tab, kind).then((found) =>
       this.host.run(async () => {
         if (this.host.tab()?.bufferId !== tab.bufferId) return
-        if (found.length === 0) return this.host.flash(NOT_FOUND[kind], false)
+        if (found.length === 0) return this.host.flash(notFound(kind), false)
         if (found.length === 1 && kind !== "references") return this.open(found[0]!)
-        const title = kind === "references" ? `References (${found.length})` : `Definitions (${found.length})`
+        const title = kind === "references" ? t("References ({0})", found.length) : t("Definitions ({0})", found.length)
         this.host.pick(title, found.map((l, i) => this.locationItem(l, i)), (i) => this.open(found[i]!))
       }),
     )
@@ -320,7 +329,7 @@ export class LanguageUi {
       this.host.run(async () => {
         if (seq !== this.hoverSeq || this.host.tab()?.bufferId !== tab.bufferId) return
         if (!result.text.trim()) {
-          if (!at) this.host.flash("No hover information.", false)
+          if (!at) this.host.flash(t("No hover information."), false)
           else if (this.hover.source === "mouse") this.hover.close()
           return
         }
@@ -353,7 +362,7 @@ export class LanguageUi {
 
   private async startRename(tab: BufferState): Promise<void> {
     const prepared = await this.rpc.call("language/prepareRename", { bufferId: tab.bufferId })
-    if (prepared.error || prepared.placeholder === null) return this.host.flash(prepared.error ?? "The element can't be renamed.", true)
+    if (prepared.error || prepared.placeholder === null) return this.host.flash(prepared.error ?? t("The element can't be renamed."), true)
     this.cancelCompletion()
     this.closeHover()
     this.rename.show(prepared.placeholder)
@@ -366,7 +375,7 @@ export class LanguageUi {
     for (const state of result.buffers) this.host.update(state)
     if (result.errors.length > 0) return this.host.flash(result.errors.join("; "), true)
     const files = result.buffers.length + result.files
-    this.host.flash(`Renamed to ${name} in ${files} file${files === 1 ? "" : "s"}.`, false)
+    this.host.flash(plural(files, t("Renamed to {0} in {1} file.", name, files), t("Renamed to {0} in {1} files.", name, files)), false)
   }
 
   /** Closes the boxes, as the tab changed or the picker opened. */
@@ -395,9 +404,9 @@ export class LanguageUi {
     const server = tab?.language ? this.servers.find((s) => s.languages.includes(tab.language!)) : undefined
     if (!server) return ""
     if (server.progress) return `⟳ ${server.progress}`
-    if (server.state === "missing") return `${server.name} not found`
-    if (server.state === "crashed" || server.state === "stopped") return `${server.name} stopped`
-    if (server.state === "starting") return `${server.name} starting…`
+    if (server.state === "missing") return t("{0} not found", server.name)
+    if (server.state === "crashed" || server.state === "stopped") return t("{0} stopped", server.name)
+    if (server.state === "starting") return t("{0} starting…", server.name)
     return ""
   }
 

@@ -4,7 +4,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
-import { parseManifest, type ExtensionManifest } from "./manifest"
+import { t } from "../l10n"
+import { parseManifest, readNls, type ExtensionManifest } from "./manifest"
 import { extractZip, readZip } from "./zip"
 
 export type InstallSource = "vsix" | "gallery" | "folder"
@@ -33,7 +34,11 @@ export class ExtensionStore {
   /** Folders that are not readable extensions, as `folder: reason`, from the last `list`. */
   problems: string[] = []
 
-  constructor(readonly root: string) {}
+  /** `locale` is the display language of the manifests' package.nls texts. */
+  constructor(
+    readonly root: string,
+    readonly locale = "en",
+  ) {}
 
   /** The installed extensions, by id. A folder without an entry in
    * `extensions.json` (copied in by hand) counts, enabled. */
@@ -46,7 +51,7 @@ export class ExtensionStore {
       if (!folder.isDirectory() || folder.name.startsWith(".")) continue
       const path = join(this.root, folder.name)
       try {
-        const manifest = parseManifest(JSON.parse(readFileSync(join(path, "package.json"), "utf8")), path)
+        const manifest = parseManifest(JSON.parse(readFileSync(join(path, "package.json"), "utf8")), path, readNls(path, this.locale))
         const entry = entries.find((e) => e.relativeLocation === folder.name)
         const loose = entries.find((e) => e.identifier.id === manifest.key)
         // A folder left over from an older version loses to the one listed.
@@ -63,7 +68,7 @@ export class ExtensionStore {
    * version of the same extension is replaced and keeps its enabled state. */
   installVsix(bytes: Uint8Array, source: InstallSource): InstalledExtension {
     const packageJson = readZip(bytes).find((e) => e.name === "extension/package.json")
-    if (!packageJson) throw new Error("The VSIX has no extension/package.json.")
+    if (!packageJson) throw new Error(t("The VSIX has no extension/package.json."))
     const probe = parseManifest(JSON.parse(new TextDecoder().decode(packageJson.data)), "")
     const folder = `${probe.key}-${probe.version}`.toLowerCase()
     const entries = this.entries()
@@ -89,7 +94,7 @@ export class ExtensionStore {
       rmSync(temp, { recursive: true, force: true })
     }
     const installed = this.find(probe.key)
-    if (!installed) throw new Error(`${probe.id} was unpacked but cannot be read.`)
+    if (!installed) throw new Error(t("{0} was unpacked but cannot be read.", probe.id))
     return installed
   }
 
@@ -117,7 +122,7 @@ export class ExtensionStore {
   /** A folder right in the extensions folder; throws for any other. */
   private child(folder: string): string {
     const path = resolve(this.root, folder)
-    if (!folder || dirname(path) !== resolve(this.root)) throw new Error(`${folder} is outside the extensions folder`)
+    if (!folder || dirname(path) !== resolve(this.root)) throw new Error(t("{0} is outside the extensions folder", folder))
     return path
   }
 
@@ -127,7 +132,7 @@ export class ExtensionStore {
 
   private require(id: string): InstalledExtension {
     const installed = this.find(id)
-    if (!installed) throw new Error(`Extension '${id}' is not installed.`)
+    if (!installed) throw new Error(t("Extension '{0}' is not installed.", id))
     return installed
   }
 

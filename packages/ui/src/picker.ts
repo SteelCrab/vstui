@@ -6,6 +6,7 @@ import type { FileMatch, SymbolItem } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
 import type { QuickPickItemData } from "./extensions/protocol"
 import { fuzzyMatch } from "./fuzzy"
+import { t } from "./l10n"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
 import { color, theme } from "./theme"
@@ -44,8 +45,6 @@ export type Prompt = {
   /** The query matches the detail too, after the label. */
   searchDetail?: boolean
 }
-
-const FILES_PLACEHOLDER = "Go to file. Type > for commands, @ for symbols."
 
 export class PickerModel {
   open = false
@@ -92,7 +91,7 @@ export class PickerModel {
   showInput(request: { title: string | null; prompt: string | null; placeholder: string | null; value: string; password: boolean; message: string | null }): void {
     this.show(request.value)
     this.custom = { kind: "input", title: request.title, prompt: request.prompt, placeholder: request.placeholder, password: request.password, message: request.message }
-    const note = request.message ?? request.prompt ?? "Press Enter to confirm or Escape to cancel."
+    const note = request.message ?? request.prompt ?? t("Press Enter to confirm or Escape to cancel.")
     this.setItems([{ id: "", label: note, labelMatches: [] }])
   }
 
@@ -149,7 +148,7 @@ export class PickerModel {
   placeholder(): string {
     if (this.prompt) return this.prompt.placeholder
     if (this.list) return this.list.placeholder
-    return this.mode === "symbols" ? "Go to symbol in editor." : FILES_PLACEHOLDER
+    return this.mode === "symbols" ? t("Go to symbol in editor.") : t("Go to file. Type > for commands, @ for symbols.")
   }
 
   /** The prompt's items that match the input, best first, and the typed
@@ -275,15 +274,69 @@ export function filterItems(query: string, items: PickerItem[]): PickerItem[] {
     .map(({ item, match }) => ({ ...item, labelMatches: match.indices }))
 }
 
-const SYMBOL_KINDS = [
-  "", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum",
-  "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key",
-  "null", "enum member", "struct", "event", "operator", "type parameter",
-]
+/** The name of an LSP symbol kind, by its number, as VS Code's symbol picker shows it. */
+function symbolKind(kind: number): string {
+  switch (kind) {
+    case 1:
+      return t("file")
+    case 2:
+      return t("module")
+    case 3:
+      return t("namespace")
+    case 4:
+      return t("package")
+    case 5:
+      return t("class")
+    case 6:
+      return t("method")
+    case 7:
+      return t("property")
+    case 8:
+      return t("field")
+    case 9:
+      return t("constructor")
+    case 10:
+      return t("enum")
+    case 11:
+      return t("interface")
+    case 12:
+      return t("function")
+    case 13:
+      return t("variable")
+    case 14:
+      return t("constant")
+    case 15:
+      return t("string")
+    case 16:
+      return t("number")
+    case 17:
+      return t("boolean")
+    case 18:
+      return t("array")
+    case 19:
+      return t("object")
+    case 20:
+      return t("key")
+    case 21:
+      return t("null")
+    case 22:
+      return t("enum member")
+    case 23:
+      return t("struct")
+    case 24:
+      return t("event")
+    case 25:
+      return t("operator")
+    case 26:
+      return t("type parameter")
+    default:
+      return ""
+  }
+}
 
 /** A symbol of the editor as a picker item; `index` names it. */
 export function symbolItem(symbol: SymbolItem, index: number): PickerItem {
-  const detail = [SYMBOL_KINDS[symbol.kind] ?? "", symbol.detail?.replace(/\s+/g, " ") ?? "", String(symbol.line + 1)]
+  const detail = [symbolKind(symbol.kind), symbol.detail?.replace(/\s+/g, " ") ?? "", String(symbol.line + 1)]
   return {
     id: String(index),
     label: `${"  ".repeat(symbol.depth)}${symbol.name}`,
@@ -338,7 +391,7 @@ export class PickerView extends Renderable {
     if (selected < this.scrollTop) this.scrollTop = selected
     if (selected >= this.scrollTop + visible) this.scrollTop = selected - visible + 1
     if (items.length === 0) {
-      const empty = this.model.query() ? "No results" : ""
+      const empty = this.model.query() ? t("No results") : ""
       text(buf, this.x + 2, this.y + 1, empty, this.width - 3, color(theme.faint), bg)
       return
     }

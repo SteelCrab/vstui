@@ -52,6 +52,7 @@ export type GlobalAction =
   | { kind: "openKeybindings" }
   | { kind: "openKeybindingsFile" }
   | { kind: "selectTheme" }
+  | { kind: "configureLocale" }
   /** VS Code's `type`: inserts `args.text` in the editor. */
   | { kind: "type" }
   | { kind: "nextTab" }

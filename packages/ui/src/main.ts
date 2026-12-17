@@ -1,37 +1,17 @@
 #!/usr/bin/env bun
-// vstui entry point: `vstui [folder | file]`, or a folder on a remote host.
+// vstui entry point: `vstui [folder | file]`, or a folder on a remote host;
+// see `usage` in cli.ts.
 
 import { createCliRenderer } from "@opentui/core"
 import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { App } from "./app"
-import { parseArgs } from "./cli"
+import { localeArg, parseArgs, usage } from "./cli"
 import { exitCode, RENDERER_EXIT_SIGNALS, watchHangup, type Hangup } from "./hangup"
+import { t } from "./l10n"
+import { startLocale } from "./locale"
 import { iconSet } from "./panels"
-
-const USAGE = `Usage: vstui [folder | file]
-       vstui --remote ssh-remote+<host> [remote folder]
-       vstui --folder-uri vscode-remote://ssh-remote+<host>/<remote folder>
-
-Opens the folder, or the file and its folder. A file that does not exist
-yet is created when you save it.
-
-With --remote or --folder-uri, opens a folder on another machine over SSH
-(Remote-SSH). <host> is what ssh takes: user@host or a Host of the SSH config.
-vstui-server is installed on the host when it is missing. Without a remote
-folder, the remote home folder opens. The current folder shows while it
-connects, and stays open if the connection fails.
-
-Environment:
-  VSTUI_SERVER      path of the vstui-server binary
-  VSTUI_ICONS       "nerd" draws one-cell Nerd Font icons, "unicode" plain
-                    symbols; by default the activity bar shows icon images
-                    where the terminal has Kitty graphics or Sixel
-  VSTUI_CONFIG_DIR  folder of the user settings.json (default ~/.config/vstui)
-  VSTUI_EXTENSIONS_DIR
-                    folder of the installed extensions
-                    (default ~/.vstui/extensions)`
 
 function serverBinary(): string {
   const candidates = [
@@ -41,7 +21,7 @@ function serverBinary(): string {
     join(import.meta.dir, "../../../target/release/vstui-server"),
   ]
   const found = candidates.find((p): p is string => !!p && existsSync(p))
-  if (!found) throw new Error("vstui-server not found. Run `cargo build -p vstui-server` or set VSTUI_SERVER.")
+  if (!found) throw new Error(t("vstui-server not found. Run `cargo build -p vstui-server` or set VSTUI_SERVER."))
   return found
 }
 
@@ -50,9 +30,12 @@ function serverBinary(): string {
 const END_GRACE_MS = 2000
 
 async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2))
+  const argv = process.argv.slice(2)
+  // The display language first: the other messages come in it.
+  const { notice } = startLocale({ flag: localeArg(argv), env: process.env })
+  const args = parseArgs(argv)
   if (args.kind === "help") {
-    console.log(USAGE)
+    console.log(usage())
     return
   }
   if (args.kind === "error") throw new Error(args.message)
@@ -71,6 +54,7 @@ async function main(): Promise<void> {
     localFolder,
     logDir: tmpdir(),
     icons: iconSet(process.env.VSTUI_ICONS),
+    notice,
     onQuit: () => {
       renderer.destroy()
       process.exit(0)

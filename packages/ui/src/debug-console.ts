@@ -5,6 +5,7 @@ import type { OptimizedBuffer } from "@opentui/core"
 import { clean } from "./agents-view"
 import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
+import { t, upper } from "./l10n"
 import { LineInput } from "./line-input"
 import type { PanelContent } from "./panel"
 import { color, theme } from "./theme"
@@ -117,7 +118,9 @@ export class DebugConsoleModel {
 
 export class DebugConsoleContent implements PanelContent {
   readonly id = "debugConsole"
-  readonly title = "DEBUG CONSOLE"
+  get title(): string {
+    return upper(t("Debug Console"))
+  }
 
   constructor(readonly model: DebugConsoleModel) {}
 
@@ -146,7 +149,7 @@ export class DebugConsoleContent implements PanelContent {
     buf.drawText(">", x + 1, y + h - 1, color(theme.accent), fieldBg)
     const view = this.model.input.view(Math.max(1, w - 4))
     if (view.text) buf.drawText(view.text, x + 3, y + h - 1, color(theme.bright), fieldBg)
-    else if (!focused) text(buf, x + 3, y + h - 1, "Evaluate an expression in the stopped frame", w - 4, color(theme.faint), fieldBg)
+    else if (!focused) text(buf, x + 3, y + h - 1, t("Evaluate an expression in the stopped frame"), w - 4, color(theme.faint), fieldBg)
     return focused ? { x: x + 3 + view.cursor, y: y + h - 1 } : null
   }
 }

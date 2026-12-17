@@ -25,6 +25,7 @@ Un éditeur de code pour le terminal qui fonctionne comme VS Code : les mêmes c
 - **Approbation de l'espace de travail** : rien de ce qui vient d'un dossier ne s'exécute avant que vous lui accordiez votre confiance. Les serveurs de langage attendent, et les tâches et les sessions de débogage demandent d'abord confirmation.
 - **Vue Agents** : discutez avec un agent de programmation qui s'exécute comme un programme en ligne de commande (paramètre `agents.provider`).
 - **Aperçu Markdown** (Ctrl+Shift+V, Ctrl+K V), avec les paramètres `markdown.*`.
+- **Langues d'affichage** : l'interface dans les 14 langues des modules linguistiques de VS Code, en plus de l'anglais (Configure Display Language, `--locale`).
 
 ## Prérequis
 
@@ -65,6 +66,7 @@ Cela place `vstui` dans le dossier bin global de Bun (`~/.bun/bin` par défaut ;
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui utilise les noms de commandes de VS Code et ses touches par défaut pour L
 | Raccourcis clavier | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Thème de couleurs | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Aperçu Markdown, aperçu sur le côté | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Changer la langue d'affichage | | Configure Display Language |
 | Extensions | Ctrl+Shift+X | View: Show Extensions |
 | Agents | Ctrl+Alt+I | Agents: Open Chat |
 | Quitter | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui lit les formats de fichiers de VS Code (JSON avec commentaires).
 | Raccourcis clavier | `~/.config/vstui/keybindings.json` |
 | Extraits de code de l'utilisateur | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Dossiers approuvés | `~/.config/vstui/trusted-folders.json` |
+| Langue d'affichage | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Paramètres de l'espace de travail | `.vscode/settings.json`, `.vstui/settings.json` (ce dernier l'emporte quand les deux existent) |
 | Tâches | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Configurations de lancement | `.vscode/launch.json`, `.vstui/launch.json` |

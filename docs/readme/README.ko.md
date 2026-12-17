@@ -25,6 +25,7 @@ VS Code처럼 동작하는 터미널용 코드 편집기입니다. 명령, 키, 
 - **작업 영역 신뢰**: 폴더를 신뢰하기 전에는 그 폴더의 어떤 것도 실행하지 않습니다. 언어 서버는 기다립니다. 작업과 디버그 세션은 먼저 묻습니다.
 - **에이전트 보기**: 명령줄 프로그램으로 실행되는 코딩 에이전트와 채팅합니다(설정 `agents.provider`).
 - **Markdown 미리 보기**(Ctrl+Shift+V, Ctrl+K V): `markdown.*` 설정을 지원합니다.
+- **화면 표시 언어**: 영어 외에 VS Code 언어 팩과 같은 14개 언어로 UI를 표시합니다(Configure Display Language, `--locale`).
 
 ## 요구 사항
 
@@ -65,6 +66,7 @@ bun link
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사�
 | 바로 가기 키 | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | 색 테마 | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Markdown 미리 보기, 측면에 미리 보기 | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| 표시 언어 변경 | | Configure Display Language |
 | 확장 | Ctrl+Shift+X | View: Show Extensions |
 | 에이전트 | Ctrl+Alt+I | Agents: Open Chat |
 | 종료 | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui는 VS Code의 파일 형식(주석을 쓸 수 있는 JSON)을 읽습니다
 | 바로 가기 키 | `~/.config/vstui/keybindings.json` |
 | 사용자 코드 조각 | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | 신뢰하는 폴더 | `~/.config/vstui/trusted-folders.json` |
+| 표시 언어 | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | 작업 영역 설정 | `.vscode/settings.json`, `.vstui/settings.json` (둘 다 있으면 이 파일이 우선합니다) |
 | 작업 | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | 시작 구성 | `.vscode/launch.json`, `.vstui/launch.json` |

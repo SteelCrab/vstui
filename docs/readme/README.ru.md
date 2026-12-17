@@ -25,6 +25,7 @@
 - **Доверие рабочей области**: ничего из папки не запускается, пока вы ей не доверяете. Языковые серверы ждут, а задачи и сеансы отладки сначала спрашивают разрешение.
 - **Агенты**: чат с агентом для программирования, который работает как программа командной строки (параметр `agents.provider`).
 - **Предварительный просмотр Markdown** (Ctrl+Shift+V, Ctrl+K V) с параметрами `markdown.*`.
+- **Языки интерфейса**: интерфейс на 14 языках языковых пакетов VS Code, кроме английского (Configure Display Language, `--locale`).
 
 ## Требования
 
@@ -65,6 +66,7 @@ bun link
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui использует названия команд VS Code и его ст�
 | Сочетания клавиш | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Цветовая тема | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Предварительный просмотр Markdown, просмотр сбоку | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Сменить язык интерфейса | | Configure Display Language |
 | Расширения | Ctrl+Shift+X | View: Show Extensions |
 | Агенты | Ctrl+Alt+I | Agents: Open Chat |
 | Выйти | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui читает форматы файлов VS Code (JSON с коммента
 | Сочетания клавиш | `~/.config/vstui/keybindings.json` |
 | Фрагменты кода пользователя | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Доверенные папки | `~/.config/vstui/trusted-folders.json` |
+| Язык интерфейса | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Параметры рабочей области | `.vscode/settings.json`, `.vstui/settings.json` (при наличии обоих действует этот) |
 | Задачи | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Конфигурации запуска | `.vscode/launch.json`, `.vstui/launch.json` |

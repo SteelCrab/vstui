@@ -1,5 +1,7 @@
-import { describe, expect, test } from "bun:test"
-import { hostError, parseArgs } from "../src/cli"
+import { afterEach, describe, expect, test } from "bun:test"
+import { hostError, localeArg, parseArgs, usage } from "../src/cli"
+import { width } from "../src/draw"
+import { setMessages } from "../src/l10n"
 
 describe("parseArgs", () => {
   test("no argument opens the current folder; one opens that folder or file", () => {
@@ -72,5 +74,45 @@ describe("hostError", () => {
     expect(hostError("")).toBe("Type a host, such as user@host.")
     expect(hostError("-oProxyCommand=sh")).toContain("cannot start with -")
     expect(hostError("a b")).toContain("cannot contain spaces")
+  })
+})
+
+describe("--locale", () => {
+  afterEach(() => setMessages("en", {}))
+
+  test("is read before the rest, and the rest still opens", () => {
+    expect(localeArg(["--locale", "ko", "src"])).toBe("ko")
+    expect(localeArg(["--locale=ja"])).toBe("ja")
+    expect(localeArg(["src"])).toBeNull()
+    expect(parseArgs(["--locale", "ko", "src"])).toEqual({ kind: "open", target: { kind: "local", path: "src" } })
+    expect(parseArgs(["--locale=ko", "--help"])).toEqual({ kind: "help" })
+    expect(parseArgs(["--locale"])).toEqual({ kind: "error", message: "--locale needs a locale such as ko or zh-tw." })
+  })
+})
+
+describe("usage", () => {
+  afterEach(() => setMessages("en", {}))
+
+  test("names the forms, the options and the environment", () => {
+    const text = usage()
+    expect(text).toContain("Usage: vstui [folder | file]")
+    expect(text).toContain("       vstui --remote ssh-remote+<host> [remote folder]")
+    expect(text).toContain("--locale <locale>")
+    expect(text).toContain("VSTUI_CONFIG_DIR")
+    expect(text).toContain("argv.json")
+    for (const line of text.split("\n")) expect(width(line), line).toBeLessThanOrEqual(78)
+  })
+
+  test("in another language its lines stay 78 cells wide", () => {
+    setMessages("ja", {
+      "Usage:": "使用法:",
+      folder: "フォルダー",
+      "Opens the folder, or the file and its folder. A file that does not exist yet is created when you save it.":
+        "フォルダー、またはファイルとそのフォルダーを開きます。まだ存在しないファイルは保存したときに作成されます。",
+    })
+    const text = usage()
+    expect(text).toContain("使用法: vstui [フォルダー | file]")
+    expect(text).toContain("フォルダー、またはファイル")
+    for (const line of text.split("\n")) expect(width(line), line).toBeLessThanOrEqual(78)
   })
 })

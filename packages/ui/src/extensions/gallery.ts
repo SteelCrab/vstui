@@ -1,6 +1,7 @@
 // The Open VSX marketplace (https://open-vsx.org): search and download.
 
 import { isExtensionName, isVersion } from "./manifest"
+import { t } from "../l10n"
 
 export type GalleryExtension = {
   namespace: string
@@ -19,14 +20,14 @@ export const DEFAULT_GALLERY = "https://open-vsx.org/api"
 
 function httpUrl(url: string): URL {
   const parsed = new URL(url)
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("The gallery URL must start with http:// or https://")
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error(t("The gallery URL must start with http:// or https://"))
   return parsed
 }
 
 /** Throws unless `namespace` and `name` are plain ids: they go into URLs and folder names. */
 function checkId(namespace: string, name: string): void {
-  if (!isExtensionName(namespace)) throw new Error(`${JSON.stringify(namespace)} is not a valid extension namespace`)
-  if (!isExtensionName(name)) throw new Error(`${JSON.stringify(name)} is not a valid extension name`)
+  if (!isExtensionName(namespace)) throw new Error(t("{0} is not a valid extension namespace", JSON.stringify(namespace)))
+  if (!isExtensionName(name)) throw new Error(t("{0} is not a valid extension name", JSON.stringify(name)))
 }
 
 export class Gallery {
@@ -42,7 +43,7 @@ export class Gallery {
 
   async search(query: string, size: number): Promise<GalleryExtension[]> {
     const url = httpUrl(`${this.base}/-/search?query=${encodeURIComponent(query)}&size=${size}`)
-    const body = (await this.json(url, "search")) as { extensions?: unknown[] }
+    const body = (await this.json(url, t("Search"))) as { extensions?: unknown[] }
     return (body.extensions ?? []).flatMap((e) => {
       const x = e as Record<string, unknown>
       if (typeof x.namespace !== "string" || typeof x.name !== "string") return []
@@ -69,23 +70,23 @@ export class Gallery {
     const url = httpUrl(`${this.base}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`)
     const info = (await this.json(url, what)) as { version?: unknown; files?: { download?: unknown } }
     const version = typeof info.version === "string" ? info.version : ""
-    if (!isVersion(version)) throw new Error(`${what}: the gallery gives the version ${JSON.stringify(version)}, which is not a version such as 1.2.3`)
+    if (!isVersion(version)) throw new Error(t("{0}: the gallery gives the version {1}, which is not a version such as 1.2.3", what, JSON.stringify(version)))
     const download = info.files?.download
-    if (typeof download !== "string") throw new Error(`${what}: the gallery has no download for it`)
+    if (typeof download !== "string") throw new Error(t("{0}: the gallery has no download for it", what))
     const downloadUrl = httpUrl(download)
-    if (url.protocol === "https:" && downloadUrl.protocol !== "https:") throw new Error(`${what}: the download is not https`)
+    if (url.protocol === "https:" && downloadUrl.protocol !== "https:") throw new Error(t("{0}: the download is not https", what))
     const response = await this.fetch(downloadUrl)
-    if (!response.ok) throw new Error(`${what}: the gallery answered ${response.status}`)
+    if (!response.ok) throw new Error(t("{0}: the gallery answered {1}", what, response.status))
     const length = Number(response.headers.get("content-length") ?? 0)
-    if (length > MAX_VSIX) throw new Error(`${what}: the VSIX is too large`)
+    if (length > MAX_VSIX) throw new Error(t("{0}: the VSIX is too large", what))
     const bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.length > MAX_VSIX) throw new Error(`${what}: the VSIX is too large`)
+    if (bytes.length > MAX_VSIX) throw new Error(t("{0}: the VSIX is too large", what))
     return { version, bytes }
   }
 
   private async json(url: URL, what: string): Promise<unknown> {
     const response = await this.fetch(url)
-    if (!response.ok) throw new Error(`${what}: the gallery answered ${response.status}`)
+    if (!response.ok) throw new Error(t("{0}: the gallery answered {1}", what, response.status))
     return response.json()
   }
 }

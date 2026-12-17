@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { contributedSettings, parseManifest, settingTitle } from "../src/extensions/manifest"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { contributedSettings, localizeManifest, parseManifest, readNls, settingTitle } from "../src/extensions/manifest"
+import { tempDir } from "./temp"
 
 const BASE = { name: "hello", publisher: "Acme", version: "1.2.3", displayName: "Hello World", description: "Says hello.", engines: { vscode: "^1.80.0" } }
 
@@ -147,3 +150,77 @@ describe("contributed settings", () => {
   })
 })
 
+
+describe("package.nls", () => {
+  const MANIFEST = {
+    ...BASE,
+    displayName: "%displayName%",
+    description: "%description%",
+    contributes: {
+      commands: [{ command: "hello.say", title: "%say.title%", category: "%category%" }, { command: "hello.plain", title: "Plain" }],
+      configuration: { title: "%config.title%", properties: { "hello.greeting": { type: "string", default: "hi", description: "%greeting.description%" } } },
+      views: { explorer: [{ id: "hello.view", name: "%view.name%" }] },
+    },
+  }
+  const nlsDir = (files: Record<string, unknown>) => {
+    const dir = tempDir("vstui-nls-")
+    for (const [name, json] of Object.entries(files)) writeFileSync(join(dir, name), typeof json === "string" ? json : JSON.stringify(json))
+    return dir
+  }
+  const ENGLISH = {
+    displayName: "Hello World",
+    description: "Says hello.",
+    "say.title": "Say Hello",
+    category: "Hello",
+    "config.title": "Hello",
+    "greeting.description": { message: "The greeting.", comment: ["shown in settings"] },
+    "view.name": "Greetings",
+  }
+
+  test("%key% values take the locale's messages, then package.nls.json", () => {
+    const dir = nlsDir({ "package.nls.json": ENGLISH, "package.nls.ko.json": { displayName: "헬로 월드", "say.title": "인사하기", category: "인사", "view.name": "인사말" } })
+    const m = parseManifest(MANIFEST, dir, readNls(dir, "ko"))
+    expect(m.displayName).toBe("헬로 월드")
+    // Not in the Korean file: English.
+    expect(m.description).toBe("Says hello.")
+    expect(m.commands).toEqual([
+      { command: "hello.say", title: "인사하기", category: "인사", english: "Hello: Say Hello" },
+      { command: "hello.plain", title: "Plain", category: undefined },
+    ])
+    const settings = contributedSettings(m)
+    expect(settings[0]).toMatchObject({ key: "hello.greeting", group: "Hello", description: "The greeting." })
+    expect((m.packageJSON.contributes as { views: { explorer: { name: string }[] } }).views.explorer[0]!.name).toBe("인사말")
+  })
+
+  test("the language of a regional locale, and English without a locale file", () => {
+    const dir = nlsDir({ "package.nls.json": ENGLISH, "package.nls.zh.json": { "say.title": "说你好" }, "package.nls.zh-tw.json": { "say.title": "說你好" } })
+    expect(parseManifest(MANIFEST, dir, readNls(dir, "zh-tw")).commands[0]!.title).toBe("說你好")
+    expect(parseManifest(MANIFEST, dir, readNls(dir, "zh-cn")).commands[0]!.title).toBe("说你好")
+    const english = parseManifest(MANIFEST, dir, readNls(dir, "en")).commands[0]!
+    expect(english).toEqual({ command: "hello.say", title: "Say Hello", category: "Hello" })
+    expect(parseManifest(MANIFEST, dir, readNls(dir, "ja")).commands[0]!.title).toBe("Say Hello")
+  })
+
+  test("with no package.nls.json, a %key% is no English title next to the translated one", () => {
+    const dir = nlsDir({ "package.nls.ko.json": { "say.title": "인사하기", category: "인사" } })
+    const say = parseManifest(MANIFEST, dir, readNls(dir, "ko")).commands[0]!
+    expect(say).toEqual({ command: "hello.say", title: "인사하기", category: "인사" })
+    // Only the title has no English: the category alone is no alias either.
+    const half = nlsDir({ "package.nls.json": { category: "Hello" }, "package.nls.ko.json": { "say.title": "인사하기", category: "인사" } })
+    expect(parseManifest(MANIFEST, half, readNls(half, "ko")).commands[0]!.english).toBeUndefined()
+  })
+
+  test("an unknown key stays; control characters go; a malformed file is left out", () => {
+    const dir = nlsDir({ "package.nls.json": { "say.title": "Say\u001b[31m Hello\u0007" }, "package.nls.ko.json": "{ nope" })
+    const m = parseManifest(MANIFEST, dir, readNls(dir, "ko"))
+    expect(m.commands[0]!.title).toBe("Say[31m Hello")
+    expect(m.displayName).toBe("%displayName%")
+    expect(m.commands[0]!.category).toBe("%category%")
+  })
+
+  test("no nls files: the manifest as written", () => {
+    const dir = nlsDir({})
+    expect(localizeManifest(MANIFEST, readNls(dir, "ko"))).toEqual(MANIFEST)
+    expect(parseManifest(MANIFEST, dir).displayName).toBe("%displayName%")
+  })
+})

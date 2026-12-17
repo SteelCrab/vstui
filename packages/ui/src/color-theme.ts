@@ -5,6 +5,8 @@
 import { readFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { ExtensionInfo } from "./extensions/protocol"
+import { parseJsonc } from "./jsonc"
+import { t } from "./l10n"
 import type { PickerItem } from "./picker"
 
 export type ThemeType = "dark" | "light" | "hc"
@@ -225,37 +227,6 @@ export type LoadedTheme = {
   errors: string[]
 }
 
-/** JSON with comments and trailing commas, as VS Code's theme files.
- * Text inside strings is kept as it is. */
-export function parseJsonc(text: string): unknown {
-  // Tokens: strings as they are, comments dropped, other chars one by one.
-  const tokens: string[] = []
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!
-    if (c === '"') {
-      let j = i + 1
-      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1
-      tokens.push(text.slice(i, j + 1))
-      i = j
-    } else if (c === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++
-      tokens.push("\n")
-    } else if (c === "/" && text[i + 1] === "*") {
-      const end = text.indexOf("*/", i + 2)
-      i = end < 0 ? text.length : end + 1
-      tokens.push(" ")
-    } else tokens.push(c)
-  }
-  // A comma before a closing bracket, with only white space between, goes.
-  const kept = tokens.filter((t, i) => {
-    if (t !== ",") return true
-    let j = i + 1
-    while (j < tokens.length && /^\s$/.test(tokens[j]!)) j++
-    return tokens[j] !== "}" && tokens[j] !== "]"
-  })
-  return JSON.parse(kept.join(""))
-}
-
 const THEMES_DIR = join(import.meta.dir, "..", "themes")
 
 const BUILTIN: ThemeInfo[] = [
@@ -315,11 +286,22 @@ export function themeSettingValue(info: ThemeInfo, vscodeFile: boolean): string 
   return vscodeFile ? info.id : themeSettingName(info)
 }
 
-const GROUPS: Record<ThemeType, string> = { dark: "dark themes", light: "light themes", hc: "high contrast themes" }
+/** The group a built-in theme is listed in, as VS Code's theme picker names it. */
+function groupName(type: ThemeType): string {
+  switch (type) {
+    case "dark":
+      return t("dark themes")
+    case "light":
+      return t("light themes")
+    case "hc":
+      return t("high contrast themes")
+  }
+}
 
-/** Themes as picker items: the id is the setting's value. */
+/** Themes as picker items: the id is the setting's value. Theme names stay
+ * as their makers wrote them. */
 export function themeItems(themes: ThemeInfo[]): PickerItem[] {
-  return themes.map((t) => ({ id: themeSettingName(t), label: t.label, labelMatches: [], detail: t.extension ?? GROUPS[themeType(t.uiTheme)] }))
+  return themes.map((info) => ({ id: themeSettingName(info), label: info.label, labelMatches: [], detail: info.extension ?? groupName(themeType(info.uiTheme)) }))
 }
 
 /** Whether `path` is in the folder `root`. */
@@ -340,7 +322,7 @@ type Raw = { colors: Record<string, string>; rules: TokenRule[]; errors: string[
  * the path as the theme gives it. */
 function readJson(path: string, raw: Raw, written = path): unknown {
   if (raw.root && !inside(raw.root, path)) {
-    raw.errors.push(`"${written}" is outside the extension's folder`)
+    raw.errors.push(t("\"{0}\" is outside the extension's folder", written))
     return undefined
   }
   try {

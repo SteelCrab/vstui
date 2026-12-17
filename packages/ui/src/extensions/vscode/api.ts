@@ -1,6 +1,7 @@
 // The `vscode` module that extensions import: namespaces over the host,
 // plus the classes and enums.
 
+import { t } from "../../l10n"
 import type { ExtensionHost } from "../host"
 import type { QuickPickItemData, StatusItemData } from "../protocol"
 import { makeConfiguration } from "./configuration"
@@ -38,6 +39,20 @@ const never = <T>() => new EventEmitter<T>().event
 
 const toBase64 = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")
 const fromBase64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"))
+
+/** A bundle's own message for `key`: none for inherited names such as `constructor`. */
+function bundleMessage(bundle: Record<string, string> | undefined, key: string): string | undefined {
+  return bundle && Object.hasOwn(bundle, key) ? bundle[key] : undefined
+}
+
+/** `vscode.l10n`'s placeholders: `{0}` or `{name}` from `args`; one without
+ * an argument stays. */
+function formatL10n(text: string, args: Record<string | number, unknown> | unknown[]): string {
+  return text.replace(/\{([^}]+)\}/g, (all, key: string) => {
+    const value = (args as Record<string, unknown>)[key]
+    return value === undefined ? all : String(value)
+  })
+}
 
 /** A server error such as `FileNotFound: /a: ...` as a FileSystemError. */
 function fsError(e: unknown, uri: Uri): Error {
@@ -460,11 +475,11 @@ export function createVscodeApi(host: ExtensionHost) {
     createTerminal: () => unsupported("window.createTerminal"),
     showNotebookDocument: () => unsupported("window.showNotebookDocument"),
     async showOpenDialog(options: { title?: string; defaultUri?: Uri } = {}) {
-      const path = await inputBox({ prompt: options.title ?? "Path of the file to open", value: options.defaultUri?.fsPath ?? host.root })
+      const path = await inputBox({ prompt: options.title ?? t("Path of the file to open"), value: options.defaultUri?.fsPath ?? host.root })
       return path ? [Uri.file(path)] : undefined
     },
     async showSaveDialog(options: { title?: string; defaultUri?: Uri } = {}) {
-      const path = await inputBox({ prompt: options.title ?? "Path to save to", value: options.defaultUri?.fsPath ?? host.root })
+      const path = await inputBox({ prompt: options.title ?? t("Path to save to"), value: options.defaultUri?.fsPath ?? host.root })
       return path ? Uri.file(path) : undefined
     },
     async showWorkspaceFolderPick() {
@@ -702,7 +717,10 @@ export function createVscodeApi(host: ExtensionHost) {
     appName: "vstui",
     appRoot: process.cwd(),
     appHost: "terminal",
-    language: (process.env.LANG ?? "en").split(/[._]/)[0] || "en",
+    /** The display language vstui shows, never the system's `$LANG`. */
+    get language() {
+      return host.locale
+    },
     get machineId() {
       return host.machineId
     },
@@ -875,17 +893,31 @@ export function createVscodeApi(host: ExtensionHost) {
     onDidChange: host.onDidChangeExtensions.event,
   }
 
+  // l10n: each extension gets its own bundle. The namespaces are shared by
+  // the extensions of this host, so the caller is found from the stack, as
+  // for the disposables it makes (see `callerExtension`).
   const l10n = {
-    t(message: string | { message: string; args?: unknown[] }, ...args: unknown[]): string {
-      const text = typeof message === "string" ? message : message.message
-      const values = typeof message === "string" ? (args.length === 1 && typeof args[0] === "object" && args[0] ? args[0] : args) : (message.args ?? [])
-      return text.replace(/\{(\w+)\}/g, (all, key: string) => {
-        const v = (values as Record<string, unknown>)[key]
-        return v === undefined ? all : String(v)
-      })
+    t(...params: unknown[]): string {
+      const bundle = host.l10nBundle(host.callerExtension()).contents
+      const first = params[0]
+      if (typeof first === "string") {
+        const rest = params.slice(1)
+        // Rest args, or one object of named args.
+        const args = typeof rest[0] === "object" && rest[0] !== null ? (rest[0] as Record<string, unknown>) : rest
+        return formatL10n(bundleMessage(bundle, first) ?? first, args)
+      }
+      const options = (first ?? {}) as { message?: unknown; args?: Record<string | number, unknown> | unknown[]; comment?: string | string[] }
+      const text = typeof options.message === "string" ? options.message : ""
+      const key = options.comment ? `${text}/${Array.isArray(options.comment) ? options.comment.join("") : options.comment}` : text
+      return formatL10n(bundleMessage(bundle, key) ?? text, options.args ?? [])
     },
-    bundle: undefined,
-    uri: undefined,
+    get bundle() {
+      return host.l10nBundle(host.callerExtension()).contents
+    },
+    get uri() {
+      const path = host.l10nBundle(host.callerExtension()).path
+      return path ? Uri.file(path) : undefined
+    },
   }
 
   return {

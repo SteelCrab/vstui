@@ -8,10 +8,12 @@ import { basename, dirname, join, resolve } from "node:path"
 import type { LaunchTarget } from "./cli"
 import { processLauncher, type HostLauncher } from "./extensions/client"
 import { extensionsDir } from "./extensions/store"
+import { t } from "./l10n"
+import { useLocale } from "./locale"
 import type { Icons } from "./panels"
 import { killGroup, spawnServer, type ServerProcess } from "./rpc"
 import { connectRemote, RemoteError } from "./ssh"
-import { Workbench, type Clipboard } from "./workbench"
+import { Workbench, type Clipboard, type OpenEditors } from "./workbench"
 
 export type AppOptions = {
   /** The local vstui-server binary; also what is installed on remote hosts. */
@@ -32,6 +34,10 @@ export type AppOptions = {
    * ~/.vstui/extensions, and a host process per window, on this machine
    * also for a remote folder. */
   extensions?: { dir: string; launcher?: HostLauncher } | false
+  /** The argv.json Configure Display Language writes; see `argvPath`. */
+  argvFile?: string
+  /** A message for the first window, such as why the display language is English. */
+  notice?: string | null
 }
 
 /** The folder shown and the server behind it. */
@@ -72,12 +78,15 @@ export class App {
   private readonly windows = new Set<Workbench>()
   /** Where Close Remote Connection goes. */
   private localFolder: string
+  /** A message for the next window to show. */
+  private notice: string | null
 
   constructor(
     private readonly renderer: CliRenderer,
     private readonly options: AppOptions,
   ) {
     this.localFolder = options.localFolder
+    this.notice = options.notice ?? null
   }
 
   /** The folder shown; null before start and after quit. */
@@ -93,18 +102,28 @@ export class App {
     const { root, file } = localTarget(target.kind === "local" ? (target.path ?? this.localFolder) : this.localFolder)
     const session = await this.openLocal(root)
     this.localFolder = session.root
-    await this.show(session, file)
+    await this.show(session, file ? { files: [file], active: file } : undefined)
     if (target.kind === "remote") void this.switchTo(target)
   }
 
+  /** Shows the same folder again in a new window in the display language
+   * `locale`, with `open`'s files, as VS Code restarts to change its
+   * language. The window asked about unsaved changes already. */
+  async restart(locale: string, open: OpenEditors): Promise<void> {
+    const session = this.session
+    if (!session) return
+    await this.switchTo(session.target, { open, locale })
+  }
+
   /** Shows `target` in place of the current folder. The current window stays
-   * until the new folder is open, so a failure leaves it working. */
-  async switchTo(target: LaunchTarget): Promise<void> {
+   * until the new folder is open, so a failure leaves it working. A restart
+   * gives the display language and the files to open. */
+  async switchTo(target: LaunchTarget, restart?: { open: OpenEditors; locale: string }): Promise<void> {
     const notify = (text: string, error: boolean) => this.workbench?.notify(text, error)
     if (this.quitting) return
     if (this.switching) {
       const busy = this.switching
-      return notify(busy.kind === "remote" ? `Already connecting to ${busy.host}…` : "Already opening the local folder…", false)
+      return notify(busy.kind === "remote" ? t("Already connecting to {0}…", busy.host) : t("Already opening the local folder…"), false)
     }
     this.switching = target
     const connecting = new AbortController()
@@ -114,13 +133,18 @@ export class App {
         target.kind === "local"
           ? await this.openLocal(localTarget(target.path ?? this.localFolder).root)
           : await this.openRemote(target.host, target.path, (text) => notify(text, false), connecting.signal)
-      // Edits may have come in while it connected: ask about them again.
-      if (this.quitting || !(await (this.workbench?.confirmLeave() ?? true)) || this.quitting) {
+      // Edits may have come in while it connected: ask about them again. A
+      // restart asked right before: only edits made since then are asked
+      // about.
+      if (this.quitting || !(await (this.workbench?.confirmLeave(restart !== undefined) ?? true)) || this.quitting) {
         await next.server.stop()
         return
       }
+      // The tabs as they are now: one may have opened meanwhile.
+      const open = restart && (this.workbench?.openEditors() ?? restart.open)
       await this.close()
-      await this.show(next)
+      if (restart) this.notice = useLocale(restart.locale)
+      await this.show(next, open)
     } catch (e) {
       if (!this.quitting) notify(message(e), true)
     } finally {
@@ -222,14 +246,16 @@ export class App {
     return { dir: options?.dir ?? extensionsDir(), launcher: options?.launcher ?? processLauncher(this.logPath("extensions")) }
   }
 
-  /** Builds the window of `session`. */
-  private async show(session: Session, file?: string): Promise<void> {
+  /** Builds the window of `session`, with `open`'s files. */
+  private async show(session: Session, open?: OpenEditors): Promise<void> {
     this.session = session
     const target = session.target
     const remote = target.kind === "remote" ? { host: target.host, path: session.root } : null
     const workbench = new Workbench(this.renderer, session.server.client, session.root, {
       onQuit: () => void this.quit(),
       onSwitch: (to) => void this.switchTo(to),
+      onRestart: (locale, editors) => void this.restart(locale, editors),
+      argvFile: this.options.argvFile,
       remote,
       local: this.helper!.client,
       icons: this.options.icons,
@@ -248,7 +274,10 @@ export class App {
     } catch {
       // A renderer without a terminal session (tests) has no title.
     }
-    await workbench.start(file)
+    await workbench.start(open)
+    const notice = this.notice
+    this.notice = null
+    if (notice) workbench.notify(notice, true)
   }
 }
 

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { TextAttributes } from "@opentui/core"
 import {
   DEFAULT_MARKDOWN_SETTINGS,
@@ -16,6 +16,7 @@ import {
   type PreviewDoc,
   type Segment,
 } from "../src/markdown-render"
+import { setMessages } from "../src/l10n"
 
 const render = (src: string, width = 30, options: Partial<LayoutOptions> = {}, settings: Partial<MarkdownSettings> = {}) =>
   renderMarkdown(src, { ...DEFAULT_MARKDOWN_SETTINGS, ...settings }, { width, ...options })
@@ -461,5 +462,18 @@ describe("hostile documents", () => {
   test("a document past the row limit says it stops", () => {
     const doc = render("line\n\n".repeat(200_000), 80)
     expect(rows(doc).at(-1)).toContain("too long")
+  })
+})
+
+describe("display language", () => {
+  afterEach(() => setMessages("en", {}))
+
+  test("the preview's own texts are translated; a wide note wraps inside the pane", () => {
+    setMessages("ja", { "[image: {0}]": "[画像: {0}]", "… {0} more rows": "… ほかに {0} 行あります。表示できる行数の上限に達しました。" })
+    expect(rows(render("![ロゴ](logo.png)", 40))).toEqual(["[画像: ロゴ] logo.png"])
+    const body = "| 1 | 2 |\n".repeat(MAX_TABLE_ROWS + 50)
+    const doc = render(`| a | b |\n|-|-|\n${body}`, 20)
+    for (const row of rows(doc)) expect(Bun.stringWidth(row)).toBeLessThanOrEqual(20)
+    expect(rows(doc).slice(-4).join(" ")).toContain("ほかに 50 行あります。")
   })
 })

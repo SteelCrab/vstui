@@ -2,8 +2,9 @@
 
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { FindQuery, FindStatus } from "@vstui/protocol"
-import { fill, text } from "./draw"
+import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
+import { t } from "./l10n"
 import { LineInput } from "./line-input"
 import { color, theme } from "./theme"
 
@@ -118,8 +119,8 @@ export class FindWidget extends Renderable {
     for (const { option, label } of TOGGLES) {
       const on = this.model[option]
       buf.drawText(label, this.x + x, this.y, color(on ? theme.bright : theme.dim), color(on ? theme.toggleOn : theme.widget))
-      this.hits.push({ start: x, end: x + label.length, option })
-      x += label.length + 1
+      this.hits.push({ start: x, end: x + width(label), option })
+      x += width(label) + 1
     }
     const error = this.status?.error
     text(buf, this.x + x + 1, this.y, this.statusText(), this.width - x - 2, color(error ? theme.error : theme.fg), bg)
@@ -127,7 +128,7 @@ export class FindWidget extends Renderable {
     let row = 1
     if (this.model.replaceMode) {
       this.drawField(buf, this.y + row, this.model.replace, "replace", fieldWidth)
-      const hint = "↵ one  Alt+↵ all"
+      const hint = `${t("↵ one")}  ${t("Alt+↵ all")}`
       text(buf, this.x + 2 + fieldWidth + 1, this.y + row, hint, this.width - fieldWidth - 4, color(theme.dim), bg)
       row++
     }
@@ -145,15 +146,15 @@ export class FindWidget extends Renderable {
     fill(buf, this.x + 2, y, w, 1, fieldBg)
     const view = input.view(w - 1)
     if (view.text) buf.drawText(view.text, this.x + 2, y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 2, y, field === "find" ? "Find" : "Replace", w, color(theme.faint), fieldBg)
+    else text(buf, this.x + 2, y, field === "find" ? t("Find") : t("Replace"), w, color(theme.faint), fieldBg)
     if (focused) this._ctx.setCursorPosition(this.x + 2 + view.cursor + 1, y + 1, true)
   }
 
   private statusText(): string {
     const s = this.status
-    if (s?.error) return "Bad regex"
+    if (s?.error) return t("Bad regex")
     if (!this.model.find.text || !s) return ""
-    if (s.matchCount === 0) return "No results"
-    return `${s.current ?? "?"} of ${s.matchCount}`
+    if (s.matchCount === 0) return t("No results")
+    return t("{0} of {1}", s.current ?? "?", s.matchCount)
   }
 }

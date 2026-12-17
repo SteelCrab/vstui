@@ -6,6 +6,7 @@ import type { Problem, ProblemSeverity } from "@vstui/protocol"
 import { basename, dirname, relative } from "node:path"
 import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
+import { t, upper } from "./l10n"
 import { LineInput } from "./line-input"
 import type { PanelContent } from "./panel"
 import { color, rowFg, theme } from "./theme"
@@ -73,7 +74,7 @@ export class ProblemsModel {
       const fileMatches = needle !== "" && shown.toLowerCase().includes(needle)
       const problems = [...this.files.get(path)!.values()]
         .flat()
-        .filter((p) => !needle || fileMatches || [p.message, p.source ?? "", p.code ?? ""].some((t) => t.toLowerCase().includes(needle)))
+        .filter((p) => !needle || fileMatches || [p.message, p.source ?? "", p.code ?? ""].some((s) => s.toLowerCase().includes(needle)))
       if (problems.length === 0) continue
       const folder = dirname(shown)
       rows.push({ kind: "file", path, name: basename(path), folder: folder === "." ? "" : folder, count: problems.length })
@@ -138,7 +139,9 @@ const PROBLEM_PAGE = 8
 /** Draws the problems in the panel: a filter line, then the rows. */
 export class ProblemsContent implements PanelContent {
   readonly id = "problems"
-  readonly title = "PROBLEMS"
+  get title(): string {
+    return upper(t("Problems"))
+  }
   private scrollTop = 0
 
   constructor(private readonly model: ProblemsModel) {}
@@ -156,11 +159,11 @@ export class ProblemsContent implements PanelContent {
     fill(buf, x + 1, y, fieldWidth, 1, fieldBg)
     const view = this.model.filter.view(fieldWidth - 2)
     if (view.text) buf.drawText(view.text, x + 2, y, color(theme.bright), fieldBg)
-    else text(buf, x + 2, y, "Filter (e.g. text)", fieldWidth - 2, color(theme.faint), fieldBg)
+    else text(buf, x + 2, y, t("Filter (e.g. text)"), fieldWidth - 2, color(theme.faint), fieldBg)
     const rows = this.model.rows()
     const visible = h - 1
     if (rows.length === 0) {
-      const empty = this.model.filter.text ? "No problems match the filter." : "No problems have been detected in the workspace."
+      const empty = this.model.filter.text ? t("No problems match the filter.") : t("No problems have been detected in the workspace.")
       text(buf, x + 2, y + 1, empty, w - 3, color(theme.dim), bg)
       return focused ? { x: x + 2 + view.cursor, y } : null
     }
@@ -189,7 +192,7 @@ export class ProblemsContent implements PanelContent {
       let at = x + 6
       const message = p.message.replace(/\s*\n\s*/g, " ")
       at += text(buf, at, rowY, message, w - 7, ink(theme.fg), rowBg)
-      const where = `${p.source ? `${p.source}${p.code ? `(${p.code})` : ""} ` : ""}[Ln ${p.line + 1}, Col ${p.column + 1}]`
+      const where = `${p.source ? `${p.source}${p.code ? `(${p.code})` : ""} ` : ""}[${t("Ln {0}, Col {1}", p.line + 1, p.column + 1)}]`
       if (at + 2 < x + w) text(buf, at + 2, rowY, where, x + w - at - 3, ink(theme.dim), rowBg)
     }
     return focused ? { x: x + 2 + view.cursor, y } : null

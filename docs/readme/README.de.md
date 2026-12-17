@@ -25,6 +25,7 @@ Ein Code-Editor für das Terminal, der wie VS Code funktioniert: dieselben Befeh
 - **Arbeitsbereichsvertrauen**: Aus einem Ordner wird nichts ausgeführt, bevor Sie ihm vertrauen. Sprachserver warten, und Aufgaben und Debugsitzungen fragen zuerst nach.
 - **Agents-Ansicht**: Chatten Sie mit einem Coding-Agent, der als Kommandozeilenprogramm läuft (Einstellung `agents.provider`).
 - **Markdown-Vorschau** (Ctrl+Shift+V, Ctrl+K V), mit den `markdown.*`-Einstellungen.
+- **Anzeigesprachen**: Die Oberfläche in den 14 Sprachen der VS Code-Sprachpakete neben Englisch (Configure Display Language, `--locale`).
 
 ## Voraussetzungen
 
@@ -65,6 +66,7 @@ Damit liegt `vstui` im globalen bin-Ordner von Bun (standardmäßig `~/.bun/bin`
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui verwendet die Befehlsnamen von VS Code und dessen Standardtasten für Linu
 | Tastenkombinationen | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Farbdesign | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Markdown-Vorschau, Vorschau an der Seite | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Anzeigesprache ändern | | Configure Display Language |
 | Erweiterungen | Ctrl+Shift+X | View: Show Extensions |
 | Agents | Ctrl+Alt+I | Agents: Open Chat |
 | Beenden | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui liest die Dateiformate von VS Code (JSON mit Kommentaren).
 | Tastenkombinationen | `~/.config/vstui/keybindings.json` |
 | Benutzer-Codeausschnitte | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Vertrauenswürdige Ordner | `~/.config/vstui/trusted-folders.json` |
+| Anzeigesprache | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Arbeitsbereichseinstellungen | `.vscode/settings.json`, `.vstui/settings.json` (diese gilt, wenn beide vorhanden sind) |
 | Aufgaben | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Startkonfigurationen | `.vscode/launch.json`, `.vstui/launch.json` |

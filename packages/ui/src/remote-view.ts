@@ -5,6 +5,7 @@ import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/c
 import type { RemoteFolder } from "@vstui/protocol"
 import { fill, text } from "./draw"
 import type { KeyInput } from "./keymap"
+import { t, upper } from "./l10n"
 import { color, rowFg, theme } from "./theme"
 
 export type RemoteRow =
@@ -54,15 +55,18 @@ export class RemoteModel {
   rows(): RemoteRow[] {
     const rows: RemoteRow[] = []
     if (this.current) {
-      rows.push({ kind: "header", text: `SSH: ${this.current.host}${this.disconnected ? " (disconnected)" : ""}` })
+      const host = this.current.host
+      rows.push({ kind: "header", text: this.disconnected ? t("SSH: {0} (disconnected)", host) : `SSH: ${host}` })
       rows.push({ kind: "note", text: this.current.path })
       if (this.disconnected) rows.push({ kind: "reconnect" })
       rows.push({ kind: "closeRemote" })
     }
     rows.push({ kind: "header", text: "SSH" }, { kind: "connect" })
-    if (this.hosts.length === 0) rows.push({ kind: "note", text: `No hosts in ${this.configFile || "the SSH config file"}` })
+    if (this.hosts.length === 0) {
+      rows.push({ kind: "note", text: this.configFile ? t("No hosts in {0}", this.configFile) : t("No hosts in the SSH config file") })
+    }
     for (const host of this.hosts) rows.push({ kind: "host", host })
-    if (this.recent.length > 0) rows.push({ kind: "header", text: "RECENT" })
+    if (this.recent.length > 0) rows.push({ kind: "header", text: upper(t("Recent")) })
     for (const folder of this.recent) rows.push({ kind: "recent", folder })
     return rows
   }
@@ -173,7 +177,7 @@ export class RemoteView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, "REMOTE", w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, upper(t("Remote")), w - 1, color(theme.fg), bg, true)
 
     const rows = this.model.rows()
     const selected = this.model.selected
@@ -199,7 +203,7 @@ export class RemoteView extends Renderable {
           text(buf, this.x + 3, y, row.text, w - 3, dim, rowBg)
           break
         case "connect":
-          text(buf, this.x + 3, y, "Connect to Host...", w - 3, fg, rowBg)
+          text(buf, this.x + 3, y, t("Connect to Host..."), w - 3, fg, rowBg)
           break
         case "host":
           text(buf, this.x + 3, y, `${this.glyph} ${row.host}`, w - 3, fg, rowBg)
@@ -210,10 +214,10 @@ export class RemoteView extends Renderable {
           break
         }
         case "closeRemote":
-          text(buf, this.x + 3, y, "Close Remote Connection", w - 3, fg, rowBg)
+          text(buf, this.x + 3, y, t("Close Remote Connection"), w - 3, fg, rowBg)
           break
         case "reconnect":
-          text(buf, this.x + 3, y, "Reconnect", w - 3, fg, rowBg)
+          text(buf, this.x + 3, y, t("Reconnect"), w - 3, fg, rowBg)
           break
       }
     }

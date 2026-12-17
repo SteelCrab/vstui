@@ -3,8 +3,10 @@
 // options in the completion list, and `editor.tabCompletion`.
 
 import type { BufferState, CompletionEntry, CompletionResult, EditorCommand, SnippetFileTarget } from "@vstui/protocol"
+import { localTitle } from "./commands"
 import type { PickRequest } from "./extensions/service"
 import type { KeyInput } from "./keymap"
+import { t } from "./l10n"
 import type { LanguageProvider } from "./language-providers"
 import { knownLanguages, languageName } from "./languages"
 import type { RpcClient } from "./rpc"
@@ -55,7 +57,7 @@ export class SnippetsUi {
     },
     applyCompletion: async (bufferId, resultId, index) => {
       const item = this.lists.get(resultId)?.[index]
-      if (!item?.snippet) throw new Error("The snippet is gone.")
+      if (!item?.snippet) throw new Error(t("The snippet is gone."))
       return this.insert(bufferId, item.snippet, true)
     },
   }
@@ -169,24 +171,24 @@ export class SnippetsUi {
    * (`{ name }`) or give one (`{ snippet }`). */
   private async insertCommand(arg: unknown): Promise<void> {
     const tab = this.host.tab()
-    if (!tab) return this.flash("Open a file to insert a snippet.", false)
-    if (tab.readOnly) return this.flash("The editor is read-only.", false)
+    if (!tab) return this.flash(t("Open a file to insert a snippet."), false)
+    if (tab.readOnly) return this.flash(t("The editor is read-only."), false)
     const given = arg && typeof arg === "object" ? (arg as { name?: unknown; snippet?: unknown }) : {}
     if (typeof given.snippet === "string") return this.insertQueued(tab.bufferId, given.snippet)
     const list = await this.rpc.call("snippets/list", { bufferId: tab.bufferId })
     for (const error of list.errors) await this.flash(error, true)
     if (typeof given.name === "string") {
       const named = list.snippets.find((s) => s.name === given.name)
-      if (!named) return this.flash(`There is no snippet "${given.name}".`, true)
+      if (!named) return this.flash(t('There is no snippet "{0}".', given.name), true)
       return this.insertQueued(tab.bufferId, named.body)
     }
     if (list.snippets.length === 0) {
-      return this.flash(`No snippets for ${languageName(tab.language ?? undefined)}. Snippets: Configure Snippets adds some.`, false)
+      return this.flash(t("No snippets for {0}. {1} adds some.", languageName(tab.language ?? undefined), localTitle("Snippets: Configure Snippets")), false)
     }
     const answer = await this.host.pick({
       kind: "items",
       title: null,
-      placeholder: "Select a snippet",
+      placeholder: t("Select a snippet"),
       items: list.snippets.map((s) => ({
         label: s.prefixes[0] ?? s.name,
         description: s.prefixes[0] ? `${s.name} (${s.source})` : s.source,
@@ -205,13 +207,13 @@ export class SnippetsUi {
     const current = this.host.tab()?.language
     const ordered = current && languages.includes(current) ? [current, ...languages.filter((l) => l !== current)] : languages
     const fixed = [
-      { label: "New Global Snippets file...", detail: "Snippets for every language, in your user folder" },
-      { label: `New Snippets file for '${this.host.folderName()}'...`, detail: "Snippets shared with the workspace, in .vscode" },
+      { label: t("New Global Snippets file..."), detail: t("Snippets for every language, in your user folder") },
+      { label: t("New Snippets file for '{0}'...", this.host.folderName()), detail: t("Snippets shared with the workspace, in .vscode") },
     ]
     const answer = await this.host.pick({
       kind: "items",
       title: null,
-      placeholder: "Select Snippets File or Create Snippets",
+      placeholder: t("Select Snippets File or Create Snippets"),
       items: [...fixed, ...ordered.map((id) => ({ label: languageName(id), description: `(${id})` }))],
       canPickMany: false,
     })
@@ -221,7 +223,7 @@ export class SnippetsUi {
       const name = await this.host.pick({
         kind: "input",
         title: null,
-        prompt: "Type snippet file name",
+        prompt: t("Type snippet file name"),
         placeholder: "my-snippets",
         value: "",
         password: false,

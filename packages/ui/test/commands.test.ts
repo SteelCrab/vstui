@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test"
-import { COMMANDS, commandById, commandItems, commandSpec } from "../src/commands"
+import { afterEach, describe, expect, test } from "bun:test"
+import { COMMANDS, commandById, commandItems, commandSpec, localTitle, titleParts } from "../src/commands"
+import { setMessages } from "../src/l10n"
 import { parseKeys } from "../src/keys"
 import { parseWhen } from "../src/when"
 
@@ -180,4 +181,46 @@ test("the Markdown preview commands have VS Code's ids, titles and keys", () => 
 test("Ctrl+1 and Ctrl+2 focus the first and the second editor group", () => {
   expect(commandSpec("workbench.action.focusFirstEditorGroup")).toMatchObject({ title: "View: Focus First Editor Group", keys: ["ctrl+1"], action: { kind: "focusGroup", index: 0 } })
   expect(commandSpec("workbench.action.focusSecondEditorGroup")).toMatchObject({ title: "View: Focus Second Editor Group", keys: ["ctrl+2"], action: { kind: "focusGroup", index: 1 } })
+})
+
+describe("display language", () => {
+  afterEach(() => setMessages("en", {}))
+
+  test("a title's category and name are translated apart", () => {
+    expect(titleParts("View: Toggle Sidebar")).toEqual(["View", "Toggle Sidebar"])
+    expect(titleParts("Go to File")).toEqual(["Go to File"])
+    setMessages("ko", { View: "보기", "Toggle Sidebar": "사이드바 전환", "Go to File": "파일로 이동" })
+    expect(localTitle("View: Toggle Sidebar")).toBe("보기: 사이드바 전환")
+    expect(localTitle("Go to File")).toBe("파일로 이동")
+    expect(localTitle("View: Untranslated Name")).toBe("보기: Untranslated Name")
+  })
+
+  test("the palette shows the translated title with the English one as detail, and finds both", () => {
+    setMessages("ko", { View: "보기", "Toggle Sidebar": "사이드바 전환" })
+    const keys = () => undefined
+    const korean = commandItems("사이드바", [], keys)
+    expect(korean[0]).toMatchObject({ id: "workbench.action.toggleSidebarVisibility", label: "보기: 사이드바 전환", detail: "View: Toggle Sidebar" })
+    expect(korean[0]!.labelMatches.length).toBeGreaterThan(0)
+    const english = commandItems("toggle sidebar", [], keys)
+    expect(english[0]).toMatchObject({ id: "workbench.action.toggleSidebarVisibility", label: "보기: 사이드바 전환", detail: "View: Toggle Sidebar" })
+    expect(english[0]!.labelMatches).toEqual([])
+    expect(english[0]!.detailMatches!.length).toBeGreaterThan(0)
+  })
+
+  test("in English there is no detail; an extension's original title is its alias", () => {
+    expect(commandItems("toggle sidebar", [], () => undefined)[0]).toMatchObject({ label: "View: Toggle Sidebar", detail: undefined })
+    const ext = [{ id: "hello.say", title: "인사: 말하기", english: "Hello: Say", action: { kind: "extensionCommand", command: "hello.say" } as const }]
+    expect(commandItems("hello say", ext, () => undefined)[0]).toMatchObject({ id: "ext:hello.say", label: "인사: 말하기", detail: "Hello: Say" })
+  })
+
+  test("every listed command's title is translated through the bundle", () => {
+    // A pseudo-language that marks every message: a title that bypasses the
+    // bundle would show unmarked.
+    const marked: Record<string, string> = {}
+    for (const c of COMMANDS) for (const part of titleParts(c.title ?? "")) marked[part] = `«${part}»`
+    setMessages("ko", marked)
+    for (const item of commandItems("", [], () => undefined)) {
+      for (const part of item.label.split(": ")) expect(part, item.id).toMatch(/^«.*»$/)
+    }
+  })
 })

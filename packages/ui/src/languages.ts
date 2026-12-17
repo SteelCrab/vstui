@@ -1,5 +1,7 @@
 // Language names as VS Code shows them, by language id.
 
+import { t } from "./l10n"
+
 const NAMES: Record<string, string> = {
   bat: "Batch",
   c: "C",
@@ -55,8 +57,9 @@ export function knownLanguages(): string[] {
   return Object.keys(NAMES).sort()
 }
 
-/** The name of a language id; an id vstui does not know shows as it is. */
+/** The name of a language id; an id vstui does not know shows as it is.
+ * Names are proper names, as in VS Code; only "Plain Text" is translated. */
 export function languageName(id: string | undefined): string {
-  if (!id) return "Plain Text"
+  if (!id) return t("Plain Text")
   return NAMES[id] ?? id
 }

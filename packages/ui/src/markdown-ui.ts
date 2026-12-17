@@ -6,6 +6,7 @@
 
 import { imageInfo, NativeImage } from "@opentui/core"
 import type { BufferState, SettingValue, StyleSpan } from "@vstui/protocol"
+import { t } from "./l10n"
 import { imagePath } from "./markdown-links"
 import { MarkdownPreview } from "./markdown-preview"
 import { MAX_INLINE_IMAGES, type MarkdownSettings } from "./markdown-render"
@@ -16,6 +17,8 @@ export const PREVIEW_DELAY_MS = 300
 /** A file larger than this is not read for a preview: it shows only the
  * start of a text anyway (`MAX_TEXT_CHARS`). */
 export const MAX_PREVIEW_FILE_BYTES = 16 * 1024 * 1024
+/** A file past `MAX_PREVIEW_FILE_BYTES`. */
+class TooLarge extends Error {}
 /** Images larger than this many pixels are not decoded. */
 const MAX_IMAGE_PIXELS = 4096 * 4096
 /** Images are kept at most this many pixels wide and high: a preview
@@ -138,7 +141,7 @@ export class MarkdownUi {
         p.setText(result.text ?? "", result.version)
       } else {
         const { size } = await this.host.rpc.call("fs/stat", { path: p.resource })
-        if (size > MAX_PREVIEW_FILE_BYTES) throw new Error(`it is larger than ${MAX_PREVIEW_FILE_BYTES / 1024 / 1024} MB.`)
+        if (size > MAX_PREVIEW_FILE_BYTES) throw new TooLarge()
         const { data } = await this.host.rpc.call("fs/readFile", { path: p.resource })
         if (!current()) return
         p.setText(Buffer.from(data, "base64").toString("utf8"), -1)
@@ -146,7 +149,11 @@ export class MarkdownUi {
     } catch (e) {
       if (!current()) return
       p.text = null
-      p.error = `Could not read ${p.resource}: ${e instanceof Error ? e.message : String(e)}`
+      const megabytes = MAX_PREVIEW_FILE_BYTES / 1024 / 1024
+      p.error =
+        e instanceof TooLarge
+          ? t("Could not read {0}: it is larger than {1} MB.", p.resource, megabytes)
+          : t("Could not read {0}: {1}", p.resource, e instanceof Error ? e.message : String(e))
       p.parse()
       return
     }

@@ -3,10 +3,14 @@
 // trusts it. The server keeps the trusted folders; this asks the person.
 
 import type { TrustState } from "@vstui/protocol"
+import { t } from "./l10n"
 import type { PickerItem } from "./picker"
 import type { RpcClient } from "./rpc"
 
-export const TRUST_QUESTION = "Do you trust the authors of the files in this folder? Language servers and debuggers can run code from it."
+/** The question before code from the folder runs. */
+export function trustQuestion(): string {
+  return t("Do you trust the authors of the files in this folder? Language servers and debuggers can run code from it.")
+}
 
 /** What the trust prompt needs from the workbench. */
 export interface TrustHost {
@@ -38,7 +42,7 @@ export class WorkspaceTrust {
         if (host.busy()) {
           // The person is answering something else; the status item asks later.
           this.asked = true
-          host.flash("Restricted Mode: click Restricted Mode in the status bar to trust this folder.", false)
+          host.flash(t("Restricted Mode: click Restricted Mode in the status bar to trust this folder."), false)
           return
         }
         this.ask()
@@ -70,8 +74,8 @@ export class WorkspaceTrust {
    * such as the debug session that asked. */
   ask(after?: () => Promise<void>): void {
     this.asked = true
-    const items = [item("Yes, I trust the authors", 0), item("No, stay in Restricted Mode", 1)]
-    this.host.pick(TRUST_QUESTION, items, async (index) => {
+    const items = [item(t("Yes, I trust the authors"), 0), item(t("No, stay in Restricted Mode"), 1)]
+    this.host.pick(trustQuestion(), items, async (index) => {
       if (index !== 0) return
       await this.set(true)
       if (this.trusted) await after?.()
@@ -81,7 +85,7 @@ export class WorkspaceTrust {
   /** Workspaces: Manage Workspace Trust, and a click on Restricted Mode. */
   manage(): void {
     if (this.state && !this.state.enabled) {
-      this.host.flash("Workspace Trust is off (security.workspace.trust.enabled): every folder is trusted.", false)
+      this.host.flash(t("Workspace Trust is off (security.workspace.trust.enabled): every folder is trusted."), false)
       return
     }
     if (this.restricted) return this.ask()
@@ -89,14 +93,14 @@ export class WorkspaceTrust {
     // the person sees which folder it is.
     const parent = this.state?.trustedBy && this.state.trustedBy !== this.state.folder ? this.state.trustedBy : null
     if (parent) {
-      const items = [item(`Keep trusting ${parent}`, 0), item(`Stop trusting ${parent} (Restricted Mode)`, 1)]
-      this.host.pick(`This folder is trusted because ${parent} is trusted.`, items, async (index) => {
+      const items = [item(t("Keep trusting {0}", parent), 0), item(t("Stop trusting {0} (Restricted Mode)", parent), 1)]
+      this.host.pick(t("This folder is trusted because {0} is trusted.", parent), items, async (index) => {
         if (index === 1) await this.set(false, parent)
       })
       return
     }
-    const items = [item("Keep trusting this folder", 0), item("Stop trusting this folder (Restricted Mode)", 1)]
-    this.host.pick("This folder is trusted. Language servers and debuggers can run code from it.", items, async (index) => {
+    const items = [item(t("Keep trusting this folder"), 0), item(t("Stop trusting this folder (Restricted Mode)"), 1)]
+    this.host.pick(t("This folder is trusted. Language servers and debuggers can run code from it."), items, async (index) => {
       if (index === 1) await this.set(false)
     })
   }

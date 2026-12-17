@@ -1,9 +1,14 @@
 // An extension's package.json: who it is, when it starts, and what it adds.
 
 import type { SettingKind, SettingSchema, SettingValue } from "@vstui/protocol"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { t } from "../l10n"
 
-export type CommandContribution = { command: string; title: string; category: string | undefined }
+/** A contributed command. `english` is its "Category: Title" from
+ * package.nls.json when the display language shows another: the palette
+ * finds the command by it too. */
+export type CommandContribution = { command: string; title: string; category: string | undefined; english?: string }
 export type KeybindingContribution = { command: string; key: string; when: string | undefined; args: unknown }
 export type LanguageContribution = { id: string; extensions: string[]; filenames: string[] }
 
@@ -85,12 +90,87 @@ export function isVersion(value: string): boolean {
   return /^\d+(\.\d+)*(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(value) && !value.includes("..")
 }
 
-/** Reads a package.json; throws when it lacks what every extension has. */
-export function parseManifest(json: unknown, path: string): ExtensionManifest {
-  if (!isObject(json)) throw new Error("package.json is not an object")
+/** The `package.nls` messages of an extension: those of the display
+ * language, and those of package.nls.json (English). */
+export type Nls = { localized: Record<string, string>; english: Record<string, string> }
+
+/** C0 and C1 controls but tab and line feed: a manifest's texts must not
+ * draw on the terminal, and keep their tabs and paragraphs (a "\r\n" is a
+ * line break). */
+const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
+
+/** One package.nls file's messages: a text, or `{ message, comment }`. A
+ * missing or malformed file has none. */
+function readNlsFile(path: string): Record<string, string> {
+  if (!existsSync(path)) return {}
+  try {
+    const json: unknown = JSON.parse(readFileSync(path, "utf8"))
+    if (!isObject(json)) return {}
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(json)) {
+      const text = typeof value === "string" ? value : isObject(value) ? str(value.message) : undefined
+      if (text !== undefined) out[key] = text.replace(CONTROLS, "")
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/** The package.nls messages in an extension folder for `locale`, as VS Code
+ * reads them: package.nls.<locale>.json, else that of its language (zh for
+ * zh-tw), over package.nls.json. */
+export function readNls(path: string, locale: string): Nls {
+  const english = readNlsFile(join(path, "package.nls.json"))
+  if (locale === "en") return { localized: english, english }
+  const language = locale.split("-")[0]!
+  const exact = readNlsFile(join(path, `package.nls.${locale}.json`))
+  const own = Object.keys(exact).length > 0 || language === locale ? exact : readNlsFile(join(path, `package.nls.${language}.json`))
+  return { localized: { ...english, ...own }, english }
+}
+
+/** Whether a text is a `%key%` of package.nls. */
+function isNlsKey(value: string): boolean {
+  return value.length >= 3 && value.startsWith("%") && value.endsWith("%")
+}
+
+/** A `%key%` text's message, or the text itself. */
+function nlsText(value: string, messages: Record<string, string>): string {
+  if (!isNlsKey(value)) return value
+  const key = value.slice(1, -1)
+  return Object.hasOwn(messages, key) ? messages[key]! : value
+}
+
+function replaceNls(value: unknown, messages: Record<string, string>): unknown {
+  if (typeof value === "string") return nlsText(value, messages)
+  if (Array.isArray(value)) return value.map((v) => replaceNls(v, messages))
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, replaceNls(v, messages)]))
+  return value
+}
+
+/** The package.json with the `%key%` texts of its display name, its
+ * description and its contributions in the display language. */
+export function localizeManifest(json: unknown, nls: Nls, which: keyof Nls = "localized"): unknown {
+  if (!isObject(json)) return json
+  const messages = nls[which]
+  if (Object.keys(messages).length === 0) return json
+  const out: Record<string, unknown> = { ...json }
+  for (const field of ["displayName", "description", "contributes"]) if (field in json) out[field] = replaceNls(json[field], messages)
+  return out
+}
+
+/** A command's palette title: "Category: Title". */
+const commandTitle = (c: { title: string; category: string | undefined }) => (c.category ? `${c.category}: ${c.title}` : c.title)
+
+/** Reads a package.json, with `nls` for its `%key%` texts; throws when it
+ * lacks what every extension has. */
+export function parseManifest(raw: unknown, path: string, nls?: Nls): ExtensionManifest {
+  if (!isObject(raw)) throw new Error(t("package.json is not an object"))
+  const json = (nls ? localizeManifest(raw, nls) : raw) as Record<string, unknown>
+  const englishCommands = nls ? commandsOf(localizeManifest(raw, nls, "english") as Record<string, unknown>) : []
   const need = (field: string): string => {
     const value = str(json[field])
-    if (!value) throw new Error(`package.json has no ${field}`)
+    if (!value) throw new Error(t("package.json has no {0}", field))
     return value
   }
   const name = need("name")
@@ -98,15 +178,15 @@ export function parseManifest(json: unknown, path: string): ExtensionManifest {
   const version = need("version")
   // They name the extension's folder: they must not leave the extensions folder.
   for (const [field, value] of [["publisher", publisher], ["name", name]] as const) {
-    if (!isExtensionName(value)) throw new Error(`package.json: the ${field} ${JSON.stringify(value)} is not a valid extension ${field}`)
+    if (!isExtensionName(value)) throw new Error(t("package.json: the {0} {1} is not a valid extension {0}", field, JSON.stringify(value)))
   }
-  if (!isVersion(version)) throw new Error(`package.json: the version ${JSON.stringify(version)} is not a version such as 1.2.3`)
+  if (!isVersion(version)) throw new Error(t("package.json: the version {0} is not a version such as 1.2.3", JSON.stringify(version)))
   const contributes = isObject(json.contributes) ? json.contributes : {}
-  const commands = list<Record<string, unknown>>(contributes.commands).flatMap((c) => {
-    const command = str(c.command)
-    if (!command) return []
-    const title = typeof c.title === "string" ? c.title : isObject(c.title) ? (str(c.title.value) ?? command) : command
-    return [{ command, title, category: typeof c.category === "string" ? c.category : undefined }]
+  const commands: CommandContribution[] = commandsOf(json).map((c) => {
+    const english = englishCommands.find((e) => e.command === c.command)
+    // A %key% that package.nls.json lacks is no English title to show.
+    if (!english || [english.title, english.category].some((text) => text !== undefined && isNlsKey(text))) return c
+    return commandTitle(english) !== commandTitle(c) ? { ...c, english: commandTitle(english) } : c
   })
   const declared = list<unknown>(json.activationEvents).filter((e): e is string => typeof e === "string")
   const implicit = commands.map((c) => `onCommand:${c.command}`).filter((e) => !declared.includes(e))
@@ -145,6 +225,17 @@ export function parseManifest(json: unknown, path: string): ExtensionManifest {
     grammars: list(contributes.grammars),
     packageJSON: json,
   }
+}
+
+/** The contributed commands of a package.json. */
+function commandsOf(json: Record<string, unknown>): CommandContribution[] {
+  const contributes = isObject(json.contributes) ? json.contributes : {}
+  return list<Record<string, unknown>>(contributes.commands).flatMap((c) => {
+    const command = str(c.command)
+    if (!command) return []
+    const title = typeof c.title === "string" ? c.title : isObject(c.title) ? (str(c.title.value) ?? command) : command
+    return [{ command, title, category: typeof c.category === "string" ? c.category : undefined }]
+  })
 }
 
 /** VS Code's title of a setting: the last part of its key in words,

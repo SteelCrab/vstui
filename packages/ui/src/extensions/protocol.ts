@@ -69,6 +69,9 @@ export type HostInit = {
   trusted: boolean
   /** How long a language provider may take; the host answers without it after that. */
   providerMs: number
+  /** The display language (VS Code's id, such as `ko`): `vscode.env.language`,
+   * the manifests' package.nls texts and the extensions' l10n bundles. */
+  locale: string
 }
 
 export type QuickPickItemData = { label: string; description?: string; detail?: string; picked?: boolean; separator?: boolean }

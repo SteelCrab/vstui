@@ -6,6 +6,7 @@
 import type { MotionKind } from "@vstui/protocol"
 import { DEBUG_COMMANDS } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
+import { translate } from "./l10n"
 import type { EditorAction, GlobalAction, LanguageCommand, MarkdownCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 import type { SnippetCommand } from "./snippets-ui"
@@ -19,7 +20,9 @@ export type DefaultKey = string | { key: string; when: string }
 export type CommandSpec = {
   /** VS Code's id, or `vstui.*` for commands VS Code does not have. */
   id: string
-  /** The palette title; commands without one, such as cursor moves, are not listed. */
+  /** The palette title in English, as "Category: Name"; the palette shows
+   * it translated (see `localTitle`). Commands without one, such as cursor
+   * moves, are not listed. */
   title?: string
   keys?: DefaultKey[]
   /** When the default keys apply. */
@@ -29,8 +32,9 @@ export type CommandSpec = {
   action: Action
 }
 
-/** A command the palette lists. Extension commands come with their own ids. */
-export type Command = { id: string; title: string; aliases?: string[]; action: Action }
+/** A command the palette lists, with its title in the display language
+ * and in English when that differs. Extension commands come with their own ids. */
+export type Command = { id: string; title: string; english?: string; aliases?: string[]; action: Action }
 
 type EditorCommandType =
   | "undo"
@@ -110,6 +114,7 @@ export const COMMANDS: CommandSpec[] = [
   },
   { id: "workbench.action.openGlobalKeybindingsFile", title: "Preferences: Open Keyboard Shortcuts (JSON)", action: { kind: "openKeybindingsFile" } },
   { id: "workbench.action.selectTheme", title: "Preferences: Color Theme", keys: ["ctrl+k ctrl+t"], action: { kind: "selectTheme" } },
+  { id: "workbench.action.configureLocale", title: "Configure Display Language", action: { kind: "configureLocale" } },
   { id: "workbench.action.chat.open", title: "Agents: Open Chat", keys: ["ctrl+alt+i"], action: { kind: "showView", view: "agents" } },
   { id: "workbench.action.chat.newChat", title: "Agents: New Chat", action: { kind: "agentsNew" } },
   { id: "workbench.action.chat.cancel", title: "Agents: Stop", action: { kind: "agentsStop" } },
@@ -276,24 +281,52 @@ export function commandSpec(id: string): CommandSpec | undefined {
   return BY_ID.get(id)
 }
 
+/** The parts of a registry title that are translated apart, as VS Code
+ * translates a command's category ("View") and its name: "View: Toggle
+ * Sidebar" has two. */
+export function titleParts(title: string): string[] {
+  const colon = title.indexOf(": ")
+  return colon < 0 ? [title] : [title.slice(0, colon), title.slice(colon + 2)]
+}
+
+/** A registry title in the display language. */
+export function localTitle(title: string): string {
+  return titleParts(title).map(translate).join(": ")
+}
+
 /** Built-in commands with a title, then `extra` (the extensions'). */
 function listed(extra: Command[]): { itemId: string; command: Command }[] {
-  const builtin = COMMANDS.flatMap((c) => (c.title ? [{ itemId: c.id, command: { id: c.id, title: c.title, aliases: c.aliases, action: c.action } }] : []))
+  const builtin = COMMANDS.flatMap((c) =>
+    c.title ? [{ itemId: c.id, command: { id: c.id, title: localTitle(c.title), english: c.title, aliases: c.aliases, action: c.action } }] : [],
+  )
   return [...builtin, ...extra.map((command) => ({ itemId: `ext:${command.id}`, command }))]
 }
 
-/** Commands that match the query, best first, with the key `keyLabel` gives each. */
+/** Commands that match the query, best first, with the key `keyLabel` gives
+ * each. A translated command is found by its English title too, which
+ * shows as its detail (VS Code's command alias). */
 export function commandItems(query: string, extra: Command[], keyLabel: (id: string) => string | undefined): PickerItem[] {
   return listed(extra)
     .flatMap((entry, order) => {
-      const match = fuzzyMatch(query, entry.command.title)
-      if (match) return [{ ...entry, order, match }]
+      const { title, english, aliases } = entry.command
+      const detail = english && english !== title ? english : undefined
+      const match = fuzzyMatch(query, title)
+      if (match) return [{ ...entry, order, detail, match, detailMatches: [] as number[] }]
+      const byEnglish = detail ? fuzzyMatch(query, detail) : null
+      if (byEnglish) return [{ ...entry, order, detail, match: { score: byEnglish.score, indices: [] as number[] }, detailMatches: byEnglish.indices }]
       // Found by another name: nothing of the title to mark.
-      const scores = (entry.command.aliases ?? []).flatMap((alias) => fuzzyMatch(query, alias)?.score ?? [])
-      return scores.length ? [{ ...entry, order, match: { score: Math.max(...scores), indices: [] as number[] } }] : []
+      const scores = (aliases ?? []).flatMap((alias) => fuzzyMatch(query, alias)?.score ?? [])
+      return scores.length ? [{ ...entry, order, detail, match: { score: Math.max(...scores), indices: [] as number[] }, detailMatches: [] as number[] }] : []
     })
     .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
-    .map(({ itemId, command, match }) => ({ id: itemId, label: command.title, labelMatches: match.indices, keys: keyLabel(command.id) }))
+    .map(({ itemId, command, match, detail, detailMatches }) => ({
+      id: itemId,
+      label: command.title,
+      labelMatches: match.indices,
+      detail,
+      detailMatches,
+      keys: keyLabel(command.id),
+    }))
 }
 
 /** The command of a picker item id. */
