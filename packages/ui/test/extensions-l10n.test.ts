@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import { contributedSettings, parseManifest, readNls } from "../src/extensions/manifest"
 import { setMessages } from "../src/l10n"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { Workbench } from "../src/workbench"
@@ -35,6 +36,8 @@ exports.activate = (context) => {
     vscode.l10n.t("Untranslated {0}", 1),
     Object.keys(vscode.l10n.bundle ?? {}).length,
     vscode.l10n.uri ? vscode.l10n.uri.fsPath.endsWith("bundle.l10n.ko.json") : "no uri",
+    JSON.stringify(vscode.l10n.t("Line one\\nLine two")),
+    JSON.stringify(vscode.l10n.t("Name:\\t{0}", "Mina")),
   ].join("|"))))
 }`,
   })
@@ -43,7 +46,14 @@ exports.activate = (context) => {
   mkdirSync(join(dir, "l10n"))
   writeFileSync(
     join(dir, "l10n", "bundle.l10n.ko.json"),
-    JSON.stringify({ "Hello {0}": "안녕 {0}", "Bye {name}": "잘 가요 {name}", "Hi/a greeting": "안녕", "Count {0}": "{0}개" }),
+    JSON.stringify({
+      "Hello {0}": "안녕 {0}",
+      "Bye {name}": "잘 가요 {name}",
+      "Hi/a greeting": "안녕",
+      "Count {0}": "{0}개",
+      "Line one\nLine two": "첫 줄\n둘째 줄",
+      "Name:\t{0}": "이름:\t{0}",
+    }),
   )
   return dir
 }
@@ -64,7 +74,7 @@ describe("extensions in the display language", () => {
     expect(r.service.commands()).toEqual([{ command: "hello.say", title: "인사: 말하기", english: "Hello: Say Hello" }])
     await r.service.execute("hello.say")
     await until(() => r!.port.flashes.some((f) => f.startsWith("ko|")), "the message")
-    expect(r.port.flashes.find((f) => f.startsWith("ko|"))).toBe("ko|안녕 Mina|잘 가요 Mina|안녕|3개|Untranslated 1|4|true")
+    expect(r.port.flashes.find((f) => f.startsWith("ko|"))).toBe(`ko|안녕 Mina|잘 가요 Mina|안녕|3개|Untranslated 1|6|true|"첫 줄\\n둘째 줄"|"이름:\\tMina"`)
   })
 
   test("English: package.nls.json, no bundle, and no English alias", async () => {
@@ -74,8 +84,55 @@ describe("extensions in the display language", () => {
     expect(r.service.commands()).toEqual([{ command: "hello.say", title: "Hello: Say Hello" }])
     await r.service.execute("hello.say")
     await until(() => r!.port.flashes.some((f) => f.startsWith("en|")), "the message")
-    expect(r.port.flashes.find((f) => f.startsWith("en|"))).toBe("en|Hello Mina|Bye Mina|Hi|Count 3|Untranslated 1|0|no uri")
+    expect(r.port.flashes.find((f) => f.startsWith("en|"))).toBe(`en|Hello Mina|Bye Mina|Hi|Count 3|Untranslated 1|0|no uri|"Line one\\nLine two"|"Name:\\tMina"`)
   })
+})
+
+test("an extension's vscode.l10n is its own when another extension's code calls it", async () => {
+  setMessages("ko", {})
+  const main = {
+    // Calls b's API from its own command: b's code runs on top of a's.
+    aaa: `const vscode = require("vscode")
+exports.activate = (context) => {
+  context.subscriptions.push(vscode.commands.registerCommand("aaa.ask", async () => {
+    const b = vscode.extensions.getExtension("acme.bbb")
+    const api = b.isActive ? b.exports : await b.activate()
+    vscode.window.showInformationMessage(["ask", vscode.l10n.t("Hello"), api.greet()].join("|"))
+  }))
+}`,
+    bbb: `const vscode = require("vscode")
+exports.activate = () => ({ greet: () => vscode.l10n.t("Hello") })`,
+  }
+  r = await rig({
+    before: (extensionsDir) => {
+      for (const [name, code] of Object.entries(main)) {
+        const contributes = name === "aaa" ? { commands: [{ command: "aaa.ask", title: "Ask" }] } : {}
+        const dir = writeExtension(extensionsDir, { name, publisher: "acme", main: code, manifest: { activationEvents: ["onStartupFinished"], l10n: "./l10n", contributes } })
+        mkdirSync(join(dir, "l10n"))
+        writeFileSync(join(dir, "l10n", "bundle.l10n.ko.json"), JSON.stringify({ Hello: `${name} 안녕` }))
+      }
+    },
+  })
+  await start(r)
+  await r.service.execute("aaa.ask")
+  await until(() => r!.port.flashes.some((f) => f.startsWith("ask|")), "the message")
+  expect(r.port.flashes.find((f) => f.startsWith("ask|"))).toBe("ask|aaa 안녕|bbb 안녕")
+})
+
+test("package.nls texts keep their line breaks and tabs; other controls go", () => {
+  const dir = tempDir("vstui-nls-")
+  const manifest = {
+    name: "notes",
+    publisher: "acme",
+    version: "1.0.0",
+    contributes: { configuration: { title: "Notes", properties: { "notes.style": { type: "string", description: "%style%" } } } },
+  }
+  writeFileSync(join(dir, "package.nls.json"), JSON.stringify({ style: "First paragraph.\n\nSecond:\tone\u001b[31m." }))
+  writeFileSync(join(dir, "package.nls.ko.json"), JSON.stringify({ style: "첫 문단.\r\n\n둘째:\t하나." }))
+  const english = contributedSettings(parseManifest(manifest, dir, readNls(dir, "en")))
+  expect(english[0]!.description).toBe("First paragraph.\n\nSecond:\tone[31m.")
+  const korean = contributedSettings(parseManifest(manifest, dir, readNls(dir, "ko")))
+  expect(korean[0]!.description).toBe("첫 문단.\n\n둘째:\t하나.")
 })
 
 describe("the workbench in Korean", () => {

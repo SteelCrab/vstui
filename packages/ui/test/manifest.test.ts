@@ -201,6 +201,15 @@ describe("package.nls", () => {
     expect(parseManifest(MANIFEST, dir, readNls(dir, "ja")).commands[0]!.title).toBe("Say Hello")
   })
 
+  test("with no package.nls.json, a %key% is no English title next to the translated one", () => {
+    const dir = nlsDir({ "package.nls.ko.json": { "say.title": "인사하기", category: "인사" } })
+    const say = parseManifest(MANIFEST, dir, readNls(dir, "ko")).commands[0]!
+    expect(say).toEqual({ command: "hello.say", title: "인사하기", category: "인사" })
+    // Only the title has no English: the category alone is no alias either.
+    const half = nlsDir({ "package.nls.json": { category: "Hello" }, "package.nls.ko.json": { "say.title": "인사하기", category: "인사" } })
+    expect(parseManifest(MANIFEST, half, readNls(half, "ko")).commands[0]!.english).toBeUndefined()
+  })
+
   test("an unknown key stays; control characters go; a malformed file is left out", () => {
     const dir = nlsDir({ "package.nls.json": { "say.title": "Say\u001b[31m Hello\u0007" }, "package.nls.ko.json": "{ nope" })
     const m = parseManifest(MANIFEST, dir, readNls(dir, "ko"))

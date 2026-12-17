@@ -227,8 +227,6 @@ export type LoadedTheme = {
   errors: string[]
 }
 
-export { parseJsonc }
-
 const THEMES_DIR = join(import.meta.dir, "..", "themes")
 
 const BUILTIN: ThemeInfo[] = [

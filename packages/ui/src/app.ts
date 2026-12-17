@@ -8,7 +8,8 @@ import { basename, dirname, join, resolve } from "node:path"
 import type { LaunchTarget } from "./cli"
 import { processLauncher, type HostLauncher } from "./extensions/client"
 import { extensionsDir } from "./extensions/store"
-import { loadLocale, t } from "./l10n"
+import { t } from "./l10n"
+import { useLocale } from "./locale"
 import type { Icons } from "./panels"
 import { killGroup, spawnServer, type ServerProcess } from "./rpc"
 import { connectRemote, RemoteError } from "./ssh"
@@ -132,15 +133,18 @@ export class App {
         target.kind === "local"
           ? await this.openLocal(localTarget(target.path ?? this.localFolder).root)
           : await this.openRemote(target.host, target.path, (text) => notify(text, false), connecting.signal)
-      // Edits may have come in while it connected: ask about them again.
-      // A restart asked right before.
-      if (this.quitting || !(restart || (await (this.workbench?.confirmLeave() ?? true))) || this.quitting) {
+      // Edits may have come in while it connected: ask about them again. A
+      // restart asked right before: only edits made since then are asked
+      // about.
+      if (this.quitting || !(await (this.workbench?.confirmLeave(restart !== undefined) ?? true)) || this.quitting) {
         await next.server.stop()
         return
       }
+      // The tabs as they are now: one may have opened meanwhile.
+      const open = restart && (this.workbench?.openEditors() ?? restart.open)
       await this.close()
-      if (restart) this.notice = loadLocale(restart.locale)
-      await this.show(next, restart?.open)
+      if (restart) this.notice = useLocale(restart.locale)
+      await this.show(next, open)
     } catch (e) {
       if (!this.quitting) notify(message(e), true)
     } finally {

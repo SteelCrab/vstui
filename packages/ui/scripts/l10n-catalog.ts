@@ -49,32 +49,62 @@ function sourceFiles(dir: string): string[] {
     .flatMap((e) => (e.isDirectory() ? sourceFiles(join(dir, e.name)) : e.name.endsWith(".ts") ? [join(dir, e.name)] : []))
 }
 
-/** The `t("…")` literals of the UI's sources, and the calls that are wrong:
- * a message that is no string literal, has a control character, or does
- * not get one argument for each placeholder. */
+/** The functions the catalog reads the calls of, and their modules. */
+const CATALOGED: Record<string, string> = { t: "l10n", translate: "l10n", localTitle: "commands" }
+
+/** The `t("…")` and `translate("…")` literals of the UI's sources, and the
+ * calls that are wrong: a `t` message that is no string literal, has a
+ * control character, or does not get one argument for each placeholder; a
+ * `localTitle("…")` that is no command title of the registry (its parts
+ * are messages as the registry's titles). A `translate` or `localTitle`
+ * of data (no literal) is the data's own business. The three must be
+ * imported under their own names, or the catalog would not see them. */
 export function sourceMessages(dir = SRC): { messages: Messages; errors: string[] } {
   const messages: Messages = new Map()
   const errors: string[] = []
+  const titles = new Set(COMMANDS.flatMap((c) => (c.title ? [c.title] : [])))
   for (const path of sourceFiles(dir)) {
     const text = readFileSync(path, "utf8")
-    if (!/\bt\(/.test(text)) continue
+    if (!/\b(t|translate|localTitle)\(|\/(l10n|commands)"/.test(text)) continue
     const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
-    const name = relative(UI, path)
+    const name = relative(UI, path).startsWith("..") ? relative(dir, path) : relative(UI, path)
+    const at = (node: ts.Node) => `${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
+    const literal = (node: ts.Node | undefined) =>
+      node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null
+    const message = (where: string, text: string, args: number): void => {
+      const holes = placeholders(text)
+      const expected = holes.length === 0 ? 0 : Math.max(...holes.map((h) => Number(h.slice(1, -1)))) + 1
+      if (CONTROL.test(text)) errors.push(`${where}: the message has a control character: ${JSON.stringify(text)}`)
+      else if (!text.trim()) errors.push(`${where}: the message is empty`)
+      else if (args !== expected) errors.push(`${where}: ${JSON.stringify(text)} needs ${expected} argument(s), has ${args}`)
+      else add(messages, text, where)
+    }
     const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "t") {
-        const where = `${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+        const module = node.moduleSpecifier.text.split("/").at(-1)!
+        const bindings = node.importClause?.namedBindings
+        for (const [fn, home] of Object.entries(CATALOGED)) {
+          if (module !== home) continue
+          const renamed = bindings && ts.isNamedImports(bindings) && bindings.elements.some((e) => (e.propertyName?.text ?? e.name.text) === fn && e.name.text !== fn)
+          const namespace = bindings && ts.isNamespaceImport(bindings) && new RegExp(`\\b${bindings.name.text}\\.${fn}\\(`).test(text)
+          if (renamed || namespace) errors.push(`${at(node)}: import ${fn} from ${home} under its own name, so the catalog sees its messages`)
+        }
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const where = at(node)
         const first = node.arguments[0]
-        if (!first || !(ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) {
-          errors.push(`${where}: t() takes a string literal as its message`)
-        } else {
-          const message = first.text
-          const holes = placeholders(message)
-          const expected = holes.length === 0 ? 0 : Math.max(...holes.map((h) => Number(h.slice(1, -1)))) + 1
-          if (CONTROL.test(message)) errors.push(`${where}: the message has a control character: ${JSON.stringify(message)}`)
-          else if (!message.trim()) errors.push(`${where}: the message is empty`)
-          else if (node.arguments.length - 1 !== expected) {
-            errors.push(`${where}: ${JSON.stringify(message)} needs ${expected} argument(s), has ${node.arguments.length - 1}`)
-          } else add(messages, message, where)
+        const value = literal(first)
+        switch (node.expression.text) {
+          case "t":
+            if (value === null) errors.push(`${where}: t() takes a string literal as its message`)
+            else message(where, value, node.arguments.length - 1)
+            break
+          case "translate":
+            if (value !== null) message(where, value, 0)
+            break
+          case "localTitle":
+            if (value !== null && !titles.has(value)) errors.push(`${where}: localTitle(${JSON.stringify(value)}) is no command title of the registry`)
+            break
         }
       }
       ts.forEachChild(node, visit)
@@ -131,7 +161,7 @@ export function checkBundle(messages: Messages, json: unknown): string[] {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return ["the bundle is not a JSON object"]
   const bundle = json as Record<string, unknown>
   const problems: string[] = []
-  for (const key of messages.keys()) if (!(key in bundle)) problems.push(`missing: ${JSON.stringify(key)}`)
+  for (const key of messages.keys()) if (!Object.hasOwn(bundle, key)) problems.push(`missing: ${JSON.stringify(key)}`)
   for (const [key, value] of Object.entries(bundle)) {
     if (!messages.has(key)) {
       problems.push(`unused: ${JSON.stringify(key)}`)

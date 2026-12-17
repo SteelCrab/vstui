@@ -43,14 +43,17 @@ const OPENING = "（「『【〔〈《｛([{"
 /** The pieces a line may break between: words, and each wide Chinese or
  * Japanese char on its own, with the marks that stay with them. Korean
  * breaks at spaces only, as its words are written apart. `space` tells
- * whether white space came before the piece. */
+ * whether white space came before the piece. An opening mark sticks to
+ * what follows it only when no space comes between them. */
 function pieces(s: string): { text: string; space: boolean }[] {
   const out: { text: string; space: boolean }[] = []
   let word = ""
+  // Opening marks waiting for what follows, and whether a space came before them.
   let prefix = ""
+  let prefixSpace = false
   let space = false
   const push = (text: string) => {
-    out.push({ text: prefix + text, space })
+    out.push({ text: prefix + text, space: prefix ? prefixSpace : space })
     prefix = ""
     space = false
   }
@@ -61,17 +64,20 @@ function pieces(s: string): { text: string; space: boolean }[] {
   for (const ch of chars(s)) {
     if (/^\s+$/.test(ch)) {
       flush()
-      space = out.length > 0 || prefix !== ""
+      if (prefix) push("")
+      space = out.length > 0
       continue
     }
-    if (CLOSING.includes(ch) && !space && (word || out.length > 0)) {
+    if (CLOSING.includes(ch) && !space && !prefix && (word || out.length > 0)) {
       if (word) word += ch
       else out[out.length - 1]!.text += ch
       continue
     }
     if (OPENING.includes(ch)) {
       flush()
+      if (!prefix) prefixSpace = space
       prefix += ch
+      space = false
       continue
     }
     if (width(ch) > 1 && !/\p{Script=Hangul}/u.test(ch)) {
@@ -86,9 +92,31 @@ function pieces(s: string): { text: string; space: boolean }[] {
   return out
 }
 
-/** Lines of at most `max` cells, broken at spaces and between wide (CJK)
- * chars; a word longer than a line is broken between chars. */
+/** The start of `rest` that fits `max` cells, at least one char. It does
+ * not leave a closing mark to start the next line when it can help it. */
+function cutWord(rest: string, max: number): string {
+  const cut = head(rest, max) || chars(rest)[0]!
+  const next = chars(rest.slice(cut.length))[0]
+  const kept = chars(cut)
+  if (next && CLOSING.includes(next) && kept.length > 1) return kept.slice(0, -1).join("")
+  return cut
+}
+
+/** Lines of at most `max` cells (one at least), broken at spaces and
+ * between wide (CJK) chars; a word longer than a line is broken between
+ * chars. A line break in `s` starts a new line, and an empty line stays,
+ * so paragraphs stay apart; a tab is white space. */
 export function wrap(s: string, max: number): string[] {
+  const room = Math.max(1, max)
+  return s
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n+$/, "")
+    .split("\n")
+    .flatMap((paragraph) => (/^\s*$/.test(paragraph) ? [""] : wrapParagraph(paragraph, room)))
+    .filter((line, i, all) => line !== "" || all.length > 1)
+}
+
+function wrapParagraph(s: string, max: number): string[] {
   const lines: string[] = []
   let line = ""
   for (const piece of pieces(s)) {
@@ -100,8 +128,7 @@ export function wrap(s: string, max: number): string[] {
     if (line) lines.push(line)
     let rest = piece.text
     while (width(rest) > max) {
-      // At least one char, so a char wider than the line still moves on.
-      const cut = head(rest, max) || chars(rest)[0]!
+      const cut = cutWord(rest, max)
       lines.push(cut)
       rest = rest.slice(cut.length)
     }

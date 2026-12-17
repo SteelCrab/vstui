@@ -1,11 +1,12 @@
 // JSON with comments, as VS Code's settings, theme and argv.json files.
 
 /** JSON with comments and trailing commas, as VS Code's theme files.
- * Text inside strings is kept as it is. */
+ * Text inside strings is kept as it is; a byte order mark at the start is
+ * read past, as VS Code does. */
 export function parseJsonc(text: string): unknown {
   // Tokens: strings as they are, comments dropped, other chars one by one.
   const tokens: string[] = []
-  for (let i = 0; i < text.length; i++) {
+  for (let i = text.startsWith("\uFEFF") ? 1 : 0; i < text.length; i++) {
     const c = text[i]!
     if (c === '"') {
       let j = i + 1

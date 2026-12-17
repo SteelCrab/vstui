@@ -44,7 +44,7 @@ import { ExtensionsService, type PickRequest, type WorkbenchPort } from "./exten
 import { extensionsDir } from "./extensions/store"
 import { hostError, remotePathError, type LaunchTarget } from "./cli"
 import { availableLocales, currentLocale, ENGLISH, LOCALES, plural, t } from "./l10n"
-import { argvPath, writeArgvLocale } from "./locale"
+import { argvPath, readArgvLocale, resolveLocale, writeArgvLocale } from "./locale"
 import { EditorGroup } from "./editor-group"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
@@ -211,6 +211,9 @@ type GroupName = "main" | "side"
 export class Workbench {
   /** The open buffers. Their tabs are in the main editor group. */
   private tabs: BufferState[] = []
+  /** Each buffer's version when the question about unsaved changes was
+   * last answered yes: edits after it are asked about again. */
+  private leftAt: Map<number, number> | null = null
   /** The editor groups. The side group shows Markdown previews. */
   private readonly main = new EditorGroup()
   private side: EditorGroup | null = null
@@ -1351,14 +1354,21 @@ export class Workbench {
   }
 
   /** Writes the chosen language to argv.json, as VS Code does, and asks to
-   * restart; the language in use changes nothing. */
+   * restart. The language in use needs no restart, but argv.json still
+   * gets it when the next start would show another (after a Cancel). */
   private chooseLocale(locale: string): void {
-    if (locale === currentLocale()) return
-    try {
-      writeArgvLocale(this.options.argvFile ?? argvPath(), locale)
-    } catch (e) {
-      return this.flash(t("Could not write argv.json: {0}", errorText(e)), true)
+    const file = this.options.argvFile ?? argvPath()
+    const running = locale === currentLocale()
+    const saved = readArgvLocale(file)
+    const next = resolveLocale({ argv: saved.locale, env: process.env, available: availableLocales() })
+    if (!running || saved.error || next !== locale) {
+      try {
+        writeArgvLocale(file, locale)
+      } catch (e) {
+        return this.flash(t("Could not write argv.json: {0}", errorText(e)), true)
+      }
     }
+    if (running) return
     this.ask(
       { kind: "restart", locale },
       {
@@ -1376,16 +1386,6 @@ export class Workbench {
     this.askLeave((go) => {
       if (go) restart(locale, this.openEditors())
     })
-  }
-
-  /** The files of the main group's tabs, and the active one. */
-  private openEditors(): OpenEditors {
-    const files = this.main.entries.flatMap((e) => {
-      const tab = e.kind === "buffer" ? this.buffer(e.bufferId) : undefined
-      return tab && !tab.isVirtual ? [tab.path] : []
-    })
-    const active = this.mainTab()
-    return { files, active: active && !active.isVirtual ? active.path : null }
   }
 
   private async onDebug(intent: DebugIntent): Promise<void> {
@@ -1794,12 +1794,17 @@ export class Workbench {
   }
 
   /** Asks Save All, Don't Save or Cancel when changes are unsaved; `done`
-   * hears whether to go on. It is not awaited: the answer is a later key. */
+   * hears whether to go on. It is not awaited: the answer is a later key.
+   * A yes remembers each buffer's version, for `confirmLeave(true)`. */
   private askLeave(done: (go: boolean) => void): void {
+    const answered = (go: boolean) => {
+      if (go) this.leftAt = new Map(this.tabs.map((t) => [t.bufferId, t.version]))
+      done(go)
+    }
     const dirty = this.tabs.filter((t) => t.dirty).length
-    if (dirty === 0) return done(true)
+    if (dirty === 0) return answered(true)
     this.ask(
-      { kind: "leave", done },
+      { kind: "leave", done: answered },
       {
         placeholder: plural(
           dirty,
@@ -1872,16 +1877,32 @@ export class Workbench {
 
   /** Asks about unsaved changes right before the app closes this window:
    * edits may have come in while the next folder was opening. Resolves
-   * true to close (after Save All or Don't Save), false to stay. */
-  confirmLeave(): Promise<boolean> {
+   * true to close (after Save All or Don't Save), false to stay. With
+   * `changedOnly`, it asks only when a buffer changed since the last
+   * answer to the question, as a restart asked right before. */
+  confirmLeave(changedOnly = false): Promise<boolean> {
     if (this.destroyed) return Promise.resolve(false)
     return new Promise((resolve) =>
       this.run(async () => {
         // The server that holds the changes is gone: nothing can be saved.
         if (this.remoteModel.disconnected) return resolve(true)
+        const left = this.leftAt
+        const changed = (t: BufferState) => t.dirty && (left?.get(t.bufferId) ?? -1) < t.version
+        if (changedOnly && left && !this.tabs.some(changed)) return resolve(true)
         this.askLeave(resolve)
       }),
     )
+  }
+
+  /** The files of the main group's tabs, and the active one: what a
+   * restart opens again. */
+  openEditors(): OpenEditors {
+    const files = this.main.entries.flatMap((e) => {
+      const tab = e.kind === "buffer" ? this.buffer(e.bufferId) : undefined
+      return tab && !tab.isVirtual ? [tab.path] : []
+    })
+    const active = this.mainTab()
+    return { files, active: active && !active.isVirtual ? active.path : null }
   }
 
   /** Remote: Close Remote Connection: back to the local folder. */

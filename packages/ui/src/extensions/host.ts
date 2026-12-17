@@ -75,11 +75,10 @@ export type L10nBundle = { contents: Record<string, string> | undefined; path: s
 
 const NO_BUNDLE: L10nBundle = { contents: undefined, path: undefined }
 
-/** C0 and C1 controls: a bundle's texts must not draw on the terminal. */
-const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g
-
 /** Reads `bundle.l10n.<locale>.json`, else that of the locale's language,
- * from the extension's `l10n` folder (`folder` as package.json gives it). */
+ * from the extension's `l10n` folder (`folder` as package.json gives it).
+ * Its texts are the extension's own, as its code: `vscode.l10n.t` returns
+ * them as they are, line breaks and tabs included, as VS Code does. */
 function readL10nBundle(path: string, folder: unknown, locale: string): L10nBundle {
   if (locale === "en" || typeof folder !== "string" || !folder) return NO_BUNDLE
   const dir = join(path, folder)
@@ -94,7 +93,7 @@ function readL10nBundle(path: string, folder: unknown, locale: string): L10nBund
     const contents: Record<string, string> = {}
     for (const [key, value] of Object.entries(json)) {
       const text = typeof value === "string" ? value : typeof value === "object" && value !== null && typeof value.message === "string" ? value.message : undefined
-      if (text !== undefined) contents[key] = text.replace(CONTROLS, "")
+      if (text !== undefined) contents[key] = text
     }
     return { contents, path: file }
   } catch {
@@ -446,10 +445,19 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     await Promise.all([...this.extensions.values()].map((e) => this.deactivate(e)))
   }
 
-  /** The extension whose code is calling, from the stack. */
+  /** The extension whose code is calling: that of the stack's topmost
+   * frame in an extension's folder, so an extension that calls another's
+   * API does not take its place. Of nested folders, the deepest wins. */
   callerExtension(): LoadedExtension | null {
+    const limit = Error.stackTraceLimit
+    Error.stackTraceLimit = 200
     const stack = new Error().stack ?? ""
-    for (const ext of this.extensions.values()) if (stack.includes(ext.installed.manifest.path + sep)) return ext
+    Error.stackTraceLimit = limit
+    const extensions = [...this.extensions.values()].sort((a, b) => b.installed.manifest.path.length - a.installed.manifest.path.length)
+    for (const frame of stack.split("\n")) {
+      const ext = extensions.find((e) => frame.includes(e.installed.manifest.path + sep))
+      if (ext) return ext
+    }
     return null
   }
 

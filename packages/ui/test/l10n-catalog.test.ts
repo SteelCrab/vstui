@@ -53,6 +53,41 @@ describe("the catalog", () => {
     expect(found.errors.join("\n")).toContain("needs 1 argument(s), has 0")
     expect(found.errors.join("\n")).toContain("control character")
   })
+
+  test("translate() literals are messages; localTitle() literals must be command titles", () => {
+    const dir = tempDir("vstui-catalog-")
+    writeFileSync(
+      join(dir, "a.ts"),
+      [
+        'import { t, translate } from "./l10n"',
+        'import { localTitle } from "./commands"',
+        "const schema = { title: 'x' }",
+        't("Run {0}.", localTitle("Tasks: Run Task"))',
+        't("Run {0}.", localTitle("Tasks: Run The Task"))',
+        'translate("Workspace Folder")',
+        "translate(schema.title)",
+        "localTitle(schema.title)",
+      ].join("\n"),
+    )
+    const found = sourceMessages(dir)
+    expect([...found.messages.keys()]).toEqual(["Run {0}.", "Workspace Folder"])
+    expect(found.errors).toEqual(['a.ts:5: localTitle("Tasks: Run The Task") is no command title of the registry'])
+  })
+
+  test("t, translate and localTitle are imported under their own names", () => {
+    const dir = tempDir("vstui-catalog-")
+    writeFileSync(join(dir, "a.ts"), ['import { t as tr } from "./l10n"', 'tr("Hidden")'].join("\n"))
+    writeFileSync(join(dir, "b.ts"), ['import * as l10n from "../l10n"', 'l10n.t("Hidden")'].join("\n"))
+    writeFileSync(join(dir, "c.ts"), ['import { localTitle as title } from "./commands"', 'title("Tasks: Run Task")'].join("\n"))
+    writeFileSync(join(dir, "d.ts"), ['import { t, upper } from "./l10n"', 'upper(t("Shown"))'].join("\n"))
+    const found = sourceMessages(dir)
+    expect([...found.messages.keys()]).toEqual(["Shown"])
+    expect(found.errors).toEqual([
+      "a.ts:1: import t from l10n under its own name, so the catalog sees its messages",
+      "b.ts:1: import t from l10n under its own name, so the catalog sees its messages",
+      "c.ts:1: import localTitle from commands under its own name, so the catalog sees its messages",
+    ])
+  })
 })
 
 describe("bundles", () => {
@@ -71,6 +106,9 @@ describe("bundles", () => {
       'empty: "{0} of {1}"',
     ])
     expect(checkBundle(catalog, {})).toHaveLength(3)
+    // A message spelled like an object's property is still missing.
+    const own: Messages = new Map([["constructor", ["a.ts:1"]], ["toString", ["a.ts:2"]]])
+    expect(checkBundle(own, {})).toEqual(['missing: "constructor"', 'missing: "toString"'])
     expect(checkBundle(catalog, [])).toEqual(["the bundle is not a JSON object"])
     expect(placeholders("{1} and {0} and {1}")).toEqual(["{0}", "{1}"])
   })

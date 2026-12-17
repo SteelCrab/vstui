@@ -94,8 +94,10 @@ export function isVersion(value: string): boolean {
  * language, and those of package.nls.json (English). */
 export type Nls = { localized: Record<string, string>; english: Record<string, string> }
 
-/** C0 and C1 controls: a manifest's texts must not draw on the terminal. */
-const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g
+/** C0 and C1 controls but tab and line feed: a manifest's texts must not
+ * draw on the terminal, and keep their tabs and paragraphs (a "\r\n" is a
+ * line break). */
+const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
 
 /** One package.nls file's messages: a text, or `{ message, comment }`. A
  * missing or malformed file has none. */
@@ -127,9 +129,14 @@ export function readNls(path: string, locale: string): Nls {
   return { localized: { ...english, ...own }, english }
 }
 
+/** Whether a text is a `%key%` of package.nls. */
+function isNlsKey(value: string): boolean {
+  return value.length >= 3 && value.startsWith("%") && value.endsWith("%")
+}
+
 /** A `%key%` text's message, or the text itself. */
 function nlsText(value: string, messages: Record<string, string>): string {
-  if (value.length < 3 || !value.startsWith("%") || !value.endsWith("%")) return value
+  if (!isNlsKey(value)) return value
   const key = value.slice(1, -1)
   return Object.hasOwn(messages, key) ? messages[key]! : value
 }
@@ -177,7 +184,9 @@ export function parseManifest(raw: unknown, path: string, nls?: Nls): ExtensionM
   const contributes = isObject(json.contributes) ? json.contributes : {}
   const commands: CommandContribution[] = commandsOf(json).map((c) => {
     const english = englishCommands.find((e) => e.command === c.command)
-    return english && commandTitle(english) !== commandTitle(c) ? { ...c, english: commandTitle(english) } : c
+    // A %key% that package.nls.json lacks is no English title to show.
+    if (!english || [english.title, english.category].some((text) => text !== undefined && isNlsKey(text))) return c
+    return commandTitle(english) !== commandTitle(c) ? { ...c, english: commandTitle(english) } : c
   })
   const declared = list<unknown>(json.activationEvents).filter((e): e is string => typeof e === "string")
   const implicit = commands.map((c) => `onCommand:${c.command}`).filter((e) => !declared.includes(e))

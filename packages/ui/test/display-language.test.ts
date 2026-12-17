@@ -37,7 +37,10 @@ function message(locale: string, english: string): string {
 const FILES = { "a.txt": "alpha\n", "b.txt": "beta\n", "src/main.rs": "fn main() {}\n" }
 
 /** The app in `locale` on a folder with git, showing `open`. */
-async function setup(locale: string, options: { size?: { width: number; height: number }; open?: string } = {}): Promise<Env> {
+async function setup(
+  locale: string,
+  options: { size?: { width: number; height: number }; open?: string; serverBinary?: string } = {},
+): Promise<Env> {
   expect(loadLocale(locale)).toBeNull()
   expect(currentLocale()).toBe(locale)
   const root = realpathSync(tempDir("vstui-l10n-ws-"))
@@ -53,7 +56,7 @@ async function setup(locale: string, options: { size?: { width: number; height: 
   const t = await createTestRenderer({ ...(options.size ?? { width: 120, height: 32 }), exitOnCtrlC: false })
   const argv = join(config, "argv.json")
   const app = new App(t.renderer, {
-    serverBinary: SERVER,
+    serverBinary: options.serverBinary ?? SERVER,
     localFolder: root,
     logDir: tempDir("vstui-l10n-logs-"),
     env: { VSTUI_CONFIG_DIR: config, HOME: tempDir("vstui-l10n-home-") },
@@ -180,6 +183,69 @@ describe("display language", () => {
     // Both tabs again, b.txt active.
     expect(frame).toContain("a.txt")
     expect(frame).toContain("b.txt")
+  })
+
+  test("edits made while the new window opens are asked about, not lost", async () => {
+    // A server that is slow to start once `slow` exists: the restart's.
+    const bin = tempDir("vstui-l10n-bin-")
+    const slow = join(bin, "slow")
+    const wrapper = join(bin, "server")
+    writeFileSync(wrapper, `#!/bin/sh\nif [ -f '${slow}' ]; then sleep 1.5; fi\nexec '${SERVER}' "$@"\n`, { mode: 0o755 })
+    const { t, root } = await setup("en", { open: "a.txt", serverBinary: wrapper })
+    await until(t, (f) => f.includes("EXPLORER") && f.includes("alpha"), "the English window")
+    writeFileSync(slow, "")
+    t.mockInput.pressKey("F1")
+    await type(t, "Configure Display Language")
+    await until(t, (f) => f.includes("Configure Display Language"), "the command")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("한국어 (ko)"), "the languages")
+    await type(t, "ko")
+    await until(t, (f) => f.includes("한국어 (ko)") && !f.includes("English (en)"), "the Korean entry selected")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("To change the display language, vstui needs to restart."), "the restart question")
+    t.mockInput.pressEnter()
+    // No unsaved changes yet: the new server starts. Type while it does.
+    await until(t, (f) => !f.includes("vstui needs to restart"), "the question closed")
+    await Bun.sleep(300)
+    await type(t, "ZZZ")
+    await until(t, (f) => f.includes("ZZZalpha"), "the edit in the old window")
+    // The window asks about it before it closes.
+    await until(t, (f) => f.includes("Save changes to 1 file before leaving this window?"), "the save question", 15_000)
+    t.mockInput.pressEnter()
+    const explorer = upper(message("ko", "Explorer"))
+    await until(t, (f) => f.includes(explorer) && f.includes("ZZZalpha"), "the Korean window with the edit", 15_000)
+    expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("ZZZalpha\n")
+  })
+
+  test("choosing the language in use again after a Cancel puts it back in argv.json", async () => {
+    const { t, argv } = await setup("ko")
+    const explorer = upper(message("ko", "Explorer"))
+    await until(t, (f) => f.includes(explorer), "the Korean window")
+    const question = message("ko", "To change the display language, vstui needs to restart.")
+    const choose = async (id: string) => {
+      t.mockInput.pressKey("F1")
+      await type(t, "Configure Display Language")
+      await until(t, (f) => f.includes(">Configure Display Language") && !f.includes("No results"), "the command")
+      t.mockInput.pressEnter()
+      await until(t, (f) => f.includes("한국어 (ko)"), "the languages")
+      await type(t, id)
+      await until(t, (f) => f.includes(`(${id})`) && !f.includes("English (en)"), `${id} selected`)
+      t.mockInput.pressEnter()
+    }
+    await choose("ja")
+    await until(t, (f) => f.includes(question), "the restart question")
+    expect(JSON.parse(readFileSync(argv, "utf8"))).toEqual({ locale: "ja" })
+    // Cancel: this start stays Korean, the next would be Japanese.
+    t.mockInput.pressKey("down")
+    await until(t, (f) => f.includes(question), "Cancel selected")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes(question), "the question closed")
+    await choose("ko")
+    await until(t, (f) => !f.includes("한국어 (ko)"), "the picker closed")
+    // Korean is in use: no restart, but the next start is Korean again.
+    expect(JSON.parse(readFileSync(argv, "utf8"))).toEqual({ locale: "ko" })
+    expect(t.captureCharFrame()).not.toContain(question)
+    expect(currentLocale()).toBe("ko")
   })
 
   test("choosing the language in use changes nothing", async () => {

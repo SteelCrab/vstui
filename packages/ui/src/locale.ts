@@ -51,10 +51,17 @@ export function startLocale(options: { flag: string | null; env: Env; dir?: stri
   const argv = readArgvLocale(argvPath(options.env))
   const available = availableLocales(dir)
   const locale = argv.error && !options.flag ? ENGLISH.id : resolveLocale({ flag: options.flag, argv: argv.locale, env: options.env, available })
-  const error = loadLocale(locale, dir)
-  if (error) return { locale: ENGLISH.id, notice: t("The display language could not be loaded: {0}", error) }
+  const notice = useLocale(locale, dir)
+  if (notice) return { locale: ENGLISH.id, notice }
   if (argv.error && !options.flag) return { locale, notice: t("The display language is English: argv.json could not be read: {0}", argv.error) }
   return { locale, notice: null }
+}
+
+/** Loads `locale`'s messages, at start and at a restart. A bundle that
+ * cannot be loaded leaves English, and the message says why. */
+export function useLocale(locale: string, dir = L10N_DIR): string | null {
+  const error = loadLocale(locale, dir)
+  return error ? t("The display language could not be loaded: {0}", error) : null
 }
 
 /** The user config folder, as the server finds it: `$VSTUI_CONFIG_DIR`,
@@ -101,7 +108,8 @@ export function writeArgvLocale(path: string, locale: string): void {
   if (read.error && !read.error.includes('"locale"')) throw new Error(read.error)
   const members = topLevelMembers(text)
   if (!members) throw new Error(`${path}: not a JSON object`)
-  const own = members.list.find((m) => m.key === "locale")
+  // JSON keeps the last of two equal keys: that is the one to change.
+  const own = members.list.filter((m) => m.key === "locale").at(-1)
   const next = own
     ? text.slice(0, own.valueStart) + value + text.slice(own.valueEnd)
     : `${text.slice(0, members.open + 1)}\n\t"locale": ${value}${members.list.length > 0 ? "," : ""}${text.slice(members.open + 1)}`

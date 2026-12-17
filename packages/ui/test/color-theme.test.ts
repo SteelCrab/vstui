@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { builtinThemes, extensionThemes, fallbackTheme, findTheme, loadTheme, parseJsonc, themeItems, themeSettingName, themeSettingValue, tokenStyle, type TokenRule } from "../src/color-theme"
+import { builtinThemes, extensionThemes, fallbackTheme, findTheme, loadTheme, themeItems, themeSettingName, themeSettingValue, tokenStyle, type TokenRule } from "../src/color-theme"
+import { parseJsonc } from "../src/jsonc"
 import type { ExtensionInfo } from "../src/extensions/protocol"
 import { tempDir } from "./temp"
 

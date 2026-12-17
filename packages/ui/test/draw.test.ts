@@ -44,3 +44,26 @@ test("wrap breaks Japanese between chars but keeps an English word whole", () =>
   // Korean keeps its spaces and breaks at them.
   expect(wrap("탭 문자가 차지하는 열 수", 10)).toEqual(["탭 문자가", "차지하는", "열 수"])
 })
+
+test("wrap keeps paragraphs: a line break starts a line, an empty line stays", () => {
+  expect(wrap("First paragraph.\n\nSecond paragraph.", 80)).toEqual(["First paragraph.", "", "Second paragraph."])
+  expect(wrap("one two\nthree", 5)).toEqual(["one", "two", "three"])
+  // A tab is white space; a line break at the end adds no line.
+  expect(wrap("Name:\tMina\n", 80)).toEqual(["Name: Mina"])
+})
+
+test("wrap keeps the spaces around brackets as they are", () => {
+  expect(wrap("Call f( x, y )", 80)).toEqual(["Call f( x, y )"])
+  expect(wrap('{ "a": 1 }', 80)).toEqual(['{ "a": 1 }'])
+  expect(wrap("a ( is not closed", 80)).toEqual(["a ( is not closed"])
+  expect(wrap("日本語「 テスト 」です", 80)).toEqual(["日本語「 テスト 」です"])
+  expect(wrap("see (the notes) here", 80)).toEqual(["see (the notes) here"])
+  // A cut word does not start a line with a closing mark either.
+  expect(wrap("(bar)", 4)).toEqual(["(ba", "r)"])
+})
+
+test("wrap with no room gives a char per line and never throws", () => {
+  expect(wrap("ab", -1)).toEqual(["a", "b"])
+  expect(wrap("ab", 0)).toEqual(["a", "b"])
+  expect(wrap("", 5)).toEqual([])
+})

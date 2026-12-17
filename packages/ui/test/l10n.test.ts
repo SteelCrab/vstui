@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { bundlePath, currentLocale, LOCALES, availableLocales, loadLocale, plural, setMessages, t, translate, upper, format } from "../src/l10n"
-import { argvPath, configDir, normalizeLocale, readArgvLocale, resolveLocale, startLocale, writeArgvLocale } from "../src/locale"
+import { argvPath, configDir, normalizeLocale, readArgvLocale, resolveLocale, startLocale, useLocale, writeArgvLocale } from "../src/locale"
 import { tempDir } from "./temp"
 
 afterEach(() => setMessages("en", {}))
@@ -115,6 +115,27 @@ describe("argv.json", () => {
     writeFileSync(path, '{ "locale": ')
     expect(() => writeArgvLocale(path, "ko")).toThrow("argv.json")
     expect(readFileSync(path, "utf8")).toBe('{ "locale": ')
+  })
+
+  test("of two \"locale\" keys, the last is read and written, as JSON reads it", () => {
+    const path = join(tempDir("vstui-argv-"), "argv.json")
+    writeFileSync(path, '{ "locale": "ja", "locale": "de" }')
+    expect(readArgvLocale(path).locale).toBe("de")
+    writeArgvLocale(path, "ko")
+    expect(readArgvLocale(path).locale).toBe("ko")
+    expect(readFileSync(path, "utf8")).toBe('{ "locale": "ja", "locale": "ko" }')
+  })
+
+  test("a byte order mark is read past and kept", () => {
+    const path = join(tempDir("vstui-argv-"), "argv.json")
+    writeFileSync(path, '\uFEFF{\n\t// mine\n\t"locale": "ja"\n}\n')
+    expect(readArgvLocale(path)).toEqual({ locale: "ja", error: null })
+    writeArgvLocale(path, "ko")
+    expect(readFileSync(path, "utf8")).toBe('\uFEFF{\n\t// mine\n\t"locale": "ko"\n}\n')
+    writeFileSync(path, "\uFEFF{}")
+    writeArgvLocale(path, "de")
+    expect(readArgvLocale(path)).toEqual({ locale: "de", error: null })
+    expect(readFileSync(path, "utf8").startsWith("\uFEFF{")).toBe(true)
   })
 
   test("the folder is made when it is missing", () => {
@@ -233,6 +254,17 @@ describe("startLocale", () => {
     const broken = startLocale({ flag: null, env, dir: l10n })
     expect(broken.locale).toBe("en")
     expect(broken.notice).toContain("bundle.l10n.ko.json")
+  })
+
+  test("a restart loads the language as a start does, with the same message", () => {
+    const { l10n } = setup()
+    expect(useLocale("ko", l10n)).toBeNull()
+    expect(t("Explorer")).toBe("탐색기")
+    writeFileSync(bundlePath("ja", l10n), "{")
+    const notice = useLocale("ja", l10n)
+    expect(notice).toStartWith("The display language could not be loaded: ")
+    expect(notice).toContain("bundle.l10n.ja.json")
+    expect(currentLocale()).toBe("en")
   })
 
   test("a workspace cannot set the locale: only the user's argv.json is read", () => {
