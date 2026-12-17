@@ -75,6 +75,11 @@ describe("bundles", () => {
     expect(placeholders("{1} and {0} and {1}")).toEqual(["{0}", "{1}"])
   })
 
+  test("every locale of VS Code's language packs has a bundle", () => {
+    const ids = bundleFiles().map((b) => b.id)
+    expect(ids.toSorted()).toEqual(LOCALES.map((l) => l.id).toSorted())
+  })
+
   test("every bundle file is a known locale's and complete", () => {
     for (const { id, path } of bundleFiles()) {
       expect(LOCALES.map((l) => l.id), path).toContain(id)
