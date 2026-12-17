@@ -3080,6 +3080,59 @@ describe("markdown preview", () => {
     await until(t, wraps("Read the guide, see usage,"), "the text wrapped to a narrow window")
   })
 
+  test("a press soon after a click asked about a web link does not answer the question", async () => {
+    const opened: string[] = []
+    const doc = "Line one  \n[the site](https://example.com) now and then.\n"
+    const { t } = await setup("site.md", { files: { "site.md": doc }, size, openExternal: (url) => opened.push(url) > 0 })
+    await shows(t, "[the site]")
+    await palette(t, "Markdown: Open Preview")
+    const frame = await until(t, (f) => f.includes("Preview site.md") && !f.includes("[the site]"), "the preview")
+    const at = locate(frame, "the site")
+    await t.mockMouse.click(at.x + 1, at.y)
+    // The question's items cover the link: the second press of a double
+    // click lands on Open.
+    const asked = await shows(t, "Do you want vstui to open the external website?")
+    expect(asked.split("\n")[at.y]).toContain("Open")
+    await t.mockMouse.click(at.x + 1, at.y)
+    // Keys come after the press: once Escape closed the question, the press was handled.
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("Do you want vstui"), "the question closed")
+    expect(opened).toEqual([])
+    // A double click asks once, and its second press answers nothing.
+    await t.mockMouse.doubleClick(at.x + 1, at.y)
+    await shows(t, "Do you want vstui to open the external website?")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("Do you want vstui"), "the question closed")
+    expect(opened).toEqual([])
+    // Past the double click time, a click on Open answers.
+    await Bun.sleep(700)
+    await t.mockMouse.click(at.x + 1, at.y)
+    await shows(t, "Do you want vstui to open the external website?")
+    await Bun.sleep(700)
+    await t.mockMouse.click(at.x + 1, at.y)
+    await until(t, () => opened.length === 1, "the opener")
+    expect(opened).toEqual(["https://example.com"])
+  })
+
+  test("a double click on a Markdown link follows it once and opens no source", async () => {
+    const docs = { "a.md": "# A\n\nGo [to b](b.md) now.\n", "b.md": "# B\n\nGo [to c](c.md) now.\n", "c.md": "# C\n\nThe end.\n" }
+    const { t } = await setup("a.md", { files: docs, size })
+    await shows(t, "Go [to b](b.md)")
+    await palette(t, "Markdown: Open Preview")
+    const frame = await until(t, (f) => f.includes("Preview a.md") && !f.includes("Go [to b]"), "the preview")
+    const at = locate(frame, "to b")
+    await t.mockMouse.doubleClick(at.x + 1, at.y)
+    await shows(t, "Preview b.md")
+    // Keys come after the presses: once the palette shows, both were handled.
+    t.mockInput.pressKey("F1")
+    await shows(t, "> ")
+    t.mockInput.pressEscape()
+    const after = await until(t, (f) => f.includes("Go to c now."), "b.md in the preview")
+    expect(after).not.toContain("Go [to c](c.md)")
+    expect(after).not.toContain("The end.")
+    expect(after).toContain("Preview b.md")
+  })
+
   test("a double click in the preview opens the source at that line", async () => {
     const { t } = await setup("README.md", { files, size })
     await shows(t, "# Project")
@@ -3258,10 +3311,17 @@ describe("markdown preview", () => {
     const { t } = await setup("README.md", { files, size, kitty: true, keybindings })
     await shows(t, "# Project")
     t.mockInput.pressKey("v", { ctrl: true, shift: true })
-    await Bun.sleep(300)
-    expect(await shows(t, "# Project")).not.toContain("Preview README.md")
+    // Keys are handled in order: once the palette shows what was typed in
+    // it, Ctrl+Shift+V was handled.
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText("handled")
+    const frame = await shows(t, "handled")
+    expect(frame).not.toContain("Preview README.md")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("handled") && f.includes("# Project"), "the palette closed, and the source still there")
+    // The new key opens the preview in place of the source.
     t.mockInput.pressKey("F7")
-    await shows(t, "Preview README.md")
+    await until(t, (f) => f.includes("Preview README.md") && !f.includes("# Project") && f.includes("Paragraph 1 of"), "the preview by F7")
   })
 
   test("with Kitty graphics a local image draws inline; an image outside the workspace shows its text", async () => {
@@ -3310,6 +3370,7 @@ describe("markdown preview", () => {
       `|${" h |".repeat(40)}\n|${"-|".repeat(40)}\n${`|${" cell |".repeat(40)}\n`.repeat(3000)}`,
       "![a](b.png) ".repeat(5000),
       "word ".repeat(100_000),
+      `<div>\n${"<b x\n<a 'y\n".repeat(15_000)}`,
       `${"> ".repeat(20_000)}deep`,
       `${"- ".repeat(20_000)}deep`,
     ].join("\n\n")

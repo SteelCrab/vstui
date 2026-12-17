@@ -9,13 +9,22 @@ export function isExternalLink(uri: string): boolean {
   return /^(https?|mailto):/i.test(uri)
 }
 
-/** Opens a web or mail link; false when it is none, or the opener failed to start. */
-export function openWithSystem(uri: string): boolean {
+export type OpenOptions = {
+  /** The PATH the opener is looked up in; the process's by default. */
+  path?: string
+  /** The opener was found but failed to start; told after the call returned. */
+  failed?: (error: Error) => void
+}
+
+/** Opens a web or mail link; false when it is none, the system has no
+ * opener, or the opener failed to start. */
+export function openWithSystem(uri: string, options: OpenOptions = {}): boolean {
   if (!isExternalLink(uri)) return false
-  const opener = process.platform === "darwin" ? "open" : "xdg-open"
+  const opener = Bun.which(process.platform === "darwin" ? "open" : "xdg-open", { PATH: options.path ?? process.env.PATH ?? "" })
+  if (!opener) return false
   try {
     const child = spawn(opener, [uri], { detached: true, stdio: "ignore" })
-    child.on("error", () => {})
+    child.on("error", (error) => options.failed?.(error))
     child.unref()
     return true
   } catch {

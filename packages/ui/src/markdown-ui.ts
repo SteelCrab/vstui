@@ -25,6 +25,9 @@ const MAX_DRAWN_SIZE = 1024
 const MAX_CACHED_IMAGES = 64
 /** Code blocks asked to be highlighted at once. */
 const MAX_HIGHLIGHTS_IN_FLIGHT = 32
+/** Images asked for at once: over a remote server's one stream, typing
+ * does not wait behind many large images. */
+const MAX_IMAGES_IN_FLIGHT = 2
 
 export type MarkdownHost = {
   rpc: RpcClient
@@ -62,8 +65,12 @@ export class MarkdownUi {
   private refreshing = false
   /** A block was not asked for: too many were out. */
   private deferred = false
-  /** Images by their absolute path. */
+  /** Images by document and absolute path (`imageKey`): the server's
+   * answer depends on both. */
   private readonly images = new Map<string, CachedImage>()
+  /** The last load of each preview: an older one's answer is dropped. */
+  private readonly loads = new Map<MarkdownPreview, number>()
+  private imagesInFlight = 0
   /** The settings the previews were parsed with, as JSON. */
   private settingsKey = ""
 
@@ -98,6 +105,7 @@ export class MarkdownUi {
   /** Forgets a closed preview; with none left, the images go too. */
   close(p: MarkdownPreview): void {
     this.previews.delete(p)
+    this.loads.delete(p)
     this.cancel(p)
     if (this.previews.size > 0) return
     for (const cached of this.images.values()) if (cached.kind === "ready") cached.image.dispose()
@@ -118,24 +126,31 @@ export class MarkdownUi {
   /** Reads the preview's text now: the open buffer's, else the file's. */
   async load(p: MarkdownPreview): Promise<void> {
     this.cancel(p)
+    const load = (this.loads.get(p) ?? 0) + 1
+    this.loads.set(p, load)
+    // An answer for a preview that closed, or that a newer load is for, is dropped.
+    const current = () => this.previews.has(p) && this.loads.get(p) === load
     const buffer = this.host.buffer(p.resource)
     try {
       if (buffer) {
         const result = await this.host.rpc.call("buffer/text", { bufferId: buffer.bufferId, includeText: true })
+        if (!current()) return
         p.setText(result.text ?? "", result.version)
       } else {
         const { size } = await this.host.rpc.call("fs/stat", { path: p.resource })
         if (size > MAX_PREVIEW_FILE_BYTES) throw new Error(`it is larger than ${MAX_PREVIEW_FILE_BYTES / 1024 / 1024} MB.`)
         const { data } = await this.host.rpc.call("fs/readFile", { path: p.resource })
+        if (!current()) return
         p.setText(Buffer.from(data, "base64").toString("utf8"), -1)
       }
     } catch (e) {
+      if (!current()) return
       p.text = null
       p.error = `Could not read ${p.resource}: ${e instanceof Error ? e.message : String(e)}`
       p.parse()
       return
     }
-    this.loadImages(p)
+    this.pumpImages()
   }
 
   /** Shows a new file in an unlocked preview. */
@@ -178,20 +193,17 @@ export class MarkdownUi {
   async filesChanged(paths: string[]): Promise<void> {
     const changed = new Set(paths)
     let images = false
-    for (const path of paths) {
-      const cached = this.images.get(path)
-      if (!cached) continue
+    for (const [key, cached] of this.images) {
+      if (!changed.has(pathOfKey(key))) continue
       if (cached.kind === "ready") cached.image.dispose()
-      this.images.delete(path)
+      this.images.delete(key)
       images = true
     }
     for (const p of this.previews) {
       if (changed.has(p.resource) && !this.host.buffer(p.resource)) await this.load(p)
-      else if (images) {
-        p.relayout()
-        this.loadImages(p)
-      }
+      else if (images) p.relayout()
     }
+    this.pumpImages()
   }
 
   /** Settings changed: previews parse again when theirs did. */
@@ -205,10 +217,8 @@ export class MarkdownUi {
 
   /** Lays every preview out again: the terminal's image support became known. */
   relayoutAll(): void {
-    for (const p of this.previews) {
-      p.relayout()
-      this.loadImages(p)
-    }
+    for (const p of this.previews) p.relayout()
+    this.pumpImages()
   }
 
   // --- Code highlighting ---
@@ -252,8 +262,10 @@ export class MarkdownUi {
 
   // --- Images ---
 
+  /** The cache key of an image of a preview. */
   private imageKey(p: MarkdownPreview, src: string): string | null {
-    return imagePath(src, p.resource, this.host.root)
+    const path = imagePath(src, p.resource, this.host.root)
+    return path === null ? null : `${p.resource}\u0000${path}`
   }
 
   private imageSize(p: MarkdownPreview, src: string): { width: number; height: number } | undefined {
@@ -269,44 +281,71 @@ export class MarkdownUi {
     return cached?.kind === "ready" ? cached.image : undefined
   }
 
-  /** The files of the images a preview can draw inline. */
-  private wantedImages(p: MarkdownPreview): Set<string> {
-    const wanted = new Set<string>()
-    for (const src of p.doc.imageRefs) {
-      const path = this.imageKey(p, src)
-      if (path) wanted.add(path)
-      if (wanted.size >= MAX_INLINE_IMAGES) break
+  /** The images a preview can draw inline: their keys, and how many rows
+   * each is from the view. */
+  private wantedImages(p: MarkdownPreview): Map<string, number> {
+    const wanted = new Map<string, number>()
+    const { imageRefs, imageRefRows } = p.doc
+    for (let i = 0; i < imageRefs.length && wanted.size < MAX_INLINE_IMAGES; i++) {
+      const key = this.imageKey(p, imageRefs[i]!)
+      if (!key) continue
+      const row = imageRefRows[i] ?? 0
+      const distance = row < p.scroll ? p.scroll - row : Math.max(0, row - (p.scroll + p.height) + 1)
+      wanted.set(key, Math.min(distance, wanted.get(key) ?? distance))
     }
     return wanted
   }
 
-  /** Reads the local images a preview names, when the terminal draws images. */
-  private loadImages(p: MarkdownPreview): void {
+  /** Reads the local images the previews name and do not have, when the
+   * terminal draws images: those nearest a view first, a few at a time. */
+  private pumpImages(): void {
     if (!this.host.images().enabled) return
-    for (const path of this.wantedImages(p)) {
-      if (this.images.has(path)) continue
-      this.evictImages()
-      this.images.set(path, { kind: "loading" })
-      void this.host.rpc.call("markdown/image", { path, document: p.resource }).then(
+    while (this.imagesInFlight < MAX_IMAGES_IN_FLIGHT) {
+      let next: { key: string; document: string; distance: number } | null = null
+      for (const p of this.previews) {
+        for (const [key, distance] of this.wantedImages(p)) {
+          if (!this.images.has(key) && (!next || distance < next.distance)) next = { key, document: p.resource, distance }
+        }
+      }
+      if (!next) return
+      this.requestImage(next.key, next.document)
+    }
+  }
+
+  private requestImage(key: string, document: string): void {
+    this.evictImages()
+    // The answer fills this entry only: not one that came after the cache
+    // was cleared or the entry evicted.
+    const entry: CachedImage = { kind: "loading" }
+    this.images.set(key, entry)
+    this.imagesInFlight++
+    void this.host.rpc
+      .call("markdown/image", { path: pathOfKey(key), document })
+      .then(
         ({ data }) => {
           const cached = decodeImage(Buffer.from(data, "base64"))
-          if (!this.images.has(path)) {
+          if (this.images.get(key) !== entry) {
             if (cached.kind === "ready") cached.image.dispose()
             return
           }
-          this.images.set(path, cached)
+          this.images.set(key, cached)
           if (cached.kind === "ready") this.refresh()
         },
-        () => this.images.set(path, { kind: "failed" }),
+        () => {
+          if (this.images.get(key) === entry) this.images.set(key, { kind: "failed" })
+        },
       )
-    }
+      .finally(() => {
+        this.imagesInFlight--
+        this.pumpImages()
+      })
   }
 
   /** Makes room for one more image: the oldest that no preview names goes,
    * else the oldest. A view that draws it keeps its own reference. */
   private evictImages(): void {
     if (this.images.size < MAX_CACHED_IMAGES) return
-    const wanted = new Set([...this.previews].flatMap((p) => [...this.wantedImages(p)]))
+    const wanted = new Set([...this.previews].flatMap((p) => [...this.wantedImages(p).keys()]))
     for (const [path, cached] of this.images) {
       if (this.images.size < MAX_CACHED_IMAGES) return
       if (wanted.has(path)) continue
@@ -319,6 +358,11 @@ export class MarkdownUi {
       this.images.delete(oldest)
     }
   }
+}
+
+/** The absolute path of an image's cache key. */
+function pathOfKey(key: string): string {
+  return key.slice(key.indexOf("\u0000") + 1)
 }
 
 function highlightKey(language: string, code: string): string {

@@ -10,6 +10,7 @@ import type { KeyInput } from "./keymap"
 import { slugMatches } from "./markdown-links"
 import {
   blockAtLine,
+  cutToCells,
   layoutMarkdown,
   lineForRow,
   parseMarkdown,
@@ -20,6 +21,7 @@ import {
   type PreviewImage,
   type Role,
   type Segment,
+  wrapRuns,
 } from "./markdown-render"
 import { color, currentTheme, styleAttributes, styleColor, theme } from "./theme"
 
@@ -38,7 +40,7 @@ export type PreviewSources = {
 /** What a key in the preview asks for. */
 export type PreviewIntent = { kind: "scrolled" } | { kind: "follow"; link: number; ctrl: boolean }
 
-const EMPTY: PreviewDoc = { width: 1, lines: [], links: [], images: [], imageRefs: [], blocks: [], headings: [], fences: [] }
+const EMPTY: PreviewDoc = { width: 1, lines: [], links: [], images: [], imageRefs: [], imageRefRows: [], blocks: [], headings: [], fences: [] }
 
 let nextId = 1
 
@@ -246,7 +248,7 @@ export type PreviewEvents = {
 }
 
 /** Two clicks this close in time are a double click. */
-const DOUBLE_CLICK_MS = 500
+export const DOUBLE_CLICK_MS = 500
 
 /** The WCAG luminance of `#rrggbb`. */
 function luminance(hex: string): number {
@@ -316,7 +318,8 @@ export class PreviewView extends Renderable {
   preview: MarkdownPreview | null = null
   hasFocus = false
   private reported = { width: -1, height: -1 }
-  private lastClick = { at: 0, row: -1 }
+  /** The last press that may start a double click, and what showed then. */
+  private lastClick: { at: number; row: number; preview: MarkdownPreview; resource: string; text: string | null; scroll: number; onLink: boolean } | null = null
   /** Image views by their place in the document's image list. */
   private readonly placed: Placed[] = []
   /** An image view that never shows: it tells whether the terminal draws images. */
@@ -330,19 +333,33 @@ export class PreviewView extends Renderable {
     this.probe = new ImageRenderable(ctx, { position: "absolute", left: 0, top: 0, width: 1, height: 1 })
     this.add(this.probe)
     this.onMouseDown = (e) => {
-      if (e.button !== 0 || !this.preview) return
+      const p = this.preview
+      if (e.button !== 0 || !p) return
       const row = e.y - this.y
       const col = e.x - this.x - 1
       const now = Date.now()
-      const double = this.lastClick.row === row && now - this.lastClick.at < DOUBLE_CLICK_MS
-      this.lastClick = double ? { at: 0, row: -1 } : { at: now, row }
+      const first = this.lastClick
+      this.lastClick = null
+      if (first && first.row === row && now - first.at < DOUBLE_CLICK_MS) {
+        // The second press of a double click is no click of its own. After a
+        // press that followed a link, or once the press changed what shows,
+        // it does nothing.
+        const same = first.preview === p && first.resource === p.resource && first.text === p.text && first.scroll === p.scroll
+        if (same && !first.onLink) this.events.doubleClick(row, col)
+        return
+      }
+      this.lastClick = { at: now, row, preview: p, resource: p.resource, text: p.text, scroll: p.scroll, onLink: p.linkAt(row, col) >= 0 }
       this.events.click(row, col, e.modifiers.ctrl)
-      if (double) this.events.doubleClick(row, col)
     }
     this.onMouseScroll = (e) => {
       const dir = e.scroll?.direction
       if (dir === "up" || dir === "down") this.events.scroll(dir === "up" ? -3 : 3)
     }
+  }
+
+  /** The next press starts no double click with the last one. */
+  forgetPress(): void {
+    this.lastClick = null
   }
 
   /** Whether the terminal draws images (Kitty graphics or Sixel). */
@@ -371,7 +388,9 @@ export class PreviewView extends Renderable {
     const p = this.preview
     if (!p) return this.placeImages(null)
     if (p.error) {
-      buf.drawText(p.error.slice(0, area.width), this.x + 1, this.y, color(theme.error), bg)
+      // Wrapped, so the cause at its end shows too.
+      const rows = wrapRuns([{ text: p.error, role: "text", attrs: 0 }], area.width).slice(0, this.height)
+      rows.forEach((row, r) => buf.drawText(row.map((s) => s.text).join(""), this.x + 1, this.y + r, color(theme.error), bg))
       return this.placeImages(null)
     }
     const x0 = this.x + 1
@@ -395,7 +414,7 @@ export class PreviewView extends Renderable {
         if (col >= area.width) break
         const w = Bun.stringWidth(s.text)
         const { fg, bg: segBg, attrs } = look(s, s.link !== undefined && s.link === p.focusedLink && this.hasFocus, fillAt(col))
-        const text = col + w > area.width ? cutTo(s.text, area.width - col) : s.text
+        const text = col + w > area.width ? cutToCells(s.text, area.width - col) : s.text
         buf.drawText(text, x0 + col, y, fg, segBg, attrs)
         col += w
       }
@@ -465,17 +484,4 @@ export class PreviewView extends Renderable {
     for (const p of this.placed) p.view.source = undefined
     super.destroySelf()
   }
-}
-
-/** `s` cut to `max` cells. */
-function cutTo(s: string, max: number): string {
-  let out = ""
-  let used = 0
-  for (const ch of s) {
-    const w = Bun.stringWidth(ch)
-    if (used + w > max) break
-    out += ch
-    used += w
-  }
-  return out
 }

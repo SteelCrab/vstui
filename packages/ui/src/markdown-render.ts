@@ -12,7 +12,7 @@ import { TextAttributes } from "@opentui/core"
 import type { StyleSpan } from "@vstui/protocol"
 import MarkdownIt from "markdown-it"
 import type { Token } from "markdown-it"
-import { htmlPieces, inlineTag, type HtmlRun } from "./markdown-html"
+import { CONTROL, htmlPieces, inlineTag, printable, type HtmlRun } from "./markdown-html"
 import { Slugs } from "./markdown-links"
 import { mathPlugin } from "./markdown-math"
 
@@ -90,6 +90,8 @@ export type PreviewDoc = {
   images: PreviewImage[]
   /** Every image the document names, as written, in order. */
   imageRefs: string[]
+  /** The row near which each of `imageRefs` shows. */
+  imageRefRows: number[]
   blocks: ScrollBlock[]
   headings: HeadingInfo[]
   /** Fenced code with a language that is highlighted (the first
@@ -136,9 +138,6 @@ const QUOTE_BAR = "▎"
 const RULE = "─"
 
 const plain = (text: string, role: Role = "text", attrs = 0): Segment => ({ text, role, attrs })
-
-/** C0 and C1 controls other than tab and line breaks: they would reach the terminal. */
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g
 
 /** markdown-it set up as VS Code's preview sets it up, by settings. */
 const engines = new Map<string, MarkdownIt>()
@@ -209,7 +208,7 @@ function markTasks(tokens: Token[]): void {
 function plainText(children: Token[] | null): string {
   let out = ""
   for (const c of children ?? []) {
-    if (c.type === "text" || c.type === "code_inline" || c.type === "math_inline") out += c.content
+    if (c.type === "text" || c.type === "text_special" || c.type === "code_inline" || c.type === "math_inline") out += c.content
     else if (c.type === "softbreak" || c.type === "hardbreak") out += " "
     else if (c.type === "image") out += c.content
   }
@@ -262,25 +261,49 @@ function append(line: Segment[], seg: Segment): void {
   else line.push({ ...seg })
 }
 
-/** Where the piece of `s` from `from` that fits in `room` cells ends (at
- * least one char on), and its width. `ascii`: `s` is printable ASCII, one
- * cell a char. A long text is cut by index, never copied or tested again
- * for each piece. */
-function fit(s: string, from: number, room: number, ascii: boolean): [number, number] {
-  if (ascii) {
-    const end = Math.min(s.length, from + Math.max(1, room))
-    return [end, end - from]
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+/** Cuts a text into pieces for rows, never inside a grapheme: what shows as
+ * one char, such as an emoji with its variation selector, a ZWJ sequence or
+ * a letter with its accents. Printable ASCII is cut by index. A long text is
+ * split once, never copied or measured again for each piece. */
+class Cutter {
+  private at = 0
+  private readonly parts: string[] | null
+
+  constructor(private readonly text: string) {
+    this.parts = ASCII.test(text) ? null : Array.from(graphemes.segment(text), (g) => g.segment)
   }
-  let used = 0
-  let i = from
-  while (i < s.length) {
-    const ch = String.fromCodePoint(s.codePointAt(i)!)
-    const w = Bun.stringWidth(ch)
-    if (used + w > room && i > from) break
-    used += w
-    i += ch.length
+
+  done(): boolean {
+    return this.at >= (this.parts ? this.parts.length : this.text.length)
   }
-  return [i, used]
+
+  /** The next piece of at most `room` cells, and its width. When the next
+   * grapheme does not fit, the piece is empty; with `force` (the row is
+   * empty) it is that grapheme alone. */
+  next(room: number, force: boolean): [string, number] {
+    const from = this.at
+    if (!this.parts) {
+      this.at = Math.min(this.text.length, from + Math.max(force ? 1 : 0, room))
+      return [this.text.slice(from, this.at), this.at - from]
+    }
+    let used = 0
+    let i = from
+    while (i < this.parts.length) {
+      const w = Bun.stringWidth(this.parts[i]!)
+      if (used + w > room && !(force && i === from)) break
+      used += w
+      i++
+    }
+    this.at = i
+    return [this.parts.slice(from, i).join(""), used]
+  }
+}
+
+/** `s` cut to at most `max` cells, at a grapheme's end. */
+export function cutToCells(s: string, max: number): string {
+  return new Cutter(s).next(max, false)[0]
 }
 
 /** Rows of at most `width` cells, broken at white space; a word too long
@@ -314,13 +337,15 @@ export function wrapRuns(runs: (Segment | null)[], width: number): Segment[][] {
       used += wordWidth
     } else {
       for (const s of word) {
-        const ascii = ASCII.test(s.text)
-        for (let at = 0; at < s.text.length; ) {
-          if (used >= max) newLine()
-          const [end, w] = fit(s.text, at, max - used, ascii)
-          append(line, { ...s, text: s.text.slice(at, end) })
+        const cut = new Cutter(s.text)
+        while (!cut.done()) {
+          const [text, w] = cut.next(max - used, used === 0)
+          if (!text) {
+            newLine()
+            continue
+          }
+          append(line, { ...s, text })
           used += w
-          at = end
         }
       }
     }
@@ -357,16 +382,16 @@ function cutRuns(segs: Segment[], width: number): Segment[][] {
   const out: Segment[][] = [[]]
   let used = 0
   for (const s of segs) {
-    const ascii = ASCII.test(s.text)
-    for (let at = 0; at < s.text.length; ) {
-      if (used >= max) {
+    const cut = new Cutter(s.text)
+    while (!cut.done()) {
+      const [text, w] = cut.next(max - used, used === 0)
+      if (!text) {
         out.push([])
         used = 0
+        continue
       }
-      const [end, w] = fit(s.text, at, max - used, ascii)
-      append(out[out.length - 1]!, { ...s, text: s.text.slice(at, end) })
+      append(out[out.length - 1]!, { ...s, text })
       used += w
-      at = end
     }
   }
   return out
@@ -376,17 +401,20 @@ function cutRuns(segs: Segment[], width: number): Segment[][] {
 function expandTabs(segs: Segment[]): Segment[] {
   let col = 0
   return segs.map((s) => {
+    if (!s.text.includes("\t")) {
+      col += cells(s.text)
+      return s
+    }
     let text = ""
-    for (const ch of s.text) {
-      if (ch === "\t") {
+    s.text.split("\t").forEach((part, i) => {
+      if (i > 0) {
         const n = 4 - (col % 4)
         text += " ".repeat(n)
         col += n
-      } else {
-        text += ch
-        col += cells(ch)
       }
-    }
+      text += part
+      col += cells(part)
+    })
     return { ...s, text }
   })
 }
@@ -432,7 +460,7 @@ class Layout {
   ) {
     this.width = Math.max(1, Math.floor(options.width))
     this.aspect = options.cellAspect ?? 2
-    this.doc = { width: this.width, lines: [], links: [], images: [], imageRefs: [], blocks: [], headings: [], fences: [] }
+    this.doc = { width: this.width, lines: [], links: [], images: [], imageRefs: [], imageRefRows: [], blocks: [], headings: [], fences: [] }
   }
 
   run(): PreviewDoc {
@@ -607,10 +635,11 @@ class Layout {
           this.startBlock()
           const list = this.stack[this.stack.length - 1]
           const task = (t.meta as { task?: boolean } | null)?.task
-          let marker: Segment
-          if (task !== undefined) marker = plain(task ? "[x]" : "[ ]", "bullet")
-          else if (list?.next !== undefined) marker = plain(`${t.info || list.next}${t.markup || "."}`, "bullet")
-          else marker = plain(BULLETS[(list?.depth ?? 0) % BULLETS.length]!, "bullet")
+          // As CommonMark: an ordered list counts up from its first number,
+          // whatever the other items say. A task keeps its number.
+          const number = list?.next !== undefined ? `${list.next}${t.markup || "."}` : null
+          const box = task === undefined ? null : task ? "[x]" : "[ ]"
+          const marker = plain(number && box ? `${number} ${box}` : (box ?? number ?? BULLETS[(list?.depth ?? 0) % BULLETS.length]!), "bullet")
           if (list?.next !== undefined) list.next++
           const width = cells(marker.text) + 1
           this.push({ kind: "item", first: [marker, plain(" ")], rest: [plain(" ".repeat(width))], width, usedFirst: false })
@@ -620,8 +649,8 @@ class Layout {
           this.stack.pop()
           break
         case "table_open": {
-          const end = tokens.findIndex((x, j) => j > i && x.type === "table_close")
-          const close = end < 0 ? to : end
+          let close = i + 1
+          while (close < to && tokens[close]!.type !== "table_close") close++
           this.table(tokens, i, close)
           i = close
           break
@@ -713,7 +742,9 @@ class Layout {
       (count.italic > 0 ? TextAttributes.ITALIC : 0) |
       (count.strike > 0 ? TextAttributes.STRIKETHROUGH : 0)
     const text = (s: string, r: Role = link !== undefined ? "link" : role, extra = 0) => {
-      const seg: Segment = { text: s, role: r, attrs: attrs() | extra }
+      // markdown-it decodes the percent escapes of a link's text, such as
+      // linkify's: control characters they give are dropped.
+      const seg: Segment = { text: printable(s), role: r, attrs: attrs() | extra }
       if (link !== undefined) seg.link = link
       out.push({ kind: "text", seg })
     }
@@ -755,7 +786,7 @@ class Layout {
           link = undefined
           break
         case "image":
-          out.push({ kind: "image", src: c.attrGet("src") ?? "", alt: c.content, link })
+          out.push({ kind: "image", src: c.attrGet("src") ?? "", alt: plainText(c.children), link })
           break
         case "html_inline": {
           const tag = inlineTag(c.content)
@@ -803,11 +834,13 @@ class Layout {
       if (run.kind === "text") pending.push(run.seg)
       else if (run.kind === "break") pending.push(null)
       else {
-        if (this.doc.imageRefs.length < MAX_IMAGE_REFS) this.doc.imageRefs.push(run.src)
+        if (this.doc.imageRefs.length < MAX_IMAGE_REFS) {
+          this.doc.imageRefs.push(run.src)
+          this.doc.imageRefRows.push(this.doc.lines.length)
+        }
         const size = this.imageCells(run.src)
         if (!size) {
-          const label = run.alt.trim() ? `[image: ${run.alt.trim()}]` : "[image]"
-          const seg = plain(run.src.trim() ? `${label} ${run.src.trim()}` : label, run.link === undefined ? "image" : "link")
+          const seg = plain(imageText(run.alt, run.src), run.link === undefined ? "image" : "link")
           if (run.link !== undefined) seg.link = run.link
           pending.push(seg)
           continue
@@ -890,7 +923,7 @@ class Layout {
         const segs: Segment[] = [plain("│", "border")]
         widths.forEach((w, c) => {
           const line = l.cells[c]?.[k] ?? []
-          const pad = w - rowWidth(line)
+          const pad = Math.max(0, w - rowWidth(line))
           const align = l.row.cells[c]?.align ?? "left"
           const left = align === "right" ? pad : align === "center" ? Math.floor(pad / 2) : 0
           segs.push(plain(` ${" ".repeat(left)}`), ...line, plain(`${" ".repeat(pad - left)} `), plain("│", "border"))
@@ -906,6 +939,18 @@ class Layout {
     if (skipped > 0) this.note(`… ${skipped} more rows`)
     this.needBlank = true
   }
+}
+
+/** Chars of an image's target shown in its text. */
+const MAX_SHOWN_TARGET = 80
+
+/** The text of an image that does not draw: its alt text and where it is
+ * from. A data: URI is no place to show; a long target is cut. */
+function imageText(alt: string, src: string): string {
+  const label = alt.trim() ? `[image: ${alt.trim()}]` : "[image]"
+  const target = src.trim()
+  if (!target || /^data:/i.test(target)) return label
+  return `${label} ${target.length > MAX_SHOWN_TARGET ? `${target.slice(0, MAX_SHOWN_TARGET - 1)}…` : target}`
 }
 
 /** Column widths that fill `room` cells: narrow columns keep their natural

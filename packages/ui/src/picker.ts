@@ -299,6 +299,9 @@ export const PICKER_WIDTH = 80
 
 export class PickerView extends Renderable {
   private scrollTop = 0
+  /** Presses before this time (of `performance.now()`) pick nothing: the
+   * second press of a double click whose first press opened the picker. */
+  ignorePressesUntil = 0
 
   constructor(
     ctx: RenderContext,
@@ -307,7 +310,7 @@ export class PickerView extends Renderable {
   ) {
     super(ctx, { position: "absolute", top: 1, left: 0, width: PICKER_WIDTH, height: 2, zIndex: 20, visible: false })
     this.onMouseDown = (e) => {
-      if (this.model.custom?.kind === "input") return
+      if (this.model.custom?.kind === "input" || performance.now() < this.ignorePressesUntil) return
       const row = e.y - this.y - 1 - this.titleRows()
       if (row >= 0 && this.scrollTop + row < this.model.items.length) events.accept(this.scrollTop + row)
     }

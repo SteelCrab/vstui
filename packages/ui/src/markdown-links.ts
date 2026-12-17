@@ -5,6 +5,7 @@
 
 import { dirname, extname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { printable } from "./markdown-html"
 
 /** Punctuation VS Code's GitHub slugifier removes. */
 // allow-any-unicode-next-line
@@ -76,11 +77,13 @@ export type LinkTarget =
 const SCHEME = /^([a-z][a-z0-9+.-]*):/i
 
 /** A path of a link: `/x` is in the workspace folder, as in VS Code;
- * anything else is next to the document. Percent escapes are decoded. */
+ * anything else is next to the document. Percent escapes are decoded; the
+ * control characters they give are dropped, as they would reach the
+ * terminal in messages. */
 function localPath(written: string, document: string, root: string): string | null {
   let path = written
   try {
-    path = decodeURIComponent(written)
+    path = printable(decodeURIComponent(written))
   } catch {
     // A stray `%` stays as it is.
   }
@@ -90,7 +93,7 @@ function localPath(written: string, document: string, root: string): string | nu
 
 /** Where `href`, a link of the document at `document`, goes. */
 export function resolveLink(href: string, document: string, root: string): LinkTarget {
-  const link = href.trim()
+  const link = printable(href).trim()
   if (!link) return { kind: "refused", reason: "The link is empty." }
   if (link.startsWith("#")) return { kind: "anchor", fragment: link.slice(1) }
   const scheme = SCHEME.exec(link)?.[1]?.toLowerCase()
@@ -101,7 +104,7 @@ export function resolveLink(href: string, document: string, root: string): LinkT
     const hash = link.indexOf("#")
     if (hash >= 0) fragment = link.slice(hash + 1)
     try {
-      path = fileURLToPath(hash >= 0 ? link.slice(0, hash) : link)
+      path = printable(fileURLToPath(hash >= 0 ? link.slice(0, hash) : link))
     } catch {
       return { kind: "refused", reason: `${link} is not a file link.` }
     }
@@ -131,12 +134,12 @@ export function lineFragment(fragment: string): { line: number; col: number } | 
 /** The file of an image of the document; null for a remote image (never
  * fetched) or one that names no file. */
 export function imagePath(src: string, document: string, root: string): string | null {
-  const written = src.trim()
+  const written = printable(src).trim()
   if (!written) return null
   const scheme = SCHEME.exec(written)?.[1]?.toLowerCase()
   if (scheme === "file") {
     try {
-      return fileURLToPath(written)
+      return printable(fileURLToPath(written))
     } catch {
       return null
     }

@@ -62,9 +62,9 @@ import {
 import { chordLabel, chordOf, sameChord } from "./keys"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
-import { markdownProvider } from "./markdown-language"
+import { markdownProvider, markdownSymbols, readMarkdownText } from "./markdown-language"
 import { isMarkdownPath, lineFragment, resolveLink, slugMatches } from "./markdown-links"
-import { MarkdownPreview, PreviewView } from "./markdown-preview"
+import { DOUBLE_CLICK_MS, MarkdownPreview, PreviewView } from "./markdown-preview"
 import { lineForRow, markdownHeadings } from "./markdown-render"
 import { MarkdownUi } from "./markdown-ui"
 import { openWithSystem } from "./open-external"
@@ -330,6 +330,9 @@ export class Workbench {
   private readonly onKeypress = (k: KeyEvent) => {
     // Quit must work when a request never comes back: it does not queue.
     if (this.isQuitKey(k) && this.stalled()) return this.quitStalled()
+    // A key between two presses: they are no double click.
+    this.mainPreview.forgetPress()
+    this.sidePreview.forgetPress()
     this.input((confirm) => this.onKey(k, confirm))
   }
   private readonly onPasteEvent = (e: PasteEvent) => this.input(() => this.onPaste(e))
@@ -355,6 +358,9 @@ export class Workbench {
       this.input(async (confirm) => {
         this.closePicker()
         await task(confirm)
+        // A picker the click opened, such as the question about a web link,
+        // is not answered by the second press of a double click.
+        if (this.picker.open) this.pickerView.ignorePressesUntil = performance.now() + DOUBLE_CLICK_MS
       })
     this.icons = options.icons ?? iconSet(undefined)
     this.activity = new ActivityBar(renderer, this.icons, (item) =>
@@ -995,6 +1001,9 @@ export class Workbench {
       })
       .finally(() => {
         if (--this.pending === 0) this.stalledQuit = false
+        // The main editor is changed only by tasks: after each, unlocked
+        // previews follow it.
+        this.followActiveEditor()
         this.sync()
       })
   }
@@ -2389,7 +2398,7 @@ export class Workbench {
       // Markdown's symbols are its headings, as VS Code's Markdown extension gives them.
       const server = this.rpc.call("language/symbols", { bufferId: tab.bufferId })
       const symbols = markdown ? await server.then((r) => r.symbols, () => []) : (await server).symbols
-      const items = markdown && symbols.length === 0 ? await this.markdownSymbols(tab) : symbols
+      const items = markdown && symbols.length === 0 ? markdownSymbols(await this.readText(tab.path)) : symbols
       this.symbols = { seq: tab.seq, bufferId: tab.bufferId, items }
     }
     return this.symbols.items
@@ -2888,12 +2897,10 @@ export class Workbench {
     await this.openFile(path)
   }
 
-  /** A file's text: its open buffer's, or else the file's. */
+  /** A file's text, for its headings: its open buffer's, or else the
+   * file's (not a huge one's). */
   private async readText(path: string): Promise<string> {
-    const tab = this.tabs.find((t) => t.path === path)
-    if (tab) return (await this.rpc.call("buffer/text", { bufferId: tab.bufferId, includeText: true })).text ?? ""
-    const { data } = await this.rpc.call("fs/readFile", { path })
-    return Buffer.from(data, "base64").toString("utf8")
+    return (await readMarkdownText(this.rpc, path, this.tabs.find((t) => t.path === path)?.bufferId)) ?? ""
   }
 
   private async isFile(path: string): Promise<boolean> {
@@ -2912,20 +2919,10 @@ export class Workbench {
       return this.flash(`Copied ${url}`, false)
     }
     if (answer !== "open") return
-    if (!(this.options.openExternal ?? openWithSystem)(url)) this.flash(`Could not open ${url}`, true)
-  }
-
-  /** Markdown's document symbols: its headings, nested by level. */
-  private async markdownSymbols(tab: BufferState): Promise<SymbolItem[]> {
-    const headings = markdownHeadings(await this.readText(tab.path))
-    const levels: number[] = []
-    return headings.map((h) => {
-      while (levels.length > 0 && levels[levels.length - 1]! >= h.level) levels.pop()
-      const depth = levels.length
-      levels.push(h.level)
-      const name = `${"#".repeat(h.level)} ${h.text}`
-      return { name, kind: 15, depth, line: h.line, start: 0, end: name.length }
-    })
+    const failed = () => this.flash(`Could not open ${url}`, true)
+    // An opener that fails to start tells so after this returned.
+    const open = this.options.openExternal ?? ((link: string) => openWithSystem(link, { failed: () => this.run(async () => failed()) }))
+    if (!open(url)) failed()
   }
 
   private async quit(confirm: Confirm | null): Promise<void> {
@@ -2963,7 +2960,6 @@ export class Workbench {
     if (this.destroyed) return
     // The picker closed without an answer, for example by a click elsewhere.
     if (!this.picker.open) this.dropAsking()
-    this.followActiveEditor()
     const tab = this.activeTab() ?? null
     const editorTab = this.mainTab() ?? null
     const mainPreview = this.main.preview()

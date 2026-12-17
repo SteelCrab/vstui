@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { linkAt, markdownDefinition } from "../src/markdown-language"
+import { linkAt, markdownDefinition, markdownSymbols, readMarkdownText } from "../src/markdown-language"
+import type { RpcClient } from "../src/rpc"
 
 describe("linkAt", () => {
   const line = "See [the setup](docs/guide.md#setup \"Guide\") and ![logo](<img/a b.png>) or [ref][Docs] and [Docs]."
@@ -17,6 +18,15 @@ describe("linkAt", () => {
     expect(linkAt(line, line.indexOf("ref]"))).toEqual({ kind: "reference", label: "docs" })
     expect(linkAt(line, line.lastIndexOf("Docs"))).toEqual({ kind: "reference", label: "docs" })
     expect(linkAt("[Docs][] x", 2)).toEqual({ kind: "reference", label: "docs" })
+  })
+
+  test("a long line is searched near the cursor only, so it costs no more than a short one", () => {
+    const start = performance.now()
+    expect(linkAt("[a](".repeat(40_000), 80_000)).toEqual({ kind: "reference", label: "a" })
+    expect(linkAt("[".repeat(100_000), 50_000)).toBeNull()
+    expect(linkAt(`${"x ".repeat(50_000)}[b](b.md)`, 100_002)).toEqual({ kind: "target", target: "b.md" })
+    // About 0.01 s here; the whole line took 5 s.
+    expect(performance.now() - start).toBeLessThan(500)
   })
 
   test("a reference definition's target", () => {
@@ -49,5 +59,48 @@ describe("markdownDefinition", () => {
     expect(await markdownDefinition(doc, at("gone]"), "/ws/README.md", root, read)).toBeNull()
     expect(await markdownDefinition(doc, at("web]"), "/ws/README.md", root, read)).toBeNull()
     expect(await markdownDefinition(doc, { line: 2, character: 0 }, "/ws/README.md", root, read)).toBeNull()
+  })
+})
+
+describe("markdownSymbols", () => {
+  test("the headings, nested by level; each selects the heading's text on its line", () => {
+    const text = "# Title\n\nUsage\n-----\n\n  ### `run` it ✔️ ###\n\n## Next\n"
+    expect(markdownSymbols(text)).toEqual([
+      { name: "# Title", kind: 15, depth: 0, line: 0, start: 0, end: 7 },
+      { name: "## Usage", kind: 15, depth: 1, line: 2, start: 0, end: 5 },
+      { name: "### run it ✔️", kind: 15, depth: 2, line: 5, start: 2, end: [..."  ### `run` it ✔️ ###"].length },
+      { name: "## Next", kind: 15, depth: 1, line: 7, start: 0, end: 7 },
+    ])
+  })
+})
+
+describe("readMarkdownText", () => {
+  /** A fake server with one file of `size` bytes; it counts the reads. */
+  function server(size: number) {
+    const reads: string[] = []
+    const rpc = {
+      call: async (method: string, params: { path?: string; bufferId?: number }) => {
+        reads.push(method)
+        if (method === "buffer/text") return { text: "# Open", version: 1, selections: [] }
+        if (params.path !== "/ws/a.md") throw new Error("not found")
+        if (method === "fs/stat") return { isFile: true, isDir: false, isSymlink: false, size, mtime: 0, ctime: 0 }
+        if (method === "fs/readFile") return { data: Buffer.from("# A").toString("base64") }
+        throw new Error(`unexpected ${method}`)
+      },
+    } as unknown as RpcClient
+    return { rpc, reads }
+  }
+
+  test("an open buffer's text, else the file's; none for a missing file", async () => {
+    const { rpc } = server(3)
+    expect(await readMarkdownText(rpc, "/ws/a.md", 4)).toBe("# Open")
+    expect(await readMarkdownText(rpc, "/ws/a.md")).toBe("# A")
+    expect(await readMarkdownText(rpc, "/ws/gone.md")).toBeNull()
+  })
+
+  test("a file larger than 16 MB is not read", async () => {
+    const { rpc, reads } = server(64 * 1024 * 1024)
+    expect(await readMarkdownText(rpc, "/ws/a.md")).toBe("")
+    expect(reads).not.toContain("fs/readFile")
   })
 })

@@ -67,10 +67,77 @@ describe("paragraphs", () => {
     expect(rows(doc)).toEqual(["it bold gone code both"])
   })
 
+  test("a wide char that does not fit the rest of a row starts the next row", () => {
+    const doc = render(`a${"漢".repeat(10)}`, 6)
+    for (const row of rows(doc)) expect(Bun.stringWidth(row)).toBeLessThanOrEqual(6)
+    expect(rows(doc).join("")).toBe(`a${"漢".repeat(10)}`)
+  })
+
+  test("control characters from character references, percent escapes and alt text never reach the terminal", () => {
+    const src = [
+      "a &#x1b;[31m b &#27; c &#x9b; d",
+      "<div>x &#x1b;[31m y &#x07; z &#x85;</div>",
+      '<img alt="&#x1b;[2J" src="&#x1b;.png"> <a href="&#x1b;x.md">html</a>',
+      "https://example.com/%1b[31m and <https://example.com/%07x>",
+      "![&#x1b;x &amp; y](a.png)",
+    ].join("\n\n")
+    const doc = render(src, 80)
+    const controls = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/
+    for (const row of rows(doc)) expect(row).not.toMatch(controls)
+    for (const link of doc.links) expect(link.href).not.toMatch(controls)
+    for (const ref of doc.imageRefs) expect(ref).not.toMatch(controls)
+    expect(rows(doc).join("\n")).toContain("[31m")
+    // Alt text shows as text, its references decoded.
+    expect(rows(doc).at(-1)).toBe("[image: \ufffdx & y] a.png")
+  })
+
   test("control characters never reach the terminal", () => {
     const doc = render("a\u001b[31mred\u0007 b\u009b\n\n```\nx\u001b]0;t\u0007\n```")
     for (const row of rows(doc)) expect(row).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
     expect(rows(doc)[0]).toContain("[31mred")
+  })
+})
+
+describe("chars of more than one code point", () => {
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  const graphemes = (s: string) => Array.from(segmenter.segment(s), (g) => g.segment)
+  const FAMILY = "👨‍👩‍👧"
+
+  /** Every row fits; no segment starts or ends inside a grapheme of `units`. */
+  function check(doc: PreviewDoc, width: number, units: string[]) {
+    for (const row of rows(doc)) expect(Bun.stringWidth(row)).toBeLessThanOrEqual(width)
+    for (const line of doc.lines) {
+      for (const s of line.segments) for (const g of graphemes(s.text)) if (/\p{Extended_Pictographic}|‍|️/u.test(g)) expect(units).toContain(g)
+    }
+  }
+
+  test("emoji with a variation selector wrap at the width and stay whole", () => {
+    const doc = render("☺️".repeat(40), 20)
+    check(doc, 20, ["☺️"])
+    expect(rows(doc).join("")).toBe("☺️".repeat(40))
+  })
+
+  test("ZWJ sequences are never split", () => {
+    const doc = render(`${FAMILY.repeat(20)} and ${"✔️".repeat(9)}`, 9)
+    check(doc, 9, [FAMILY, "✔️"])
+    expect(rows(doc).join("").replace(/ /g, "")).toBe(`${FAMILY.repeat(20)}and${"✔️".repeat(9)}`)
+  })
+
+  test("a code block of emoji is cut at the width; tabs after them still line up", () => {
+    const doc = render(`    ${"✔️".repeat(30)}${FAMILY.repeat(10)}\n\n    ✔️\tx\n`, 21)
+    check(doc, 21, [FAMILY, "✔️"])
+    expect(rows(doc).join("").replace(/ /g, "")).toContain(`${"✔️".repeat(30)}${FAMILY.repeat(10)}`)
+    // ✔️ is two cells: the tab goes on to column 4.
+    expect(rows(doc).at(-1)).toBe(" ✔️  x")
+  })
+
+  test("a table cell of emoji fits its column and the table its width", () => {
+    const src = `| a | b |\n|-|-|\n| ${"✔️".repeat(30)} | ${"x ".repeat(40)} |\n| ${FAMILY.repeat(12)} | y |\n`
+    const doc = render(src, 30)
+    check(doc, 30, [FAMILY, "✔️"])
+    const text = rows(doc).join("")
+    expect(text.split("✔️").length - 1).toBe(30)
+    expect(text.split(FAMILY).length - 1).toBe(12)
   })
 })
 
@@ -112,6 +179,16 @@ describe("lists", () => {
 
   test("task list items show their box instead of a bullet", () => {
     expect(rows(render("- [ ] todo\n- [x] done\n- [X] also\n- [y] no"))).toEqual(["[ ] todo", "[x] done", "[x] also", "• [y] no"])
+  })
+
+  test("an ordered list counts up from its start, whatever numbers its items have", () => {
+    expect(rows(render("1. a\n1. b\n1. c"))).toEqual(["1. a", "2. b", "3. c"])
+    expect(rows(render("3. a\n7. b"))).toEqual(["3. a", "4. b"])
+    expect(rows(render("1) a\n1) b"))).toEqual(["1) a", "2) b"])
+  })
+
+  test("a task item in an ordered list keeps its number before the box", () => {
+    expect(rows(render("1. [ ] c\n2. [x] d"))).toEqual(["1. [ ] c", "2. [x] d"])
   })
 
   test("a list in a quote and a quote in a list", () => {
@@ -274,6 +351,14 @@ describe("images", () => {
     expect(doc.imageRefs).toEqual(["img/logo.png", "https://x/badge.svg"])
   })
 
+  test("a data: image shows its alt text only; a long target is cut", () => {
+    const data = `data:image/png;base64,${"A".repeat(5000)}`
+    expect(rows(render(`![dot](${data})`, 80))).toEqual(["[image: dot]"])
+    expect(rows(render(`<img alt="dot" src="${data}">`, 80))).toEqual(["[image: dot]"])
+    const long = `${"dir/".repeat(50)}a.png`
+    expect(rows(render(`![x](${long})`, 200))).toEqual([`[image: x] ${long.slice(0, 79)}…`])
+  })
+
   test("an image in a link, such as a badge, shows as a part of the link", () => {
     const doc = render("[![Build](https://x/badge.svg)](https://x/ci) and <a href=\"y.md\"><img src=\"b.png\" alt=\"B\"></a>", 80)
     expect(doc.links.map((l) => l.href)).toEqual(["https://x/ci", "y.md"])
@@ -358,6 +443,20 @@ describe("hostile documents", () => {
   fast("a line of tabs in a code block", `${"\t".repeat(100_000)}x`, 20)
   fast("a long line of wide chars in a code block", `    ${"漢".repeat(99_000)}`, 20)
   fast("a document too long to show whole", "line\n\n".repeat(200_000))
+  fast("an HTML block of tags that never close", `<div>\n${"<b x\n".repeat(30_000)}`)
+  fast("an HTML block of quotes that never close", `<div>\n${"<a 'x\n".repeat(30_000)}`)
+  fast("an HTML block of double quotes that never close", `<div>\n${'<b x="y\n'.repeat(30_000)}`)
+  fast("an HTML tag with a long name that never closes", `<div>\n<${"a".repeat(99_000)}`)
+  fast("inline tags that never close", `text ${"<b x='y <a \"z ".repeat(30_000)}`)
+  // About 0.03 s here; searching each table's end from the start took 0.8 s.
+  fast("many small tables", "|a\n|-\n\n".repeat(12_000), 80, 400)
+
+  test("a huge HTML block shows its start and says the rest is cut", () => {
+    const doc = render(`<div>\n${"<b>word</b>\n".repeat(40_000)}</div>`, 80)
+    expect(rows(doc)[0]).toStartWith("word word")
+    expect(rows(doc).at(-1)).toContain("…")
+    expect(rows(doc).join(" ").split("word").length - 1).toBeLessThan(40_000)
+  })
 
   test("a document past the row limit says it stops", () => {
     const doc = render("line\n\n".repeat(200_000), 80)

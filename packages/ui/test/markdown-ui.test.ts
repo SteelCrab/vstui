@@ -29,14 +29,26 @@ function png(width: number, height: number): Buffer {
 }
 
 /** A Markdown UI on a fake server that counts what it is asked. */
-function fake(files: Record<string, string | Buffer>, sizes: Record<string, number> = {}) {
+function fake(files: Record<string, string | Buffer>, sizes: Record<string, number> = {}, refuse: (path: string, document: string) => boolean = () => false) {
   const calls: Record<string, number> = {}
+  /** The images asked for, in order, and the most asked for at once. */
+  const images: string[] = []
+  const out = { now: 0, most: 0 }
   let queue = Promise.resolve()
   const rpc = {
-    call: async (method: string, params: { path?: string; text?: string; language?: string }) => {
+    call: async (method: string, params: { path?: string; text?: string; language?: string; document?: string }) => {
       calls[method] = (calls[method] ?? 0) + 1
+      if (method === "markdown/image") {
+        images.push(params.path!)
+        out.now++
+        out.most = Math.max(out.most, out.now)
+        // An image takes a while to come.
+        await Bun.sleep(5)
+        out.now--
+      }
       // An answer comes later, as from a real server.
       await Bun.sleep(1)
+      if (method === "markdown/image" && refuse(params.path!, params.document!)) throw new Error("outside the workspace")
       // No grammar for COBOL: no colors.
       if (method === "syntax/highlight" && params.language === "cobol") return { lines: [] }
       if (method === "syntax/highlight") return { lines: (params.text ?? "").split("\n").map(() => [{ start: 0, end: 1, style: "keyword" }]) }
@@ -71,7 +83,7 @@ function fake(files: Record<string, string | Buffer>, sizes: Record<string, numb
       await queue
     }
   }
-  return { ui, calls, settle }
+  return { ui, calls, settle, images, out }
 }
 
 describe("MarkdownUi", () => {
@@ -112,6 +124,72 @@ describe("MarkdownUi", () => {
     await ui.load(p)
     expect(calls["fs/readFile"]).toBeUndefined()
     expect(p.error).toBe("Could not read /ws/big.md: it is larger than 16 MB.")
+    ui.dispose()
+  })
+
+  test("a text that comes after its preview closed asks for no images", async () => {
+    const { ui, calls, settle } = await fake({ "/ws/a.md": "![i](i.png)\n", "/ws/i.png": png(8, 8) })
+    const p = ui.create("/ws/a.md", false)
+    p.resize(40, 10)
+    const loading = ui.load(p)
+    ui.close(p)
+    await loading
+    await settle()
+    expect(calls["fs/readFile"]).toBe(1)
+    expect(calls["markdown/image"]).toBeUndefined()
+  })
+
+  test("an image answer that comes after the previews closed is not kept", async () => {
+    let refused = true
+    const { ui, calls, settle } = await fake({ "/ws/a.md": "![i](i.png)\n", "/ws/i.png": png(8, 8) }, {}, () => refused)
+    const p = ui.create("/ws/a.md", false)
+    p.resize(40, 10)
+    await ui.load(p)
+    // The image is asked for; the preview closes before the answer.
+    expect(calls["markdown/image"]).toBe(1)
+    ui.close(p)
+    await settle()
+    refused = false
+    const q = ui.create("/ws/a.md", false)
+    q.resize(40, 10)
+    await ui.load(q)
+    await settle()
+    expect(calls["markdown/image"]).toBe(2)
+    expect(q.sources.image?.("i.png")).toBeDefined()
+    ui.dispose()
+  })
+
+  test("an image refused for one document is asked for again for another", async () => {
+    const files = { "/ws/a.md": "![i](i.png)\n", "/ws/b/c.md": "![i](../i.png)\n", "/ws/i.png": png(8, 8) }
+    const { ui, calls, settle } = await fake(files, {}, (_, document) => document === "/ws/a.md")
+    const p = ui.create("/ws/a.md", false)
+    p.resize(40, 10)
+    await ui.load(p)
+    await settle()
+    expect(p.sources.image?.("i.png")).toBeUndefined()
+    const q = ui.create("/ws/b/c.md", false)
+    q.resize(40, 10)
+    await ui.load(q)
+    await settle()
+    expect(calls["markdown/image"]).toBe(2)
+    expect(q.sources.image?.("../i.png")).toBeDefined()
+    ui.dispose()
+  })
+
+  test("images are read two at a time, those nearest the view first", async () => {
+    // Image k is on line 42 k, with 20 paragraphs after it.
+    const names = Array.from({ length: 10 }, (_, i) => `i${i}.png`)
+    const files: Record<string, string | Buffer> = { "/ws/a.md": names.map((n) => `![${n}](${n})\n\n${"text\n\n".repeat(20)}`).join("") }
+    for (const n of names) files[`/ws/${n}`] = png(8, 8)
+    const { ui, settle, images, out } = await fake(files)
+    const p = ui.create("/ws/a.md", false)
+    p.resize(40, 10)
+    p.pendingLine = 42 * 7
+    await ui.load(p)
+    await settle()
+    expect(out.most).toBeLessThanOrEqual(2)
+    expect(images[0]).toBe("/ws/i7.png")
+    expect([...images].sort()).toEqual(names.map((n) => `/ws/${n}`))
     ui.dispose()
   })
 

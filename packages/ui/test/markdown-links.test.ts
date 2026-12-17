@@ -40,6 +40,15 @@ describe("resolveLink", () => {
     expect(resolveLink("file:///ws/a.md", doc, root)).toEqual({ kind: "markdown", path: "/ws/a.md", fragment: null })
   })
 
+  test("control characters that percent escapes or character references decode to are dropped", () => {
+    expect(resolveLink("a%1b[31mb.md#x%1b", doc, root)).toEqual({ kind: "markdown", path: "/ws/docs/a[31mb.md", fragment: "x%1b" })
+    expect(resolveLink("file:///ws/a%07%c2%9b.txt", doc, root)).toEqual({ kind: "file", path: "/ws/a.txt", fragment: null })
+    expect(imagePath("img%1b.png", doc, root)).toBe("/ws/docs/img.png")
+    // A link of raw HTML, decoded from &#x1b; before it gets here.
+    expect(resolveLink("https://e.com/\u001b[2J", doc, root)).toEqual({ kind: "external", url: "https://e.com/[2J" })
+    expect(resolveLink("x\u001b.md", doc, root)).toEqual({ kind: "markdown", path: "/ws/docs/x.md", fragment: null })
+  })
+
   test("web and mail links are external; any other scheme is refused", () => {
     expect(resolveLink("https://example.com/a?b#c", doc, root)).toEqual({ kind: "external", url: "https://example.com/a?b#c" })
     expect(resolveLink("HTTP://example.com", doc, root)).toEqual({ kind: "external", url: "HTTP://example.com" })

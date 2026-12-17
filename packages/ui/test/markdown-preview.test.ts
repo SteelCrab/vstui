@@ -186,13 +186,62 @@ describe("PreviewView", () => {
     await t.mockMouse.click(5, 2)
     await t.mockMouse.click(3, 4, 0, { modifiers: { ctrl: true } })
     await t.mockMouse.scroll(3, 3, "down")
+    // The second press of a double click is no click of its own.
     expect(events.clicks).toEqual([
-      [2, 4, false],
       [2, 4, false],
       [4, 2, true],
     ])
     expect(events.doubles).toEqual([[2, 4]])
     expect(events.scrolls).toEqual([3])
+  })
+
+  test("a double click does nothing more after a press on a link, or when the text or the scroll changed in between", async () => {
+    const p = preview(`[link](x.md) here\n\n${LONG}`, 30, 6)
+    const { t, v, events } = await view(p)
+    // On a link: the first press follows it; the second press does nothing.
+    await t.mockMouse.doubleClick(2, 0)
+    expect(events.clicks).toEqual([[0, 1, false]])
+    expect(events.doubles).toEqual([])
+    // The text changed between the presses.
+    await t.mockMouse.click(5, 2)
+    p.setText(`other\n\n${LONG}`, 2)
+    await t.mockMouse.click(5, 2)
+    // The scroll changed between the presses.
+    await t.mockMouse.click(5, 3)
+    p.scrollTo(p.scroll + 1)
+    await t.mockMouse.click(5, 3)
+    expect(events.clicks).toEqual([
+      [0, 1, false],
+      [2, 4, false],
+      [3, 4, false],
+    ])
+    expect(events.doubles).toEqual([])
+    // Else a double click is one.
+    await t.mockMouse.doubleClick(5, 4)
+    expect(events.doubles).toEqual([[4, 4]])
+    // A key between two presses (the workbench tells the view): two clicks.
+    events.clicks.length = 0
+    await t.mockMouse.click(5, 1)
+    v.forgetPress()
+    await t.mockMouse.click(5, 1)
+    expect(events.clicks).toEqual([
+      [1, 4, false],
+      [1, 4, false],
+    ])
+    expect(events.doubles).toEqual([[4, 4]])
+  })
+
+  test("an error wraps over rows, so its cause shows in a narrow view", async () => {
+    const p = preview("x", 30, 6)
+    p.error = "Could not read /ws/some/deeply/nested/folder/notes.md: it is larger than 16 MB."
+    const { t } = await view(p)
+    const text = t
+      .captureCharFrame()
+      .split("\n")
+      .map((r) => r.trim())
+      .join(" ")
+    expect(text).toContain("Could not read /ws/some/deeply/nested/folder/ notes.md: it is larger than 16 MB.")
+    expect(span(t, "Could not").fg.equals(color(theme.error))).toBe(true)
   })
 
   test("the editor's line is marked in the margin", async () => {
