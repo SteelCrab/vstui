@@ -744,6 +744,8 @@ impl Server {
             Request::DebugStart(p) => self.debug_start(p).map_err(server_error).and_then(to_json),
             Request::DebugStop(_) => {
                 let s = self.debug.session.as_mut().ok_or_else(|| server_error(not_debugging()))?;
+                // A stop after a restart that has not happened yet wins.
+                s.restart = false;
                 s.stopped_by_user = true;
                 self.debug.disconnect();
                 to_json(Empty {})

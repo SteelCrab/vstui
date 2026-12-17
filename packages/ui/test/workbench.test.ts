@@ -2581,12 +2581,16 @@ describe("debugging", () => {
     expect(t.captureCharFrame()).not.toContain("already active")
   })
 
+  /** The lines of a file of the workspace; none when it does not exist. */
+  const lines = (root: string, name: string) => (existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8").trim().split("\n") : [])
+  const step = (label: string, wait = "") => ({ label, type: "shell", command: `${wait}echo ${label} >> order.txt` })
+  const sessionTasks = { preLaunchTask: "preLaunch", postDebugTask: "postDebug", preRestartTask: "preRestart", postRestartTask: "postRestart" }
+
   test("postDebugTask runs after the session ends; Restart runs VS Code's tasks in order, then restarts", async () => {
-    const step = (label: string) => ({ label, type: "shell", command: `echo ${label} >> order.txt` })
     const tasks = [step("preLaunch"), step("postDebug"), step("preRestart"), step("postRestart")]
-    const fields = { preLaunchTask: "preLaunch", postDebugTask: "postDebug", preRestartTask: "preRestart", postRestartTask: "postRestart" }
+    const fields = { ...sessionTasks, launchLog: "${workspaceFolder}/launches.txt" }
     const { t, root } = await setup("main.c", { size: tall, files: withTasks(tasks, fields), userSettings: settings })
-    const order = () => (existsSync(join(root, "order.txt")) ? readFileSync(join(root, "order.txt"), "utf8").trim().split("\n") : [])
+    const order = () => lines(root, "order.txt")
     await shows(t, "int count = 0;")
     t.mockInput.pressKey("F9")
     t.mockInput.pressKey("F5")
@@ -2597,11 +2601,36 @@ describe("debugging", () => {
     const restarted = ["preLaunch", "preRestart", "postDebug", "preLaunch", "postRestart"]
     await until(t, () => order().length === restarted.length, "the restart tasks")
     expect(order()).toEqual(restarted)
-    await shows(t, "PAUSED ON BREAKPO")
+    // The session runs on while the tasks run: the restart comes after them.
+    await until(t, () => lines(root, "launches.txt").length === 2, "the second launch")
+    await until(t, (f) => debugging(f) && f.includes("PAUSED ON BREAKPO"), "the restarted session paused")
     t.mockInput.pressKey("F5", { shift: true })
     await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
     await until(t, () => order().length === restarted.length + 1, "the postDebugTask")
     expect(order()).toEqual([...restarted, "postDebug"])
+  })
+
+  test("Stop while Restart's tasks run ends the session, and it does not restart", async () => {
+    // preRestart takes a while: Stop comes while it runs.
+    const tasks = [step("preLaunch"), step("postDebug"), step("preRestart", "sleep 1; "), step("postRestart")]
+    const fields = { ...sessionTasks, launchLog: "${workspaceFolder}/launches.txt" }
+    const { t, root } = await setup("main.c", { size: tall, files: withTasks(tasks, fields), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    await shows(t, "PAUSED ON BREAKPO")
+    t.mockInput.pressKey("F5", { ctrl: true, shift: true })
+    t.mockInput.pressKey("F5", { shift: true })
+    await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
+    // The restart's tasks still run to their end; the restart does not come.
+    await until(t, () => lines(root, "order.txt").includes("postRestart"), "the restart's last task")
+    await Bun.sleep(1000)
+    expect(lines(root, "launches.txt")).toEqual(["launch"])
+    await t.renderOnce()
+    const frame = t.captureCharFrame()
+    expect(debugging(frame)).toBe(false)
+    // Nor is a restart asked of the ended session.
+    expect(frame).not.toContain("There is no debug session.")
   })
 
   test("without launch.json, F5 makes one with examples", async () => {

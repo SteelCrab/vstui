@@ -117,6 +117,8 @@ export class DebugUi {
   /** The tasks of the session that runs: Restart runs them (see
    * `restartTasks`), and its `postDebugTask` runs when it ends. */
   private tasks: SessionTasks | null = null
+  /** Counts the Stop commands: a restart whose tasks ran across one does not come. */
+  private stops = 0
 
   constructor(
     private readonly rpc: RpcClient,
@@ -284,6 +286,7 @@ export class DebugUi {
       case "selectAndStart":
         return this.selectAndStart(tab)
       case "stop":
+        this.stops++
         await this.rpc.call("debug/stop", {})
         return
       case "restart": {
@@ -291,8 +294,13 @@ export class DebugUi {
         // queue, as a task waits for it.
         const tasks = this.tasks
         if (!tasks || Object.values(tasks).every((label) => !label)) return void (await this.rpc.call("debug/restart", {}))
+        const stops = this.stops
         void this.restartTasks(tasks)
-          .then(async (go) => void (go && (await this.rpc.call("debug/restart", {}))))
+          .then(async (go) => {
+            // A Stop while the tasks ran, or the session's end, cancels the
+            // restart, as VS Code then has no session to restart.
+            if (go && this.stops === stops && this.tasks === tasks) await this.rpc.call("debug/restart", {})
+          })
           .catch((e: unknown) => this.host.run(async () => this.host.flash(e instanceof Error ? e.message : String(e), true)))
         return
       }
