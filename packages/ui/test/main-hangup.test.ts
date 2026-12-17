@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { closeSync, openSync, writeFileSync, writeSync } from "node:fs"
 import { join } from "node:path"
+import { running } from "./process"
 import { tempDir } from "./temp"
 
 setDefaultTimeout(60_000)
@@ -34,14 +35,8 @@ function kill(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
+/** Whether `pid` still runs: a zombie has ended (see ./process). */
+const alive = running
 
 type Proc = { pid: number; name: string }
 
