@@ -6,8 +6,9 @@
 import type { SettingsState, TextChange, TextSelection } from "@vstui/protocol"
 import { createHash, randomUUID } from "node:crypto"
 import { createRequire } from "node:module"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join, sep } from "node:path"
+import { currentLocale, loadLocale, t } from "../l10n"
 import { Gallery, DEFAULT_GALLERY } from "./gallery"
 import { knownLanguages, languageIdOf } from "./languages"
 import { contributedSettings, runsUntrusted, type LanguageContribution } from "./manifest"
@@ -66,7 +67,40 @@ const NOT_RESPONDING = "not responding"
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-const RESTRICTED = "This extension is disabled in Restricted Mode. Trust the folder to use it."
+/** Why a command of an extension that waits for trust does not run. */
+const restrictedMessage = () => t("This extension is disabled in Restricted Mode. Trust the folder to use it.")
+
+/** An extension's l10n bundle: its messages and its file. */
+export type L10nBundle = { contents: Record<string, string> | undefined; path: string | undefined }
+
+const NO_BUNDLE: L10nBundle = { contents: undefined, path: undefined }
+
+/** C0 and C1 controls: a bundle's texts must not draw on the terminal. */
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g
+
+/** Reads `bundle.l10n.<locale>.json`, else that of the locale's language,
+ * from the extension's `l10n` folder (`folder` as package.json gives it). */
+function readL10nBundle(path: string, folder: unknown, locale: string): L10nBundle {
+  if (locale === "en" || typeof folder !== "string" || !folder) return NO_BUNDLE
+  const dir = join(path, folder)
+  // The folder is the extension's own: a path out of it is not read.
+  if (!(dir + sep).startsWith(path + sep)) return NO_BUNDLE
+  const language = locale.split("-")[0]!
+  const file = [locale, language].map((id) => join(dir, `bundle.l10n.${id}.json`)).find((f) => existsSync(f))
+  if (!file) return NO_BUNDLE
+  try {
+    const json: unknown = JSON.parse(readFileSync(file, "utf8"))
+    if (typeof json !== "object" || json === null || Array.isArray(json)) return NO_BUNDLE
+    const contents: Record<string, string> = {}
+    for (const [key, value] of Object.entries(json)) {
+      const text = typeof value === "string" ? value : typeof value === "object" && value !== null && typeof value.message === "string" ? value.message : undefined
+      if (text !== undefined) contents[key] = text.replace(CONTROLS, "")
+    }
+    return { contents, path: file }
+  } catch {
+    return NO_BUNDLE
+  }
+}
 
 export class ExtensionHost implements DocumentOwner, ConfigSource {
   root = ""
@@ -83,6 +117,10 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   /** Extensions whose activation waits for the folder's trust. */
   private readonly waitingForTrust = new Set<LoadedExtension>()
   private providerMs = 3000
+  /** The display language: `vscode.env.language`. */
+  locale = "en"
+  /** Each extension's l10n bundle for `locale`, by its folder. */
+  private readonly bundles = new Map<string, L10nBundle>()
   settingsState: SettingsState | null = null
   readonly sessionId = randomUUID()
   machineId = ""
@@ -122,7 +160,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     ui.handle("commands/execute", async ({ command, args }) => {
       await this.synced()
       await this.activateByEvent(`onCommand:${command}`)
-      if (!this.commands.has(command) && this.contributors(command).some((e) => this.restricted(e))) throw new Error(RESTRICTED)
+      if (!this.commands.has(command) && this.contributors(command).some((e) => this.restricted(e))) throw new Error(restrictedMessage())
       const owner = this.commands.get(command)?.owner
       const ext = owner ? this.extensions.get(owner) : undefined
       const done = ext ? await this.running(ext, "command") : () => {}
@@ -157,7 +195,10 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   async initialize(init: HostInit): Promise<HostState> {
     installVscodeModule(this.api)
     this.root = init.root
-    this.store = new ExtensionStore(init.extensionsDir)
+    this.locale = init.locale
+    // The host's own messages; a host in the UI's process has them already.
+    if (currentLocale() !== init.locale) loadLocale(init.locale)
+    this.store = new ExtensionStore(init.extensionsDir, init.locale)
     this.secrets = new SecretFile(join(init.extensionsDir, ".storage", "secrets.json"))
     this.machineId = createHash("sha256").update(`${init.extensionsDir}`).digest("hex")
     this.settingsState = init.settings
@@ -279,7 +320,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
 
   private find(id: string): LoadedExtension {
     const ext = this.extensions.get(id.toLowerCase())
-    if (!ext) throw new Error(`Extension '${id}' is not installed.`)
+    if (!ext) throw new Error(t("Extension '{0}' is not installed.", id))
     return ext
   }
 
@@ -359,7 +400,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
       ext.state = "failed"
       ext.error = message(e)
       console.error(`Activating extension '${manifest.id}' failed:`, e)
-      this.ui.notify("extensions/error", { id: manifest.id, message: `Activating extension '${manifest.id}' failed: ${message(e)}` })
+      this.ui.notify("extensions/error", { id: manifest.id, message: t("Activating extension '{0}' failed: {1}", manifest.id, message(e)) })
     }
     done()
     this.changed()
@@ -410,6 +451,20 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     const stack = new Error().stack ?? ""
     for (const ext of this.extensions.values()) if (stack.includes(ext.installed.manifest.path + sep)) return ext
     return null
+  }
+
+  /** The l10n bundle of an extension in the display language: the
+   * `bundle.l10n.<locale>.json` (or that of its language) in the folder its
+   * package.json names as `l10n`. English, and an extension without one,
+   * has none; a file that cannot be read gives none. */
+  l10nBundle(ext: LoadedExtension | null): L10nBundle {
+    if (!ext) return NO_BUNDLE
+    const m = ext.installed.manifest
+    const known = this.bundles.get(m.path)
+    if (known) return known
+    const bundle = readL10nBundle(m.path, m.packageJSON.l10n, this.locale)
+    this.bundles.set(m.path, bundle)
+    return bundle
   }
 
   /** Remembers a disposable of the calling extension, to dispose it when

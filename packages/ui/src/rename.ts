@@ -3,6 +3,7 @@
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import { fill, text } from "./draw"
 import type { KeyInput } from "./keymap"
+import { t } from "./l10n"
 import { LineInput } from "./line-input"
 import { color, theme } from "./theme"
 
@@ -53,7 +54,7 @@ export class RenameWidget extends Renderable {
     fill(buf, this.x + 2, this.y, w, 1, fieldBg)
     const view = this.model.input.view(w - 1)
     buf.drawText(view.text, this.x + 2, this.y, color(theme.bright), fieldBg)
-    text(buf, this.x + 2, this.y + 1, "Enter to rename, Esc to cancel", w, color(theme.dim), bg)
+    text(buf, this.x + 2, this.y + 1, t("Enter to rename, Esc to cancel"), w, color(theme.dim), bg)
     this._ctx.setCursorPosition(this.x + 2 + view.cursor + 1, this.y + 1, true)
   }
 }

@@ -6,9 +6,10 @@ import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from 
 import type { DebugState } from "@vstui/protocol"
 import { basename } from "node:path"
 import type { DebugIntent } from "./debug-commands"
-import { rowText, SECTION_TITLES, watchValue, type DebugRow, type DebugViewModel } from "./debug-model"
+import { rowText, sectionTitle, watchValue, type DebugRow, type DebugViewModel } from "./debug-model"
 import { fill, text, width } from "./draw"
 import type { ThemeField } from "./color-theme"
+import { t, upper } from "./l10n"
 import { color, theme } from "./theme"
 
 export class DebugView extends Renderable {
@@ -34,7 +35,7 @@ export class DebugView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, "RUN AND DEBUG", w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, upper(t("Run and Debug")), w - 1, color(theme.fg), bg, true)
 
     const rows = this.model.rows()
     const selected = this.model.selected
@@ -71,11 +72,11 @@ export class DebugView extends Renderable {
         put(1, row.text, dim)
         return
       case "openLaunch":
-        put(1, "Create a launch.json File", color(theme.accent))
+        put(1, t("Create a launch.json File"), color(theme.accent))
         return
       case "section":
         fill(buf, this.x, y, w, 1, color(theme.border))
-        text(buf, this.x + 1, y, `${row.open ? "▾" : "▸"} ${SECTION_TITLES[row.section]}`, w - 1, color(theme.fg), color(theme.border), true)
+        text(buf, this.x + 1, y, `${row.open ? "▾" : "▸"} ${sectionTitle(row.section)}`, w - 1, color(theme.fg), color(theme.border), true)
         return
       case "scope":
         put(2, rowText(row), fg)
@@ -89,7 +90,7 @@ export class DebugView extends Renderable {
         return
       }
       case "loading":
-        put(4 + row.depth * 2, "loading…", dim)
+        put(4 + row.depth * 2, t("loading…"), dim)
         return
       case "watch": {
         let x = put(2, row.watch.reference > 0 ? (row.open ? "▾ " : "▸ ") : "  ", dim)
@@ -100,7 +101,7 @@ export class DebugView extends Renderable {
         return
       }
       case "addWatch":
-        put(4, "+ Add Expression", dim)
+        put(4, `+ ${t("Add Expression")}`, dim)
         return
       case "editWatch": {
         const field = color(theme.inputFocused)
@@ -112,7 +113,7 @@ export class DebugView extends Renderable {
       }
       case "thread": {
         const x = put(2, `${row.current ? "▾ " : "  "}${row.thread.name}`, fg)
-        if (row.current && row.reason) put(x + 1, `PAUSED ON ${row.reason.toUpperCase()}`, dim)
+        if (row.current && row.reason) put(x + 1, upper(t("Paused on {0}", row.reason)), dim)
         return
       }
       case "frame": {
@@ -155,16 +156,17 @@ function valueColor(value: string, type: string | null): string {
   return theme.debugValue
 }
 
-type Button = { intent: DebugIntent; glyph: { nerd: string; unicode: string }; color: ThemeField; title: string }
+/** `title` is the button's tooltip, in the display language. */
+type Button = { intent: DebugIntent; glyph: { nerd: string; unicode: string }; color: ThemeField; title: () => string }
 
 const BUTTONS = {
-  continue: { intent: "continue", glyph: { nerd: "", unicode: "▶" }, color: "debugContinue", title: "Continue (F5)" },
-  pause: { intent: "pause", glyph: { nerd: "", unicode: "‖" }, color: "debugPause", title: "Pause (F6)" },
-  stepOver: { intent: "stepOver", glyph: { nerd: "", unicode: "↷" }, color: "debugStepOver", title: "Step Over (F10)" },
-  stepInto: { intent: "stepInto", glyph: { nerd: "", unicode: "↓" }, color: "debugStepInto", title: "Step Into (F11)" },
-  stepOut: { intent: "stepOut", glyph: { nerd: "", unicode: "↑" }, color: "debugStepOut", title: "Step Out (Shift+F11)" },
-  restart: { intent: "restart", glyph: { nerd: "", unicode: "↻" }, color: "debugRestart", title: "Restart (Ctrl+Shift+F5)" },
-  stop: { intent: "stop", glyph: { nerd: "", unicode: "■" }, color: "debugStop", title: "Stop (Shift+F5)" },
+  continue: { intent: "continue", glyph: { nerd: "", unicode: "▶" }, color: "debugContinue", title: () => t("Continue (F5)") },
+  pause: { intent: "pause", glyph: { nerd: "", unicode: "‖" }, color: "debugPause", title: () => t("Pause (F6)") },
+  stepOver: { intent: "stepOver", glyph: { nerd: "", unicode: "↷" }, color: "debugStepOver", title: () => t("Step Over (F10)") },
+  stepInto: { intent: "stepInto", glyph: { nerd: "", unicode: "↓" }, color: "debugStepInto", title: () => t("Step Into (F11)") },
+  stepOut: { intent: "stepOut", glyph: { nerd: "", unicode: "↑" }, color: "debugStepOut", title: () => t("Step Out (Shift+F11)") },
+  restart: { intent: "restart", glyph: { nerd: "", unicode: "↻" }, color: "debugRestart", title: () => t("Restart (Ctrl+Shift+F5)") },
+  stop: { intent: "stop", glyph: { nerd: "", unicode: "■" }, color: "debugStop", title: () => t("Stop (Shift+F5)") },
 } satisfies Record<string, Button>
 
 /** Cells per button: the icon between spaces, for icons drawn two cells wide. */

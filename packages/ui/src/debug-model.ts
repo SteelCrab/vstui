@@ -14,15 +14,23 @@ import type {
 } from "@vstui/protocol"
 import { basename } from "node:path"
 import type { KeyInput } from "./keymap"
+import { t, upper } from "./l10n"
 import { LineInput } from "./line-input"
 
 export type Section = "variables" | "watch" | "callStack" | "breakpoints"
 
-export const SECTION_TITLES: Record<Section, string> = {
-  variables: "VARIABLES",
-  watch: "WATCH",
-  callStack: "CALL STACK",
-  breakpoints: "BREAKPOINTS",
+/** A section's title, in upper case as VS Code shows it. */
+export function sectionTitle(section: Section): string {
+  switch (section) {
+    case "variables":
+      return upper(t("Variables"))
+    case "watch":
+      return upper(t("Watch"))
+    case "callStack":
+      return upper(t("Call Stack"))
+    case "breakpoints":
+      return upper(t("Breakpoints"))
+  }
 }
 
 export type DebugRow =
@@ -98,23 +106,23 @@ export function rowText(row: DebugRow): string {
     case "note":
       return row.text
     case "openLaunch":
-      return "Create a launch.json File"
+      return t("Create a launch.json File")
     case "section":
-      return `${twisty(true, row.open)}${SECTION_TITLES[row.section]}`
+      return `${twisty(true, row.open)}${sectionTitle(row.section)}`
     case "scope":
       return `${twisty(true, row.open)}${row.scope.name}`
     case "variable":
       return `${twisty(row.variable.reference > 0, row.open)}${row.variable.name}: ${row.variable.value}`
     case "loading":
-      return "loading…"
+      return t("loading…")
     case "watch":
       return `${twisty(row.watch.reference > 0, row.open)}${row.watch.expression}: ${watchValue(row.watch)}`
     case "addWatch":
-      return "+ Add Expression"
+      return `+ ${t("Add Expression")}`
     case "editWatch":
       return ""
     case "thread": {
-      const paused = row.current && row.reason ? ` PAUSED ON ${row.reason.toUpperCase()}` : ""
+      const paused = row.current && row.reason ? ` ${upper(t("Paused on {0}", row.reason))}` : ""
       return `${twisty(row.current, true)}${row.thread.name}${paused}`
     }
     case "frame":
@@ -129,7 +137,7 @@ export function rowText(row: DebugRow): string {
 
 /** A watch's value, its error, or that there is no session to ask. */
 export function watchValue(w: DebugWatch): string {
-  return w.value ?? w.error ?? "not available"
+  return w.value ?? w.error ?? t("not available")
 }
 
 export class DebugViewModel {
@@ -199,7 +207,7 @@ export class DebugViewModel {
     const rows: DebugRow[] = []
     const config = this.config()
     if (config) rows.push({ kind: "config", config })
-    else rows.push({ kind: "note", text: "No configurations in launch.json." }, { kind: "openLaunch" })
+    else rows.push({ kind: "note", text: t("No configurations in launch.json.") }, { kind: "openLaunch" })
     const s = this.state
     this.section(rows, "variables", () => {
       for (const scope of s.scopes) {

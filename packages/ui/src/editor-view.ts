@@ -5,6 +5,7 @@ import type { BufferState, CellRange, LineChange, ProblemMark, ProblemSeverity, 
 import { breakpointColor, breakpointGlyph } from "./debug-view"
 import type { EditorDebug } from "./debug-ui"
 import { fill, text, width } from "./draw"
+import { t } from "./l10n"
 import { color, styleAttributes, styleColor, theme } from "./theme"
 
 export type EditorEvents = {
@@ -38,18 +39,20 @@ function markColors(severity: ProblemSeverity): { dot: string; bg: string | null
   }
 }
 
-const WELCOME = [
-  "vstui",
-  "",
-  "Ctrl+P   Go to file",
-  "F1       Commands",
-  "Ctrl+E   Explorer / editor",
-  "Ctrl+B   Show or hide sidebar",
-  "Ctrl+S   Save",
-  "Ctrl+F   Find",
-  "Ctrl+W   Close tab",
-  "Ctrl+Q   Quit",
-]
+/** The empty editor's lines: the name, then keys and what they do. */
+function welcome(): string[] {
+  const keys: [string, string][] = [
+    ["Ctrl+P", t("Go to file")],
+    ["F1", t("Commands")],
+    ["Ctrl+E", t("Explorer / editor")],
+    ["Ctrl+B", t("Show or hide sidebar")],
+    ["Ctrl+S", t("Save")],
+    ["Ctrl+F", t("Find")],
+    ["Ctrl+W", t("Close tab")],
+    ["Ctrl+Q", t("Quit")],
+  ]
+  return ["vstui", "", ...keys.map(([key, label]) => `${key.padEnd(9)}${label}`)]
+}
 
 /** Gutter marks of lines that differ from the staged file (VS Code). */
 const CHANGE_MARKS: Record<LineChange, { glyph: string; color: "gutterAdded" | "gutterModified" | "gutterRemoved" }> = {
@@ -234,11 +237,12 @@ export class EditorView extends Renderable {
   }
 
   private drawWelcome(buf: OptimizedBuffer): void {
-    const top = this.y + Math.max(0, Math.floor((this.height - WELCOME.length) / 2))
-    WELCOME.forEach((line, i) => {
-      const x = this.x + Math.max(0, Math.floor((this.width - 30) / 2))
+    const lines = welcome()
+    const top = this.y + Math.max(0, Math.floor((this.height - lines.length) / 2))
+    const x = this.x + Math.max(0, Math.floor((this.width - Math.max(30, ...lines.map(width))) / 2))
+    lines.forEach((line, i) => {
       const fg = color(i === 0 ? theme.accent : theme.dim)
-      text(buf, x, top + i, line, this.width, fg, color(theme.bg), i === 0)
+      text(buf, x, top + i, line, this.x + this.width - x, fg, color(theme.bg), i === 0)
     })
   }
 }

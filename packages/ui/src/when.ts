@@ -2,6 +2,8 @@
 // `==`, `!=`, `<`, `>`, `=~` regex, `in`, `not in`, parentheses, string,
 // number and boolean literals. Unknown keys are undefined, so false.
 
+import { t } from "./l10n"
+
 export type When =
   | { type: "true" }
   | { type: "false" }
@@ -29,7 +31,7 @@ function tokenize(text: string): Token[] {
     }
     if (c === "'" || c === '"') {
       const end = text.indexOf(c, i + 1)
-      if (end < 0) throw new Error("a string does not end")
+      if (end < 0) throw new Error(t("a string does not end"))
       tokens.push({ kind: "string", text: text.slice(i + 1, end) })
       i = end + 1
       continue
@@ -39,7 +41,7 @@ function tokenize(text: string): Token[] {
       // The pattern ends at the next unescaped slash; flags follow.
       let end = i + 1
       while (end < text.length && text[end] !== "/") end += text[end] === "\\" ? 2 : 1
-      if (end >= text.length) throw new Error("a regular expression does not end")
+      if (end >= text.length) throw new Error(t("a regular expression does not end"))
       const flags = /^[a-z]*/.exec(text.slice(end + 1))![0]
       tokens.push({ kind: "regex", regex: new RegExp(text.slice(i + 1, end), flags) })
       i = end + 1 + flags.length
@@ -52,7 +54,7 @@ function tokenize(text: string): Token[] {
       continue
     }
     const word = /^[^\s()!=<>&|'"~]+/.exec(text.slice(i))
-    if (!word) throw new Error(`unexpected '${c}'`)
+    if (!word) throw new Error(t("unexpected '{0}'", c))
     tokens.push({ kind: "word", text: word[0] })
     i += word[0].length
   }
@@ -66,13 +68,13 @@ class Parser {
   parse(): When {
     const expr = this.or()
     const rest = this.tokens[this.at]
-    if (rest) throw new Error(`unexpected ${describe(rest)}`)
+    if (rest) throw new Error(t("unexpected {0}", describe(rest)))
     return expr
   }
 
   private peek(text: string): boolean {
-    const t = this.tokens[this.at]
-    return t?.kind === "op" && t.text === text
+    const tok = this.tokens[this.at]
+    return tok?.kind === "op" && tok.text === text
   }
 
   private or(): When {
@@ -102,53 +104,53 @@ class Parser {
   }
 
   private primary(): When {
-    const t = this.tokens[this.at++]
-    if (!t) throw new Error("the clause ends too soon")
-    if (t.kind === "op" && t.text === "(") {
+    const tok = this.tokens[this.at++]
+    if (!tok) throw new Error(t("the clause ends too soon"))
+    if (tok.kind === "op" && tok.text === "(") {
       const expr = this.or()
-      if (!this.peek(")")) throw new Error("a ( is not closed")
+      if (!this.peek(")")) throw new Error(t("a ( is not closed"))
       this.at++
       return expr
     }
-    if (t.kind !== "word") throw new Error(`unexpected ${describe(t)}`)
-    if (t.text === "true") return { type: "true" }
-    if (t.text === "false") return { type: "false" }
-    return this.comparison(t.text)
+    if (tok.kind !== "word") throw new Error(t("unexpected {0}", describe(tok)))
+    if (tok.text === "true") return { type: "true" }
+    if (tok.text === "false") return { type: "false" }
+    return this.comparison(tok.text)
   }
 
   /** What follows a key: an operator and its value, or nothing. */
   private comparison(key: string): When {
-    const t = this.tokens[this.at]
-    if (t?.kind === "word" && (t.text === "in" || t.text === "not")) {
-      const negate = t.text === "not"
+    const tok = this.tokens[this.at]
+    if (tok?.kind === "word" && (tok.text === "in" || tok.text === "not")) {
+      const negate = tok.text === "not"
       this.at++
-      if (negate && !this.word("in")) throw new Error("expected 'in' after 'not'")
-      return { type: "in", key, list: this.value("a key after 'in'"), negate }
+      if (negate && !this.word("in")) throw new Error(t("expected 'in' after 'not'"))
+      return { type: "in", key, list: this.value(() => t("a key after 'in'")), negate }
     }
-    if (t?.kind !== "op") return { type: "key", key }
-    switch (t.text) {
+    if (tok?.kind !== "op") return { type: "key", key }
+    switch (tok.text) {
       case "==":
       case "===":
       case "!=":
       case "!==": {
         this.at++
-        const text = this.value(`a value after '${t.text}'`)
+        const text = this.value(() => t("a value after '{0}'", tok.text))
         const value = text === "true" ? true : text === "false" ? false : text
-        return { type: "equals", key, value, negate: t.text.startsWith("!") }
+        return { type: "equals", key, value, negate: tok.text.startsWith("!") }
       }
       case "<":
       case "<=":
       case ">":
       case ">=": {
         this.at++
-        const value = Number(this.value(`a number after '${t.text}'`))
-        if (!Number.isFinite(value)) throw new Error(`expected a number after '${t.text}'`)
-        return { type: "compare", key, op: t.text, value }
+        const value = Number(this.value(() => t("a number after '{0}'", tok.text)))
+        if (!Number.isFinite(value)) throw new Error(t("expected a number after '{0}'", tok.text))
+        return { type: "compare", key, op: tok.text, value }
       }
       case "=~": {
         this.at++
         const r = this.tokens[this.at++]
-        if (r?.kind !== "regex") throw new Error("expected /regex/ after '=~'")
+        if (r?.kind !== "regex") throw new Error(t("expected /regex/ after '=~'"))
         return { type: "regex", key, regex: r.regex }
       }
     }
@@ -156,21 +158,22 @@ class Parser {
   }
 
   private word(text: string): boolean {
-    const t = this.tokens[this.at]
-    if (t?.kind !== "word" || t.text !== text) return false
+    const tok = this.tokens[this.at]
+    if (tok?.kind !== "word" || tok.text !== text) return false
     this.at++
     return true
   }
 
-  private value(what: string): string {
-    const t = this.tokens[this.at++]
-    if (t?.kind === "word" || t?.kind === "string") return t.text
-    throw new Error(`expected ${what}`)
+  /** The next word or string; `what` names it for the error. */
+  private value(what: () => string): string {
+    const tok = this.tokens[this.at++]
+    if (tok?.kind === "word" || tok?.kind === "string") return tok.text
+    throw new Error(t("expected {0}", what()))
   }
 }
 
-function describe(t: Token): string {
-  return t.kind === "regex" ? "a regular expression" : `'${t.text}'`
+function describe(tok: Token): string {
+  return tok.kind === "regex" ? t("a regular expression") : `'${tok.text}'`
 }
 
 /** A clause, or why it is not one. */

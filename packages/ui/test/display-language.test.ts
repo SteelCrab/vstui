@@ -1,0 +1,251 @@
+// End-to-end: the display language in the real app, with the real server and
+// the real bundles of packages/ui/l10n. Expected texts are read from the
+// bundles, so a better translation does not break a test.
+
+import { afterEach, describe, expect, test } from "bun:test"
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import { App } from "../src/app"
+import { chars, width } from "../src/draw"
+import { bundlePath, currentLocale, loadLocale, setMessages, upper } from "../src/l10n"
+import { ACTIVITY_WIDTH, SIDEBAR_WIDTH } from "../src/panels"
+import { tempDir } from "./temp"
+
+const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
+
+type Env = { t: TestRendererSetup; app: App; root: string; config: string; argv: string }
+let env: Env | null = null
+
+afterEach(async () => {
+  if (env) {
+    await env.app.quit()
+    await env.t.dispose()
+    env = null
+  }
+  setMessages("en", {})
+})
+
+/** A message of a language's bundle. */
+function message(locale: string, english: string): string {
+  const bundle = JSON.parse(readFileSync(bundlePath(locale), "utf8")) as Record<string, string>
+  const text = bundle[english]
+  if (text === undefined) throw new Error(`${english} is not in the ${locale} bundle`)
+  return text
+}
+
+const FILES = { "a.txt": "alpha\n", "b.txt": "beta\n", "src/main.rs": "fn main() {}\n" }
+
+/** The app in `locale` on a folder with git, showing `open`. */
+async function setup(locale: string, options: { size?: { width: number; height: number }; open?: string } = {}): Promise<Env> {
+  expect(loadLocale(locale)).toBeNull()
+  expect(currentLocale()).toBe(locale)
+  const root = realpathSync(tempDir("vstui-l10n-ws-"))
+  for (const [name, text] of Object.entries(FILES)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true })
+    writeFileSync(join(root, name), text)
+  }
+  for (const args of [["init", "-q", "-b", "main"], ["config", "user.name", "test"], ["config", "user.email", "t@example.com"]]) {
+    Bun.spawnSync(["git", ...args], { cwd: root })
+  }
+  const config = tempDir("vstui-l10n-config-")
+  writeFileSync(join(config, "settings.json"), JSON.stringify({ "security.workspace.trust.enabled": false }))
+  const t = await createTestRenderer({ ...(options.size ?? { width: 120, height: 32 }), exitOnCtrlC: false })
+  const argv = join(config, "argv.json")
+  const app = new App(t.renderer, {
+    serverBinary: SERVER,
+    localFolder: root,
+    logDir: tempDir("vstui-l10n-logs-"),
+    env: { VSTUI_CONFIG_DIR: config, HOME: tempDir("vstui-l10n-home-") },
+    onQuit: () => {},
+    clipboard: { write: () => {} },
+    extensions: false,
+    argvFile: argv,
+  })
+  env = { t, app, root, config, argv }
+  await app.start({ kind: "local", path: options.open ? join(root, options.open) : undefined })
+  return env
+}
+
+async function until(t: TestRendererSetup, pred: (frame: string) => boolean, what: string, ms = 10_000): Promise<string> {
+  const deadline = Date.now() + ms
+  let frame = ""
+  while (Date.now() < deadline) {
+    await t.renderOnce()
+    frame = t.captureCharFrame()
+    if (pred(frame)) return frame
+    await Bun.sleep(10)
+  }
+  throw new Error(`screen never showed ${what}:\n${frame}`)
+}
+
+/** Escape, then waits for the picker to close: a lone Escape reaches the
+ * window only after the terminal's escape timeout. */
+async function escape(t: TestRendererSetup, query: string): Promise<void> {
+  t.mockInput.pressEscape()
+  await until(t, (f) => !f.includes(query), "the picker closed")
+}
+
+async function type(t: TestRendererSetup, text: string): Promise<void> {
+  for (const ch of text) t.mockInput.pressKey(ch)
+  await t.renderOnce()
+}
+
+/** The text of a frame row between two screen columns; a wide char that
+ * crosses either edge counts as inside. */
+function columns(line: string, from: number, to: number): string {
+  let x = 0
+  let out = ""
+  for (const ch of chars(line)) {
+    const w = width(ch)
+    if (x + w > from && x < to) out += ch
+    x += w
+  }
+  return out
+}
+
+/** Whether a char of the row covers column `col` without starting there:
+ * the right half of a wide char. */
+function splitAt(line: string, col: number): boolean {
+  let x = 0
+  for (const ch of chars(line)) {
+    const w = width(ch)
+    if (x < col && x + w > col) return true
+    x += w
+  }
+  return false
+}
+
+describe("display language", () => {
+  test("ko: the views, the palette and the status bar are Korean", async () => {
+    const { t } = await setup("ko", { open: "a.txt" })
+    const explorer = upper(message("ko", "Explorer"))
+    let frame = await until(t, (f) => f.includes(explorer), "the Korean explorer title")
+    const ln = message("ko", "Ln {0}, Col {1}").replace("{0}", "1").replace("{1}", "1")
+    frame = await until(t, (f) => f.includes(ln), "the Korean cursor position")
+
+    t.mockInput.pressKey("F1")
+    const toggle = `${message("ko", "View")}: ${message("ko", "Toggle Sidebar")}`
+    await type(t, message("ko", "Toggle Sidebar"))
+    frame = await until(t, (f) => f.includes(toggle), "the Korean title in the palette")
+    await escape(t, `>${message("ko", "Toggle Sidebar")}`)
+
+    t.mockInput.pressKey("F1")
+    await type(t, "toggle sidebar")
+    // Found by its English title, which shows next to the Korean one.
+    frame = await until(t, (f) => f.includes(toggle) && f.includes("View: Toggle Sidebar"), "the English title as detail")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes(explorer), "the sidebar hidden by the English-found command")
+
+    // Source Control and Settings.
+    t.mockInput.pressKey("F1")
+    await type(t, "View: Show Source Control")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes(upper(message("ko", "Source Control"))), "the Korean source control title")
+    t.mockInput.pressKey("F1")
+    await type(t, "Preferences: Open Settings")
+    t.mockInput.pressEnter()
+    frame = await until(t, (f) => f.includes(upper(message("ko", "Settings"))), "the Korean settings title")
+    expect(frame).toContain(message("ko", "Tab Size"))
+    expect(frame).toContain(message("ko", "Editor"))
+  })
+
+  test("Configure Display Language writes argv.json and restarts in the language, with the folder and tabs", async () => {
+    const { t, root, argv } = await setup("en", { open: "a.txt" })
+    await until(t, (f) => f.includes("EXPLORER") && f.includes("alpha"), "the English window")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await type(t, "b.txt")
+    await until(t, (f) => f.includes("b.txt") && !f.includes("No results"), "b.txt in quick open")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("beta"), "b.txt open")
+
+    t.mockInput.pressKey("F1")
+    await type(t, "Configure Display Language")
+    await until(t, (f) => f.includes("Configure Display Language"), "the command")
+    t.mockInput.pressEnter()
+    let frame = await until(t, (f) => f.includes("한국어 (ko)") && f.includes("English (en)"), "the languages")
+    expect(frame).toContain("Current")
+    await type(t, "ko")
+    await until(t, (f) => f.includes("한국어 (ko)") && !f.includes("English (en)"), "the Korean entry selected")
+    t.mockInput.pressEnter()
+    frame = await until(t, (f) => f.includes("To change the display language, vstui needs to restart."), "the restart question")
+    expect(frame).toContain("Restart")
+    expect(JSON.parse(readFileSync(argv, "utf8"))).toEqual({ locale: "ko" })
+    t.mockInput.pressEnter()
+
+    const explorer = upper(message("ko", "Explorer"))
+    frame = await until(t, (f) => f.includes(explorer) && f.includes("beta"), "the Korean window with b.txt")
+    expect(currentLocale()).toBe("ko")
+    expect(env!.app.current?.root).toBe(root)
+    // Both tabs again, b.txt active.
+    expect(frame).toContain("a.txt")
+    expect(frame).toContain("b.txt")
+  })
+
+  test("choosing the language in use changes nothing", async () => {
+    const { t, argv } = await setup("en")
+    await until(t, (f) => f.includes("EXPLORER"), "the window")
+    t.mockInput.pressKey("F1")
+    await type(t, "Configure Display Language")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("English (en)"), "the languages")
+    await type(t, "English")
+    t.mockInput.pressEnter()
+    await t.renderOnce()
+    await Bun.sleep(100)
+    const frame = await until(t, (f) => !f.includes("English (en)"), "the picker closed")
+    expect(frame).not.toContain("needs to restart")
+    expect(existsSync(argv)).toBe(false)
+  })
+
+  test("ja at 80 columns: titles, rows, the status bar and a question stay inside their views", async () => {
+    const { t } = await setup("ja", { size: { width: 80, height: 24 }, open: "a.txt" })
+    const border = ACTIVITY_WIDTH + SIDEBAR_WIDTH - 1
+    const inside = (frame: string, what: string) => {
+      const lines = frame.split("\n")
+      for (const [row, line] of lines.slice(0, -2).entries()) {
+        // The sidebar's right border is a cell of its own on every row.
+        expect(splitAt(line, border), `${what}, row ${row}: ${line}`).toBe(false)
+        expect(columns(line, border, border + 1), `${what}, row ${row}: ${line}`).toBe(" ")
+      }
+      for (const line of lines) expect(width(line), what).toBeLessThanOrEqual(80)
+    }
+    let frame = await until(t, (f) => f.includes(upper(message("ja", "Explorer"))), "the Japanese explorer")
+    inside(frame, "explorer")
+    for (const [command, title] of [
+      ["View: Show Search", "Search"],
+      ["View: Show Source Control", "Source Control"],
+      ["Preferences: Open Settings", "Settings"],
+      ["View: Show Extensions", "Extensions"],
+      ["View: Show Remote Explorer", "Remote"],
+    ] as const) {
+      t.mockInput.pressKey("F1")
+      await type(t, command)
+      t.mockInput.pressEnter()
+      // The view's title in its place, and the palette closed.
+      const shown = (f: string) => columns(f.split("\n")[0]!, ACTIVITY_WIDTH, border).trim().startsWith(upper(message("ja", title)).slice(0, 2))
+      frame = await until(t, (f) => shown(f) && !f.includes(`>${command}`), title)
+      inside(frame, title)
+    }
+    // The status bar keeps its right items whole next to a long message.
+    const status = frame.trimEnd().split("\n").at(-1)!
+    expect(status, status).toContain("UTF-8")
+
+    // The palette and a question fit the screen.
+    t.mockInput.pressKey("F1")
+    await type(t, "toggle")
+    frame = await until(t, (f) => f.includes(message("ja", "Toggle Sidebar")), "the Japanese palette")
+    for (const line of frame.split("\n")) expect(width(line)).toBeLessThanOrEqual(80)
+    await escape(t, ">toggle")
+    t.mockInput.pressKey("F1")
+    await type(t, "Configure Display Language")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("日本語 (ja)"), "the languages")
+    await type(t, "ko")
+    t.mockInput.pressEnter()
+    const question = message("ja", "To change the display language, vstui needs to restart.")
+    frame = await until(t, (f) => f.includes(question.slice(0, 10)), "the restart question")
+    for (const line of frame.split("\n")) expect(width(line)).toBeLessThanOrEqual(80)
+    await escape(t, question.slice(0, 10))
+  })
+})

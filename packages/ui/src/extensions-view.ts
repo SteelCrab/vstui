@@ -2,10 +2,12 @@
 // query, the marketplace (Open VSX) results.
 
 import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
+import { localTitle } from "./commands"
 import { fill, fit, text, width, wrap } from "./draw"
 import type { GalleryExtension } from "./extensions/gallery"
 import type { ExtensionInfo } from "./extensions/protocol"
 import { isPrintable, type KeyInput } from "./keymap"
+import { t, upper } from "./l10n"
 import { LineInput } from "./line-input"
 import { color, rowFg, theme } from "./theme"
 
@@ -223,7 +225,7 @@ export class ExtensionsView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, "EXTENSIONS", w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, upper(t("Extensions")), w - 1, color(theme.fg), bg, true)
     this.drawQuery(buf, w)
     this.drawList(buf, w, bg)
     this.drawFooter(buf, w, bg)
@@ -236,22 +238,22 @@ export class ExtensionsView extends Renderable {
     fill(buf, this.x + 1, y, w - 2, 1, fieldBg)
     const view = this.model.query.view(w - 3)
     if (view.text) buf.drawText(view.text, this.x + 1, y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 1, y, "Search Extensions in Open VSX", w - 2, color(theme.faint), fieldBg)
+    else text(buf, this.x + 1, y, t("Search Extensions in Open VSX"), w - 2, color(theme.faint), fieldBg)
     if (focused) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
   }
 
   private drawList(buf: OptimizedBuffer, w: number, bg: RGBA): void {
     const m = this.model
     const rows = m.rows()
-    const heading = m.marketplace() ? "MARKETPLACE" : `INSTALLED  ${m.installed.length}`
+    const heading = m.marketplace() ? upper(t("Marketplace")) : `${upper(t("Installed"))}  ${m.installed.length}`
     text(buf, this.x + 1, this.y + 2, heading, w - 2, color(theme.dim), bg, true)
     const visible = Math.max(0, this.height - HEADER - FOOTER)
     if (rows.length === 0) {
       const note = m.marketplace()
         ? m.searching
-          ? "Searching…"
-          : (m.error ?? (m.results ? "No extensions found." : ""))
-        : "No extensions installed. Type to search Open VSX, or run Extensions: Install from VSIX..."
+          ? t("Searching…")
+          : (m.error ?? (m.results ? t("No extensions found.") : ""))
+        : t("No extensions installed. Type to search Open VSX, or run {0}", localTitle("Extensions: Install from VSIX..."))
       wrap(note, w - 2)
         .slice(0, visible)
         .forEach((line, i) => text(buf, this.x + 1, this.y + HEADER + i, line, w - 2, color(m.error ? theme.error : theme.faint), bg))
@@ -280,7 +282,7 @@ export class ExtensionsView extends Renderable {
 
   private drawInstalled(buf: OptimizedBuffer, y: number, w: number, info: ExtensionInfo, bg: RGBA, selected: boolean): void {
     const fg = rowFg(selected, info.enabled ? theme.fg : theme.faint)
-    const mark = info.activationError ? "⚠" : !info.enabled ? "Disabled" : info.restricted ? "Restricted" : ""
+    const mark = info.activationError ? "⚠" : !info.enabled ? t("Disabled") : info.restricted ? t("Restricted") : ""
     const right = mark || `v${info.version}`
     const rightWidth = width(right)
     text(buf, this.x + 1, y, info.displayName || info.name, Math.max(0, w - rightWidth - 3), fg, bg)
@@ -290,7 +292,7 @@ export class ExtensionsView extends Renderable {
   private drawResult(buf: OptimizedBuffer, y: number, w: number, result: GalleryExtension, bg: RGBA, selected: boolean): void {
     const ink = (hex: string) => rowFg(selected, hex)
     const installed = this.model.installedAs(result)
-    const right = installed ? "Installed" : `↓${formatCount(result.downloadCount)}`
+    const right = installed ? t("Installed") : `↓${formatCount(result.downloadCount)}`
     const rightWidth = width(right)
     const used = text(buf, this.x + 1, y, result.displayName || result.name, Math.max(0, w - rightWidth - 3), ink(theme.fg), bg)
     text(buf, this.x + 2 + used, y, result.namespace, Math.max(0, w - rightWidth - used - 4), ink(theme.dim), bg)
@@ -309,27 +311,27 @@ export class ExtensionsView extends Renderable {
     if (row?.kind === "installed") {
       const info = row.info
       const state = info.activationError
-        ? `Activation failed: ${info.activationError}`
+        ? t("Activation failed: {0}", info.activationError)
         : !info.enabled
-          ? "Disabled"
+          ? t("Disabled")
           : info.restricted
-            ? "Disabled in Restricted Mode"
+            ? t("Disabled in Restricted Mode")
             : info.active
-            ? "Active"
-            : "Starts when needed"
+            ? t("Active")
+            : t("Starts when needed")
       lines.push({ text: `${info.id} v${info.version}`, fg: color(theme.dim) })
       lines.push({ text: state, fg: color(info.activationError ? theme.error : theme.dim) })
       for (const l of wrap(info.description, w - 2)) lines.push({ text: l, fg: color(theme.fg) })
       lines.length = Math.min(lines.length, FOOTER - 3)
-      lines.push({ text: info.enabled ? "Enter details · d disable · Del remove" : "Enter details · e enable · Del remove", fg: color(theme.faint) })
+      lines.push({ text: info.enabled ? t("Enter details · d disable · Del remove") : t("Enter details · e enable · Del remove"), fg: color(theme.faint) })
     } else if (row?.kind === "result") {
       const r = row.result
       lines.push({ text: `${r.namespace}.${r.name} v${r.version}`, fg: color(theme.dim) })
       for (const l of wrap(r.description, w - 2)) lines.push({ text: l, fg: color(theme.fg) })
       lines.length = Math.min(lines.length, FOOTER - 3)
-      lines.push({ text: m.installedAs(r) ? "Installed · Enter updates" : "Enter installs", fg: color(theme.faint) })
+      lines.push({ text: m.installedAs(r) ? t("Installed · Enter updates") : t("Enter installs"), fg: color(theme.faint) })
     }
-    lines.push({ text: "Node fs in extensions sees the local disk only.", fg: color(theme.faint) })
+    lines.push({ text: t("Node fs in extensions sees the local disk only."), fg: color(theme.faint) })
     const start = m.busy ? 1 : 0
     lines.slice(0, FOOTER - 1 - start).forEach((l, i) => line(start + i, fit(l.text, w - 2), l.fg))
   }

@@ -19,6 +19,7 @@ import type { DebugIntent } from "./debug-commands"
 import { DebugConsoleContent, DebugConsoleModel } from "./debug-console"
 import { DebugViewModel, type DebugViewIntent } from "./debug-model"
 import { width } from "./draw"
+import { t } from "./l10n"
 import type { PickRequest } from "./extensions/service"
 import type { LanguageProvider } from "./language-providers"
 import type { PickerItem } from "./picker"
@@ -82,7 +83,7 @@ const CONTROLS: Partial<Record<DebugIntent, DebugAction>> = {
  * it: shown but not focused, the ended terminal of the same name reused,
  * and env values of `null` unsetting variables. */
 export function terminalSpec(p: DebugRunInTerminalParams, configName: string): TaskTerminalSpec {
-  return { command: p.args, name: p.title ?? `Debug: ${configName}`, cwd: p.cwd, env: p.env, reveal: "always", focus: false, reuse: true }
+  return { command: p.args, name: p.title ?? t("Debug: {0}", configName), cwd: p.cwd, env: p.env, reveal: "always", focus: false, reuse: true }
 }
 
 /** The expression at a column of a line: a name with the names before it
@@ -211,7 +212,7 @@ export class DebugUi {
    * flashes, a failed one too (the task runner says it). */
   private async runUnjudged(label: string): Promise<void> {
     const result = await this.host.runTask(label)
-    if (result.kind === "notFound") this.host.run(async () => this.host.flash(`Could not find the task '${label}'.`, true))
+    if (result.kind === "notFound") this.host.run(async () => this.host.flash(t("Could not find the task '{0}'.", label), true))
   }
 
   /** Restart's tasks, in the order of VS Code's restartSession: the
@@ -233,7 +234,7 @@ export class DebugUi {
     const result = await this.host.runTask(label)
     if (result.kind === "cancelled") return false
     if (result.kind === "notFound") {
-      const answer = await this.question(`Could not find the task '${label}'.`, ["Debug Anyway", "Configure Task", "Cancel"])
+      const answer = await this.question(t("Could not find the task '{0}'.", label), [t("Debug Anyway"), t("Configure Task"), t("Cancel")])
       if (answer === 1) await this.host.configureTasks()
       return answer === 0
     }
@@ -246,13 +247,13 @@ export class DebugUi {
       const name = result.label
       const message =
         errors > 1
-          ? `Errors exist after running preLaunchTask '${name}'.`
+          ? t("Errors exist after running preLaunchTask '{0}'.", name)
           : errors === 1
-            ? `Error exists after running preLaunchTask '${name}'.`
+            ? t("Error exists after running preLaunchTask '{0}'.", name)
             : typeof code === "number"
-              ? `The preLaunchTask '${name}' terminated with exit code ${code}.`
-              : `The preLaunchTask '${name}' terminated.`
-      const answer = await this.question(message, ["Debug Anyway", "Show Errors", "Abort"])
+              ? t("The preLaunchTask '{0}' terminated with exit code {1}.", name, code)
+              : t("The preLaunchTask '{0}' terminated.", name)
+      const answer = await this.question(message, [t("Debug Anyway"), t("Show Errors"), t("Abort")])
       if (answer === 0) return true
       if (answer !== 1) return false
     }
@@ -297,7 +298,7 @@ export class DebugUi {
         return
       }
       case "toggleBreakpoint":
-        if (!tab || tab.isVirtual) return this.host.flash("Breakpoints need a file that is saved on disk.", false)
+        if (!tab || tab.isVirtual) return this.host.flash(t("Breakpoints need a file that is saved on disk."), false)
         await this.rpc.call("debug/toggleBreakpoint", { path: tab.path, line: tab.cursorLine })
         return
       case "conditionalBreakpoint":
@@ -336,7 +337,7 @@ export class DebugUi {
   async configure(): Promise<void> {
     const file = await this.rpc.call("debug/openLaunchJson", {})
     await this.host.openFile(file.path)
-    if (file.created) this.host.flash(`Created ${basename(file.path)} with example configurations: edit one, then press F5.`, false)
+    if (file.created) this.host.flash(t("Created {0} with example configurations: edit one, then press F5.", basename(file.path)), false)
   }
 
   /** Lists the configurations to start one; the choice stays selected. */
@@ -344,8 +345,8 @@ export class DebugUi {
     await this.loadConfigurations()
     const configs = this.model.configurations
     const items: PickerItem[] = configs.map((c, i) => ({ id: String(i), label: c.name, labelMatches: [], detail: c.source }))
-    items.push({ id: "add", label: "Add Configuration...", labelMatches: [] })
-    this.host.pick("Select and start debug configuration", items, async (index) => {
+    items.push({ id: "add", label: t("Add Configuration..."), labelMatches: [] })
+    this.host.pick(t("Select and start debug configuration"), items, async (index) => {
       const config = configs[index]
       if (!config) return this.configure()
       this.model.configIndex = index
@@ -357,7 +358,7 @@ export class DebugUi {
    * inputs, trust) wait for answers outside the queue. */
   private async start(config: DebugConfiguration | null, tab: BufferState | null): Promise<void> {
     if (!config) {
-      this.host.flash("Add a configuration to launch.json, then press F5 to start it.", false)
+      this.host.flash(t("Add a configuration to launch.json, then press F5 to start it."), false)
       return this.configure()
     }
     const index = this.model.configurations.indexOf(config)
@@ -427,13 +428,13 @@ export class DebugUi {
 
   /** A conditional breakpoint or a logpoint at the cursor's line. */
   private async editBreakpoint(tab: BufferState | null, log: boolean): Promise<void> {
-    if (!tab || tab.isVirtual) return this.host.flash("Breakpoints need a file that is saved on disk.", false)
+    if (!tab || tab.isVirtual) return this.host.flash(t("Breakpoints need a file that is saved on disk."), false)
     const path = tab.path
     const line = tab.cursorLine
     const old = this.state.breakpoints.find((b) => b.path === path && b.line === line)
     const prompt = log
-      ? "Message to log when the breakpoint is hit. Expressions within {} are interpolated. Enter to accept, Escape to cancel."
-      : "Break when the expression is true. Enter to accept, Escape to cancel."
+      ? t("Message to log when the breakpoint is hit. Expressions within {} are interpolated. Enter to accept, Escape to cancel.")
+      : t("Break when the expression is true. Enter to accept, Escape to cancel.")
     void this.host
       .ask({ kind: "input", title: null, prompt, placeholder: null, value: (log ? old?.logMessage : old?.condition) ?? "", password: false, message: null })
       .then((answer) => {
@@ -453,7 +454,7 @@ export class DebugUi {
     if (!cursor || !line) return
     const selection = line.selections.find((s) => s.end > s.start)
     const expression = selection ? cells(line.text, selection.start, selection.end).trim() : expressionAt(line.text, cursor.col)
-    if (!expression) return this.host.flash("There is no expression at the cursor.", false)
+    if (!expression) return this.host.flash(t("There is no expression at the cursor."), false)
     await this.rpc.call("debug/setWatches", { expressions: [...this.state.watches.map((w) => w.expression), expression] })
     this.host.showView(false)
   }
@@ -503,7 +504,7 @@ export class DebugUi {
   /** Asks for a variable's new value, then sets it. */
   private setValue(reference: number, name: string, value: string): void {
     void this.host
-      .ask({ kind: "input", title: null, prompt: `New value of ${name}`, placeholder: null, value, password: false, message: null })
+      .ask({ kind: "input", title: null, prompt: t("New value of {0}", name), placeholder: null, value, password: false, message: null })
       .then((answer) => {
         if (typeof answer !== "string") return
         void this.rpc
@@ -525,7 +526,7 @@ export class DebugUi {
 
   /** The adapter's `runInTerminal`: runs the program in a terminal of the panel. */
   private async runInTerminal(p: DebugRunInTerminalParams): Promise<void> {
-    const name = this.state.session?.name ?? "Debug"
+    const name = this.state.session?.name ?? t("Debug")
     let error: string | null = null
     try {
       await this.host.runInTerminal(terminalSpec(p, name))

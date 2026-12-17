@@ -5,6 +5,7 @@ import type { LineMatch, WorkspaceSearchParams, WorkspaceSearchResult } from "@v
 import { fill, text, width } from "./draw"
 import type { FindOption } from "./find-widget"
 import type { KeyInput } from "./keymap"
+import { plural, t, upper } from "./l10n"
 import { LineInput } from "./line-input"
 import { color, rowFg, theme } from "./theme"
 
@@ -171,25 +172,23 @@ export class SearchModel {
     const r = this.result
     if (!this.query.text || !r) return { text: "", error: false }
     if (r.error) return { text: r.error, error: true }
-    if (r.matchCount === 0) return { text: "No results", error: false }
-    const shown = r.truncated ? ` (first ${r.matchCount} shown)` : ""
-    return { text: `${plural(r.matchCount, "result")} in ${plural(r.files.length, "file")}${shown}`, error: false }
+    if (r.matchCount === 0) return { text: t("No results"), error: false }
+    const results = plural(r.matchCount, t("{0} result", r.matchCount), t("{0} results", r.matchCount))
+    const files = plural(r.files.length, t("{0} file", r.files.length), t("{0} files", r.files.length))
+    if (r.truncated) return { text: t("{0} in {1} (first {2} shown)", results, files, r.matchCount), error: false }
+    return { text: t("{0} in {1}", results, files), error: false }
   }
 }
 
 /** The question before Replace All. A cut result gives lower bounds, since
  * replacing touches every match, not only the ones shown. */
 export function replaceQuestion(result: WorkspaceSearchResult, replacement: string): string {
-  const more = result.truncated ? "+" : ""
-  const matches = `${result.matchCount}${more} ${result.matchCount === 1 && !more ? "match" : "matches"}`
-  const files = `${result.files.length}${more} ${result.files.length === 1 && !more ? "file" : "files"}`
+  const n = result.matchCount
+  const f = result.files.length
+  const matches = result.truncated ? t("{0}+ matches", n) : plural(n, t("{0} match", n), t("{0} matches", n))
+  const files = result.truncated ? t("{0}+ files", f) : plural(f, t("{0} file", f), t("{0} files", f))
   // The key comes first: a narrow status bar cuts the end.
-  return `Press Enter again to replace ${matches} in ${files} with "${replacement}".`
-}
-
-/** `1 file`, `2 files`; `many` for words such as `matches`. */
-export function plural(n: number, word: string, many = `${word}s`): string {
-  return `${n} ${n === 1 ? word : many}`
+  return t('Press Enter again to replace {0} in {1} with "{2}".', matches, files, replacement)
 }
 
 const TOGGLES: { option: FindOption; label: string }[] = [
@@ -201,11 +200,19 @@ const TOGGLES: { option: FindOption; label: string }[] = [
 /** Rows above the results: title, four fields, summary. */
 const HEADER = 6
 const FIELD_ROWS: Record<Exclude<SearchField, "results">, number> = { query: 1, replace: 2, include: 3, exclude: 4 }
-const PLACEHOLDERS: Record<Exclude<SearchField, "results">, string> = {
-  query: "Search",
-  replace: "Replace",
-  include: "files to include",
-  exclude: "files to exclude",
+
+/** What an empty field shows. */
+function placeholder(field: Exclude<SearchField, "results">): string {
+  switch (field) {
+    case "query":
+      return t("Search")
+    case "replace":
+      return t("Replace")
+    case "include":
+      return t("files to include")
+    case "exclude":
+      return t("files to exclude")
+  }
 }
 const REPLACE_ALL = "⇊"
 
@@ -258,10 +265,10 @@ export class SearchView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, "SEARCH", w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, upper(t("Search")), w - 1, color(theme.fg), bg, true)
     this.hits = []
 
-    const togglesWidth = TOGGLES.reduce((n, t) => n + t.label.length + 1, 0)
+    const togglesWidth = TOGGLES.reduce((n, toggle) => n + width(toggle.label) + 1, 0)
     const short = Math.max(6, w - 2 - togglesWidth)
     this.drawField(buf, "query", short)
     let x = 1 + short + 1
@@ -290,7 +297,7 @@ export class SearchView extends Renderable {
     const input = this.model[field]
     const view = input.view(w - 1)
     if (view.text) buf.drawText(view.text, this.x + 1, y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 1, y, PLACEHOLDERS[field], w, color(theme.faint), fieldBg)
+    else text(buf, this.x + 1, y, placeholder(field), w, color(theme.faint), fieldBg)
     if (focused) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
   }
 

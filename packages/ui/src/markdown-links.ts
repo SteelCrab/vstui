@@ -5,6 +5,7 @@
 
 import { dirname, extname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { t } from "./l10n"
 import { printable } from "./markdown-html"
 
 /** Punctuation VS Code's GitHub slugifier removes. */
@@ -94,7 +95,7 @@ function localPath(written: string, document: string, root: string): string | nu
 /** Where `href`, a link of the document at `document`, goes. */
 export function resolveLink(href: string, document: string, root: string): LinkTarget {
   const link = printable(href).trim()
-  if (!link) return { kind: "refused", reason: "The link is empty." }
+  if (!link) return { kind: "refused", reason: t("The link is empty.") }
   if (link.startsWith("#")) return { kind: "anchor", fragment: link.slice(1) }
   const scheme = SCHEME.exec(link)?.[1]?.toLowerCase()
   if (scheme === "http" || scheme === "https" || scheme === "mailto") return { kind: "external", url: link }
@@ -106,10 +107,10 @@ export function resolveLink(href: string, document: string, root: string): LinkT
     try {
       path = printable(fileURLToPath(hash >= 0 ? link.slice(0, hash) : link))
     } catch {
-      return { kind: "refused", reason: `${link} is not a file link.` }
+      return { kind: "refused", reason: t("{0} is not a file link.", link) }
     }
   } else if (scheme) {
-    return { kind: "refused", reason: `vstui does not open ${scheme}: links from a Markdown preview.` }
+    return { kind: "refused", reason: t("vstui does not open {0}: links from a Markdown preview.", scheme) }
   } else {
     const hash = link.indexOf("#")
     if (hash >= 0) fragment = link.slice(hash + 1)
@@ -117,7 +118,7 @@ export function resolveLink(href: string, document: string, root: string): LinkT
     const query = before.indexOf("?")
     path = localPath(query >= 0 ? before.slice(0, query) : before, document, root)
   }
-  if (!path) return { kind: "refused", reason: "The link has no path." }
+  if (!path) return { kind: "refused", reason: t("The link has no path.") }
   return isMarkdownPath(path) ? { kind: "markdown", path, fragment: fragment || null } : { kind: "file", path, fragment: fragment || null }
 }
 

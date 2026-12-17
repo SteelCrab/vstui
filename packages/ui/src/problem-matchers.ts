@@ -7,6 +7,7 @@
 // matchers of tasks.json and extensions work as they are.
 
 import type { ExternalDiagnostic } from "@vstui/protocol"
+import { t } from "./l10n"
 
 /** A pattern as tasks.json writes it. */
 export type PatternDef = {
@@ -303,19 +304,19 @@ export class MatcherRegistry {
   private compileOne(value: unknown, root: string): Matcher {
     const def = this.definition(value, 0)
     const patterns = this.patternsOf(def.pattern)
-    if (patterns.length === 0) throw new Error(`The problem matcher ${typeof value === "string" ? value : def.owner ?? ""} has no pattern.`)
+    if (patterns.length === 0) throw new Error(t("The problem matcher {0} has no pattern.", typeof value === "string" ? value : (def.owner ?? "")))
     return new Matcher({ ...def, owner: def.owner ?? "external" }, patterns, root)
   }
 
   /** A matcher with its `base` filled in. */
   private definition(value: unknown, depth: number): MatcherDef {
-    if (depth > 8) throw new Error("A problem matcher's base names itself.")
+    if (depth > 8) throw new Error(t("A problem matcher's base names itself."))
     if (typeof value === "string") {
       const named = this.matchers.get(value)
-      if (!named) throw new Error(`There is no problem matcher ${value}.`)
+      if (!named) throw new Error(t("There is no problem matcher {0}.", value))
       return this.definition(named, depth + 1)
     }
-    if (!value || typeof value !== "object") throw new Error("A problem matcher must be a name or an object.")
+    if (!value || typeof value !== "object") throw new Error(t("A problem matcher must be a name or an object."))
     const def = value as MatcherDef
     if (!def.base) return def
     const base = this.definition(def.base, depth + 1)
@@ -326,12 +327,12 @@ export class MatcherRegistry {
     if (pattern === undefined) return []
     if (typeof pattern === "string") {
       const named = this.patterns.get(pattern)
-      if (!named) throw new Error(`There is no problem pattern ${pattern}.`)
+      if (!named) throw new Error(t("There is no problem pattern {0}.", pattern))
       return named
     }
     const list = Array.isArray(pattern) ? pattern : [pattern]
     for (const p of list) {
-      if (typeof p?.regexp !== "string") throw new Error("A problem pattern has no regexp.")
+      if (typeof p?.regexp !== "string") throw new Error(t("A problem pattern has no regexp."))
       new RegExp(p.regexp)
     }
     // A lone pattern that names no groups takes VS Code's defaults.

@@ -6,6 +6,7 @@ import { appendFileSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { hostError } from "./cli"
+import { t } from "./l10n"
 import { killGroup, spawnRpc, type ServerProcess } from "./rpc"
 
 /** A server running on a remote host, initialized with its folder. */
@@ -104,11 +105,11 @@ export function lastLines(text: string, count = 3): string {
 
 /** Why ssh failed, with what to do for the usual causes. */
 function sshFailure(host: string, stderr: string, code: number): RemoteError {
-  const said = lastLines(stderr) || `ssh exited with code ${code}`
+  const said = lastLines(stderr) || t("ssh exited with code {0}", code)
   let hint = ""
-  if (/Permission denied|password/i.test(stderr)) hint = " Use a key or ssh-agent: vstui cannot type a password (BatchMode=yes)."
-  else if (/Host key verification failed/i.test(stderr)) hint = ` Run ssh ${host} once in a terminal to accept its host key.`
-  return new RemoteError(`Could not connect to ${host}: ${said.replace(/\.$/, "")}.${hint}`)
+  if (/Permission denied|password/i.test(stderr)) hint = t("Use a key or ssh-agent: vstui cannot type a password (BatchMode=yes).")
+  else if (/Host key verification failed/i.test(stderr)) hint = t("Run ssh {0} once in a terminal to accept its host key.", host)
+  return new RemoteError([t("Could not connect to {0}: {1}.", host, said.replace(/\.$/, "")), hint].filter(Boolean).join(" "))
 }
 
 type Run = { code: number; stdout: string; stderr: string }
@@ -126,7 +127,7 @@ async function runRemote(options: ConnectOptions, script: string, input?: string
       detached: true,
     })
   } catch {
-    throw new RemoteError(`Cannot run ${options.settings.path}. Set remote.SSH.path to the ssh program.`)
+    throw new RemoteError(t("Cannot run {0}. Set remote.SSH.path to the ssh program.", options.settings.path))
   }
   const abort = () => killGroup(proc.pid, "SIGTERM")
   options.signal?.addEventListener("abort", abort)
@@ -139,7 +140,7 @@ async function runRemote(options: ConnectOptions, script: string, input?: string
 
 /** Throws when the connection was cancelled. */
 function cancelled(options: ConnectOptions): void {
-  if (options.signal?.aborted) throw new RemoteError(`Cancelled the connection to ${options.host}.`)
+  if (options.signal?.aborted) throw new RemoteError(t("Cancelled the connection to {0}.", options.host))
 }
 
 /** `key=value` lines as a map. */
@@ -172,7 +173,7 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
   const { host, settings } = options
   const bad = hostError(host)
   if (bad) throw new RemoteError(bad)
-  options.onProgress?.(`Connecting to ${host}…`)
+  options.onProgress?.(t("Connecting to {0}…", host))
   const probe = await runRemote(options, probeScript(settings.serverPath))
   if (probe.code === 255) throw sshFailure(host, probe.stderr, probe.code)
   const remote = fields(probe.stdout)
@@ -183,22 +184,21 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
   const found = remote.get("version")
   if (found !== wanted) {
     if (!settings.installServer && found === undefined) {
-      throw new RemoteError(`vstui-server is not on ${host} at ${settings.serverPath}, and remote.SSH.installServer is off.`)
+      throw new RemoteError(t("vstui-server is not on {0} at {1}, and remote.SSH.installServer is off.", host, settings.serverPath))
     }
     if (settings.installServer) {
       const platform = `${remote.get("os") ?? "?"} ${remote.get("arch") ?? "?"}`
       const local = `${runLocal(["uname", "-s"])} ${runLocal(["uname", "-m"])}`
       if (platform !== local) {
         throw new RemoteError(
-          `${host} runs ${platform}, but this vstui-server is built for ${local}. ` +
-            `Put a vstui-server built for ${platform} at ${settings.serverPath} on ${host}.`,
+          t("{0} runs {1}, but this vstui-server is built for {2}. Put a vstui-server built for {1} at {3} on {0}.", host, platform, local, settings.serverPath),
         )
       }
-      options.onProgress?.(`Installing vstui-server on ${host}…`)
+      options.onProgress?.(t("Installing vstui-server on {0}…", host))
       const install = await runRemote(options, installScript(settings.serverPath), options.localServer)
       if (install.code === 255) throw sshFailure(host, install.stderr, install.code)
       if (install.code !== 0) {
-        throw new RemoteError(`Could not install vstui-server on ${host}: ${lastLines(install.stderr) || `exit code ${install.code}`}`)
+        throw new RemoteError(t("Could not install vstui-server on {0}: {1}", host, lastLines(install.stderr) || t("exit code {0}", install.code)))
       }
     }
   }
@@ -208,7 +208,7 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
   try {
     server = spawnRpc(argv, { cwd: homedir(), logPath: options.logPath })
   } catch {
-    throw new RemoteError(`Cannot run ${settings.path}. Set remote.SSH.path to the ssh program.`)
+    throw new RemoteError(t("Cannot run {0}. Set remote.SSH.path to the ssh program.", settings.path))
   }
   const root = remoteRoot(options.path, home)
   const abort = () => server.kill()
@@ -223,7 +223,8 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
     if (e instanceof Error && /exited with code/.test(e.message)) {
       throw sshFailure(host, readFileSync(options.logPath, "utf8"), await server.exited)
     }
-    throw new RemoteError(`Cannot open ${root ?? "the home folder"} on ${host}: ${e instanceof Error ? e.message : String(e)}`)
+    const why = e instanceof Error ? e.message : String(e)
+    throw new RemoteError(root === undefined ? t("Cannot open the home folder on {0}: {1}", host, why) : t("Cannot open {0} on {1}: {2}", root, host, why))
   } finally {
     options.signal?.removeEventListener("abort", abort)
   }

@@ -1,6 +1,8 @@
 // JSON-RPC 2.0 in both directions over lines: the UI and the extension host
 // each call the other and answer the other's calls.
 
+import { t } from "../l10n"
+
 export type MethodMap = Record<string, { params: unknown; result: unknown }>
 export type NotificationMap = Record<string, unknown>
 
@@ -39,7 +41,7 @@ export class Peer<Calls extends MethodMap, Handles extends MethodMap, Sends exte
       if (timeoutMs !== undefined) {
         pending.timer = setTimeout(() => {
           this.pending.delete(id)
-          reject(new Error(`${method} timed out`))
+          reject(new Error(t("{0} timed out", method)))
         }, timeoutMs)
       }
       this.pending.set(id, pending)

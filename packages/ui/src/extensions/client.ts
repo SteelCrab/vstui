@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process"
 import { closeSync, openSync } from "node:fs"
 import { join } from "node:path"
+import { t } from "../l10n"
 import { Peer } from "./peer"
 import type { HostMethods, HostNotifications, UiMethods, UiNotifications } from "./protocol"
 
@@ -46,7 +47,7 @@ export function processLauncher(logPath: string, env: Record<string, string | un
       child.on("exit", (code) => resolve(code))
       child.on("error", () => resolve(null))
     })
-    void exited.then(() => peer.failAll(new Error("The extension host stopped.")))
+    void exited.then(() => peer.failAll(new Error(t("The extension host stopped."))))
     return {
       peer,
       exited,

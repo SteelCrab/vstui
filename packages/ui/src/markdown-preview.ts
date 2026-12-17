@@ -7,6 +7,7 @@ import type { StyleSpan } from "@vstui/protocol"
 import { basename } from "node:path"
 import { fill } from "./draw"
 import type { KeyInput } from "./keymap"
+import { t } from "./l10n"
 import { slugMatches } from "./markdown-links"
 import {
   blockAtLine,
@@ -83,7 +84,7 @@ export class MarkdownPreview {
   /** VS Code's titles: `Preview a.md`, and `[Preview] a.md` when locked. */
   title(): string {
     const name = basename(this.resource)
-    return this.locked ? `[Preview] ${name}` : `Preview ${name}`
+    return this.locked ? t("[Preview] {0}", name) : t("Preview {0}", name)
   }
 
   /** Shows a new text; the scroll stays where it was. */

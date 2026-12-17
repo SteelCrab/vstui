@@ -4,8 +4,8 @@ import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from 
 import type { ChangeKind, ScmChange, ScmRepo, ScmStatus } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
+import { plural, t, upper } from "./l10n"
 import { LineInput } from "./line-input"
-import { plural } from "./search-view"
 import { color, rowFg, theme } from "./theme"
 
 export type ScmGroup = "merge" | "staged" | "changes"
@@ -20,7 +20,19 @@ export type ScmIntent = "commit" | "open" | "toggleStage" | "discard" | "init" |
 export type ScmAction = "stage" | "unstage" | "discard"
 
 const GROUPS: ScmGroup[] = ["merge", "staged", "changes"]
-const GROUP_TITLES: Record<ScmGroup, string> = { merge: "Merge Changes", staged: "Staged Changes", changes: "Changes" }
+
+/** A group's title, as VS Code's source control view shows it. */
+function groupTitle(group: ScmGroup): string {
+  switch (group) {
+    case "merge":
+      return t("Merge Changes")
+    case "staged":
+      return t("Staged Changes")
+    case "changes":
+      return t("Changes")
+  }
+}
+
 /** Row actions left to right, as drawn. */
 const GROUP_ACTIONS: Record<ScmGroup, ScmAction[]> = { merge: ["stage"], staged: ["unstage"], changes: ["discard", "stage"] }
 const ACTION_ICONS: Record<ScmAction, string> = { discard: "↶", stage: "+", unstage: "-" }
@@ -212,15 +224,13 @@ export function discardQuestion(changes: ScmChange[]): string {
   const tracked = changes.length - untracked
   if (changes.length === 1) {
     const name = fileName(changes[0]!.path)
-    return untracked
-      ? `Press Delete again to delete untracked file ${name}.`
-      : `Press Delete again to discard changes in ${name}.`
+    return untracked ? t("Press Delete again to delete untracked file {0}.", name) : t("Press Delete again to discard changes in {0}.", name)
   }
-  const parts = [
-    ...(tracked > 0 ? [`discard ${plural(tracked, "change")}`] : []),
-    ...(untracked > 0 ? [`delete ${plural(untracked, "untracked file")}`] : []),
-  ]
-  return `Press Delete again to ${parts.join(" and ")}.`
+  const changed = plural(tracked, t("{0} change", tracked), t("{0} changes", tracked))
+  const deleted = plural(untracked, t("{0} untracked file", untracked), t("{0} untracked files", untracked))
+  if (untracked === 0) return t("Press Delete again to discard {0}.", changed)
+  if (tracked === 0) return t("Press Delete again to delete {0}.", deleted)
+  return t("Press Delete again to discard {0} and delete {1}.", changed, deleted)
 }
 
 /** The branch for the status bar; behind and ahead when either is not 0. */
@@ -262,7 +272,6 @@ export function decorations(status: ScmStatus | null): Map<string, ChangeKind> {
 
 /** Rows above the list: title, message, commit button. */
 const LIST_TOP = 3
-const PLACEHOLDER = "Message (Enter to commit)"
 
 export type ScmEvents = {
   focus: () => void
@@ -350,19 +359,19 @@ export class ScmView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, "SOURCE CONTROL", w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, upper(t("Source Control")), w - 1, color(theme.fg), bg, true)
     const status = this.model.status
     if (!status) return
     if (!status.repo) {
-      const line = status.gitMissing ? "Git was not found." : "No git repository."
+      const line = status.gitMissing ? t("Git was not found.") : t("No git repository.")
       text(buf, this.x + 1, this.y + 1, line, w - 1, color(theme.dim), bg)
-      if (!status.gitMissing) this.drawButton(buf, LIST_TOP, "Initialize Repository", w)
+      if (!status.gitMissing) this.drawButton(buf, LIST_TOP, t("Initialize Repository"), w)
       return
     }
     this.drawMessage(buf, w)
-    this.drawButton(buf, 2, "✓ Commit", w)
+    this.drawButton(buf, 2, `✓ ${t("Commit")}`, w)
     const rows = this.model.rows()
-    if (rows.length === 0) text(buf, this.x + 1, this.y + LIST_TOP, "No changes", w - 1, color(theme.dim), bg)
+    if (rows.length === 0) text(buf, this.x + 1, this.y + LIST_TOP, t("No changes"), w - 1, color(theme.dim), bg)
     else this.drawRows(buf, rows, w)
   }
 
@@ -373,7 +382,7 @@ export class ScmView extends Renderable {
     fill(buf, this.x + 1, y, w - 2, 1, fieldBg)
     const view = this.model.message.view(w - 3)
     if (view.text) buf.drawText(view.text, this.x + 1, y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 1, y, PLACEHOLDER, w - 2, color(theme.faint), fieldBg)
+    else text(buf, this.x + 1, y, t("Message (Enter to commit)"), w - 2, color(theme.faint), fieldBg)
     if (focused) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
   }
 
@@ -414,7 +423,7 @@ export class ScmView extends Renderable {
     // The name may use the cells up to the actions, or up to the tail.
     const room = (showActions && cells[0] ? cells[0].x : w - 1 - width(tail)) - 1
     if (row.kind === "group") {
-      text(buf, this.x + 1, y, `${row.collapsed ? "▸" : "▾"} ${GROUP_TITLES[row.group]}`, room - 1, ink(theme.fg), bg, true)
+      text(buf, this.x + 1, y, `${row.collapsed ? "▸" : "▾"} ${groupTitle(row.group)}`, room - 1, ink(theme.fg), bg, true)
       buf.drawText(tail, this.x + w - 1 - width(tail), y, ink(theme.fg), bg)
     } else {
       const path = row.change.path.normalize("NFC")

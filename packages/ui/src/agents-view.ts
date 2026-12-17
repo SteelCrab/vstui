@@ -5,6 +5,7 @@ import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/c
 import type { AgentEvent } from "@vstui/protocol"
 import { fill, fit, text, width, wrap } from "./draw"
 import type { KeyInput } from "./keymap"
+import { t, upper } from "./l10n"
 import { LineInput } from "./line-input"
 import { color, theme } from "./theme"
 
@@ -72,7 +73,7 @@ export function wrapText(s: string, max: number): string[] {
 /** The agent's name for the hint and the input's placeholder. */
 export function providerName(provider: string, customCommand: string[]): string {
   if (provider === "codex") return "Codex"
-  if (provider === "custom") return customCommand[0]?.split("/").pop() || "a custom command"
+  if (provider === "custom") return customCommand[0]?.split("/").pop() || t("a custom command")
   return "Claude Code"
 }
 
@@ -118,7 +119,7 @@ export class AgentsModel {
         this.entries.push({ kind: "error", text: clean(event.message) })
         return
       case "done":
-        if (event.stopped) this.entries.push({ kind: "note", text: "Stopped." })
+        if (event.stopped) this.entries.push({ kind: "note", text: t("Stopped.") })
         this.running = null
         return
     }
@@ -159,7 +160,7 @@ export class AgentsModel {
           return
       }
     })
-    if (this.running) add(`Working… ${Math.max(0, Math.floor((now - this.running.since) / 1000))}s`, "working")
+    if (this.running) add(t("Working… {0}s", Math.max(0, Math.floor((now - this.running.since) / 1000))), "working")
     return out
   }
 
@@ -176,8 +177,8 @@ export class AgentsModel {
   }
 
   private hint(w: number): TranscriptLine[] {
-    const about = `Ask ${this.provider} to work in this workspace. It reads and edits files and runs commands here.`
-    const keys = "Enter sends. Escape stops the agent. PageUp and PageDown scroll."
+    const about = t("Ask {0} to work in this workspace. It reads and edits files and runs commands here.", this.provider)
+    const keys = t("Enter sends. Escape stops the agent. PageUp and PageDown scroll.")
     return [...wrap(about, w), "", ...wrap(keys, w)].map((text) => ({ text, style: "hint" }))
   }
 
@@ -258,7 +259,7 @@ export class AgentsView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, "AGENTS", w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, upper(t("Agents")), w - 1, color(theme.fg), bg, true)
     const rows = Math.max(0, this.height - 2)
     this.model.visible(w - 2, rows, Date.now()).forEach((line, i) => {
       text(buf, this.x + 1, this.y + 1 + i, line.text, w - 2, color(theme[STYLE_COLORS[line.style]]), bg)
@@ -272,7 +273,7 @@ export class AgentsView extends Renderable {
     fill(buf, this.x + 1, y, w - 2, 1, fieldBg)
     const view = this.model.input.view(w - 3)
     if (view.text) buf.drawText(view.text, this.x + 1, y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 1, y, `Ask ${this.model.provider}`, w - 2, color(theme.faint), fieldBg)
+    else text(buf, this.x + 1, y, t("Ask {0}", this.model.provider), w - 2, color(theme.faint), fieldBg)
     if (this.hasFocus) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
   }
 }

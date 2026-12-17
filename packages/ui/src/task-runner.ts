@@ -6,6 +6,7 @@
 // adapter function, so tests give a fake one.
 
 import type { ExternalDiagnostic, TaskInfo, TasksListResult, TasksResolveResult, VariableInput } from "@vstui/protocol"
+import { t } from "./l10n"
 import { MatcherRegistry, OutputLines, type Matcher } from "./problem-matchers"
 
 /** What a task's terminal runs: `Workbench.runInTerminal`'s spec. */
@@ -45,7 +46,9 @@ export interface TaskHost {
 
 /** How a task run ended: it succeeded (or a watcher got ready), failed,
  * or did not start. `errors`: the errors its problem matchers found. */
-export type TaskOutcome = { ok: boolean; code?: number | null; message?: string; errors?: number }
+/** `message` "cancelled" or "terminated" says why a task did not end by
+ * itself; `dependencyFailed`: a dependency failed, which was said already. */
+export type TaskOutcome = { ok: boolean; code?: number | null; message?: string; errors?: number; dependencyFailed?: boolean }
 
 /** A task whose program runs. */
 export class RunningTask {
@@ -100,7 +103,7 @@ export class TaskRunner {
    * as in VS Code. */
   run(label: string): Promise<TaskOutcome> {
     if (this.running.has(label) || this.starting.has(label)) {
-      const message = `The task "${label}" is already active.`
+      const message = t('The task "{0}" is already active.', label)
       this.host.message(message, false)
       return Promise.resolve({ ok: false, message })
     }
@@ -134,7 +137,7 @@ export class TaskRunner {
     } catch (e) {
       return this.fail(messageOf(e))
     }
-    if (!list.tasks.some((t) => t.label === label)) return this.fail(`There is no task "${label}".`)
+    if (!list.tasks.some((task) => task.label === label)) return this.fail(t('There is no task "{0}".', label))
     this.last = label
     // One execution runs each task once, as VS Code's encountered tasks.
     return this.runWithDependencies(label, list.tasks, [], new Map())
@@ -148,11 +151,15 @@ export class TaskRunner {
   /** Runs a task after its dependencies. `encountered` has the tasks this
    * execution met, so a task two others depend on runs once. */
   private runWithDependencies(label: string, tasks: TaskInfo[], path: string[], encountered: Map<string, Promise<TaskOutcome>>): Promise<TaskOutcome> {
-    if (path.includes(label)) return Promise.resolve(this.fail(`The tasks depend on each other: ${[...path, label].join(" -> ")}.`))
+    if (path.includes(label)) return Promise.resolve(this.fail(t("The tasks depend on each other: {0}.", [...path, label].join(" -> "))))
     const met = encountered.get(label)
     if (met) return met
-    const task = tasks.find((t) => t.label === label)
-    if (!task) return Promise.resolve(this.fail(`There is no task "${label}"${path.length ? ` (a dependency of "${path[path.length - 1]}")` : ""}.`))
+    const task = tasks.find((candidate) => candidate.label === label)
+    if (!task) {
+      const parent = path[path.length - 1]
+      const message = parent === undefined ? t('There is no task "{0}".', label) : t('There is no task "{0}" (a dependency of "{1}").', label, parent)
+      return Promise.resolve(this.fail(message))
+    }
     // A watcher that runs already is reused; a task that runs, or is on its
     // way (from another run), is waited for. The task asked for is on its
     // way under this run.
@@ -181,9 +188,9 @@ export class TaskRunner {
   }
 
   private dependencyFailed(label: string, dep: string, outcome: TaskOutcome): TaskOutcome {
-    const message = `The task "${label}" did not run: its dependency "${dep}" failed.`
-    if (outcome.message === undefined || !outcome.message.includes("did not run")) this.host.message(message, true)
-    return { ok: false, code: outcome.code, message }
+    const message = t('The task "{0}" did not run: its dependency "{1}" failed.', label, dep)
+    if (!outcome.dependencyFailed) this.host.message(message, true)
+    return { ok: false, code: outcome.code, message, dependencyFailed: true }
   }
 
   /** Resolves the task's command, asking for inputs, and runs it. */
@@ -207,7 +214,7 @@ export class TaskRunner {
     // A task with only dependencies is done when they are.
     if (!command) return { ok: true }
     const { matchers, errors } = this.registry.compile(task.problemMatchers, this.host.root)
-    for (const error of errors) this.host.message(`Task "${task.label}": ${error}`, true)
+    for (const error of errors) this.host.message(t('Task "{0}": {1}', task.label, error), true)
     const run = new RunningTask(task)
     this.running.set(task.label, run)
     await this.clearProblems(task.label)
@@ -230,7 +237,7 @@ export class TaskRunner {
     try {
       started = await this.host.terminal({
         command: command.argv,
-        name: `Task - ${task.label}`,
+        name: t("Task - {0}", task.label),
         cwd: command.cwd,
         env: Object.keys(command.env).length ? command.env : undefined,
         ...presentation(task),
@@ -239,7 +246,7 @@ export class TaskRunner {
     } catch (e) {
       this.running.delete(task.label)
       this.host.changed()
-      return this.fail(`Task "${task.label}" could not start: ${messageOf(e)}`)
+      return this.fail(t('Task "{0}" could not start: {1}', task.label, messageOf(e)))
     }
     run.terminalId = started.id
     // Terminate came while the terminal was starting.
@@ -255,13 +262,13 @@ export class TaskRunner {
       // No code: Terminate, or its terminal was closed; VS Code calls both
       // terminated.
       if (run.terminated || code === null) {
-        this.host.message(`The task "${task.label}" was terminated.`, false)
+        this.host.message(t('The task "{0}" was terminated.', task.label), false)
         run.end({ ok: false, code: null, message: "terminated" })
         this.host.changed()
         return
       }
       const outcome: TaskOutcome = { ok: code === 0, code, errors: run.errors }
-      this.host.message(`Task ${task.label} finished with exit code ${code}.`, code !== 0)
+      this.host.message(t("Task {0} finished with exit code {1}.", task.label, code), code !== 0)
       run.end(outcome)
       this.host.changed()
     })

@@ -43,6 +43,8 @@ import type { ExtensionInfo } from "./extensions/protocol"
 import { ExtensionsService, type PickRequest, type WorkbenchPort } from "./extensions/service"
 import { extensionsDir } from "./extensions/store"
 import { hostError, remotePathError, type LaunchTarget } from "./cli"
+import { availableLocales, currentLocale, ENGLISH, LOCALES, plural, t } from "./l10n"
+import { argvPath, writeArgvLocale } from "./locale"
 import { EditorGroup } from "./editor-group"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
@@ -77,10 +79,10 @@ import {
   SIDEBAR_WIDTH,
   StatusBar,
   TabBar,
-  VIEW_TITLES,
+  viewTitle,
   type ActivityTile,
   hiddenViews,
-  VIEW_NAMES,
+  viewName,
   type Icons,
   type SidebarView,
   type StatusMessage,
@@ -99,7 +101,7 @@ import {
   type ScmAction,
   type ScmIntent,
 } from "./scm-view"
-import { plural, replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
+import { replaceQuestion, SearchModel, SearchView, type SearchIntent } from "./search-view"
 import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-view"
 import { applyTheme, color, currentTheme, theme } from "./theme"
 import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntries, shortcutItems } from "./workbench-keys"
@@ -134,7 +136,16 @@ export type WorkbenchOptions = {
   /** Opens a web or mail link the user chose to open from a Markdown
    * preview; false when it could not. By default the system's opener. */
   openExternal?: (url: string) => boolean
+  /** Asks the app to show this folder again in a new window in the display
+   * language `locale`, with `open`'s files (Configure Display Language).
+   * Unsaved changes were saved or dropped first. */
+  onRestart?: (locale: string, open: OpenEditors) => void
+  /** The argv.json Configure Display Language writes; see `argvPath`. */
+  argvFile?: string
 }
+
+/** The files a window opens at start, in tab order, and the active one. */
+export type OpenEditors = { files: string[]; active: string | null }
 
 /** A question the picker asks, and what its answer is for. */
 type Asking =
@@ -154,6 +165,10 @@ type Asking =
   | { kind: "renameTerminal" }
   /** A link of a Markdown preview to a web site or a mail address. */
   | { kind: "openExternal"; url: string }
+  /** Configure Display Language: which language. */
+  | { kind: "locale" }
+  /** Restart now to show the display language `locale`? */
+  | { kind: "restart"; locale: string }
 
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
@@ -218,6 +233,8 @@ export class Workbench {
   private sidebarOpen = true
   private sidebarView: SidebarView = "explorer"
   private message: StatusMessage | null = null
+  /** The message that a chord waits for its second key, while it shows. */
+  private chordNote: StatusMessage | null = null
   private confirm: Confirm | null = null
   /** Tasks run one after another; see `run`. */
   private queue: Promise<void> = Promise.resolve()
@@ -767,16 +784,19 @@ export class Workbench {
       if (!this.remote) return
       this.remoteModel.disconnected = true
       this.remoteModel.reset()
-      const text = `Disconnected from ${this.remote.host}.`
-      this.flash(text, true)
+      this.flash(t("Disconnected from {0}.", this.remote.host), true)
       this.ask(
         { kind: "disconnected" },
-        { placeholder: `${text} Enter reconnects.`, items: [choice("reconnect", "Reconnect"), choice("close", "Close Remote Connection")] },
+        {
+          placeholder: t("Disconnected from {0}. Enter reconnects.", this.remote.host),
+          items: [choice("reconnect", t("Reconnect")), choice("close", t("Close Remote Connection"))],
+        },
       )
     })
   }
 
-  async start(openPath?: string): Promise<void> {
+  /** Starts the window, then opens a file, or the files of a restart. */
+  async start(open?: string | OpenEditors): Promise<void> {
     this.rpc.on("fs/changed", (params) => this.run(() => this.onFsChanged(params)))
     this.rpc.on("settings/changed", (params) =>
       this.run(async () => {
@@ -798,11 +818,16 @@ export class Workbench {
       await this.applySettings(await this.rpc.call("settings/get", {}))
       this.applyKeybindings(await this.rpc.call("keybindings/get", {}))
       // Without an answer the trust stays unknown: extensions see an untrusted folder.
-      await this.trust.load().catch((e: unknown) => this.flash(`Workspace Trust: ${errorText(e)}`, true))
-      await this.debug.load().catch((e: unknown) => this.flash(`Run and Debug: ${errorText(e)}`, true))
+      await this.trust.load().catch((e: unknown) => this.flash(t("Workspace Trust: {0}", errorText(e)), true))
+      await this.debug.load().catch((e: unknown) => this.flash(t("Run and Debug: {0}", errorText(e)), true))
       await this.tree.load()
       await this.refreshScm()
-      if (openPath) await this.openFile(openPath)
+      if (typeof open === "string") await this.openFile(open)
+      else if (open) {
+        // A file that cannot be opened again does not keep the others closed.
+        for (const file of open.files) await this.openFile(file).catch(() => {})
+        if (open.active) await this.openFile(open.active).catch(() => {})
+      }
     })
     await this.queue
     this.startExtensions()
@@ -820,7 +845,7 @@ export class Workbench {
     this.lang.providers.add(service.languageProvider())
     this.run(async () => {
       const settings = this.settingsModel.state ?? (await this.rpc.call("settings/get", {}))
-      void service.start(settings).catch((e: unknown) => this.run(async () => this.flash(`Extensions did not start: ${errorText(e)}`, true)))
+      void service.start(settings).catch((e: unknown) => this.run(async () => this.flash(t("Extensions did not start: {0}", errorText(e)), true)))
     })
   }
 
@@ -946,7 +971,7 @@ export class Workbench {
    * ask the window for things. */
   private runExtensionCommand(command: string, args: unknown[] = []): void {
     const service = this.extensions
-    if (!service?.running) return this.flash("Extensions are not running.", true)
+    if (!service?.running) return this.flash(t("Extensions are not running."), true)
     void service.execute(command, args).catch((e: unknown) => this.run(async () => this.flash(errorText(e), true)))
   }
 
@@ -997,7 +1022,7 @@ export class Workbench {
       .catch((e: unknown) => {
         // Every request fails once the connection is gone: say why once.
         const gone = this.remote && this.remoteModel.disconnected
-        this.flash(gone ? `Disconnected from ${this.remote!.host}.` : e instanceof Error ? e.message : String(e), true)
+        this.flash(gone ? t("Disconnected from {0}.", this.remote!.host) : e instanceof Error ? e.message : String(e), true)
       })
       .finally(() => {
         if (--this.pending === 0) this.stalledQuit = false
@@ -1019,7 +1044,12 @@ export class Workbench {
     const dirty = this.tabs.filter((t) => t.dirty).length
     if (dirty > 0 && !this.stalledQuit) {
       this.stalledQuit = true
-      this.flash(`The server is not answering. Press Ctrl+Q again to quit; unsaved changes in ${plural(dirty, "file")} will be lost.`, true)
+      const text = plural(
+        dirty,
+        t("The server is not answering. Press Ctrl+Q again to quit; unsaved changes in {0} file will be lost.", dirty),
+        t("The server is not answering. Press Ctrl+Q again to quit; unsaved changes in {0} files will be lost.", dirty),
+      )
+      this.flash(text, true)
       return this.sync()
     }
     this.options.onQuit()
@@ -1053,12 +1083,14 @@ export class Workbench {
     const chord = chordOf(k)
     const terminal = !picker && this.terminalFocused()
     const resolved = chord ? this.resolver.press(chord, bindingFilter(this.contextKeys(), picker, terminal)) : ({ kind: "none" } as const)
-    if (waiting && this.message?.text.endsWith("Waiting for second key of chord...")) this.message = null
+    if (waiting && this.message !== null && this.message === this.chordNote) this.message = null
     switch (resolved.kind) {
       case "chord":
-        return this.flash(`(${chordLabel(resolved.first)}) was pressed. Waiting for second key of chord...`, false)
+        this.flash(t("({0}) was pressed. Waiting for second key of chord...", chordLabel(resolved.first)), false)
+        this.chordNote = this.message
+        return
       case "noCommand":
-        return this.flash(`The key combination (${resolved.keys.map(chordLabel).join(", ")}) is not a command.`, false)
+        return this.flash(t("The key combination ({0}) is not a command.", resolved.keys.map(chordLabel).join(", ")), false)
       case "run":
         return this.runCommand(resolved.binding.command, resolved.binding.args, confirm)
     }
@@ -1147,7 +1179,7 @@ export class Workbench {
       await this.builtin(command, args === undefined ? [] : [args])
       return
     }
-    if (!this.extensions) return this.flash(`command '${command}' not found`, true)
+    if (!this.extensions) return this.flash(t("command '{0}' not found", command), true)
     this.runExtensionCommand(command, args === undefined ? [] : [args])
   }
 
@@ -1204,15 +1236,15 @@ export class Workbench {
       this.bindings,
       (this.extensions?.commands() ?? []).map((c) => ({ id: c.command, title: c.title })),
     )
-    this.ask({ kind: "shortcuts" }, { placeholder: "Type to search keybindings", items, searchDetail: true })
+    this.ask({ kind: "shortcuts" }, { placeholder: t("Type to search keybindings"), items, searchDetail: true })
   }
 
   /** Asks for the keys of a shortcuts row. */
   private recordKeys(row: PickerItem): void {
-    const typed = (text: string) => (text ? choice("keys", `${row.label}: ${text}`, "Enter saves, Escape cancels") : null)
+    const typed = (text: string) => (text ? choice("keys", `${row.label}: ${text}`, t("Enter saves, Escape cancels")) : null)
     this.ask(
       { kind: "record", row: row.id, recorder: new KeyRecorder() },
-      { placeholder: `Press desired key combination and then press Enter (${row.label})`, items: [], typed, typedFirst: true },
+      { placeholder: t("Press desired key combination and then press Enter ({0})", row.label), items: [], typed, typedFirst: true },
     )
   }
 
@@ -1244,7 +1276,7 @@ export class Workbench {
       this.loadedThemes.set(info.path, theme)
       // A file it could not read, or one outside its extension's folder.
       const error = theme.errors[0]
-      if (error) this.flash(`Color theme ${info.label}: ${error}`, true)
+      if (error) this.flash(t("Color theme {0}: {1}", info.label, error), true)
     }
     return theme
   }
@@ -1271,7 +1303,7 @@ export class Workbench {
     const known = this.extensionsListed || this.options.extensions === false
     if (!found && known && this.themeWarned !== name) {
       this.themeWarned = name
-      this.flash(`Color theme '${name}' is not installed. Using ${info.label}.`, false)
+      this.flash(t("Color theme '{0}' is not installed. Using {1}.", name, info.label), false)
     }
     applyTheme(this.loadTheme(info))
   }
@@ -1282,7 +1314,7 @@ export class Workbench {
     const current = findTheme(this.themeName, themes.filter((t) => t.extension)) ?? findTheme(DEFAULT_THEME, [])!
     this.ask(
       { kind: "theme", previous: currentTheme() },
-      { placeholder: "Select Color Theme (Up/Down Keys to Preview)", items: themeItems(themes), selected: themeSettingName(current) },
+      { placeholder: t("Select Color Theme (Up/Down Keys to Preview)"), items: themeItems(themes), selected: themeSettingName(current) },
     )
   }
 
@@ -1305,6 +1337,55 @@ export class Workbench {
     const value = themeSettingValue(info, vscodeFile)
     this.themeName = value
     await this.setSetting(inWorkspace ? "workspace" : "user", "workbench.colorTheme", value)
+  }
+
+  /** Configure Display Language (VS Code): English and the languages with a
+   * bundle, each by its own name, the one in use marked. */
+  private configureLocale(): void {
+    const current = currentLocale()
+    const available = availableLocales()
+    const items = [ENGLISH, ...LOCALES]
+      .filter((l) => available.includes(l.id))
+      .map((l) => choice(l.id, `${l.name} (${l.id})`, l.id === current ? t("Current") : undefined))
+    this.ask({ kind: "locale" }, { placeholder: t("Select Display Language"), items, selected: current })
+  }
+
+  /** Writes the chosen language to argv.json, as VS Code does, and asks to
+   * restart; the language in use changes nothing. */
+  private chooseLocale(locale: string): void {
+    if (locale === currentLocale()) return
+    try {
+      writeArgvLocale(this.options.argvFile ?? argvPath(), locale)
+    } catch (e) {
+      return this.flash(t("Could not write argv.json: {0}", errorText(e)), true)
+    }
+    this.ask(
+      { kind: "restart", locale },
+      {
+        placeholder: t("To change the display language, vstui needs to restart."),
+        items: [choice("restart", t("Restart")), choice("cancel", t("Cancel"))],
+      },
+    )
+  }
+
+  /** Restarts the window in `locale` with the same folder and files, after
+   * the question about unsaved changes. */
+  private restartIn(locale: string): void {
+    const restart = this.options.onRestart
+    if (!restart) return this.flash(t("The display language changes when vstui starts again."), false)
+    this.askLeave((go) => {
+      if (go) restart(locale, this.openEditors())
+    })
+  }
+
+  /** The files of the main group's tabs, and the active one. */
+  private openEditors(): OpenEditors {
+    const files = this.main.entries.flatMap((e) => {
+      const tab = e.kind === "buffer" ? this.buffer(e.bufferId) : undefined
+      return tab && !tab.isVirtual ? [tab.path] : []
+    })
+    const active = this.mainTab()
+    return { files, active: active && !active.isVirtual ? active.path : null }
   }
 
   private async onDebug(intent: DebugIntent): Promise<void> {
@@ -1384,8 +1465,8 @@ export class Workbench {
         const entry = this.term.model.current()
         if (!entry) return
         const typed = (text: string) =>
-          choice(text, text.trim() || entry.ownName, text.trim() ? "Rename the terminal" : "Give the terminal its own name back")
-        this.ask({ kind: "renameTerminal" }, { placeholder: "Enter terminal name", items: [], typed, typedFirst: true }, entry.name)
+          choice(text, text.trim() || entry.ownName, text.trim() ? t("Rename the terminal") : t("Give the terminal its own name back"))
+        this.ask({ kind: "renameTerminal" }, { placeholder: t("Enter terminal name"), items: [], typed, typedFirst: true }, entry.name)
         return
       }
     }
@@ -1506,14 +1587,14 @@ export class Workbench {
       case "uninstall":
         if (confirm?.kind !== "uninstall" || confirm.id !== intent.id) {
           this.confirm = { kind: "uninstall", id: intent.id }
-          return this.flash(`Press Delete again to uninstall ${intent.name}.`, true)
+          return this.flash(t("Press Delete again to uninstall {0}.", intent.name), true)
         }
         return this.uninstallExtension(intent.id)
       case "details": {
         // Extensions are on this machine; a remote window opens the remote host's files.
         const readme = this.remote ? undefined : ["README.md", "readme.md", "README"].map((name) => join(intent.info.path, name)).find((p) => existsSync(p))
         if (readme) return this.openFile(readme)
-        return this.flash(intent.info.description || `${intent.info.id} has no README.`, false)
+        return this.flash(intent.info.description || t("{0} has no README.", intent.info.id), false)
       }
     }
   }
@@ -1525,7 +1606,7 @@ export class Workbench {
       const query = this.extensionsModel.query.text.trim()
       const service = this.extensions
       if (!query) return
-      if (!service?.running) return this.run(async () => this.extensionsModel.setResults(query, [], "Extensions are not running."))
+      if (!service?.running) return this.run(async () => this.extensionsModel.setResults(query, [], t("Extensions are not running.")))
       service.search(query).then(
         (results) => this.run(async () => this.extensionsModel.setResults(query, results, null)),
         (e: unknown) => this.run(async () => this.extensionsModel.setResults(query, [], errorText(e))),
@@ -1537,7 +1618,7 @@ export class Workbench {
    * may ask the window for things. Errors go to the status bar. */
   private background(task: (service: ExtensionsService) => Promise<void>): void {
     const service = this.extensions
-    if (!service?.running) return this.flash("Extensions are not running.", true)
+    if (!service?.running) return this.flash(t("Extensions are not running."), true)
     task(service)
       .catch((e: unknown) => this.run(async () => this.flash(errorText(e), true)))
       .finally(() =>
@@ -1553,10 +1634,10 @@ export class Workbench {
   }
 
   private installGallery(namespace: string, name: string): void {
-    this.extensionsModel.busy = `Installing ${namespace}.${name}…`
+    this.extensionsModel.busy = t("Installing {0}…", `${namespace}.${name}`)
     this.background(async (service) => {
       const id = await service.installGallery(namespace, name)
-      this.run(async () => this.flash(`Installed ${this.installedLabel(id)}`, false))
+      this.run(async () => this.flash(t("Installed {0}", this.installedLabel(id)), false))
     })
   }
 
@@ -1571,8 +1652,8 @@ export class Workbench {
       const typed = await this.pick({
         kind: "input",
         title: null,
-        prompt: "Path of the VSIX file to install. Enter installs it, Escape cancels.",
-        placeholder: "Path of the VSIX file",
+        prompt: t("Path of the VSIX file to install. Enter installs it, Escape cancels."),
+        placeholder: t("Path of the VSIX file"),
         value: "",
         password: false,
         message: null,
@@ -1581,14 +1662,14 @@ export class Workbench {
       const path = typed.trim().replace(/^~(?=\/)/, process.env.HOME ?? "~")
       // The file is on this machine, also in a remote window.
       const id = await service.installVsix(isAbsolute(path) ? path : resolve(this.remote ? process.cwd() : this.root, path))
-      this.run(async () => this.flash(`Installed ${this.installedLabel(id)}`, false))
+      this.run(async () => this.flash(t("Installed {0}", this.installedLabel(id)), false))
     })
   }
 
   private setExtensionEnabled(id: string, enabled: boolean): void {
     this.background(async (service) => {
       await service.setEnabled(id, enabled)
-      this.run(async () => this.flash(`${enabled ? "Enabled" : "Disabled"} ${this.extensionName(id)}`, false))
+      this.run(async () => this.flash(enabled ? t("Enabled {0}", this.extensionName(id)) : t("Disabled {0}", this.extensionName(id)), false))
     })
   }
 
@@ -1596,7 +1677,7 @@ export class Workbench {
     const name = this.extensionName(id)
     this.background(async (service) => {
       await service.uninstall(id)
-      this.run(async () => this.flash(`Uninstalled ${name}`, false))
+      this.run(async () => this.flash(t("Uninstalled {0}", name), false))
     })
   }
 
@@ -1605,12 +1686,12 @@ export class Workbench {
     this.background(async (service) => {
       const list = service.extensions().filter((e: ExtensionInfo) => (action === "enable" ? !e.enabled : action === "disable" ? e.enabled : true))
       if (list.length === 0) {
-        const none = { enable: "No extension is disabled.", disable: "No extension is enabled.", uninstall: "No extension is installed." }
+        const none = { enable: t("No extension is disabled."), disable: t("No extension is enabled."), uninstall: t("No extension is installed.") }
         return this.run(async () => this.flash(none[action], false))
       }
-      const verb = { enable: "enable", disable: "disable", uninstall: "uninstall" }[action]
+      const title = { enable: t("Choose an extension to enable"), disable: t("Choose an extension to disable"), uninstall: t("Choose an extension to uninstall") }[action]
       const items = list.map((e) => ({ label: e.displayName || e.name, description: e.id }))
-      const chosen = await this.pick({ kind: "items", title: `Choose an extension to ${verb}`, placeholder: null, items, canPickMany: false })
+      const chosen = await this.pick({ kind: "items", title, placeholder: null, items, canPickMany: false })
       const info = Array.isArray(chosen) && chosen.length > 0 ? list[chosen[0]!] : undefined
       if (!info) return
       if (action === "uninstall") return this.uninstallExtension(info.id)
@@ -1622,8 +1703,8 @@ export class Workbench {
   private pickOutput(): void {
     this.background(async (service) => {
       const names = [...service.outputs.keys()]
-      if (names.length === 0) return this.run(async () => this.flash("No extension has written output.", false))
-      const chosen = await this.pick({ kind: "items", title: "Choose an output channel", placeholder: null, items: names.map((label) => ({ label })), canPickMany: false })
+      if (names.length === 0) return this.run(async () => this.flash(t("No extension has written output."), false))
+      const chosen = await this.pick({ kind: "items", title: t("Choose an output channel"), placeholder: null, items: names.map((label) => ({ label })), canPickMany: false })
       const name = Array.isArray(chosen) ? names[chosen[0] ?? -1] : undefined
       if (name !== undefined) await this.queued(() => service.showOutput(name))
     })
@@ -1634,6 +1715,7 @@ export class Workbench {
     return (this.extensions?.commands() ?? []).map((c) => ({
       id: c.command,
       title: c.title,
+      english: c.english,
       action: { kind: "extensionCommand", command: c.command },
     }))
   }
@@ -1687,19 +1769,19 @@ export class Workbench {
     await this.refreshRemote()
     const items = [
       ...this.remoteModel.hosts.map((host) => choice(JSON.stringify({ host }), host)),
-      ...this.remoteModel.recent.map((f) => choice(JSON.stringify(f), `${f.path} [SSH: ${f.host}]`, "recent")),
+      ...this.remoteModel.recent.map((f) => choice(JSON.stringify(f), `${f.path} [SSH: ${f.host}]`, t("recent"))),
     ]
-    const typed = (text: string) => (text ? choice(JSON.stringify({ host: text }), text, "Connect to a new host") : null)
-    this.ask({ kind: "host" }, { placeholder: "Select a host, or type user@host", items, typed })
+    const typed = (text: string) => (text ? choice(JSON.stringify({ host: text }), text, t("Connect to a new host")) : null)
+    this.ask({ kind: "host" }, { placeholder: t("Select a host, or type user@host"), items, typed })
   }
 
   /** Asks for the folder to open on `host`; Enter on nothing opens the home folder. */
   private async askFolder(host: string): Promise<void> {
     const error = hostError(host)
     if (error) return this.flash(error, true)
-    const items = this.remoteModel.recent.filter((f) => f.host === host).map((f) => choice(f.path, f.path, "recent"))
-    const typed = (text: string) => choice(text, text || "~", text ? "Open this folder" : "Open the home folder")
-    this.ask({ kind: "folder", host }, { placeholder: `Folder on ${host}. Enter opens the home folder.`, items, typed, typedFirst: true })
+    const items = this.remoteModel.recent.filter((f) => f.host === host).map((f) => choice(f.path, f.path, t("recent")))
+    const typed = (text: string) => choice(text, text || "~", text ? t("Open this folder") : t("Open the home folder"))
+    this.ask({ kind: "folder", host }, { placeholder: t("Folder on {0}. Enter opens the home folder.", host), items, typed, typedFirst: true })
   }
 
   /** Switches the window to `target`, asking first about unsaved changes
@@ -1719,8 +1801,12 @@ export class Workbench {
     this.ask(
       { kind: "leave", done },
       {
-        placeholder: `Save changes to ${plural(dirty, "file")} before leaving this window?`,
-        items: [choice("save", "Save All"), choice("discard", "Don't Save"), choice("cancel", "Cancel")],
+        placeholder: plural(
+          dirty,
+          t("Save changes to {0} file before leaving this window?", dirty),
+          t("Save changes to {0} files before leaving this window?", dirty),
+        ),
+        items: [choice("save", t("Save All")), choice("discard", t("Don't Save")), choice("cancel", t("Cancel"))],
       },
     )
   }
@@ -1736,7 +1822,7 @@ export class Workbench {
    * Call it from an event handler or a task of the window's queue. */
   async runInTerminal(spec: TaskTerminalSpec): Promise<{ id: number; exited: Promise<number | null> }> {
     const old = spec.reuse ? this.term.model.list.find((t) => t.command && t.name === spec.name) : undefined
-    if (old && !old.exited) throw new Error(`Task ${spec.name} is already running`)
+    if (old && !old.exited) throw new Error(t("Task {0} is already running", spec.name))
     const reveal = spec.reveal ?? "always"
     this.term.guessWidth(this.editor.width)
     const entry = await this.term.create({
@@ -1800,14 +1886,14 @@ export class Workbench {
 
   /** Remote: Close Remote Connection: back to the local folder. */
   private async remoteClose(): Promise<void> {
-    if (!this.remote) return this.flash("This window is not connected to a remote host.", false)
+    if (!this.remote) return this.flash(t("This window is not connected to a remote host."), false)
     return this.leave({ kind: "local" }, this.remoteModel.disconnected)
   }
 
   /** Remote-SSH: Reconnect, after the connection dropped. */
   private async remoteReconnect(): Promise<void> {
-    if (!this.remote) return this.flash("This window is not connected to a remote host.", false)
-    if (!this.remoteModel.disconnected) return this.flash(`Connected to ${this.remote.host}.`, false)
+    if (!this.remote) return this.flash(t("This window is not connected to a remote host."), false)
+    if (!this.remoteModel.disconnected) return this.flash(t("Connected to {0}.", this.remote.host), false)
     this.options.onSwitch?.({ kind: "remote", ...this.remote })
   }
 
@@ -1816,9 +1902,9 @@ export class Workbench {
   private async remoteMenu(): Promise<void> {
     if (!this.remote) return this.remoteConnect()
     const items = [
-      ...(this.remoteModel.disconnected ? [choice("reconnect", "Reconnect")] : []),
-      choice("close", "Close Remote Connection"),
-      choice("connect", "Connect to Host..."),
+      ...(this.remoteModel.disconnected ? [choice("reconnect", t("Reconnect"))] : []),
+      choice("close", t("Close Remote Connection")),
+      choice("connect", t("Connect to Host...")),
     ]
     this.ask({ kind: "remoteMenu" }, { placeholder: `SSH: ${this.remote.host}`, items })
   }
@@ -1857,6 +1943,11 @@ export class Workbench {
         return this.term.rename(item.id)
       case "openExternal":
         return this.openExternal(asking.url, item.id)
+      case "locale":
+        return this.chooseLocale(item.id)
+      case "restart":
+        if (item.id === "restart") return this.restartIn(asking.locale)
+        return
       case "disconnected":
       case "remoteMenu":
         if (item.id === "reconnect") return this.remoteReconnect()
@@ -1970,8 +2061,12 @@ export class Workbench {
     const params = model.params()
     const done = await this.rpc.call("workspace/replace", { ...params, replacement: model.replace.text })
     for (const state of done.buffers) this.update(state)
-    if (done.errors.length > 0) this.flash(`Could not write ${done.errors.join(", ")}`, true)
-    else this.flash(`Replaced ${plural(done.replaced, "match", "matches")} in ${plural(done.files, "file")}`, false)
+    if (done.errors.length > 0) this.flash(t("Could not write {0}", done.errors.join(", ")), true)
+    else {
+      const matches = plural(done.replaced, t("{0} match", done.replaced), t("{0} matches", done.replaced))
+      const files = plural(done.files, t("{0} file", done.files), t("{0} files", done.files))
+      this.flash(t("Replaced {0} in {1}", matches, files), false)
+    }
     await this.searchNow()
   }
 
@@ -2042,14 +2137,18 @@ export class Workbench {
     const message = this.scmModel.message.text.trim()
     if (!message) {
       this.scmModel.field = "message"
-      return this.flash("Type a commit message first.", true)
+      return this.flash(t("Type a commit message first."), true)
     }
     let all = false
     if (repo.staged.length === 0) {
-      if (repo.changes.length === 0) return this.flash("There are no changes to commit.", false)
+      if (repo.changes.length === 0) return this.flash(t("There are no changes to commit."), false)
       if (confirm?.kind !== "commitAll") {
         this.confirm = { kind: "commitAll" }
-        return this.flash(`No staged changes. Press Enter again to commit all ${plural(repo.changes.length, "change")}.`, false)
+        const n = repo.changes.length
+        return this.flash(
+          plural(n, t("No staged changes. Press Enter again to commit all {0} change.", n), t("No staged changes. Press Enter again to commit all {0} changes.", n)),
+          false,
+        )
       }
       all = true
     }
@@ -2057,7 +2156,7 @@ export class Workbench {
     this.applyScm(result)
     if (result.error) return
     this.scmModel.message.set("")
-    this.flash(`Committed to ${result.status.repo?.branch ?? repo.branch}.`, false)
+    this.flash(t("Committed to {0}.", result.status.repo?.branch ?? repo.branch), false)
   }
 
   /** Opens the selected change's file. A deleted file has nothing to open. */
@@ -2065,7 +2164,7 @@ export class Workbench {
     const row = this.scmModel.current()
     const repo = this.scmModel.status?.repo
     if (row?.kind !== "file" || !repo) return
-    if (row.change.kind === "deleted") return this.flash(`${basename(row.change.path)} is deleted.`, true)
+    if (row.change.kind === "deleted") return this.flash(t("{0} is deleted.", basename(row.change.path)), true)
     await this.openFile(join(repo.root, row.change.path))
   }
 
@@ -2118,9 +2217,12 @@ export class Workbench {
     const command = value["agents.customCommand"]
     this.agentsModel.provider = providerName(String(value["agents.provider"] ?? "claude"), Array.isArray(command) ? command : [])
     // The status bar is narrow: the file's scope instead of its path.
-    const named = (name: string, layer: SettingsLayer | null) =>
-      (layer?.errors ?? []).map((e) => `${name} settings: ${e.startsWith(`${layer!.path}: `) ? e.slice(layer!.path.length + 2) : e}`)
-    const errors = [...named("User", state.user), ...named("Workspace", state.workspaceBase), ...named("Workspace", state.workspace)]
+    const named = (user: boolean, layer: SettingsLayer | null) =>
+      (layer?.errors ?? []).map((e) => {
+        const error = e.startsWith(`${layer!.path}: `) ? e.slice(layer!.path.length + 2) : e
+        return user ? t("User settings: {0}", error) : t("Workspace settings: {0}", error)
+      })
+    const errors = [...named(true, state.user), ...named(false, state.workspaceBase), ...named(false, state.workspace)]
     const fresh = errors.find((e) => !this.settingsErrors.has(e))
     this.settingsErrors = new Set(errors)
     if (fresh) this.flash(fresh, true)
@@ -2148,8 +2250,8 @@ export class Workbench {
     this.closePicker()
     this.lang.closeAll()
     this.picker.showList(
-      "Select a view to show",
-      views.map((view, i) => ({ id: String(i), label: VIEW_NAMES[view], labelMatches: [] })),
+      t("Select a view to show"),
+      views.map((view, i) => ({ id: String(i), label: viewName(view), labelMatches: [] })),
     )
     this.pickList = async (index) => {
       const view = views[index]
@@ -2298,6 +2400,8 @@ export class Workbench {
       }
       case "selectTheme":
         return this.selectTheme()
+      case "configureLocale":
+        return this.configureLocale()
       case "type":
         return
       case "showView":
@@ -2528,7 +2632,7 @@ export class Workbench {
       const tab = this.tabs.find((t) => t.bufferId === id)
       return tab ? [basename(tab.path)] : []
     })
-    if (names.length > 0) this.flash(`${names.join(", ")} changed on disk. Your unsaved changes are kept.`, true)
+    if (names.length > 0) this.flash(t("{0} changed on disk. Your unsaved changes are kept.", names.join(", ")), true)
   }
 
   private async clickTreeRow(row: number): Promise<void> {
@@ -2599,7 +2703,7 @@ export class Workbench {
     this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
     this.extensions?.saved(tab)
     if (SnippetsUi.isSnippetFile(tab.path)) this.snippets.forget()
-    this.flash(`Saved ${basename(tab.path)}`, false)
+    this.flash(t("Saved {0}", basename(tab.path)), false)
   }
 
   /** Saves every changed buffer that has a file and takes edits; untitled
@@ -2620,7 +2724,7 @@ export class Workbench {
     const confirmed = confirm?.kind === "close" && confirm.bufferId === tab.bufferId
     if (tab.dirty && !confirmed) {
       this.confirm = { kind: "close", bufferId: tab.bufferId }
-      return this.flash(`Unsaved changes in ${basename(tab.path)}. Press Ctrl+W again to close without saving.`, true)
+      return this.flash(t("Unsaved changes in {0}. Press Ctrl+W again to close without saving.", basename(tab.path)), true)
     }
     await this.rpc.call("buffer/close", { bufferId: tab.bufferId })
     this.tabs = this.tabs.filter((t) => t.bufferId !== tab.bufferId)
@@ -2685,7 +2789,7 @@ export class Workbench {
   private markdownSource(): BufferState | null {
     const tab = this.activeTab()
     if (tab && (tab.language === "markdown" || isMarkdownPath(tab.path))) return tab
-    this.flash(tab ? `${basename(tab.path)} is not a Markdown file.` : "Open a Markdown file to preview it.", false)
+    this.flash(tab ? t("{0} is not a Markdown file.", basename(tab.path)) : t("Open a Markdown file to preview it."), false)
     return null
   }
 
@@ -2757,7 +2861,7 @@ export class Workbench {
   /** Markdown: Show Source: the preview's file in the main group, at the preview's place. */
   private async showSource(): Promise<void> {
     const p = this.activePreview()
-    if (!p) return this.flash("No Markdown preview has the focus.", false)
+    if (!p) return this.flash(t("No Markdown preview has the focus."), false)
     const line = p.topLine()
     await this.openFile(p.resource)
     const tab = this.activeTab()
@@ -2783,7 +2887,7 @@ export class Workbench {
    * group (both unlocked, or both locked to one file) closes that one. */
   private toggleLock(): void {
     const p = this.activePreview() ?? this.side?.preview()
-    if (!p) return this.flash("No Markdown preview is open.", false)
+    if (!p) return this.flash(t("No Markdown preview is open."), false)
     p.locked = !p.locked
     const group = this.side && this.side.findPreview(p) >= 0 ? this.side : this.main
     for (const other of group.previews()) {
@@ -2859,12 +2963,12 @@ export class Workbench {
       case "anchor": {
         const line = lineFragment(target.fragment)
         if (line) p.revealLine(line.line)
-        else if (!p.revealFragment(target.fragment)) return this.flash(`No heading '${target.fragment}' in ${basename(p.resource)}.`, false)
+        else if (!p.revealFragment(target.fragment)) return this.flash(t("No heading '{0}' in {1}.", target.fragment, basename(p.resource)), false)
         return this.previewScrolled(p)
       }
       case "markdown":
       case "file": {
-        if (!(await this.isFile(target.path))) return this.flash(`${target.path} was not found.`, true)
+        if (!(await this.isFile(target.path))) return this.flash(t("{0} was not found.", target.path), true)
         // A locked preview keeps its file.
         if (target.kind === "markdown" && !ctrl && !p.locked && this.markdown.openLinksInPreview()) {
           if (target.fragment) p.pendingFragment = target.fragment
@@ -2876,8 +2980,8 @@ export class Workbench {
         this.ask(
           { kind: "openExternal", url: target.url },
           {
-            placeholder: "Do you want vstui to open the external website?",
-            items: [choice("open", "Open", target.url), choice("copy", "Copy", target.url), choice("cancel", "Cancel")],
+            placeholder: t("Do you want vstui to open the external website?"),
+            items: [choice("open", t("Open"), target.url), choice("copy", t("Copy"), target.url), choice("cancel", t("Cancel"))],
           },
         )
         return
@@ -2916,10 +3020,10 @@ export class Workbench {
     if (answer === "copy") {
       this.clip = { text: url, linewise: false }
       this.clipboard.write(url)
-      return this.flash(`Copied ${url}`, false)
+      return this.flash(t("Copied {0}", url), false)
     }
     if (answer !== "open") return
-    const failed = () => this.flash(`Could not open ${url}`, true)
+    const failed = () => this.flash(t("Could not open {0}", url), true)
     // An opener that fails to start tells so after this returned.
     const open = this.options.openExternal ?? ((link: string) => openWithSystem(link, { failed: () => this.run(async () => failed()) }))
     if (!open(url)) failed()
@@ -2929,7 +3033,12 @@ export class Workbench {
     const dirty = this.tabs.filter((t) => t.dirty).length
     if (dirty > 0 && confirm?.kind !== "quit") {
       this.confirm = { kind: "quit" }
-      return this.flash(`Unsaved changes in ${dirty} file(s). Press Ctrl+Q again to quit without saving.`, true)
+      const text = plural(
+        dirty,
+        t("Unsaved changes in {0} file. Press Ctrl+Q again to quit without saving.", dirty),
+        t("Unsaved changes in {0} files. Press Ctrl+Q again to quit without saving.", dirty),
+      )
+      return this.flash(text, true)
     }
     this.options.onQuit()
   }
@@ -3029,7 +3138,7 @@ export class Workbench {
     }
     this.activity.badges = { scm: badgeCount(scm) }
     this.status.branch = scm?.repo ? branchLabel(scm.repo, this.icons.glyph.scm) : ""
-    this.placeholder.title = VIEW_TITLES[this.sidebarView]
+    this.placeholder.title = viewTitle(this.sidebarView)
     this.activity.active = this.sidebarOpen ? this.sidebarView : null
     this.tabBar.tabs = entries(this.main)
     this.tabBar.activeIndex = this.main.active
@@ -3049,8 +3158,8 @@ export class Workbench {
     this.syncExtensions(tab)
     this.status.rightItems = tab
       ? [
-          `Ln ${tab.cursorLine}, Col ${tab.cursorCol}`,
-          ...(tab.cursorCount > 1 ? [`${tab.cursorCount} cursors`] : []),
+          t("Ln {0}, Col {1}", tab.cursorLine, tab.cursorCol),
+          ...(tab.cursorCount > 1 ? [t("{0} cursors", tab.cursorCount)] : []),
           languageName(tab.language),
           "UTF-8",
         ]

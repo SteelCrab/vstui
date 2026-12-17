@@ -12,6 +12,7 @@ import { TextAttributes } from "@opentui/core"
 import type { StyleSpan } from "@vstui/protocol"
 import MarkdownIt from "markdown-it"
 import type { Token } from "markdown-it"
+import { plural, t } from "./l10n"
 import { CONTROL, htmlPieces, inlineTag, printable, type HtmlRun } from "./markdown-html"
 import { Slugs } from "./markdown-links"
 import { mathPlugin } from "./markdown-math"
@@ -442,9 +443,6 @@ type Container = {
   depth?: number
 }
 
-/** The note the preview ends with when it stops early. */
-const TOO_LONG = "… The preview stops here: the document is too long."
-
 class Layout {
   private readonly doc: PreviewDoc
   private readonly width: number
@@ -467,7 +465,7 @@ class Layout {
     const { tokens, frontMatter, settings } = this.parsed
     if (frontMatter && settings.frontMatter === "show") this.code(frontMatter.text, "yaml", [0, frontMatter.lines], 1, false)
     this.blocks(tokens, 0, tokens.length)
-    if (this.parsed.truncated && !this.full) this.note("… Only the start of this large file shows.")
+    if (this.parsed.truncated && !this.full) this.note(t("… Only the start of this large file shows."))
     return this.doc
   }
 
@@ -504,7 +502,8 @@ class Layout {
     if (this.full) return
     if (this.doc.lines.length >= MAX_ROWS) {
       this.full = true
-      this.doc.lines.push({ segments: [plain(TOO_LONG, "dim")], fills: [] })
+      // The note the preview ends with when it stops early.
+      this.doc.lines.push({ segments: [plain(t("… The preview stops here: the document is too long."), "dim")], fills: [] })
       return
     }
     const blank = content.length === 0
@@ -519,8 +518,9 @@ class Layout {
     this.doc.lines.push({ segments: segs, fills })
   }
 
+  /** A dim note, wrapped: a translation may be wider than the English. */
   private note(text: string): void {
-    this.emit([plain(text, "dim")])
+    for (const line of wrapRuns([plain(text, "dim")], this.content())) this.emit(line)
   }
 
   /** A blank row between blocks, when one is due. */
@@ -936,7 +936,7 @@ class Layout {
       if (next && (l.row.header !== next.row.header || ruled)) border("├", "┼", "┤")
     })
     border("└", "┴", "┘")
-    if (skipped > 0) this.note(`… ${skipped} more rows`)
+    if (skipped > 0) this.note(plural(skipped, t("… {0} more row", skipped), t("… {0} more rows", skipped)))
     this.needBlank = true
   }
 }
@@ -947,7 +947,7 @@ const MAX_SHOWN_TARGET = 80
 /** The text of an image that does not draw: its alt text and where it is
  * from. A data: URI is no place to show; a long target is cut. */
 function imageText(alt: string, src: string): string {
-  const label = alt.trim() ? `[image: ${alt.trim()}]` : "[image]"
+  const label = alt.trim() ? t("[image: {0}]", alt.trim()) : t("[image]")
   const target = src.trim()
   if (!target || /^data:/i.test(target)) return label
   return `${label} ${target.length > MAX_SHOWN_TARGET ? `${target.slice(0, MAX_SHOWN_TARGET - 1)}…` : target}`

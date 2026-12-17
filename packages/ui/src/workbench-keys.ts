@@ -3,10 +3,11 @@
 // recorded key writes to keybindings.json.
 
 import type { BufferState, DebugState, KeybindingEntry, KeybindingsState } from "@vstui/protocol"
-import { COMMANDS } from "./commands"
+import { COMMANDS, localTitle } from "./commands"
 import { DEBUG_TERMINAL_COMMANDS, debugContextKeys } from "./debug-commands"
 import type { Binding, Source } from "./keybindings"
 import { keysLabel, keysString, type Chord } from "./keys"
+import { t } from "./l10n"
 import { evaluate } from "./when"
 import type { SidebarView } from "./panels"
 import type { PickerItem } from "./picker"
@@ -184,28 +185,45 @@ export function bindingFilter(get: (key: string) => unknown, pickerOpen: boolean
 export function keybindingErrors(state: KeybindingsState, compileErrors: string[]): string[] {
   const path = state.path
   const own = state.errors.map((e) => (path && e.startsWith(`${path}: `) ? e.slice(path.length + 2) : e))
-  return [...own, ...compileErrors].map((e) => `Keybindings: ${e}`)
+  return [...own, ...compileErrors].map((e) => t("Keybindings: {0}", e))
 }
 
-const SOURCE_LABEL: Record<Source, string> = { default: "Default", extension: "Extension", user: "User" }
+/** Where a binding comes from, as the shortcuts list shows it. */
+function sourceLabel(source: Source): string {
+  switch (source) {
+    case "default":
+      return t("Default")
+    case "extension":
+      return t("Extension")
+    case "user":
+      return t("User")
+  }
+}
 
 /** What a row of the shortcuts list stands for, as its item id. */
 type Row = { command: string; key: string; when: string; args: unknown }
 
 /** The rows of Preferences: Open Keyboard Shortcuts: each binding, the one
- * that wins first, and each command without a key. */
+ * that wins first, and each command without a key. A built-in command's
+ * title is in the display language; its English title, when that differs,
+ * starts the detail, so a search finds it by either. */
 export function shortcutItems(bindings: Binding[], extensionCommands: { id: string; title: string }[]): PickerItem[] {
-  const titles = new Map<string, string>()
-  for (const c of COMMANDS) if (c.title) titles.set(c.id, c.title)
-  for (const c of extensionCommands) titles.set(c.id, c.title)
+  const titles = new Map<string, { title: string; english?: string }>()
+  for (const c of COMMANDS) if (c.title) titles.set(c.id, { title: localTitle(c.title), english: c.title })
+  for (const c of extensionCommands) titles.set(c.id, { title: c.title })
   const ids = [...new Set([...COMMANDS.map((c) => c.id), ...extensionCommands.map((c) => c.id), ...bindings.map((b) => b.command)])]
   return ids.flatMap((command) => {
-    const label = titles.get(command) ?? command
+    const named = titles.get(command)
+    const label = named?.title ?? command
+    const english = named?.english && named.english !== label ? named.english : ""
     const own = bindings.filter((b) => b.command === command).reverse()
-    if (own.length === 0) return [{ id: JSON.stringify({ command, key: "", when: "", args: null } satisfies Row), label, labelMatches: [], detail: command }]
+    if (own.length === 0) {
+      const detail = [english, command].filter(Boolean).join("  ")
+      return [{ id: JSON.stringify({ command, key: "", when: "", args: null } satisfies Row), label, labelMatches: [], detail }]
+    }
     return own.map((b) => {
       const row: Row = { command, key: keysString(b.keys), when: b.whenText, args: b.args ?? null }
-      const detail = [command, b.whenText ? `when: ${b.whenText}` : "", SOURCE_LABEL[b.source]].filter(Boolean).join("  ")
+      const detail = [english, command, b.whenText ? `when: ${b.whenText}` : "", sourceLabel(b.source)].filter(Boolean).join("  ")
       return { id: JSON.stringify(row), label, labelMatches: [], detail, keys: keysLabel(b.keys) }
     })
   })

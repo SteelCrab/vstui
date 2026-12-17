@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { TrustState } from "@vstui/protocol"
 import type { PickerItem } from "../src/picker"
 import type { RpcClient } from "../src/rpc"
-import { TRUST_QUESTION, WorkspaceTrust, type TrustHost } from "../src/trust"
+import { trustQuestion, WorkspaceTrust, type TrustHost } from "../src/trust"
 
 /** A server that answers trust calls and records them. */
 function fakeRpc(state: TrustState | Error) {
@@ -83,6 +83,6 @@ describe("WorkspaceTrust", () => {
     const other = fakeRpc(state())
     new WorkspaceTrust(other.rpc, free.host)
     other.notify("workspace/trustRequired", state())
-    expect(free.picks.map((p) => p.placeholder)).toEqual([TRUST_QUESTION])
+    expect(free.picks.map((p) => p.placeholder)).toEqual([trustQuestion()])
   })
 })

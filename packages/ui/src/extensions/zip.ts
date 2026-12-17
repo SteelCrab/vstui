@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { inflateRawSync } from "node:zlib"
+import { t } from "../l10n"
 
 export type ZipEntry = { name: string; data: Uint8Array }
 
@@ -13,7 +14,7 @@ const LOCAL_SIGNATURE = 0x04034b50
 const MAX_TOTAL = 512 * 1024 * 1024
 
 function notZip(): Error {
-  return new Error("not a zip archive")
+  return new Error(t("not a zip archive"))
 }
 
 /** Whether an entry name stays inside the folder it unpacks to. */
@@ -50,19 +51,19 @@ export function readZip(bytes: Uint8Array): ZipEntry[] {
     const local = u32(at + 42)
     const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength))
     at += 46 + nameLength + u16(at + 30) + u16(at + 32)
-    if (!safeName(name)) throw new Error(`unsafe path in the archive: ${name}`)
+    if (!safeName(name)) throw new Error(t("unsafe path in the archive: {0}", name))
     if (name.endsWith("/")) continue
     if (local + 30 > bytes.length || u32(local) !== LOCAL_SIGNATURE) throw notZip()
     const start = local + 30 + u16(local + 26) + u16(local + 28)
     if (start + compressed > bytes.length) throw notZip()
     total += size
-    if (total > MAX_TOTAL) throw new Error("the archive is too large")
+    if (total > MAX_TOTAL) throw new Error(t("the archive is too large"))
     const raw = bytes.subarray(start, start + compressed)
     let data: Uint8Array
     if (method === 0) data = raw.slice()
     else if (method === 8) data = inflate(raw, size, name)
-    else throw new Error(`${name}: unsupported compression method ${method}`)
-    if (data.length !== size) throw new Error(`${name}: wrong size`)
+    else throw new Error(t("{0}: unsupported compression method {1}", name, method))
+    if (data.length !== size) throw new Error(t("{0}: wrong size", name))
     entries.push({ name, data })
   }
   return entries
@@ -87,7 +88,7 @@ function inflate(raw: Uint8Array, size: number, name: string): Uint8Array {
     return new Uint8Array(inflateRawSync(raw, { maxOutputLength: size + 1 }))
   } catch (e) {
     if (e instanceof RangeError || (e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") {
-      throw new Error(`${name}: it inflates past the size the archive states`)
+      throw new Error(t("{0}: it inflates past the size the archive states", name))
     }
     throw e
   }

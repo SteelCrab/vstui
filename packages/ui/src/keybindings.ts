@@ -4,6 +4,7 @@
 
 import { COMMANDS, type CommandSpec } from "./commands"
 import { keysLabel, parseKeys, sameChord, sameKeys, type Chord } from "./keys"
+import { t } from "./l10n"
 import { parseWhen, type When } from "./when"
 
 export type Source = "default" | "extension" | "user"
@@ -24,12 +25,12 @@ export type EntryLike = { key: string; command: string; when?: string | null; ar
 /** A binding of an entry, or why it is not one. */
 function binding(entry: EntryLike, source: Source): Binding | { error: string } {
   const keys = entry.key.trim() ? parseKeys(entry.key) : []
-  if (!keys) return { error: `"${entry.key}" is not a key` }
+  if (!keys) return { error: t('"{0}" is not a key', entry.key) }
   const whenText = entry.when?.trim() ?? ""
   let when: When | null = null
   if (whenText) {
     const parsed = parseWhen(whenText)
-    if ("error" in parsed) return { error: `when "${whenText}": ${parsed.error}` }
+    if ("error" in parsed) return { error: t('when "{0}": {1}', whenText, parsed.error) }
     when = parsed.when
   }
   return { keys, command: entry.command.trim(), when, whenText, args: entry.args, source }

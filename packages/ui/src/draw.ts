@@ -7,42 +7,105 @@ export function width(s: string): number {
   return Bun.stringWidth(s)
 }
 
-/** Cuts `s` to at most `max` cells, ending with an ellipsis when cut. */
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+/** The user-perceived chars of `s`: a char with its combining marks, an
+ * emoji sequence. Text is cut only between them. */
+export function chars(s: string): string[] {
+  return Array.from(graphemes.segment(s), (g) => g.segment)
+}
+
+/** The longest start of `s` at most `max` cells wide, cut between chars. */
+function head(s: string, max: number): string {
+  let out = ""
+  let used = 0
+  for (const ch of chars(s)) {
+    const w = width(ch)
+    if (used + w > max) break
+    out += ch
+    used += w
+  }
+  return out
+}
+
+/** Cuts `s` to at most `max` cells, ending with an ellipsis when cut. A
+ * wide (CJK) char is never cut in half. */
 export function fit(s: string, max: number): string {
   if (max <= 0) return ""
   if (width(s) <= max) return s
-  let out = ""
-  for (const ch of s) {
-    if (width(out + ch) > max - 1) break
-    out += ch
-  }
-  return out + "…"
+  return head(s, max - 1) + "…"
 }
 
-/** Lines of at most `max` cells, broken at spaces; a longer word is cut. */
+/** Marks that never start a line, and marks that never end one (kinsoku). */
+const CLOSING = "、。，．・：；？！）」』】〕〉》｝ー…,.;:!?)]}%"
+const OPENING = "（「『【〔〈《｛([{"
+
+/** The pieces a line may break between: words, and each wide Chinese or
+ * Japanese char on its own, with the marks that stay with them. Korean
+ * breaks at spaces only, as its words are written apart. `space` tells
+ * whether white space came before the piece. */
+function pieces(s: string): { text: string; space: boolean }[] {
+  const out: { text: string; space: boolean }[] = []
+  let word = ""
+  let prefix = ""
+  let space = false
+  const push = (text: string) => {
+    out.push({ text: prefix + text, space })
+    prefix = ""
+    space = false
+  }
+  const flush = () => {
+    if (word) push(word)
+    word = ""
+  }
+  for (const ch of chars(s)) {
+    if (/^\s+$/.test(ch)) {
+      flush()
+      space = out.length > 0 || prefix !== ""
+      continue
+    }
+    if (CLOSING.includes(ch) && !space && (word || out.length > 0)) {
+      if (word) word += ch
+      else out[out.length - 1]!.text += ch
+      continue
+    }
+    if (OPENING.includes(ch)) {
+      flush()
+      prefix += ch
+      continue
+    }
+    if (width(ch) > 1 && !/\p{Script=Hangul}/u.test(ch)) {
+      flush()
+      push(ch)
+      continue
+    }
+    word += ch
+  }
+  flush()
+  if (prefix) push("")
+  return out
+}
+
+/** Lines of at most `max` cells, broken at spaces and between wide (CJK)
+ * chars; a word longer than a line is broken between chars. */
 export function wrap(s: string, max: number): string[] {
   const lines: string[] = []
   let line = ""
-  for (const word of s.split(/\s+/).filter((w) => w)) {
-    let rest = word
+  for (const piece of pieces(s)) {
+    const joined = line ? `${line}${piece.space ? " " : ""}${piece.text}` : piece.text
+    if (width(joined) <= max) {
+      line = joined
+      continue
+    }
+    if (line) lines.push(line)
+    let rest = piece.text
     while (width(rest) > max) {
-      if (line) lines.push(line)
-      line = ""
-      let head = ""
-      for (const ch of rest) {
-        if (width(head + ch) > max) break
-        head += ch
-      }
-      lines.push(head)
-      rest = rest.slice(head.length)
+      // At least one char, so a char wider than the line still moves on.
+      const cut = head(rest, max) || chars(rest)[0]!
+      lines.push(cut)
+      rest = rest.slice(cut.length)
     }
-    if (!rest) continue
-    if (!line) line = rest
-    else if (width(`${line} ${rest}`) <= max) line = `${line} ${rest}`
-    else {
-      lines.push(line)
-      line = rest
-    }
+    line = rest
   }
   if (line) lines.push(line)
   return lines

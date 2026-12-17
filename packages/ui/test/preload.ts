@@ -8,6 +8,8 @@
 import { afterAll, setDefaultTimeout } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { setMessages } from "../src/l10n"
+import { normalizeLocale } from "../src/locale"
 import { removeTempDirs, tempDir } from "./temp"
 
 // bun test has no exit event: a hook of the preload runs once, after the
@@ -28,3 +30,14 @@ process.env.VSTUI_EXTENSIONS_DIR = tempDir("vstui-test-extensions-")
 // Nor the real home folder: a server reads ~/.ssh/config for Remote-SSH,
 // and HOME also places the default user settings.
 process.env.HOME = tempDir("vstui-test-home-")
+
+// The display language is English in every test, whatever the machine's
+// locale: in this process, and in a UI a test starts (main.ts reads LC_ALL,
+// LC_MESSAGES and LANG). A variable naming another language becomes
+// C.UTF-8 (on Ubuntu and macOS), which keeps UTF-8 for shells. A test of
+// another language sets its own.
+setMessages("en", {})
+for (const name of ["LC_ALL", "LC_MESSAGES", "LANG"]) {
+  const value = process.env[name]
+  if (value && normalizeLocale(value) !== "en") process.env[name] = "C.UTF-8"
+}

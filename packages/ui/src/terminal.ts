@@ -4,6 +4,7 @@
 import type { OptimizedBuffer } from "@opentui/core"
 import type { TerminalCursor, TerminalModes, TerminalRun, TerminalScreenParams } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
+import { t, upper } from "./l10n"
 import type { PanelAction, PanelContent } from "./panel"
 import { ANSI_FIELDS } from "./color-theme"
 import { color, theme } from "./theme"
@@ -133,7 +134,9 @@ export type TerminalContentEvents = {
 
 export class TerminalContent implements PanelContent {
   readonly id = "terminal"
-  readonly title = "TERMINAL"
+  get title(): string {
+    return upper(t("Terminal"))
+  }
   private reported = { cols: 0, rows: 0 }
 
   constructor(
@@ -166,7 +169,7 @@ export class TerminalContent implements PanelContent {
     fill(buf, x, y, w, h, bg)
     const entry = this.model.current()
     if (!entry) {
-      text(buf, x + 2, y, "Ctrl+Shift+` opens a terminal.", w - 3, color(theme.dim), bg)
+      text(buf, x + 2, y, t("Ctrl+Shift+` opens a terminal."), w - 3, color(theme.dim), bg)
       return null
     }
     const { lines, cursor } = entry.screen

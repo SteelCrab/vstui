@@ -21,6 +21,7 @@ import {
 } from "./protocol"
 import { Uri } from "./vscode/types"
 import { openWithSystem } from "../open-external"
+import { currentLocale, t } from "../l10n"
 
 /** What the workbench shows for a host request that waits for the person. */
 export type PickRequest =
@@ -141,6 +142,7 @@ export class ExtensionsService {
           unresponsive: [...this.unresponsive],
           trusted: this.port.trusted(),
           providerMs: this.providerMs(),
+          locale: currentLocale(),
         },
         CALL_TIMEOUT_MS,
       )
@@ -191,8 +193,8 @@ export class ExtensionsService {
   private hung(connection: HostConnection, id: string): void {
     this.unresponsive.add(id.toLowerCase())
     this.killedFor = this.restarted
-      ? `Extension ${id} is not responding; extensions are off until vstui starts again.`
-      : `Extension ${id} is not responding; the extension host was restarted.`
+      ? t("Extension {0} is not responding; extensions are off until vstui starts again.", id)
+      : t("Extension {0} is not responding; the extension host was restarted.", id)
     connection.kill()
   }
 
@@ -234,15 +236,15 @@ export class ExtensionsService {
     const killedFor = this.killedFor
     this.killedFor = null
     if (this.restarted) {
-      this.port.flash(killedFor ?? `The extension host stopped (code ${code}). Extensions are off until vstui starts again.`, true)
+      this.port.flash(killedFor ?? t("The extension host stopped (code {0}). Extensions are off until vstui starts again.", String(code)), true)
       this.state = { extensions: this.state.extensions.map((e) => ({ ...e, active: false })), problems: this.state.problems, revision: this.state.revision }
       this.port.changed()
       return
     }
     this.restarted = true
     this.state = { ...this.state, revision: 0 }
-    this.port.flash(killedFor ?? `The extension host stopped (code ${code}). Restarting it.`, true)
-    void this.start(this.settings!).catch((e: unknown) => this.port.flash(`The extension host did not restart: ${message(e)}`, true))
+    this.port.flash(killedFor ?? t("The extension host stopped (code {0}). Restarting it.", String(code)), true)
+    void this.start(this.settings!).catch((e: unknown) => this.port.flash(t("The extension host did not restart: {0}", message(e)), true))
   }
 
   /** Messages to the host go out in order: a document's opening waits
@@ -258,7 +260,7 @@ export class ExtensionsService {
   }
 
   private host(): HostConnection["peer"] {
-    if (!this.connection) throw new Error("The extension host is not running.")
+    if (!this.connection) throw new Error(t("The extension host is not running."))
     return this.connection.peer
   }
 
@@ -272,11 +274,17 @@ export class ExtensionsService {
     return this.state.extensions
   }
 
-  /** Contributed commands of enabled extensions. */
-  commands(): { command: string; title: string }[] {
+  /** Contributed commands of enabled extensions, with the English title
+   * (from package.nls.json) when the display language shows another. */
+  commands(): { command: string; title: string; english?: string }[] {
     return this.state.extensions
       .filter((e) => e.enabled)
-      .flatMap((e) => e.commands.map((c) => ({ command: c.command, title: c.category ? `${c.category}: ${c.title}` : c.title })))
+      .flatMap((e) =>
+        e.commands.map((c) => {
+          const title = c.category ? `${c.category}: ${c.title}` : c.title
+          return c.english ? { command: c.command, title, english: c.english } : { command: c.command, title }
+        }),
+      )
   }
 
   /** The keybindings of enabled extensions, in VS Code's format. */
@@ -474,7 +482,7 @@ export class ExtensionsService {
    * cursor; the server turns a snippet into text. */
   private async applyCompletion(bufferId: number, resultId: number, index: number, clipboard?: string): Promise<BufferState> {
     const item = this.completions.get(resultId)?.[index]
-    if (!item) throw new Error("The completion list is gone.")
+    if (!item) throw new Error(t("The completion list is gone."))
     const params = { bufferId, text: item.insertText, snippet: item.snippet }
     return this.rpc.call("language/insertCompletion", clipboard === undefined ? params : { ...params, clipboard })
   }
@@ -516,7 +524,7 @@ export class ExtensionsService {
     const open = this.outputBuffers.get(name)
     const tab = this.port.tabs().find((t) => t.bufferId === open)
     if (tab) return this.port.showBuffer(tab, false)
-    const path = `Output - ${name}`
+    const path = t("Output - {0}", name)
     this.virtualUris.set(path, Uri.from({ scheme: "output", path: name }).toString())
     const state = await this.rpc.call("buffer/openVirtual", { name: path, text, language: null, readOnly: true, ...this.port.textSize() })
     this.outputBuffers.set(name, state.bufferId)
