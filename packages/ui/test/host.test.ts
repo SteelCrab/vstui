@@ -447,7 +447,7 @@ exports.activate = () => vscode.commands.registerCommand("good.go", () => vscode
     await r.service.start(await r.server.client.call("settings/get", {}))
     await until(() => r!.port.flashes.some((f) => f.includes("not responding")), "the hang found", 10_000)
     expect(r.port.flashes).toContain("Extension test.loop is not responding; the extension host was restarted.")
-    expect(await Promise.race([hosts[0]!.exited.then(() => true), Bun.sleep(3000).then(() => false)])).toBe(true)
+    expect(await Promise.race([hosts[0]!.exited.then(() => true), Bun.sleep(10_000).then(() => false)])).toBe(true)
     await until(() => hosts.length === 2 && r!.service.running && r!.service.extensions().length === 2, "the new host", 10_000)
     await r.service.execute("good.go")
     await until(() => r!.port.flashes.includes("good went"), "the good command", 10_000)
@@ -506,7 +506,7 @@ exports.activate = () => vscode.commands.registerCommand("spin.go", () => { whil
     }
     expect(alive()).toBe(true)
     await r.service.stop()
-    await until(() => !alive(), "the child stopped", 5000)
+    await until(() => !alive(), "the child stopped", 10_000)
   }, 20_000)
 
   /** Opens `a.rs` in a tab the host knows. */

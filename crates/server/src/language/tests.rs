@@ -136,6 +136,13 @@ fn user_settings_with_fake(text: Option<&str>) -> Value {
 /// How long a test's server waits for a language server's answer to a
 /// request the UI waits on.
 const ANSWER_LIMIT: Duration = Duration::from_millis(400);
+/// What a request that gives up after `ANSWER_LIMIT` may take besides: room
+/// for a slow, loaded CI machine, and still well under the 4 s a server
+/// waits outside tests.
+const SLACK: Duration = Duration::from_secs(2);
+/// How long a test waits for what it expects; a test that passes does not
+/// wait it out.
+const WAIT: Duration = Duration::from_secs(30);
 
 struct H {
     _dir: TempDir,
@@ -201,7 +208,7 @@ impl H {
 
     /// Handles events until a line matches; returns it.
     fn until(&mut self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WAIT;
         loop {
             if let Some(line) = self.lines.iter().find(|l| pred(l)) {
                 return line.clone();
@@ -226,7 +233,7 @@ impl H {
 
     /// The `n`th (from 1) message of `method` the fake received.
     fn received(&mut self, method_name: &str, n: usize) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WAIT;
         loop {
             let got: Vec<Value> = self.received.lock().unwrap().iter().filter(|m| method(m) == method_name).cloned().collect();
             if got.len() >= n {
@@ -241,7 +248,7 @@ impl H {
 
     /// Handles events until `cond` holds.
     fn wait_for(&mut self, what: &str, cond: impl Fn(&[Value]) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WAIT;
         while !cond(&self.received.lock().unwrap()) {
             assert!(Instant::now() < deadline, "never saw {what}");
             if let Ok(event) = self.rx.recv_timeout(Duration::from_millis(20)) {
@@ -778,7 +785,7 @@ fn a_save_does_not_wait_long_for_a_server_that_never_starts() {
     h.command(id, json!({"type": "insert", "text": "y"}));
     let started = Instant::now();
     let saved = h.call("buffer/save", json!({"bufferId": id}));
-    assert!(started.elapsed() < ANSWER_LIMIT * 3, "it waited {:?}", started.elapsed());
+    assert!(started.elapsed() < ANSWER_LIMIT + SLACK, "it waited {:?}", started.elapsed());
     assert_eq!(saved["dirty"], false);
     assert_eq!(std::fs::read_to_string(h.root.join("a.rs")).unwrap(), "yxx\n");
     h.note("language/message", |p| p["text"].as_str().unwrap().contains("did not answer in time"));
@@ -791,7 +798,7 @@ fn formatting_does_not_wait_long_for_a_server_that_never_answers() {
     h.received("textDocument/didOpen", 1);
     let started = Instant::now();
     let state = h.call("language/format", json!({"bufferId": id}));
-    assert!(started.elapsed() < ANSWER_LIMIT * 3, "it waited {:?}", started.elapsed());
+    assert!(started.elapsed() < ANSWER_LIMIT + SLACK, "it waited {:?}", started.elapsed());
     assert_eq!(texts(&state)[0], "fn  f() {}");
     h.note("language/message", |p| p["text"].as_str().unwrap().contains("did not answer in time"));
     let cancel = h.received("$/cancelRequest", 1);
@@ -972,10 +979,11 @@ fn a_restart_does_not_wait_for_the_old_server_to_stop() {
     let mut h = H::new(&[("a.rs", "x\n")], handler(|_, _| None));
     let id = h.open("a.rs");
     h.received("textDocument/didOpen", 1);
-    *h.stop_delay.lock().unwrap() = Duration::from_millis(1500);
+    // Longer than `SLACK`: a restart that waited for the old server fails.
+    *h.stop_delay.lock().unwrap() = Duration::from_secs(3);
     let started = Instant::now();
     h.call("language/restart", json!({"bufferId": id}));
-    assert!(started.elapsed() < Duration::from_millis(500), "it waited {:?}", started.elapsed());
+    assert!(started.elapsed() < SLACK, "it waited {:?}", started.elapsed());
     h.received("initialize", 2);
 }
 

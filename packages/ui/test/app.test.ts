@@ -2,16 +2,17 @@
 // the real server binary and a fake ssh.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { App, type AppOptions } from "../src/app"
+import { killGroup } from "../src/rpc"
 import { processLauncher, type HostConnection } from "../src/extensions/client"
 import { STALL_MS } from "../src/workbench"
 import type { LaunchTarget } from "../src/cli"
 import { writeExtension } from "./extension-harness"
 import { fakeSsh, removeFakes, type FakeSsh, type FakeSshOptions } from "./fake-ssh"
+import { tempDir } from "./temp"
 
 // Each connection copies the debug server binary to the fake remote home.
 setDefaultTimeout(30_000)
@@ -36,12 +37,12 @@ async function setup(
   extensions: AppOptions["extensions"] = false,
 ): Promise<Env> {
   const ssh = fakeSsh(sshOptions)
-  const local = realpathSync(mkdtempSync(join(tmpdir(), "vstui-app-local-")))
+  const local = realpathSync(tempDir("vstui-app-local-"))
   writeFileSync(join(local, "local.txt"), "on this machine\n")
   const remote = join(ssh.home, "proj")
   mkdirSync(remote)
   writeFileSync(join(remote, "hello.txt"), "hi there\n")
-  const config = mkdtempSync(join(tmpdir(), "vstui-app-config-"))
+  const config = tempDir("vstui-app-config-")
   const sshConfig = join(config, "ssh_config")
   writeFileSync(sshConfig, "Host box\n  HostName box.example\n")
   // Workspace Trust off: these tests are not about its prompt.
@@ -52,8 +53,8 @@ async function setup(
   e.app = new App(t.renderer, {
     serverBinary: SERVER,
     localFolder: local,
-    logDir: mkdtempSync(join(tmpdir(), "vstui-app-logs-")),
-    env: { VSTUI_CONFIG_DIR: config, HOME: mkdtempSync(join(tmpdir(), "vstui-app-home-")) },
+    logDir: tempDir("vstui-app-logs-"),
+    env: { VSTUI_CONFIG_DIR: config, HOME: tempDir("vstui-app-home-") },
     onQuit: () => void e.quits++,
     clipboard: { write: () => {} },
     extensions,
@@ -74,6 +75,11 @@ async function until(t: TestRendererSetup, pred: (frame: string) => boolean, wha
   }
   throw new Error(`screen never showed ${what}:\n${frame}`)
 }
+
+/** Signals a server or host and every process of its group: a server
+ * behind the fake ssh is a child of the shell that ssh runs where that
+ * shell does not exec its last command (dash, /bin/sh on Debian/Ubuntu). */
+const signal = (pid: number, name: NodeJS.Signals) => killGroup(pid, name)
 
 /** Whether a process runs with `text` in its command line. */
 function running(text: string): boolean {
@@ -145,7 +151,7 @@ describe("app", () => {
   })
 
   test("closing the connection returns to the folder vstui opened", async () => {
-    const sub = realpathSync(mkdtempSync(join(tmpdir(), "vstui-app-sub-")))
+    const sub = realpathSync(tempDir("vstui-app-sub-"))
     writeFileSync(join(sub, "opened.txt"), "x\n")
     const { t } = await setup({ kind: "local", path: sub })
     await shows(t, "opened.txt")
@@ -238,19 +244,20 @@ describe("app", () => {
   })
 
   test("a remote start shows the local window with the progress; Ctrl+Q works while connecting", async () => {
-    const e = await setup({ kind: "remote", host: "box", path: "~/proj" }, { before: "sleep 2" })
+    const e = await setup({ kind: "remote", host: "box", path: "~/proj" }, { before: "sleep 10" })
     await until(e.t, (f) => f.includes("local.txt") && f.includes("Connecting to box…"), "the local window and the progress")
     const started = Date.now()
     e.t.mockInput.pressKey("q", { ctrl: true })
-    await until(e.t, () => e.quits === 1, "a quit", 3000)
-    expect(Date.now() - started).toBeLessThan(3000)
+    await until(e.t, () => e.quits === 1, "a quit", 8000)
+    // Waiting for the connection would take 10 s.
+    expect(Date.now() - started).toBeLessThan(5000)
   })
 
   test("Quit works when the remote server stops answering", async () => {
     const e = await setup({ kind: "remote", host: "box", path: "~/proj" })
     await shows(e.t, "hello.txt")
     const pid = e.app.current!.server.pid
-    process.kill(pid, "SIGSTOP")
+    signal(pid, "SIGSTOP")
     try {
       const answered = await Promise.race([e.app.current!.server.client.call("settings/get", {}).then(() => true), Bun.sleep(300).then(() => false)])
       expect(answered).toBe(false)
@@ -258,13 +265,9 @@ describe("app", () => {
       await e.t.mockInput.typeText("hello")
       await Bun.sleep(STALL_MS + 200)
       e.t.mockInput.pressKey("q", { ctrl: true })
-      await until(e.t, () => e.quits === 1, "a quit", 10_000)
+      await until(e.t, () => e.quits === 1, "a quit", 20_000)
     } finally {
-      try {
-        process.kill(pid, "SIGKILL")
-      } catch {
-        // Already gone.
-      }
+      signal(pid, "SIGKILL")
     }
   })
 
@@ -276,11 +279,30 @@ describe("app", () => {
     expect(e.app.current).toBeNull()
   })
 
+  test("terminate (the terminal went away) stops the servers without asking about unsaved changes, and quits no window", async () => {
+    const e = await setup()
+    await shows(e.t, "local.txt")
+    const server = e.app.current!.server
+    e.t.mockInput.pressKey("p", { ctrl: true })
+    await e.t.mockInput.typeText("local")
+    await shows(e.t, "local.txt")
+    e.t.mockInput.pressEnter()
+    await shows(e.t, "on this machine")
+    await e.t.mockInput.typeText("unsaved ")
+    await shows(e.t, "unsaved on this machine")
+    await e.app.terminate(2000)
+    expect(e.app.current).toBeNull()
+    expect(readFileSync(join(e.local, "local.txt"), "utf8")).toBe("on this machine\n")
+    expect(await Promise.race([server.exited.then(() => true), Bun.sleep(5000).then(() => false)])).toBe(true)
+    // main.ts exits by itself: onQuit is the Quit of a window.
+    expect(e.quits).toBe(0)
+  })
+
   describe("extensions", () => {
     /** An installed extension whose command reads hello.txt through `workspace.fs`;
      * its `deactivate` writes a line to a file on this machine. */
     function probe(): { dir: string; log: string; hosts: HostConnection[]; options: AppOptions["extensions"] } {
-      const dir = mkdtempSync(join(tmpdir(), "vstui-app-extensions-"))
+      const dir = tempDir("vstui-app-extensions-")
       const log = join(dir, "deactivated.log")
       writeExtension(dir, {
         name: "probe",
@@ -336,21 +358,33 @@ exports.deactivate = () => require("fs").appendFileSync(${JSON.stringify(log)}, 
       await until(e.t, () => p.hosts.length === 2, "the remote window's host")
       await shows(e.t, "probe ready")
       const pid = e.app.current!.server.pid
-      process.kill(pid, "SIGSTOP")
+      signal(pid, "SIGSTOP")
       try {
         e.t.mockInput.pressKey("p", { ctrl: true })
         await e.t.mockInput.typeText("hello")
         await Bun.sleep(STALL_MS + 200)
         e.t.mockInput.pressKey("q", { ctrl: true })
-        await until(e.t, () => e.quits === 1, "a quit", 15_000)
+        await until(e.t, () => e.quits === 1, "a quit", 20_000)
         for (const host of p.hosts) expect(await ended(host)).toBe(true)
       } finally {
-        try {
-          process.kill(pid, "SIGKILL")
-        } catch {
-          // Already gone.
-        }
+        signal(pid, "SIGKILL")
       }
+    })
+
+    test("terminate kills a server and an extension host that hang once the grace time is over", async () => {
+      const p = probe()
+      const e = await setup({ kind: "local" }, {}, p.options)
+      await shows(e.t, "probe ready")
+      const server = e.app.current!.server
+      // Hung: neither answers `shutdown` nor reads its closed stdin.
+      signal(server.pid, "SIGSTOP")
+      signal(p.hosts[0]!.pid!, "SIGSTOP")
+      const start = Date.now()
+      await e.app.terminate(500)
+      // Waiting for the hung processes would take 3 s and more.
+      expect(Date.now() - start).toBeLessThan(2500)
+      expect(await Promise.race([server.exited.then(() => true), Bun.sleep(5000).then(() => false)])).toBe(true)
+      expect(await ended(p.hosts[0]!, 5000)).toBe(true)
     })
   })
 })

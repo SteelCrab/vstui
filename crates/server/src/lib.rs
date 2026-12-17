@@ -1457,7 +1457,7 @@ mod tests {
         ok(&mut server, Request::Initialize(InitializeParams { root: None }));
         std::thread::sleep(std::time::Duration::from_millis(200));
         write(&dir.path().join("new.txt"), "x");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             match rx.recv_timeout(left) {
@@ -1485,7 +1485,7 @@ mod tests {
         let id = lines[0]["result"]["id"].clone();
         assert_eq!(lines[1]["method"], "terminal/screen");
         step(&mut server, request(2, "terminal/input", serde_json::json!({"id": id, "data": "hi\r"})), &mut out).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut exit = None;
         while exit.is_none() {
             let event = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("the command ends");
@@ -2599,7 +2599,7 @@ mod tests {
         ok(&mut server, Request::Initialize(InitializeParams { root: None }));
         std::thread::sleep(std::time::Duration::from_millis(200));
         write(&config.path().join("settings.json"), "{}");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             match rx.recv_timeout(left) {

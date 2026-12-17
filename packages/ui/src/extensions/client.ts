@@ -15,6 +15,8 @@ export type HostConnection = {
   exited: Promise<number | null>
   /** Ends the host at once. */
   kill: () => void
+  /** The host process; none for a host in this process (tests). */
+  pid?: number
 }
 
 /** Starts a host; tests pass one that runs the host in their own process. */
@@ -48,6 +50,7 @@ export function processLauncher(logPath: string, env: Record<string, string | un
     return {
       peer,
       exited,
+      pid: child.pid,
       // The whole process group: the host and the programs its extensions started.
       kill: () => {
         try {

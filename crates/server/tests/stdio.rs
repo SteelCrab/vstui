@@ -2,14 +2,95 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+/// How long a test waits for what it expects from the server (a reply, a
+/// notification, its exit) before it fails: a missing answer is a failure
+/// that shows what came, not a hang.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The server's output, one JSON message per line, read on a thread of its
+/// own so that every read has a deadline.
+struct Output {
+    lines: Receiver<String>,
+    /// The last lines read, for the message of a failure.
+    seen: Vec<String>,
+}
+
+impl Output {
+    fn new(stdout: ChildStdout) -> Output {
+        let (send, lines) = channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Output { lines, seen: Vec::new() }
+    }
+
+    /// The next message, or `None` once `deadline` passed. Fails when the
+    /// server closed its output.
+    fn next_before(&mut self, deadline: Instant) -> Option<Value> {
+        match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                let value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+                self.seen.push(line);
+                if self.seen.len() > 10 {
+                    self.seen.remove(0);
+                }
+                Some(value)
+            }
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => panic!("the server closed its output; the last lines:\n{}", self.last_lines()),
+        }
+    }
+
+    /// Reads messages until `pick` takes one; fails after `DEADLINE`.
+    fn until<T>(&mut self, what: &str, mut pick: impl FnMut(&Value) -> Option<T>) -> T {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let Some(value) = self.next_before(deadline) else {
+                panic!("no {what} in {DEADLINE:?}; the last lines:\n{}", self.last_lines());
+            };
+            if let Some(found) = pick(&value) {
+                return found;
+            }
+        }
+    }
+
+    fn last_lines(&self) -> String {
+        let cut = |l: &String| if l.chars().count() > 400 { format!("{}…", l.chars().take(400).collect::<String>()) } else { l.clone() };
+        self.seen.iter().map(cut).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Waits for the server to exit; kills it and fails after `DEADLINE`.
+fn exit_status(child: &mut Child) -> ExitStatus {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the server did not exit in {DEADLINE:?}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
 
 /// The server binary in `dir`. User settings live in `config`; `HOME` and
 /// `XDG_CONFIG_HOME` point away from the real ones, so no test touches them,
 /// and no real language server starts.
-fn server(dir: &Path, config: &Path) -> (Child, ChildStdin, BufReader<ChildStdout>) {
+fn server(dir: &Path, config: &Path) -> (Child, ChildStdin, Output) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_vstui-server"))
         .current_dir(dir)
         .env("VSTUI_CONFIG_DIR", config)
@@ -21,24 +102,18 @@ fn server(dir: &Path, config: &Path) -> (Child, ChildStdin, BufReader<ChildStdou
         .spawn()
         .unwrap();
     let stdin = child.stdin.take().unwrap();
-    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let stdout = Output::new(child.stdout.take().unwrap());
     (child, stdin, stdout)
 }
 
 /// Sends one request and reads its reply, skipping notifications.
-fn call(stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>, id: u64, method: &str, params: Value) -> Value {
+fn call(stdin: &mut ChildStdin, stdout: &mut Output, id: u64, method: &str, params: Value) -> Value {
     let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     writeln!(stdin, "{line}").unwrap();
     stdin.flush().unwrap();
-    loop {
-        let mut reply = String::new();
-        stdout.read_line(&mut reply).unwrap();
-        let reply: Value = serde_json::from_str(&reply).unwrap();
-        if reply.get("id").is_some() {
-            assert_eq!(reply["id"], id);
-            return reply["result"].clone();
-        }
-    }
+    let reply = stdout.until(&format!("reply to {method}"), |v| v.get("id").map(|_| v.clone()));
+    assert_eq!(reply["id"], id);
+    reply["result"].clone()
 }
 
 #[test]
@@ -54,7 +129,7 @@ fn user_settings_come_from_vstui_config_dir() {
     call(3, "settings/update", json!({"scope": "user", "key": "editor.tabSize", "value": 2}));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n  \"editor.tabSize\": 2\n}\n");
     call(4, "shutdown", json!({}));
-    assert!(child.wait().unwrap().success());
+    assert!(exit_status(&mut child).success());
     assert!(!dir.path().join(".config").exists(), "HOME was not used");
 }
 
@@ -81,7 +156,7 @@ fn edit_and_save_over_stdio() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn main() {} // hi\n");
 
     call(6, "shutdown", json!({}));
-    assert!(child.wait().unwrap().success());
+    assert!(exit_status(&mut child).success());
 }
 
 #[test]
@@ -93,22 +168,21 @@ fn version_flag_prints_the_version_and_exits() {
 
 /// Reads lines until the `agents/event` `done` of `turn`; returns the
 /// turn's text.
-fn agent_text(stdout: &mut BufReader<ChildStdout>, turn: u64) -> String {
+fn agent_text(stdout: &mut Output, turn: u64) -> String {
     let mut text = String::new();
-    loop {
-        let mut line = String::new();
-        assert!(stdout.read_line(&mut line).unwrap() > 0, "the server closed its output");
-        let v: Value = serde_json::from_str(&line).unwrap();
+    stdout.until("end of the agent's turn", |v| {
         if v["method"] != "agents/event" || v["params"]["turn"] != turn {
-            continue;
+            return None;
         }
         let event = &v["params"]["event"];
         match event["type"].as_str() {
             Some("text") => text.push_str(event["text"].as_str().unwrap()),
-            Some("done") => return text,
+            Some("done") => return Some(()),
             _ => {}
         }
-    }
+        None
+    });
+    text
 }
 
 #[test]
@@ -128,17 +202,13 @@ fn the_agent_runs_without_the_editors_terminal() {
     call(&mut stdin, &mut stdout, 3, "settings/update", update);
     let sent = call(&mut stdin, &mut stdout, 4, "agents/send", json!({"prompt": "hi", "bufferId": null}));
     let turn = sent["turn"].as_u64().unwrap();
-    let message = loop {
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        let v: Value = serde_json::from_str(&line).unwrap();
-        if v["method"] == "agents/event" && v["params"]["turn"] == turn && v["params"]["event"]["type"] == "error" {
-            break v["params"]["event"]["message"].as_str().unwrap().to_string();
-        }
-    };
+    let message = stdout.until("agent error", |v| {
+        let error = v["method"] == "agents/event" && v["params"]["turn"] == turn && v["params"]["event"]["type"] == "error";
+        error.then(|| v["params"]["event"]["message"].as_str().unwrap().to_string())
+    });
     assert_eq!(message, "no-such-agent-program was not found. Change agents.customCommand.");
     call(&mut stdin, &mut stdout, 5, "shutdown", json!({}));
-    assert!(child.wait().unwrap().success());
+    assert!(exit_status(&mut child).success());
 }
 
 /// A language server in `sh`: it answers `initialize`, `hover` (with
@@ -186,49 +256,35 @@ fn a_language_server_runs_without_the_editors_terminal() {
     let opened = call(&mut stdin, &mut stdout, 2, "buffer/open", json!({"path": "a.rs", "width": 80, "height": 20}));
     let id = opened["bufferId"].clone();
     // The folder is not trusted yet: the server waits.
-    let required = loop {
-        let mut line = String::new();
-        assert!(stdout.read_line(&mut line).unwrap() > 0, "the server closed its output");
-        let v: Value = serde_json::from_str(&line).unwrap();
-        if v["method"] == "workspace/trustRequired" {
-            break v["params"].clone();
-        }
-    };
+    let required = stdout.until("workspace/trustRequired", |v| (v["method"] == "workspace/trustRequired").then(|| v["params"].clone()));
     assert_eq!(required["trusted"], false);
     assert!(!pid_file.exists(), "no language server before trust");
     let trust = call(&mut stdin, &mut stdout, 5, "workspace/setTrust", json!({"trusted": true}));
     assert_eq!(trust["trusted"], true);
     let listed = std::fs::read_to_string(config.join("trusted-folders.json")).unwrap();
     assert!(listed.contains(&serde_json::to_string(&dir.path().canonicalize().unwrap()).unwrap()));
-    let problems = loop {
-        let mut line = String::new();
-        assert!(stdout.read_line(&mut line).unwrap() > 0, "the server closed its output");
-        let v: Value = serde_json::from_str(&line).unwrap();
-        if v["method"] == "language/diagnostics" {
-            break v["params"].clone();
-        }
-    };
+    let problems = stdout.until("language/diagnostics", |v| (v["method"] == "language/diagnostics").then(|| v["params"].clone()));
     assert_eq!(problems["problems"][0]["message"], "fake problem");
     assert_eq!(problems["buffers"][0]["frame"]["lines"][0]["marks"], json!([{"start": 3, "end": 7, "severity": "error"}]));
     let hover = call(&mut stdin, &mut stdout, 3, "language/hover", json!({"bufferId": id}));
     assert_eq!(hover["text"], "notty");
     call(&mut stdin, &mut stdout, 4, "shutdown", json!({}));
-    assert!(child.wait().unwrap().success());
+    assert!(exit_status(&mut child).success());
     let pid = std::fs::read_to_string(&pid_file).unwrap();
     let alive = Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success();
     assert!(!alive, "the language server stopped");
 }
 
-/// Reads notifications until a terminal's screen shows `text`; returns
-/// what it showed.
 /// The terminal's rows once one of them is `row` (the typed command line,
-/// which holds it too, does not count).
-fn terminal_text(stdout: &mut BufReader<ChildStdout>, row: &str) -> String {
+/// which holds it too, does not count). Fails with the screen after
+/// `DEADLINE`.
+fn terminal_text(stdout: &mut Output, row: &str) -> String {
     let mut rows: Vec<String> = Vec::new();
+    let deadline = Instant::now() + DEADLINE;
     loop {
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        let v: Value = serde_json::from_str(&line).unwrap();
+        let Some(v) = stdout.next_before(deadline) else {
+            panic!("no row {row:?} in {DEADLINE:?}; the screen:\n{}", rows.join("\n"));
+        };
         if v["method"] != "terminal/screen" {
             continue;
         }
@@ -255,6 +311,10 @@ fn a_terminal_has_its_own_controlling_terminal() {
     let created = call(&mut stdin, &mut stdout, 2, "terminal/create", json!({"cols": 60, "rows": 10}));
     assert_eq!(created["name"], "sh");
     let id = created["id"].clone();
+    // Input typed before the shell is ready is echoed before its prompt,
+    // and dash (Linux's sh) then prints the output after the prompt, on
+    // the same row: so the test types once the prompt shows.
+    terminal_text(&mut stdout, "$");
     // The shell's controlling terminal is its pty (the tty `ps` names is
     // the one on stdin), not the server's: so /dev/tty is this terminal and
     // the shell is in a session of its own. The launcher execs the shell,
@@ -267,5 +327,5 @@ fn a_terminal_has_its_own_controlling_terminal() {
     let shown = terminal_text(&mut stdout, "ctty-ok");
     assert!(shown.contains("$ t=$(tty)"), "{shown}");
     call(&mut stdin, &mut stdout, 4, "shutdown", json!({}));
-    assert!(child.wait().unwrap().success());
+    assert!(exit_status(&mut child).success());
 }

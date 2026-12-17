@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { builtinThemes, extensionThemes, fallbackTheme, findTheme, loadTheme, parseJsonc, themeItems, themeSettingName, themeSettingValue, tokenStyle, type TokenRule } from "../src/color-theme"
 import type { ExtensionInfo } from "../src/extensions/protocol"
+import { tempDir } from "./temp"
 
 function dir(files: Record<string, unknown>): string {
-  const d = mkdtempSync(join(tmpdir(), "vstui-themes-"))
+  const d = tempDir("vstui-themes-")
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(join(d, name, ".."), { recursive: true })
     writeFileSync(join(d, name), typeof content === "string" ? content : JSON.stringify(content))

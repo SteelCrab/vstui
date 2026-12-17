@@ -665,6 +665,10 @@ mod tests {
         let selected = "it's \\' ; touch PWNED3 ; echo \\' $(touch PWNED2) `touch PWNED4` \"q\" ~";
         let ctx = VarContext { workspace_folder: dir.path().into(), file: Some(file.clone()), selected_text: Some(selected.into()), ..VarContext::default() };
         let name = "$(touch PWNED).ts";
+        // dash, /bin/sh on Debian and Ubuntu, has no `$'…'`: there the `$`
+        // stays text, so the value comes between two `$`; as text either way.
+        let ansi_c = std::process::Command::new("/bin/sh").args(["-c", "printf %s $'a'"]).output().unwrap().stdout == b"a";
+        let in_ansi_c = if ansi_c { selected.to_string() } else { format!("${selected}$") };
         let cases: &[(Value, &str)] = &[
             (json!({"type": "shell", "command": "echo \"$(basename \"${file}\")\""}), name),
             (json!({"type": "shell", "command": "echo `basename ${file}`"}), name),
@@ -673,7 +677,7 @@ mod tests {
             (json!({"type": "shell", "command": "printf %s ${selectedText}"}), selected),
             (json!({"type": "shell", "command": "printf %s \"${selectedText}\""}), selected),
             (json!({"type": "shell", "command": "printf %s '${selectedText}'"}), selected),
-            (json!({"type": "shell", "command": "printf %s $'${selectedText}'"}), selected),
+            (json!({"type": "shell", "command": "printf %s $'${selectedText}'"}), &in_ansi_c),
             (json!({"type": "shell", "command": "printf %s \"$(printf %s ${selectedText})\""}), selected),
             (json!({"type": "shell", "command": "printf", "args": ["%s", {"value": "${selectedText}", "quoting": "escape"}]}), selected),
             (json!({"type": "shell", "command": "printf", "args": ["%s", {"value": "${selectedText}", "quoting": "weak"}]}), selected),

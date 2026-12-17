@@ -35,7 +35,8 @@ describe("wrapText", () => {
   test("a long line takes linear time", () => {
     const start = performance.now()
     const lines = wrapText("x".repeat(200_000), 26)
-    expect(performance.now() - start).toBeLessThan(50)
+    // About 5 ms here; a quadratic wrap takes seconds.
+    expect(performance.now() - start).toBeLessThan(500)
     expect(lines.length).toBe(Math.ceil(200_000 / 26))
   })
 })

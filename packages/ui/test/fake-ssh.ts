@@ -2,9 +2,9 @@
 // then runs the remote command on this machine, as a login shell on the
 // remote host would, with HOME set to a temp "remote home".
 
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { tempDir } from "./temp"
 
 export type FakeSsh = {
   /** The script, for `remote.SSH.path`. */
@@ -32,7 +32,7 @@ export function removeFakes(): void {
 
 export function fakeSsh(options: FakeSshOptions = {}): FakeSsh {
   // The real path, as the server reports folders (macOS: /private/var).
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "vstui-fake-ssh-")))
+  const dir = realpathSync(tempDir("vstui-fake-ssh-"))
   made.push(dir)
   const home = join(dir, "home")
   const bin = join(dir, "bin")

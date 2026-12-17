@@ -158,6 +158,10 @@ fn handler(f: impl Fn(&Value, &mut Vec<Value>) -> Option<bool> + Send + Sync + '
     Arc::new(move |message, out| f(message, out).unwrap_or_else(|| standard(message, out)))
 }
 
+/// How long a test waits for what it expects: long enough for a slow,
+/// loaded CI machine; a test that passes does not wait it out.
+const WAIT: Duration = Duration::from_secs(30);
+
 const LAUNCH: &str = r#"{
   "version": "0.2.0",
   "configurations": [
@@ -251,7 +255,7 @@ impl Harness {
 
     /// Handles events until `done` holds for everything written so far.
     fn pump_until(&mut self, done: impl Fn(&[Value]) -> bool, what: &str) -> Vec<Value> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WAIT;
         while !done(&self.out) {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
@@ -278,7 +282,7 @@ impl Harness {
     }
 
     fn wait_for_command(&mut self, command: &str) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WAIT;
         while !self.commands().iter().any(|c| c == command) {
             assert!(Instant::now() < deadline, "the adapter never got {command}: {:?}", self.commands());
             if let Ok(event) = self.rx.recv_timeout(Duration::from_millis(20)) {
@@ -522,7 +526,7 @@ fn a_breakpoint_set_while_debugging_is_sent_at_once() {
     let count = h.commands().iter().filter(|c| *c == "setBreakpoints").count();
     h.request("debug/toggleBreakpoint", json!({"path": "/src/other.c", "line": 8}));
     h.pump_until(|_| true, "nothing");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while h.commands().iter().filter(|c| *c == "setBreakpoints").count() == count {
         assert!(Instant::now() < deadline);
         if let Ok(e) = h.rx.recv_timeout(Duration::from_millis(20)) {
@@ -533,7 +537,7 @@ fn a_breakpoint_set_while_debugging_is_sent_at_once() {
     let id = h.wait_state(|s| s.breakpoints.iter().any(|b| b.verified), "verified").breakpoints[0].id;
     h.request("debug/enableBreakpoint", json!({"id": id, "enabled": false}));
     h.pump_until(|_| true, "nothing");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while h.arguments("setBreakpoints")["breakpoints"] != json!([]) {
         assert!(Instant::now() < deadline);
         if let Ok(e) = h.rx.recv_timeout(Duration::from_millis(20)) {
@@ -701,7 +705,7 @@ fn restart_ends_the_session_and_starts_it_again() {
     let changed = LAUNCH.replace("${workspaceFolder}/prog", "${workspaceFolder}/other");
     std::fs::write(h.root().join(".vscode/launch.json"), changed).unwrap();
     h.request("debug/restart", json!({}));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while h.commands().iter().filter(|c| *c == "initialize").count() < 2 {
         assert!(Instant::now() < deadline, "{:?}", h.commands());
         if let Ok(e) = h.rx.recv_timeout(Duration::from_millis(20)) {
@@ -939,7 +943,8 @@ fn a_socket_adapter_that_exits_fails_at_once_with_its_output() {
     let started = Instant::now();
     h.request("debug/start", json!({"index": 0, "name": "Py", "bufferId": null, "inputs": {}}));
     h.wait_end();
-    assert!(started.elapsed() < Duration::from_millis(400), "it failed after {:?}", started.elapsed());
+    // Without the fix it waits the connect time (5 s in tests).
+    assert!(started.elapsed() < Duration::from_secs(2), "it failed after {:?}", started.elapsed());
     let outputs = h.outputs();
     let text: String = outputs.iter().filter(|(c, _)| c == "stderr").map(|(_, o)| o.as_str()).collect();
     assert!(text.contains("cannot listen") && text.contains("out line"), "{outputs:?}");

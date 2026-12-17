@@ -1,7 +1,7 @@
 // End-to-end: the real server binary behind the real UI, on a test terminal.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { ImageRenderable, type Renderable } from "@opentui/core"
@@ -14,6 +14,7 @@ import type { TaskTerminal, TaskTerminalSpec } from "../src/task-runner"
 import { STALL_MS, Workbench } from "../src/workbench"
 import { inProcess, writeExtension } from "./extension-harness"
 import { sampleExtension, vsix } from "./zip-writer"
+import { tempDir } from "./temp"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 
@@ -73,7 +74,7 @@ function gitIn(dir: string, ...args: string[]): string {
 }
 
 async function setup(open?: string, options: Options = {}): Promise<Env> {
-  const dir = mkdtempSync(join(tmpdir(), "vstui-wb-"))
+  const dir = tempDir("vstui-wb-")
   for (const [name, content] of Object.entries({ ...FILES, ...options.files })) {
     mkdirSync(dirname(join(dir, name)), { recursive: true })
     writeFileSync(join(dir, name), content)
@@ -88,14 +89,14 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     gitIn(dir, "commit", "-q", "-m", "init")
   }
   // Never the real user settings: every server gets its own folder.
-  const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
+  const config = tempDir("vstui-config-")
   if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
   if (options.keybindings !== undefined) writeFileSync(join(config, "keybindings.json"), options.keybindings)
   // Tests run language servers without the trust prompt unless they test it.
   if (options.trusted ?? true) writeFileSync(join(config, "trusted-folders.json"), JSON.stringify({ folders: [realpathSync(dir)] }))
   if (options.recentRemotes) writeFileSync(join(config, "recent-remotes.json"), JSON.stringify(options.recentRemotes))
   // Nor the real home folder, where ~/.ssh/config is.
-  const home = mkdtempSync(join(tmpdir(), "vstui-home-"))
+  const home = tempDir("vstui-home-")
   const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config, HOME: home })
   const { root } = await server.client.call("initialize", {})
   // Same as main.ts: Ctrl+C is copy, not exit.
@@ -119,7 +120,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     server.client.call = ((method: string, params: never) =>
       hangs.includes(method) ? new Promise(() => {}) : call(method as never, params)) as typeof server.client.call
   }
-  const extensionsDir = mkdtempSync(join(tmpdir(), "vstui-extensions-"))
+  const extensionsDir = tempDir("vstui-extensions-")
   options.installed?.(extensionsDir)
   const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
@@ -144,9 +145,10 @@ afterEach(async () => {
   env = null
 })
 
-/** Renders until the screen matches, or fails after a timeout. */
+/** Renders until the screen matches, or fails after 10 s (room for a slow,
+ * loaded CI machine; a test that passes does not wait it out). */
 async function until(t: TestRendererSetup, pred: (frame: string) => boolean, what: string): Promise<string> {
-  const deadline = Date.now() + 3000
+  const deadline = Date.now() + 10_000
   let frame = ""
   while (Date.now() < deadline) {
     await t.renderOnce()
@@ -908,7 +910,7 @@ describe("agents", () => {
   /** User settings that run `body` as a custom agent: an `sh` script that
    * gets the prompt on stdin. */
   function fakeAgent(body: string): string {
-    const dir = mkdtempSync(join(tmpdir(), "vstui-fake-agent-"))
+    const dir = tempDir("vstui-fake-agent-")
     const script = join(dir, "agent.sh")
     writeFileSync(script, body)
     return JSON.stringify({ "agents.provider": "custom", "agents.customCommand": ["sh", script] })
@@ -1489,7 +1491,7 @@ describe("remote", () => {
 
   /** User settings with a temp SSH config listing `hosts`. */
   function sshConfig(...hosts: string[]): string {
-    const dir = mkdtempSync(join(tmpdir(), "vstui-ssh-config-"))
+    const dir = tempDir("vstui-ssh-config-")
     const file = join(dir, "config")
     writeFileSync(file, hosts.map((h) => `Host ${h}\n  HostName ${h}.example\n`).join("") + "Host *\n  User me\n")
     return JSON.stringify({ "remote.SSH.configFile": file })
@@ -2047,7 +2049,7 @@ exports.activate = (context) => {
 
 describe("terminal", () => {
   // /bin/sh with a fixed prompt, HOME in a temp folder and no startup file.
-  const home = mkdtempSync(join(tmpdir(), "vstui-term-home-"))
+  const home = tempDir("vstui-term-home-")
   const userSettings = JSON.stringify({
     "terminal.integrated.shell": "/bin/sh",
     "terminal.integrated.env": { PS1: "$ ", HOME: home, ENV: null },
@@ -2502,7 +2504,7 @@ describe("debugging", () => {
       type: "shell",
       isBackground: true,
       problemMatcher: "$tsc-watch",
-      command: "echo '12:00:00 - Starting compilation in watch mode...'; sleep 1.5; echo '12:00:02 - Found 0 errors. Watching for file changes.'; sleep 300",
+      command: "echo '12:00:00 - Starting compilation in watch mode...'; sleep 3; echo '12:00:03 - Found 0 errors. Watching for file changes.'; sleep 300",
     }
     const { t } = await setup("main.c", { size: tall, files: withTasks([watcher]), userSettings: settings })
     await shows(t, "int count = 0;")
@@ -2516,15 +2518,16 @@ describe("debugging", () => {
     await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
     expect(debugging(t.captureCharFrame())).toBe(false)
     await shows(t, "PAUSED ON BREAKPO")
-    // Not before the watcher said its run ended, 1.5 s after it started.
-    expect(Date.now() - first).toBeGreaterThanOrEqual(1400)
+    // Not before the watcher said its run ended, 3 s after it started.
+    expect(Date.now() - first).toBeGreaterThanOrEqual(2900)
     t.mockInput.pressKey("F5", { shift: true })
     await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
     // The watcher still runs and is ready: no wait, no second watcher.
     const again = Date.now()
     t.mockInput.pressKey("F5")
     await shows(t, "PAUSED ON BREAKPO")
-    expect(Date.now() - again).toBeLessThan(1500)
+    // Waiting for a watcher's run would take 3 s.
+    expect(Date.now() - again).toBeLessThan(2500)
     expect(t.captureCharFrame()).not.toContain("already active")
   })
 
@@ -2680,7 +2683,7 @@ describe("tasks", () => {
       version: "2.0.0",
       tasks: [
         { label: "watch", type: "shell", command: "sleep 300", isBackground: true },
-        { label: "build", type: "shell", command: "sleep 0.5" },
+        { label: "build", type: "shell", command: "sleep 2" },
       ],
     })
     const { t, wb } = await setup(undefined, { files: { ".vscode/tasks.json": tasks }, size, kitty: true })
@@ -2689,7 +2692,7 @@ describe("tasks", () => {
     expect(await wb.runTaskByLabel("watch")).toBe(true)
     expect(await wb.runTaskByLabel("watch")).toBe(true)
     const build = wb.runTaskByLabel("build")
-    await Bun.sleep(100)
+    await Bun.sleep(500)
     expect(await wb.runTaskByLabel("build")).toBe(true)
     expect(await build).toBe(true)
     expect(t.captureCharFrame()).not.toContain("already active")
