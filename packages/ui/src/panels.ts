@@ -2,7 +2,7 @@
 
 import { ImageRenderable, Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { ChangeKind } from "@vstui/protocol"
-import { loadIconImages, type IconImages } from "./activity-icons"
+import { bakeIconImages, canvasSize, loadIconMasks, type IconImages, type Mask } from "./activity-icons"
 import type { FileTree } from "./file-tree"
 import { fill, fit, text, width } from "./draw"
 import { changeColor, changeLetter } from "./scm-view"
@@ -73,6 +73,8 @@ const IMAGE_HEIGHT = 2
 /** Column of a one-cell icon in its tile. A space follows it, so terminals
  * that draw a Nerd Font icon two cells wide (Rio, Ghostty) have room for it. */
 const ICON_COLUMN = 2
+/** Row of a one-cell icon in its tile: the middle one. */
+const GLYPH_ROW = Math.floor(TILE / 2)
 
 /** The names of the views, as the More list shows them. */
 export const VIEW_NAMES: Record<SidebarView, string> = {
@@ -133,22 +135,22 @@ function tileTop(item: ActivityItem, height: number): number | null {
   return i < viewTiles(height) ? i * TILE : null
 }
 
-/** An icon image in the bar, and its two colors. */
-interface IconImage {
-  view: ImageRenderable
-  colors: IconImages
-}
-
 export class ActivityBar extends Renderable {
   /** The view the sidebar shows; null while the sidebar is hidden. */
   active: SidebarView | null = "explorer"
   /** Counts shown on view icons, such as source control's changes. */
   badges: Partial<Record<SidebarView, number>> = {}
-  /** The icon images, or null when the icons are glyphs only or the image
-   * files cannot be read. */
-  private readonly images: Record<ActivityItem, IconImage> | null = null
-  /** The theme colors the images have: they are tinted again for another theme. */
-  private tinted = ""
+  /** The tile under the mouse: its icon is bright, as in VS Code. */
+  private hovered: ActivityTile | null = null
+  /** Each icon's shape, or null when the icons are glyphs only or the
+   * image files cannot be read. */
+  private readonly masks: Record<ActivityItem, Mask> | null = null
+  /** Where each icon image shows. */
+  private readonly views: Record<ActivityItem, ImageRenderable> | null = null
+  /** The icons baked for the theme and the cells' shape (see `bake`). */
+  private baked: Record<ActivityItem, IconImages> | null = null
+  /** What `baked` was baked for: the colors and the canvas size. */
+  private bakedFor = ""
 
   constructor(
     ctx: RenderContext,
@@ -160,59 +162,75 @@ export class ActivityBar extends Renderable {
       const item = e.button === 0 ? activityItemAt(e.y - this.y, this.height) : null
       if (item) onClick(item)
     }
+    // Moving onto an image inside the bar sends the bar an out, then a move.
+    this.onMouseMove = (e) => this.hover(activityItemAt(e.y - this.y, this.height))
+    this.onMouseOut = () => this.hover(null)
     const items = Object.keys(icons.glyph) as ActivityItem[]
-    const colors = icons.images ? loadIconImages(items, theme.activityBarInactiveFg, theme.activityBarFg) : null
-    if (!colors) return
+    const masks = icons.images ? loadIconMasks(items) : null
+    if (!masks) return
     // Each image keeps its place on the lower two rows of its tile, the
     // settings one at the bottom; one without a source draws nothing. Showing
     // and hiding by source, never by `visible`, keeps them laid out: a node
-    // made visible would draw one frame before its layout.
-    const images = {} as Record<ActivityItem, IconImage>
+    // made visible would draw one frame before its layout. `fill` stretches
+    // the image over its whole cell box, so no cell under it keeps the
+    // terminal's own background; its canvas has the box's shape, so the
+    // icon is not distorted.
+    const views = {} as Record<ActivityItem, ImageRenderable>
     for (const item of items) {
       const place = item === "settings" ? { bottom: 0 } : { top: SIDEBAR_VIEWS.indexOf(item) * TILE + TILE - IMAGE_HEIGHT }
-      const view = new ImageRenderable(ctx, { position: "absolute", left: 1, width: IMAGE_WIDTH, height: IMAGE_HEIGHT, fit: "fit", ...place })
+      const view = new ImageRenderable(ctx, { position: "absolute", left: 1, width: IMAGE_WIDTH, height: IMAGE_HEIGHT, fit: "fill", ...place })
       this.add(view)
-      images[item] = { view, colors: colors[item]! }
+      views[item] = view
     }
-    this.images = images
-    this.tinted = `${theme.activityBarInactiveFg} ${theme.activityBarFg}`
+    this.masks = masks as Record<ActivityItem, Mask>
+    this.views = views
   }
 
-  /** Tints the images again when the theme changed their colors. */
-  private retint(): void {
-    const tint = `${theme.activityBarInactiveFg} ${theme.activityBarFg}`
-    if (!this.images || tint === this.tinted) return
-    this.tinted = tint
-    const items = Object.keys(this.images) as ActivityItem[]
-    const colors = loadIconImages(items, theme.activityBarInactiveFg, theme.activityBarFg)
-    if (!colors) return
-    for (const item of items) {
-      const image = this.images[item]
-      const old = image.colors
-      // A shown image moves to its new source in renderSelf.
-      image.colors = colors[item]!
-      if (image.view.source === old.dim || image.view.source === old.bright) image.view.source = undefined
-      old.dim.dispose()
-      old.bright.dispose()
+  private hover(tile: ActivityTile | null): void {
+    if (tile === this.hovered) return
+    this.hovered = tile
+    this.requestRender()
+  }
+
+  /** Bakes the icons again when the theme's colors or the cells' shape
+   * changed. A shown image moves to its new source in renderSelf. */
+  private bake(): void {
+    if (!this.masks || !this.views) return
+    const colors = { dim: theme.activityBarInactiveFg, bright: theme.activityBarFg, background: theme.activityBar }
+    // The image's cell box in pixels, width over height. Cells are taken
+    // as 1:2 until the terminal tells their size.
+    const aspect = IMAGE_WIDTH / (IMAGE_HEIGHT * this.views.explorer.cellAspectRatio)
+    // All icons are one size: the explorer's canvas stands for all.
+    const canvas = canvasSize(this.masks.explorer, aspect)
+    const key = `${colors.dim} ${colors.bright} ${colors.background} ${canvas.width}x${canvas.height}`
+    if (key === this.bakedFor) return
+    this.bakedFor = key
+    const old = this.baked
+    this.baked = bakeIconImages(this.masks, colors, aspect) as Record<ActivityItem, IconImages>
+    // An image view keeps its own reference until its source changes.
+    for (const images of Object.values(old ?? {})) {
+      images.dim.dispose()
+      images.bright.dispose()
     }
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    this.retint()
+    this.bake()
     fill(buf, this.x, this.y, this.width, this.height, color(theme.activityBar))
     // A terminal without Kitty graphics or Sixel would get the images in
     // coarse blocks: it gets the glyphs.
-    const asImages = this.images !== null && this.images.explorer.view.effectiveProtocol !== "blocks"
+    const asImages = this.views !== null && this.views.explorer.effectiveProtocol !== "blocks"
     for (const item of Object.keys(this.icons.glyph) as ActivityItem[]) {
       const top = tileTop(item, this.height)
       const active = item === this.active
-      if (this.images) {
-        const { view, colors } = this.images[item]
-        const source = asImages && top !== null ? (active ? colors.bright : colors.dim) : undefined
+      const bright = active || item === this.hovered
+      if (this.views && this.baked) {
+        const view = this.views[item]
+        const source = asImages && top !== null ? this.baked[item][bright ? "bright" : "dim"] : undefined
         if (view.source !== source) view.source = source
       }
       if (top === null) continue
-      this.tile(buf, item, this.y + top, active, !asImages)
+      this.tile(buf, item, this.y + top, active, bright, !asImages)
       const badge = item === "settings" ? "" : badgeText(this.badges[item] ?? 0)
       if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), this.y + top + TILE - 1, color(theme.badgeFg), color(theme.badge))
     }
@@ -221,28 +239,33 @@ export class ActivityBar extends Renderable {
     if (hidden.length === 0) return
     const top = this.y + viewTiles(this.height) * TILE
     const active = this.active !== null && hidden.includes(this.active)
-    const bg = color(theme.activityBar)
-    if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.activityBarActiveBorder), bg)
-    const fg = color(active ? theme.activityBarFg : theme.activityBarInactiveFg)
-    buf.drawText(MORE_GLYPH, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), fg, bg)
+    if (active) this.indicator(buf, top + GLYPH_ROW, 1)
+    const fg = color(active || this.hovered === "more" ? theme.activityBarFg : theme.activityBarInactiveFg)
+    buf.drawText(MORE_GLYPH, this.x + ICON_COLUMN, top + GLYPH_ROW, fg, color(theme.activityBar))
     const badge = badgeText(hidden.reduce((sum, view) => sum + (this.badges[view] ?? 0), 0))
     if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), top + TILE - 1, color(theme.badgeFg), color(theme.badge))
   }
 
-  /** One tile: the accent bar when active, and the icon glyph unless an
-   * image shows it, bright when active, else dim. */
-  private tile(buf: OptimizedBuffer, item: ActivityItem, top: number, active: boolean, glyph: boolean): void {
-    const bg = color(theme.activityBar)
-    if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.activityBarActiveBorder), bg)
+  /** The active indicator on `rows` rows from `top`: beside the icon's
+   * rows only, as VS Code's frames its icon. */
+  private indicator(buf: OptimizedBuffer, top: number, rows: number): void {
+    for (let r = 0; r < rows; r++) buf.drawText("▌", this.x, top + r, color(theme.activityBarActiveBorder), color(theme.activityBar))
+  }
+
+  /** One tile: the indicator when active, and the icon glyph unless an
+   * image shows it, bright when active or under the mouse, else dim. */
+  private tile(buf: OptimizedBuffer, item: ActivityItem, top: number, active: boolean, bright: boolean, glyph: boolean): void {
+    if (active && glyph) this.indicator(buf, top + GLYPH_ROW, 1)
+    if (active && !glyph) this.indicator(buf, top + TILE - IMAGE_HEIGHT, IMAGE_HEIGHT)
     if (!glyph) return
-    const fg = color(active ? theme.activityBarFg : theme.activityBarInactiveFg)
-    buf.drawText(`${this.icons.glyph[item]} `, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), fg, bg)
+    const fg = color(bright ? theme.activityBarFg : theme.activityBarInactiveFg)
+    buf.drawText(`${this.icons.glyph[item]} `, this.x + ICON_COLUMN, top + GLYPH_ROW, fg, color(theme.activityBar))
   }
 
   protected override destroySelf(): void {
-    for (const image of Object.values(this.images ?? {})) {
-      image.colors.dim.dispose()
-      image.colors.bright.dispose()
+    for (const images of Object.values(this.baked ?? {})) {
+      images.dim.dispose()
+      images.bright.dispose()
     }
     super.destroySelf()
   }

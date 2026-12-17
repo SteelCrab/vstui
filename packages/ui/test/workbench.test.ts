@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
-import { ImageRenderable, type Renderable } from "@opentui/core"
+import { ImageRenderable, type NativeImage, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import type { RemoteFolder } from "@vstui/protocol"
 import type { LaunchTarget } from "../src/cli"
@@ -519,6 +519,35 @@ describe("workbench", () => {
     walk(t.renderer.root)
     // 11 rows hold three tiles: explorer, More, then settings at the bottom.
     expect(shown).toEqual([1, 9])
+  })
+
+  test("a theme switch bakes the icon images again on the new activity bar background", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
+    await shows(t, "")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    await until(t, (f) => !f.includes(""), "the glyphs replaced")
+    // Each shown image's top left pixel, which no icon covers, and whether
+    // every pixel is opaque: the terminal's own background never shows.
+    const backgrounds = () => {
+      const found: string[] = []
+      const walk = (node: Renderable) => {
+        if (node instanceof ImageRenderable && node.source !== undefined) {
+          const raw = (node.source as NativeImage).raw("rgba8")
+          const opaque = raw.data.every((v, i) => i % 4 !== 3 || v === 255)
+          found.push(`#${[...raw.data.slice(0, 3)].map((v) => v.toString(16).padStart(2, "0")).join("")} ${opaque}`)
+        }
+        for (const child of node.getChildren()) walk(child as Renderable)
+      }
+      walk(t.renderer.root)
+      return found
+    }
+    expect(backgrounds()).toEqual(Array(6).fill("#181818 true"))
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("t", { ctrl: true })
+    await shows(t, "Select Color Theme")
+    await t.mockInput.typeText("light modern")
+    t.mockInput.pressEnter()
+    await until(t, () => backgrounds().join() === Array(6).fill("#f8f8f8 true").join(), "the icons on Light Modern's activity bar")
   })
 
   test("clicking the explorer icon hides and shows the sidebar", async () => {

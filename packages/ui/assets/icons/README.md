@@ -5,7 +5,7 @@ Microsoft, from `@vscode/codicons` 0.0.46-24, used under the
 [Creative Commons Attribution 4.0 International](LICENSE) license.
 
 Changes: each SVG was filled white and rasterized to a 96×96 PNG. The UI
-recolors them at run time.
+recolors them at run time, on the activity bar's background.
 
 | File | Codicon |
 | --- | --- |
