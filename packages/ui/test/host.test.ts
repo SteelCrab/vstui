@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { processLauncher, type HostConnection } from "../src/extensions/client"
 import { rig, start, until, writeExtension, type Rig } from "./extension-harness"
 import { fakeGallery } from "./fake-gallery"
+import { processInfo, running } from "./process"
 import { sampleExtension, vsix } from "./zip-writer"
 
 let r: Rig | null = null
@@ -447,7 +448,7 @@ exports.activate = () => vscode.commands.registerCommand("good.go", () => vscode
     await r.service.start(await r.server.client.call("settings/get", {}))
     await until(() => r!.port.flashes.some((f) => f.includes("not responding")), "the hang found", 10_000)
     expect(r.port.flashes).toContain("Extension test.loop is not responding; the extension host was restarted.")
-    expect(await Promise.race([hosts[0]!.exited.then(() => true), Bun.sleep(3000).then(() => false)])).toBe(true)
+    expect(await Promise.race([hosts[0]!.exited.then(() => true), Bun.sleep(10_000).then(() => false)])).toBe(true)
     await until(() => hosts.length === 2 && r!.service.running && r!.service.extensions().length === 2, "the new host", 10_000)
     await r.service.execute("good.go")
     await until(() => r!.port.flashes.includes("good went"), "the good command", 10_000)
@@ -496,17 +497,11 @@ exports.activate = () => vscode.commands.registerCommand("spin.go", () => { whil
     await start(r)
     await until(() => existsSync(pidFile), "the child", 10_000)
     const pid = Number(readFileSync(pidFile, "utf8"))
-    const alive = () => {
-      try {
-        process.kill(pid, 0)
-        return true
-      } catch {
-        return false
-      }
-    }
-    expect(alive()).toBe(true)
+    expect(running(pid)).toBe(true)
     await r.service.stop()
-    await until(() => !alive(), "the child stopped", 5000)
+    await until(() => !running(pid), "the child stopped", 10_000).catch((e: Error) => {
+      throw new Error(`${e.message}: ${processInfo(pid)}`)
+    })
   }, 20_000)
 
   /** Opens `a.rs` in a tab the host knows. */

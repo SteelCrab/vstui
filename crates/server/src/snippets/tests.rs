@@ -128,14 +128,17 @@ fn hostile_workspace_snippets_cannot_stall_completion() {
         let start = std::time::Instant::now();
         let result = snippets.completion(Some(config.path()), root.path(), &doc(typed, "javascript"));
         let took = start.elapsed();
-        assert!(took < std::time::Duration::from_millis(500), "{took:?} for {typed}");
+        // About 80 ms here in a debug build: the limit leaves room for a
+        // slow, loaded CI machine; the bodies used to stall it for seconds.
+        assert!(took < std::time::Duration::from_secs(2), "{took:?} for {typed}");
         let got: Vec<&str> = result.items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(got, labels, "only the prefixes that match the typed word");
     }
     let mut d = doc("|", "javascript");
     let start = std::time::Instant::now();
     insert(&mut d, &SnippetsInsertParams { buffer_id: 1, snippet: "${1:".repeat(100_000), replace_word: false, clipboard: None }, Path::new("/w"));
-    assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?} to insert");
 }
 
 #[test]
@@ -176,7 +179,10 @@ fn snippets_with_hostile_transforms_keep_completion_fast() {
     let start = std::time::Instant::now();
     snippets.completion(Some(config.path()), root.path(), &d);
     let again = start.elapsed();
-    assert!(loaded < std::time::Duration::from_secs(2), "{loaded:?} to read the file");
-    assert!(again < std::time::Duration::from_millis(300), "{again:?} for a request");
+    // About 90 ms and 1 ms here in a debug build: the limits leave room for
+    // a slow, loaded CI machine and still fail when every request compiles
+    // the regexes again.
+    assert!(loaded < std::time::Duration::from_secs(5), "{loaded:?} to read the file");
+    assert!(again < std::time::Duration::from_secs(1), "{again:?} for a request");
 }
 

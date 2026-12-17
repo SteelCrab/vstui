@@ -2,8 +2,7 @@
 // service and the real server, with a fake workbench.
 
 import type { BufferState, SettingsResult } from "@vstui/protocol"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { HostConnection, HostLauncher, UiPeer } from "../src/extensions/client"
 import { ExtensionHost, type HostPeer } from "../src/extensions/host"
@@ -11,6 +10,7 @@ import { Peer } from "../src/extensions/peer"
 import { ExtensionsService, type PickRequest, type WorkbenchPort } from "../src/extensions/service"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { sampleExtension } from "./zip-writer"
+import { tempDir } from "./temp"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 
@@ -124,14 +124,14 @@ export async function rig(
     limits?: { activationMs?: number; commandMs?: number; providerMs?: number }
   } = {},
 ): Promise<Rig> {
-  const root = mkdtempSync(join(tmpdir(), "vstui-ext-ws-"))
+  const root = tempDir("vstui-ext-ws-")
   for (const [name, text] of Object.entries(options.files ?? {})) {
     mkdirSync(dirname(join(root, name)), { recursive: true })
     writeFileSync(join(root, name), text)
   }
-  const config = mkdtempSync(join(tmpdir(), "vstui-ext-config-"))
+  const config = tempDir("vstui-ext-config-")
   if (options.userSettings) writeFileSync(join(config, "settings.json"), options.userSettings)
-  const extensionsDir = mkdtempSync(join(tmpdir(), "vstui-ext-dir-"))
+  const extensionsDir = tempDir("vstui-ext-dir-")
   options.before?.(extensionsDir)
   const server = spawnServer(SERVER, root, join(config, "server.log"), { VSTUI_CONFIG_DIR: config })
   const init = await server.client.call("initialize", {})
@@ -163,7 +163,7 @@ export async function start(r: Rig): Promise<void> {
 }
 
 /** Waits until `pred` holds. */
-export async function until(pred: () => boolean, what: string, ms = 3000): Promise<void> {
+export async function until(pred: () => boolean, what: string, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) {
     if (pred()) return

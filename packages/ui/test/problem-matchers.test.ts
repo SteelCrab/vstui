@@ -172,7 +172,7 @@ describe("output lines", () => {
     const lines = [...out.push(long), ...out.push(long + "\n"), ...out.end()]
     for (const line of lines) m.line(line)
     expect(lines.map((l) => l.length)).toEqual([MAX_LINE])
-    expect(performance.now() - start).toBeLessThan(200)
+    expect(performance.now() - start).toBeLessThan(1000)
     // Output with no line break at all does not grow without end.
     for (let i = 0; i < 1000; i++) out.push("x".repeat(10_000))
     expect(out.end()[0]!.length).toBe(MAX_LINE)

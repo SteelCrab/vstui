@@ -9,7 +9,7 @@ import type { LaunchTarget } from "./cli"
 import { processLauncher, type HostLauncher } from "./extensions/client"
 import { extensionsDir } from "./extensions/store"
 import type { Icons } from "./panels"
-import { spawnServer, type ServerProcess } from "./rpc"
+import { killGroup, spawnServer, type ServerProcess } from "./rpc"
 import { connectRemote, RemoteError } from "./ssh"
 import { Workbench, type Clipboard } from "./workbench"
 
@@ -63,6 +63,13 @@ export class App {
   /** Cancels the connection under way, at quit. */
   private connecting: AbortController | null = null
   private quitting = false
+  /** Stopping every server, from the first quit or terminate on. */
+  private stopping: Promise<void> | null = null
+  /** Every server that runs, also one not shown (yet): `terminate` kills
+   * what is left of them. */
+  private readonly running = new Set<ServerProcess>()
+  /** Every window whose extension host may still run. */
+  private readonly windows = new Set<Workbench>()
   /** Where Close Remote Connection goes. */
   private localFolder: string
 
@@ -82,7 +89,7 @@ export class App {
    * window, so the progress shows and Quit works while it connects; if it
    * cannot be opened, the local window stays with the error. */
   async start(target: LaunchTarget): Promise<void> {
-    this.helper = spawnServer(this.options.serverBinary, this.options.localFolder, this.logPath("helper"), this.options.env)
+    this.helper = this.spawn(this.options.localFolder, "helper")
     const { root, file } = localTarget(target.kind === "local" ? (target.path ?? this.localFolder) : this.localFolder)
     const session = await this.openLocal(root)
     this.localFolder = session.root
@@ -125,12 +132,42 @@ export class App {
   /** Stops every server, then calls `onQuit`. Only the first call does. */
   async quit(): Promise<void> {
     if (this.quitting) return
-    this.quitting = true
-    this.connecting?.abort()
-    const helper = this.helper
-    this.helper = null
-    await Promise.all([this.close(), helper?.stop()])
+    await this.stopAll()
     this.options.onQuit()
+  }
+
+  /** Ends without a question, because the terminal went away or a signal
+   * asks to: unsaved changes are lost (there is no hot exit). The servers
+   * and extension hosts get `graceMs` to stop as at Quit; whatever still
+   * runs then is killed. Does not call `onQuit`: the caller exits. */
+  async terminate(graceMs: number): Promise<void> {
+    await Promise.race([this.stopAll(), Bun.sleep(graceMs)])
+    for (const server of this.running) killGroup(server.pid, "SIGKILL")
+    for (const window of this.windows) window.kill()
+  }
+
+  /** Stops every server and window, once. */
+  private stopAll(): Promise<void> {
+    this.stopping ??= (async () => {
+      this.quitting = true
+      this.connecting?.abort()
+      const helper = this.helper
+      this.helper = null
+      await Promise.all([this.close(), helper?.stop()])
+    })()
+    return this.stopping
+  }
+
+  /** Starts a local server in `cwd`; `running` has it until it exits. */
+  private spawn(cwd: string, kind: string): ServerProcess {
+    const server = spawnServer(this.options.serverBinary, cwd, this.logPath(kind), this.options.env)
+    this.track(server)
+    return server
+  }
+
+  private track(server: ServerProcess): void {
+    this.running.add(server)
+    void server.exited.then(() => this.running.delete(server))
   }
 
   private logPath(kind: string): string {
@@ -138,7 +175,7 @@ export class App {
   }
 
   private async openLocal(root: string): Promise<Session> {
-    const server = spawnServer(this.options.serverBinary, root, this.logPath("server"), this.options.env)
+    const server = this.spawn(root, "server")
     try {
       const init = await server.client.call("initialize", { root })
       return { target: { kind: "local", path: init.root }, server, root: init.root, closing: false }
@@ -160,6 +197,7 @@ export class App {
       onProgress,
       signal,
     })
+    this.track(server)
     const root = server.init.root
     // A full settings folder is no reason to fail the connection.
     await helper.call("remote/addRecent", { host, path: root }).catch(() => {})
@@ -174,7 +212,7 @@ export class App {
     this.workbench = null
     this.session = null
     if (session) session.closing = true
-    await Promise.all([workbench?.dispose(), session?.server.stop()])
+    await Promise.all([workbench?.dispose().then(() => this.windows.delete(workbench)), session?.server.stop()])
   }
 
   /** The extensions of a new window. */
@@ -199,6 +237,7 @@ export class App {
       extensions: this.extensions(),
     })
     this.workbench = workbench
+    this.windows.add(workbench)
     if (remote) {
       void session.server.exited.then(() => {
         if (!session.closing && this.session === session) workbench.disconnected()

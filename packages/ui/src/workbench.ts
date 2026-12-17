@@ -740,6 +740,12 @@ export class Workbench {
     await this.extensions?.stop()
   }
 
+  /** Ends the extension host at once, also during `dispose`: the UI exits. */
+  kill(): void {
+    this.disposed = true
+    this.extensions?.kill()
+  }
+
   /** What the extensions service may do in the window. */
   private port(): WorkbenchPort {
     return {

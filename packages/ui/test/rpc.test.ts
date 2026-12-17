@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync, writeFileSync } from "node:fs"
 import { RpcClient, RpcFailure, spawnRpc, spawnServer } from "../src/rpc"
+import { tempDir } from "./temp"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 
@@ -62,7 +62,7 @@ describe("RpcClient", () => {
 
 describe("spawnRpc", () => {
   test("runs any command, reports its exit, and closes the client", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "vstui-rpc-"))
+    const dir = tempDir("vstui-rpc-")
     const log = join(dir, "log")
     // Answers one request, then exits with 3; its stdin is a pipe, not the terminal.
     const script = `read line; [ -t 0 ] && echo tty >&2; echo '{"jsonrpc":"2.0","id":1,"result":{"path":"x"}}'; echo bye >&2; exit 3`
@@ -77,9 +77,9 @@ describe("spawnRpc", () => {
 
 describe("spawnServer", () => {
   test("talks to the real server binary", async () => {
-    const root = mkdtempSync(join(tmpdir(), "vstui-rpc-"))
+    const root = tempDir("vstui-rpc-")
     writeFileSync(join(root, "a.txt"), "hello")
-    const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
+    const config = tempDir("vstui-config-")
     const server = spawnServer(SERVER, root, join(root, "server.log"), { VSTUI_CONFIG_DIR: config })
     try {
       const init = await server.client.call("initialize", {})

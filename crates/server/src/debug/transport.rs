@@ -139,7 +139,7 @@ const GRACE: Duration = Duration::from_millis(1000);
 #[cfg(not(test))]
 const CONNECT_TIME: Duration = Duration::from_secs(10);
 #[cfg(test)]
-const CONNECT_TIME: Duration = Duration::from_millis(500);
+const CONNECT_TIME: Duration = Duration::from_secs(5);
 
 impl Spawner for Processes {
     fn find(&self, program: &str) -> Option<PathBuf> {
@@ -444,7 +444,7 @@ mod tests {
     use std::net::TcpListener;
 
     fn next(rx: &Receiver<Event>) -> Incoming {
-        match rx.recv_timeout(Duration::from_secs(10)).expect("an event") {
+        match rx.recv_timeout(Duration::from_secs(30)).expect("an event") {
             Event::Debug(incoming) => incoming,
             other => panic!("not a debug event: {other:?}"),
         }

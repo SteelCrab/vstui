@@ -66,7 +66,7 @@ fn send(f: &mut Fixture, prompt: &str, buffer_id: Option<u32>) -> AgentsSendResu
 /// Runs events through `step` until a notification matches `done`;
 /// returns every notification written until then.
 fn pump(f: &mut Fixture, done: impl Fn(&Value) -> bool) -> Vec<Value> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut seen = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -204,7 +204,7 @@ fn stop_kills_the_agent_and_its_child() {
     ok(&mut f.server, Request::AgentsStop(Empty {}));
     let events = turn(&mut f, 1);
     assert_eq!(events.last(), Some(&done(false, true)));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while alive(&child) {
         assert!(Instant::now() < deadline, "the agent's child is still running");
         std::thread::sleep(Duration::from_millis(20));

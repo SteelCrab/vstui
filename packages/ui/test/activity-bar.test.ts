@@ -82,22 +82,22 @@ describe("glyph tiles", () => {
   }
 })
 
-describe("the active indicator spans the icon's rows", () => {
-  test("a glyph's row", async () => {
+describe("the active indicator", () => {
+  test("a glyph tile's whole height, centered on its glyph, as VS Code's spans its item", async () => {
     const { t, bar } = await setup()
-    expect(indicator(t, 0, 2)).toBe(" ▌ ")
+    expect(indicator(t, 0, 2)).toBe("▌▌▌")
     // 23 rows: five views, More in the sixth tile (rows 15 to 17), settings at the bottom.
     bar.active = "settings"
     await t.renderOnce()
     expect(indicator(t, 0, 2)).toBe("   ")
-    expect(indicator(t, 20, 22)).toBe(" ▌ ")
+    expect(indicator(t, 20, 22)).toBe("▌▌▌")
     bar.active = "extensions"
     await t.renderOnce()
     expect(cell(t, 2, 16).char).toBe("…")
-    expect(indicator(t, 15, 17)).toBe(" ▌ ")
+    expect(indicator(t, 15, 17)).toBe("▌▌▌")
   })
 
-  test("an image's two rows", async () => {
+  test("an image tile: the image's two rows, below the tile's blank row", async () => {
     const { t, bar } = await setup({ kitty: true })
     expect(images(bar).length).toBe(6)
     expect(indicator(t, 0, 2)).toBe(" ▌▌")
@@ -107,7 +107,7 @@ describe("the active indicator spans the icon's rows", () => {
     // More is a glyph.
     bar.active = "extensions"
     await t.renderOnce()
-    expect(indicator(t, 15, 17)).toBe(" ▌ ")
+    expect(indicator(t, 15, 17)).toBe("▌▌▌")
   })
 })
 

@@ -239,15 +239,17 @@ export class ActivityBar extends Renderable {
     if (hidden.length === 0) return
     const top = this.y + viewTiles(this.height) * TILE
     const active = this.active !== null && hidden.includes(this.active)
-    if (active) this.indicator(buf, top + GLYPH_ROW, 1)
+    if (active) this.indicator(buf, top, TILE)
     const fg = color(active || this.hovered === "more" ? theme.activityBarFg : theme.activityBarInactiveFg)
     buf.drawText(MORE_GLYPH, this.x + ICON_COLUMN, top + GLYPH_ROW, fg, color(theme.activityBar))
     const badge = badgeText(hidden.reduce((sum, view) => sum + (this.badges[view] ?? 0), 0))
     if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), top + TILE - 1, color(theme.badgeFg), color(theme.badge))
   }
 
-  /** The active indicator on `rows` rows from `top`: beside the icon's
-   * rows only, as VS Code's frames its icon. */
+  /** The active indicator on `rows` rows from `top`. VS Code's spans its
+   * item, whose icon is centered: a glyph tile's whole height does, with the
+   * glyph in its middle row; an image sits below its tile's blank row, so
+   * there the indicator spans the image's rows. */
   private indicator(buf: OptimizedBuffer, top: number, rows: number): void {
     for (let r = 0; r < rows; r++) buf.drawText("▌", this.x, top + r, color(theme.activityBarActiveBorder), color(theme.activityBar))
   }
@@ -255,7 +257,7 @@ export class ActivityBar extends Renderable {
   /** One tile: the indicator when active, and the icon glyph unless an
    * image shows it, bright when active or under the mouse, else dim. */
   private tile(buf: OptimizedBuffer, item: ActivityItem, top: number, active: boolean, bright: boolean, glyph: boolean): void {
-    if (active && glyph) this.indicator(buf, top + GLYPH_ROW, 1)
+    if (active && glyph) this.indicator(buf, top, TILE)
     if (active && !glyph) this.indicator(buf, top + TILE - IMAGE_HEIGHT, IMAGE_HEIGHT)
     if (!glyph) return
     const fg = color(bright ? theme.activityBarFg : theme.activityBarInactiveFg)
