@@ -831,7 +831,9 @@ impl Server {
         if let Some(params) = self.debug.restart.take() {
             let name = params.name.clone();
             let problem = match self.debug_start(params) {
-                Ok(DebugStartResult::Started) => None,
+                Ok(DebugStartResult::Started { .. }) => None,
+                // Restart keeps `preLaunchTaskDone`: the UI ran the task first.
+                Ok(DebugStartResult::PreLaunchTask { .. }) => Some("its preLaunchTask did not run.".to_string()),
                 Ok(DebugStartResult::Untrusted) => Some("The folder is not trusted.".to_string()),
                 Ok(DebugStartResult::NeedsInputs { .. }) => Some("launch.json asks for new inputs: start it again (F5).".to_string()),
                 Err(e) => Some(e),
@@ -859,12 +861,17 @@ impl Server {
             return Ok(DebugStartResult::NeedsInputs { inputs: needed });
         }
         let ctx = self.var_context(params.buffer_id, params.inputs.clone());
-        let mut arguments = variables::substitute_json(&config.value, &ctx).map_err(|e| format!("{}: {e}", config.info.name))?;
+        let mut value = config.value.clone();
+        let tasks = task_labels(&mut value, &ctx).map_err(|e| format!("{}: {e}", config.info.name))?;
+        let mut arguments = variables::substitute_json(&value, &ctx).map_err(|e| format!("{}: {e}", config.info.name))?;
         if config.info.request == "launch" {
             launch_paths(&mut arguments, &self.root, &config.info.debug_type);
         }
         if let Some(s) = &self.debug.session {
             return Err(format!("{} is being debugged. Stop it first (Shift+F5).", s.launch.name));
+        }
+        if let Some(label) = tasks.pre_launch.filter(|_| !params.pre_launch_task_done) {
+            return Ok(DebugStartResult::PreLaunchTask { label });
         }
         let adapter = self.debug_adapter(&config.info.debug_type)?;
         let launch = Launch {
@@ -877,7 +884,7 @@ impl Server {
             params,
         };
         self.debug.start(launch)?;
-        Ok(DebugStartResult::Started)
+        Ok(DebugStartResult::Started { post_debug_task: tasks.post_debug })
     }
 
     /// The adapter of a debug type, with its program found. With port 0
@@ -962,6 +969,29 @@ fn launch_paths(arguments: &mut Value, root: &Path, debug_type: &str) {
     });
     object.insert("cwd".into(), json!(cwd.display().to_string()));
 }
+
+/// A configuration's `preLaunchTask` and `postDebugTask`, resolved.
+struct TaskLabels {
+    pre_launch: Option<String>,
+    post_debug: Option<String>,
+}
+
+/// Takes the task labels out of a configuration and resolves them, as VS
+/// Code does; `${defaultBuildTask}` stays for the UI, which knows the tasks.
+/// The adapter gets the configuration without them.
+fn task_labels(value: &mut Value, ctx: &variables::VarContext) -> Result<TaskLabels, variables::VarError> {
+    let mut take = |key: &str| -> Result<Option<String>, variables::VarError> {
+        let Some(label) = value.as_object_mut().and_then(|o| o.remove(key)) else { return Ok(None) };
+        match label.as_str() {
+            None | Some("") => Ok(None),
+            Some(DEFAULT_BUILD_TASK) => Ok(Some(DEFAULT_BUILD_TASK.into())),
+            Some(label) => variables::substitute(label, ctx).map(Some),
+        }
+    };
+    Ok(TaskLabels { pre_launch: take("preLaunchTask")?, post_debug: take("postDebugTask")? })
+}
+
+const DEFAULT_BUILD_TASK: &str = "${defaultBuildTask}";
 
 /// A path without its `.` parts.
 fn plain(path: &Path) -> PathBuf {

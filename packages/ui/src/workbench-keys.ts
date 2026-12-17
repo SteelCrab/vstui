@@ -29,6 +29,8 @@ export type ContextSource = {
   hoverOpen: boolean
   /** Workspace Trust: whether the folder is trusted. */
   trusted: boolean
+  /** A task runs (`taskRunning`). */
+  taskRunning?: boolean
   tab: BufferState | null
   /** The effective settings, for `config.*` keys. */
   settings: Record<string, unknown>
@@ -99,6 +101,14 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     renameInputVisible: s.renameOpen,
     editorHoverVisible: s.hoverOpen,
     isWorkspaceTrusted: s.trusted,
+    // Snippet mode of the active editor.
+    inSnippetMode: editorFocus && Boolean(s.tab?.snippet),
+    hasNextTabstop: editorFocus && Boolean(s.tab?.snippet?.hasNext),
+    hasPrevTabstop: editorFocus && Boolean(s.tab?.snippet?.hasPrev),
+    atEndOfWord: editorTextFocus && atEndOfWord(s.tab),
+    taskRunning: s.taskRunning ?? false,
+    // vstui's task commands are there from the start.
+    taskCommandsRegistered: true,
     findWidgetVisible: s.findOpen,
     inQuickOpen: s.pickerOpen,
     isLinux: s.platform === "linux",
@@ -111,6 +121,17 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     if (key.startsWith("config.")) return s.settings[key.slice("config.".length)]
     return s.extra.get(key)
   }
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u
+
+/** The primary cursor is right after a word char and not before one, by
+ * the cells drawn: Tab there may complete a snippet's prefix. */
+function atEndOfWord(tab: BufferState | null): boolean {
+  const cursor = tab?.frame.cursors?.find((c) => c.primary)
+  const text = cursor ? tab?.frame.lines[cursor.row]?.text : undefined
+  if (!cursor || text === undefined || cursor.col === 0) return false
+  return WORD_CHAR.test(text[cursor.col - 1] ?? "") && !WORD_CHAR.test(text[cursor.col] ?? "")
 }
 
 /** Commands that run while the picker is open: the rest of the keys go to it. */

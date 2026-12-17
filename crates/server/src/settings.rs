@@ -57,6 +57,14 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Bool(false),
         ),
         def(
+            "editor.tabCompletion",
+            "Tab Completion",
+            "Editor",
+            "Tab inserts the snippet whose prefix is the word before the cursor. \"on\" also accepts the selected suggestion; \"onlySnippets\" only inserts snippets.",
+            SettingKind::Enum { options: vec!["off".into(), "on".into(), "onlySnippets".into()] },
+            SettingValue::Text("off".into()),
+        ),
+        def(
             "files.trimTrailingWhitespace",
             "Trim Trailing Whitespace",
             "Files",
@@ -185,6 +193,14 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::Object,
             SettingValue::Object(serde_json::Map::new()),
         )),
+        def(
+            "debug.onTaskErrors",
+            "On Task Errors",
+            "Debug",
+            "What to do when the preLaunchTask fails or finds errors: \"prompt\" asks, \"debugAnyway\" ignores them, \"showErrors\" shows PROBLEMS and does not debug, \"abort\" does not debug.",
+            SettingKind::Enum { options: vec!["debugAnyway".into(), "showErrors".into(), "prompt".into(), "abort".into()] },
+            SettingValue::Text("prompt".into()),
+        ),
         user_only(def(
             "security.workspace.trust.enabled",
             "Workspace Trust",
@@ -808,7 +824,9 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 31);
+        assert_eq!(state.schema.len(), 33);
+        let on_errors = state.schema.iter().find(|d| d.key == "debug.onTaskErrors").expect("debug.onTaskErrors");
+        assert_eq!(on_errors.default, SettingValue::Text("prompt".into()));
         let no_user = Settings { user: None, workspace: settings.workspace.clone(), ..Settings::default() };
         assert!(no_user.effective().insert_spaces);
     }
@@ -880,6 +898,7 @@ mod tests {
                 "editor.insertSpaces",
                 "editor.lineNumbers",
                 "editor.formatOnSave",
+                "editor.tabCompletion",
                 "files.trimTrailingWhitespace",
                 "files.insertFinalNewline",
                 "files.exclude",
@@ -896,6 +915,7 @@ mod tests {
                 "agents.includeActiveFile",
                 "vstui.languageServers",
                 "vstui.debugAdapters",
+                "debug.onTaskErrors",
                 "security.workspace.trust.enabled",
                 "remote.SSH.path",
                 "remote.SSH.configFile",

@@ -10,6 +10,7 @@ import type { RemoteFolder } from "@vstui/protocol"
 import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { ACTIVITY_WIDTH } from "../src/panels"
+import type { TaskTerminal, TaskTerminalSpec } from "../src/task-runner"
 import { STALL_MS, Workbench } from "../src/workbench"
 import { inProcess, writeExtension } from "./extension-harness"
 import { sampleExtension, vsix } from "./zip-writer"
@@ -58,6 +59,8 @@ type Options = {
   remote?: RemoteFolder
   /** The recent remote folders file. */
   recentRemotes?: RemoteFolder[]
+  /** Runs tasks' programs instead of the panel's terminals. */
+  taskTerminal?: TaskTerminal
   /** Requests the server never answers; the start is not awaited. */
   hangs?: string[]
 }
@@ -125,6 +128,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     onSwitch: (target) => void e.switches.push(target),
     remote: options.remote ? { ...options.remote, path: root } : null,
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
+    taskTerminal: options.taskTerminal,
   })
   const started = e.wb.start(open ? join(root, open) : undefined)
   if (!options.hangs) await started
@@ -1774,7 +1778,13 @@ describe("keybindings and color themes", () => {
   })
 
   test("the color theme picker previews, Escape restores, Enter writes the setting", async () => {
-    const { t, config } = await setup("long.txt", { size: wide })
+    const { t, config, server } = await setup("long.txt", { size: wide })
+    // A slow server: the picker closes before the setting is written.
+    const call = server.client.call.bind(server.client)
+    server.client.call = (async (method: string, params: never) => {
+      if (method === "settings/update") await Bun.sleep(300)
+      return call(method as never, params)
+    }) as typeof server.client.call
     await shows(t, "line 16")
     expect(bgOf(t, "line 16")).toBe("#1f1f1f")
     t.mockInput.pressKey("F1")
@@ -1805,7 +1815,10 @@ describe("keybindings and color themes", () => {
     t.mockInput.pressEnter()
     await until(t, () => !t.captureCharFrame().includes("Select Color Theme"), "the picker closed")
     expect(bgOf(t, "line 16")).toBe("#ffffff")
-    expect(readFileSync(join(config, "settings.json"), "utf8")).toBe('{\n  "workbench.colorTheme": "Light Modern"\n}\n')
+    // The setting is written when the server answers, after the picker closed.
+    const file = join(config, "settings.json")
+    const written = '{\n  "workbench.colorTheme": "Light Modern"\n}\n'
+    await until(t, () => existsSync(file) && readFileSync(file, "utf8") === written, "the setting written")
   })
 
   test("a theme in settings.json applies at start", async () => {
@@ -2403,18 +2416,136 @@ describe("debugging", () => {
     await shows(t, "PAUSED ON BREAKPO")
   })
 
-  test("the preLaunchTask question is asked once, before the trust question", async () => {
-    const configs = [{ ...fake, preLaunchTask: "build" }]
-    const { t } = await setup("notes.txt", { size: tall, files: files(configs), userSettings: settings, trusted: false })
+  /** The files with tasks.json's `tasks`, and a configuration with these fields. */
+  const withTasks = (tasks: object[], fields: object = { preLaunchTask: "build" }) => ({
+    ...files([{ ...fake, ...fields }]),
+    ".vscode/tasks.json": JSON.stringify({ version: "2.0.0", tasks }),
+  })
+  /** A build that finds one $tsc error in main.c and exits 2. */
+  const failing = { label: "build", type: "shell", command: "printf 'main.c(2,7): error TS1: Bad count.\\n'; exit 2", problemMatcher: "$tsc" }
+  const settingsWith = (more: object) => JSON.stringify({ ...JSON.parse(settings), ...more })
+  /** The F5 picker's question after a failed preLaunchTask. */
+  const FAILED = "Error exists after running preLaunchTask 'build'."
+
+  test("a preLaunchTask runs first: once the folder is trusted, with one trust question", async () => {
+    const ok = { label: "build", type: "shell", command: "echo built > built.txt" }
+    const { t, root } = await setup("notes.txt", { size: tall, files: withTasks([ok]), userSettings: settings, trusted: false })
     await shows(t, "Restricted Mode")
     t.mockInput.pressKey("F9")
     t.mockInput.pressKey("F5")
-    await shows(t, 'preLaunchTask "build" cannot run')
-    t.mockInput.pressEnter()
     await shows(t, "Do you trust the authors")
     t.mockInput.pressEnter()
     await shows(t, "PAUSED ON BREAKPO")
-    expect(t.captureCharFrame()).not.toContain('preLaunchTask "build" cannot run')
+    expect(readFileSync(join(root, "built.txt"), "utf8")).toBe("built\n")
+    expect(t.captureCharFrame()).not.toContain("Tasks are disabled in Restricted Mode")
+  })
+
+  test("a preLaunchTask that fails asks: Debug Anyway launches", async () => {
+    const { t } = await setup("main.c", { size: tall, files: withTasks([failing]), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    const frame = await shows(t, FAILED)
+    expect(frame).toContain("Show Errors")
+    expect(frame).toContain("Abort")
+    expect(debugging(frame)).toBe(false)
+    t.mockInput.pressEnter()
+    await shows(t, "PAUSED ON BREAKPO")
+  })
+
+  test("a preLaunchTask that fails: Show Errors shows PROBLEMS, Abort does not launch", async () => {
+    const { t } = await setup("main.c", { size: tall, files: withTasks([failing]), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F5")
+    await shows(t, FAILED)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Bad count.")
+    await until(t, (f) => !f.includes(FAILED), "the question closed")
+    t.mockInput.pressKey("F5")
+    await shows(t, FAILED)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes(FAILED), "the question closed")
+    await Bun.sleep(500)
+    expect(debugging(t.captureCharFrame())).toBe(false)
+  })
+
+  test('debug.onTaskErrors "abort": a failed preLaunchTask stops the launch without a question', async () => {
+    const userSettings = settingsWith({ "debug.onTaskErrors": "abort" })
+    const { t } = await setup("main.c", { size: tall, files: withTasks([failing]), userSettings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F5")
+    await shows(t, "Task build finished with exit code 2.")
+    await Bun.sleep(500)
+    const frame = t.captureCharFrame()
+    expect(frame).not.toContain(FAILED)
+    expect(debugging(frame)).toBe(false)
+  })
+
+  test("a preLaunchTask that does not exist: VS Code's message; Debug Anyway launches", async () => {
+    const { t } = await setup("main.c", { size: tall, files: files([{ ...fake, preLaunchTask: "nope" }]), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    const frame = await shows(t, "Could not find the task 'nope'.")
+    expect(frame).toContain("Configure Task")
+    expect(frame).toContain("Cancel")
+    t.mockInput.pressEnter()
+    await shows(t, "PAUSED ON BREAKPO")
+  })
+
+  test("a watcher preLaunchTask: launch when it is ready, keys work meanwhile; the next F5 launches at once", async () => {
+    const watcher = {
+      label: "build",
+      type: "shell",
+      isBackground: true,
+      problemMatcher: "$tsc-watch",
+      command: "echo '12:00:00 - Starting compilation in watch mode...'; sleep 1.5; echo '12:00:02 - Found 0 errors. Watching for file changes.'; sleep 300",
+    }
+    const { t } = await setup("main.c", { size: tall, files: withTasks([watcher]), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    const first = Date.now()
+    t.mockInput.pressKey("F5")
+    await shows(t, "Starting compilation in watch mode")
+    // The input queue works while the task runs: Ctrl+B hides the sidebar.
+    expect(t.captureCharFrame()).toContain("EXPLORER")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
+    expect(debugging(t.captureCharFrame())).toBe(false)
+    await shows(t, "PAUSED ON BREAKPO")
+    // Not before the watcher said its run ended, 1.5 s after it started.
+    expect(Date.now() - first).toBeGreaterThanOrEqual(1400)
+    t.mockInput.pressKey("F5", { shift: true })
+    await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
+    // The watcher still runs and is ready: no wait, no second watcher.
+    const again = Date.now()
+    t.mockInput.pressKey("F5")
+    await shows(t, "PAUSED ON BREAKPO")
+    expect(Date.now() - again).toBeLessThan(1500)
+    expect(t.captureCharFrame()).not.toContain("already active")
+  })
+
+  test("postDebugTask runs after the session ends; Restart runs the preLaunchTask again", async () => {
+    const tasks = [
+      { label: "build", type: "shell", command: "echo run >> runs.txt" },
+      { label: "clean", type: "shell", command: "echo cleaned-$((40+2))" },
+    ]
+    const { t, root } = await setup("main.c", { size: tall, files: withTasks(tasks, { preLaunchTask: "build", postDebugTask: "clean" }), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    await shows(t, "PAUSED ON BREAKPO")
+    expect(readFileSync(join(root, "runs.txt"), "utf8")).toBe("run\n")
+    t.mockInput.pressKey("F5", { ctrl: true, shift: true })
+    await until(t, () => existsSync(join(root, "runs.txt")) && readFileSync(join(root, "runs.txt"), "utf8") === "run\nrun\n", "the preLaunchTask ran again")
+    await shows(t, "PAUSED ON BREAKPO")
+    expect(t.captureCharFrame()).not.toContain("cleaned-42")
+    t.mockInput.pressKey("F5", { shift: true })
+    await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
+    await shows(t, "cleaned-42")
   })
 
   test("without launch.json, F5 makes one with examples", async () => {
@@ -2433,5 +2564,281 @@ describe("debugging", () => {
     await shows(t, "int count = 0;")
     t.mockInput.pressKey("F5")
     await shows(t, "The debug adapter no-such-adapter-xyz was not found")
+  })
+})
+
+describe("tasks", () => {
+  const size = { width: 110, height: 24 }
+  const tasksJson = JSON.stringify({
+    version: "2.0.0",
+    tasks: [
+      { label: "lint", type: "shell", command: "eslint ." },
+      { label: "build", type: "shell", command: "tsc", args: ["-p", "."], group: { kind: "build", isDefault: true }, problemMatcher: "$tsc" },
+    ],
+  })
+
+  /** A terminal that prints `output` for each program and ends it with `code`. */
+  function fakeTerminal(output: string, code: number, started: TaskTerminalSpec[]): TaskTerminal {
+    return async (spec) => {
+      started.push(spec)
+      const exited = (async () => {
+        await Bun.sleep(1)
+        spec.onOutput?.(output)
+        return code
+      })()
+      return { id: started.length, exited }
+    }
+  }
+
+  test("Ctrl+Shift+B runs the default build task; $tsc problems show in PROBLEMS and the editor", async () => {
+    const started: TaskTerminalSpec[] = []
+    const output = "src/a.ts(1,5): error TS2322: Type 'string' is not assignable to type 'number'.\r\nFound 1 error.\r\n"
+    const files = { ".vscode/tasks.json": tasksJson, "src/a.ts": "let x: number = 'a'\n" }
+    const { t, root } = await setup("src/a.ts", { files, size, kitty: true, taskTerminal: fakeTerminal(output, 2, started) })
+    await shows(t, "let x: number")
+    t.mockInput.pressKey("b", { ctrl: true, shift: true })
+    await shows(t, "Task build finished with exit code 2.")
+    expect(started.map((s) => s.name)).toEqual(["Task - build"])
+    expect(started[0]!.command.at(-1)).toBe("tsc -p .")
+    expect(started[0]!.cwd).toBe(root)
+    t.mockInput.pressKey("m", { ctrl: true, shift: true })
+    const frame = await shows(t, "Type 'string' is not assignable to type 'number'.")
+    expect(frame).toContain("a.ts")
+  })
+
+  test("a task runs in the panel's terminal; its output, through the terminal, gives problems; keybindings.json can move the build key", async () => {
+    const tasks = JSON.stringify({
+      version: "2.0.0",
+      tasks: [
+        {
+          label: "check",
+          type: "shell",
+          command: "printf 'src/a.ts(1,5): error TS2322: Not a number.\\n'; exit 2",
+          group: { kind: "build", isDefault: true },
+          problemMatcher: "$tsc",
+        },
+      ],
+    })
+    const files = { ".vscode/tasks.json": tasks, "src/a.ts": "let x: number = 'a'\n" }
+    // keybindings.json: F9 runs the build task, Ctrl+Shift+B no longer.
+    const keybindings = JSON.stringify([
+      { key: "f9", command: "workbench.action.tasks.build" },
+      { key: "ctrl+shift+b", command: "-workbench.action.tasks.build" },
+    ])
+    const { t } = await setup("src/a.ts", { files, size, kitty: true, keybindings })
+    await shows(t, "let x: number")
+    t.mockInput.pressKey("b", { ctrl: true, shift: true })
+    await Bun.sleep(500)
+    expect(t.captureCharFrame()).not.toContain("Task check")
+    t.mockInput.pressKey("F9")
+    await shows(t, "Task check finished with exit code 2.")
+    // The panel's terminal shows the program's output.
+    let frame = await shows(t, "error TS2322: Not a number.")
+    expect(frame).toContain("TERMINAL")
+    t.mockInput.pressKey("m", { ctrl: true, shift: true })
+    frame = await shows(t, "Not a number.")
+    expect(frame).toContain("a.ts")
+  })
+
+  test("Terminate Task ends a task in the real terminal; it runs again; Restart Running Task runs it anew", async () => {
+    const tasks = JSON.stringify({ version: "2.0.0", tasks: [{ label: "slow", type: "shell", command: "echo started-$$; sleep 300" }] })
+    const { t } = await setup(undefined, { files: { ".vscode/tasks.json": tasks }, size, kitty: true })
+    const palette = async (title: string) => {
+      t.mockInput.pressKey("F1")
+      await shows(t, ">")
+      await t.mockInput.typeText(title)
+      await shows(t, title)
+      t.mockInput.pressEnter()
+    }
+    const runSlow = async () => {
+      await palette("Tasks: Run Task")
+      await shows(t, "Select the task to run")
+      await t.mockInput.typeText("slow")
+      t.mockInput.pressEnter()
+    }
+    // Each run prints its own process id.
+    const pid = (f: string) => /started-(\d+)/.exec(f)?.[1]
+    await runSlow()
+    const first = pid(await until(t, (f) => pid(f) !== undefined, "the first run"))
+    await palette("Tasks: Terminate Task")
+    await shows(t, 'The task "slow" was terminated.')
+    // It is no longer active: it runs again.
+    await runSlow()
+    const second = pid(await until(t, (f) => pid(f) !== undefined && pid(f) !== first, "the second run"))
+    expect(t.captureCharFrame()).not.toContain("already active")
+    await palette("Tasks: Restart Running Task")
+    await until(t, (f) => pid(f) !== undefined && pid(f) !== second, "the restarted run")
+    await palette("Tasks: Terminate Task")
+    await shows(t, 'The task "slow" was terminated.')
+  })
+
+  test("runTaskByLabel (preLaunchTask): a running watcher counts; a running task counts when it ends", async () => {
+    const tasks = JSON.stringify({
+      version: "2.0.0",
+      tasks: [
+        { label: "watch", type: "shell", command: "sleep 300", isBackground: true },
+        { label: "build", type: "shell", command: "sleep 0.5" },
+      ],
+    })
+    const { t, wb } = await setup(undefined, { files: { ".vscode/tasks.json": tasks }, size, kitty: true })
+    await shows(t, "EXPLORER")
+    // The first run starts the watcher; asked again while it runs, it counts.
+    expect(await wb.runTaskByLabel("watch")).toBe(true)
+    expect(await wb.runTaskByLabel("watch")).toBe(true)
+    const build = wb.runTaskByLabel("build")
+    await Bun.sleep(100)
+    expect(await wb.runTaskByLabel("build")).toBe(true)
+    expect(await build).toBe(true)
+    expect(t.captureCharFrame()).not.toContain("already active")
+  })
+
+  test("Run Task lists the tasks; the picked one runs; Rerun Last Task runs it again", async () => {
+    const started: TaskTerminalSpec[] = []
+    const { t } = await setup(undefined, { files: { ".vscode/tasks.json": tasksJson }, size, taskTerminal: fakeTerminal("", 0, started) })
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText("Tasks: Run Task")
+    await shows(t, "Tasks: Run Task")
+    t.mockInput.pressEnter()
+    await shows(t, "Select the task to run")
+    await t.mockInput.typeText("lint")
+    t.mockInput.pressEnter()
+    await shows(t, "Task lint finished with exit code 0.")
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText("Tasks: Rerun Last Task")
+    await shows(t, "Tasks: Rerun Last Task")
+    t.mockInput.pressEnter()
+    await until(t, () => started.length === 2, "the second run")
+    expect(started.map((s) => s.name)).toEqual(["Task - lint", "Task - lint"])
+  })
+
+  test("in Restricted Mode a task runs only once the folder is trusted", async () => {
+    const started: TaskTerminalSpec[] = []
+    const userSettings = JSON.stringify({ "security.workspace.trust.enabled": true })
+    const files = { ".vscode/tasks.json": tasksJson }
+    const { t, config, root } = await setup(undefined, { files, size, kitty: true, trusted: false, userSettings, taskTerminal: fakeTerminal("", 0, started) })
+    // The trust question comes first; Escape leaves the folder untrusted.
+    t.mockInput.pressEscape()
+    t.mockInput.pressKey("b", { ctrl: true, shift: true })
+    await shows(t, "Tasks are disabled in Restricted Mode.")
+    expect(started).toEqual([])
+    // Manage Workspace Trust, then yes: the task the person asked for runs.
+    t.mockInput.pressEnter()
+    await shows(t, "Do you trust the authors")
+    t.mockInput.pressEnter()
+    await until(t, () => started.length === 1, "the task running")
+    expect(started[0]?.name).toBe("Task - build")
+    expect(JSON.parse(readFileSync(join(config, "trusted-folders.json"), "utf8")).folders).toEqual([root])
+  })
+})
+
+describe("snippets", () => {
+  const size = { width: 100, height: 20 }
+  const snippets = JSON.stringify({ Log: { prefix: "log", body: "console.log(${1:msg}, ${2:value});$0", description: "Log to the console" } })
+
+  test("a user snippet: Tab inserts it, then moves from tab stop to tab stop", async () => {
+    const { t, config } = await setup("app.js", { files: { "app.js": "\n" }, size, kitty: true })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/javascript.json"), snippets)
+    await shows(t, "JavaScript")
+    await t.mockInput.typeText("log")
+    t.mockInput.pressKey(" ", { ctrl: true })
+    await shows(t, "Log to the console")
+    t.mockInput.pressTab()
+    await shows(t, "console.log(msg, value);")
+    await t.mockInput.typeText("hello")
+    await shows(t, "console.log(hello, value);")
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("42")
+    await shows(t, "console.log(hello, 42);")
+    // The last Tab goes to the end and leaves snippet mode.
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("!")
+    await shows(t, "console.log(hello, 42);!")
+  })
+
+  test("typing a snippet's prefix lists it, from the first word on, and after a word that matches nothing", async () => {
+    const { t, config } = await setup("a.ts", { files: { "a.ts": "\n" }, size, kitty: true })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/typescript.json"), JSON.stringify({ Fx: { prefix: "fnx", body: "function ${1:name}() {}", description: "Function X" } }))
+    await shows(t, "TypeScript")
+    await t.mockInput.typeText("fnx")
+    await shows(t, "Function X")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("Function X"), "the list closed")
+    await t.mockInput.typeText(" qqq")
+    await Bun.sleep(300)
+    await t.mockInput.typeText(" fnx")
+    await shows(t, "Function X")
+  })
+
+  test("keybindings.json can move tab completion off Tab", async () => {
+    const userSettings = JSON.stringify({ "security.workspace.trust.enabled": false, "editor.tabCompletion": "on" })
+    const keybindings = JSON.stringify([
+      { key: "f8", command: "insertBestCompletion" },
+      { key: "tab", command: "-insertBestCompletion" },
+    ])
+    const { t, config } = await setup("app.js", { files: { "app.js": "\n" }, size, kitty: true, userSettings, keybindings })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/all.code-snippets"), JSON.stringify({ Hi: { prefix: "hi", body: "hello(${1:who})" } }))
+    await shows(t, "JavaScript")
+    // The completion list shows the snippet; Escape closes it.
+    const typeHi = async () => {
+      await t.mockInput.typeText("hi")
+      await shows(t, "hello(who)")
+      t.mockInput.pressEscape()
+      await until(t, (f) => !f.includes("hello(who)"), "the list closed")
+    }
+    await typeHi()
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("|")
+    // Tab indented; F8 completes.
+    await until(t, (f) => /1 hi\s+\|/.test(f), "the indent")
+    await Bun.sleep(200)
+    t.mockInput.pressEscape()
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes(" 2 "), "the second line")
+    await typeHi()
+    t.mockInput.pressKey("F8")
+    await shows(t, "hello(who)")
+  })
+
+  test("editor.tabCompletion: Tab after a prefix inserts the snippet; a choice shows its options", async () => {
+    const userSettings = JSON.stringify({ "security.workspace.trust.enabled": false, "editor.tabCompletion": "onlySnippets" })
+    const { t, config } = await setup("app.js", { files: { "app.js": "\n" }, size, kitty: true, userSettings })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/all.code-snippets"), JSON.stringify({ Pick: { prefix: "pk", body: "mode=${1|fast,slow|}" } }))
+    await shows(t, "JavaScript")
+    await t.mockInput.typeText("pk")
+    t.mockInput.pressTab()
+    await shows(t, "mode=fast")
+    await shows(t, "slow")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "mode=slow")
+  })
+
+  test("Insert Snippet picks a snippet; Shift+Tab goes back; Escape leaves snippet mode", async () => {
+    const { t, config } = await setup("app.js", { files: { "app.js": "\n" }, size, kitty: true })
+    mkdirSync(join(config, "snippets"))
+    writeFileSync(join(config, "snippets/javascript.json"), snippets)
+    await shows(t, "JavaScript")
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText("Snippets: Insert Snippet")
+    await shows(t, "Snippets: Insert Snippet")
+    t.mockInput.pressEnter()
+    await shows(t, "Select a snippet")
+    t.mockInput.pressEnter()
+    await shows(t, "console.log(msg, value);")
+    t.mockInput.pressTab()
+    t.mockInput.pressTab({ shift: true })
+    await t.mockInput.typeText("a")
+    await shows(t, "console.log(a, value);")
+    t.mockInput.pressEscape()
+    t.mockInput.pressTab()
+    await t.mockInput.typeText("b")
+    await until(t, (f) => /console\.log\(a\s+b, value\);/.test(f), "a tab inserted, not a jump")
   })
 })

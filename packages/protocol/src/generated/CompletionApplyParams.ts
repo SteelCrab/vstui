@@ -4,4 +4,8 @@ export type CompletionApplyParams = { bufferId: number, resultId: number,
 /**
  * Index into the result's items.
  */
-index: number, };
+index: number, 
+/**
+ * The clipboard text, for `$CLIPBOARD` in a snippet.
+ */
+clipboard?: string, };

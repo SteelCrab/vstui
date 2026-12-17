@@ -129,7 +129,10 @@ pub struct CompletionApplyParams {
     pub buffer_id: u32,
     pub result_id: u32,
     /// Index into the result's items.
-    pub index: u32,
+    pub index: u32,    /// The clipboard text, for `$CLIPBOARD` in a snippet.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -380,5 +383,8 @@ pub struct InsertCompletionParams {
     pub text: String,
     /// `text` is a snippet: placeholders become their default text and the
     /// cursor goes to `$0`, else to the end.
-    pub snippet: bool,
+    pub snippet: bool,    /// The clipboard text, for `$CLIPBOARD` in a snippet.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<String>,
 }

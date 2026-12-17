@@ -1134,3 +1134,26 @@ fn waiting_for_an_adapters_port_is_said() {
     h.pump_until(|out| out.iter().any(|m| m["method"] == json!("debug/output")), "an output");
     assert_eq!(h.outputs()[0], ("console".into(), "Waiting for go to say which port it listens on…\n".into()));
 }
+
+#[test]
+fn a_pre_launch_task_runs_first_then_the_adapter_starts() {
+    let (mut h, _config) = harness(handler(|_, _| None));
+    let launch = json!({"version": "0.2.0", "configurations": [
+        {"type": "fake", "request": "launch", "name": "Run", "preLaunchTask": "build ${input:mode}", "postDebugTask": "clean ${workspaceFolderBasename}",
+         "program": "${workspaceFolder}/a.out"},
+        {"type": "fake", "request": "launch", "name": "Default", "preLaunchTask": "${defaultBuildTask}"},
+    ], "inputs": [{"id": "mode", "type": "promptString", "description": "Mode"}]});
+    std::fs::write(h.root().join(".vscode/launch.json"), launch.to_string()).unwrap();
+    let folder = h.root().file_name().unwrap().to_string_lossy().into_owned();
+    // The task's label is resolved too, with the same inputs.
+    let start = |done: bool| json!({"index": 0, "name": "Run", "bufferId": null, "inputs": {"mode": "fast"}, "preLaunchTaskDone": done});
+    assert_eq!(h.request("debug/start", start(false)), json!({"kind": "preLaunchTask", "label": "build fast"}));
+    assert!(h.started.lock().unwrap().is_empty(), "no adapter before the task ran");
+    assert_eq!(h.request("debug/start", start(true)), json!({"kind": "started", "postDebugTask": format!("clean {folder}")}));
+    h.wait_for_command("launch");
+    h.request("debug/stop", json!({}));
+    h.wait_end();
+    // ${defaultBuildTask} is the UI's to find.
+    let default = json!({"index": 1, "name": "Default", "bufferId": null, "inputs": {}});
+    assert_eq!(h.request("debug/start", default), json!({"kind": "preLaunchTask", "label": "${defaultBuildTask}"}));
+}

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { BufferState, CompletionEntry } from "@vstui/protocol"
-import { LanguageProviders, type LanguageProvider } from "../src/language-providers"
+import { LanguageProviders, serverProvider, type LanguageProvider } from "../src/language-providers"
+import type { RpcClient } from "../src/rpc"
 
 const tab = { bufferId: 3 } as BufferState
 const entry = (label: string): CompletionEntry => ({ label, kind: 1, filterText: label, sortText: label, insertText: label, preselect: false })
@@ -50,4 +51,13 @@ test("providers are asked for completions at once; the list keeps their order", 
   expect(Date.now() - asked).toBeLessThan(280)
   expect(started).toEqual(["a", "b"])
   expect(set.result.items.map((i) => i.label)).toEqual(["a", "b"])
+})
+
+test("applying a completion passes the clipboard on, for $CLIPBOARD in snippets", async () => {
+  const calls: unknown[] = []
+  const rpc = { call: async (method: string, params: unknown) => (calls.push([method, params]), tab) } as unknown as RpcClient
+  const p = new LanguageProviders()
+  const set = { result: { resultId: 1, items: [entry("a")], isIncomplete: false, prefix: "" }, sources: [{ provider: serverProvider(rpc), resultId: 7, index: 0 }] }
+  await p.applyCompletion(set, 3, 0, "copied")
+  expect(calls).toEqual([["language/completionApply", { bufferId: 3, resultId: 7, index: 0, clipboard: "copied" }]])
 })

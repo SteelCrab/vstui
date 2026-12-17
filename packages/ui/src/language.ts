@@ -4,6 +4,7 @@
 import type { CliRenderer } from "@opentui/core"
 import type {
   BufferState,
+  CompletionResult,
   DiagnosticsParams,
   EditorCommand,
   LanguageServerStatus,
@@ -13,7 +14,7 @@ import type {
 import { basename, relative } from "node:path"
 import { CompletionModel, CompletionWidget, isWordChar } from "./completion"
 import { HoverModel, HoverWidget, type Cell } from "./hover"
-import { LanguageProviders, serverProvider, type CompletionSet } from "./language-providers"
+import { LanguageProviders, serverProvider, type CompletionSet, type LanguageProvider } from "./language-providers"
 import type { KeyInput, LanguageCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 import { ProblemsContent, ProblemsModel, statusProblems } from "./problems"
@@ -40,6 +41,8 @@ export interface LanguageHost {
   run(task: () => Promise<void>): void
   /** Shows a list in the picker; accepting calls `accept` with an index. */
   pick(placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>): void
+  /** The clipboard text, for `$CLIPBOARD` in a snippet. */
+  clipboard?(): string
 }
 
 const NOT_FOUND: Record<LocationKind, string> = {
@@ -111,7 +114,19 @@ export class LanguageUi {
   /** Whether a running server serves the tab's language: typing asks for
    * completions only then. */
   private served(tab: BufferState | null): boolean {
+    if (this.alsoServes(tab)) return true
     return !!tab?.language && this.servers.some((s) => s.state === "running" && s.languages.includes(tab.language!))
+  }
+
+  /** Another source of completions for a tab, such as snippets. */
+  alsoServes: (tab: BufferState | null) => boolean = () => false
+
+  /** Shows items that came from elsewhere (a snippet choice's options) in
+   * the completion list; accepting one applies it through `provider`. */
+  showItems(bufferId: number, result: CompletionResult, provider: LanguageProvider): void {
+    this.cancelCompletion()
+    this.completionSet = { result, sources: result.items.map((_, index) => ({ provider, resultId: result.resultId, index })) }
+    this.completion.set(bufferId, result, "")
   }
 
   /** A key while a language box is open; `true` when it took the key. */
@@ -219,7 +234,7 @@ export class LanguageUi {
     const set = this.completionSet
     this.cancelCompletion()
     if (!accepted || !set) return
-    const state = await this.providers.applyCompletion(set, accepted.bufferId, accepted.index)
+    const state = await this.providers.applyCompletion(set, accepted.bufferId, accepted.index, this.host.clipboard?.())
     if (state) this.host.update(state)
   }
 

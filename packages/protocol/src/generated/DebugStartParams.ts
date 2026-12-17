@@ -5,4 +5,9 @@
  * must still be its name. The active editor gives `${file}`,
  * `${lineNumber}` and `${selectedText}`; `inputs` the `${input:…}` values.
  */
-export type DebugStartParams = { index: number, name: string, bufferId: number | null, inputs: { [key in string]: string }, };
+export type DebugStartParams = { index: number, name: string, bufferId: number | null, inputs: { [key in string]: string }, 
+/**
+ * The configuration's `preLaunchTask` ran (or the person chose to
+ * debug anyway): start the adapter.
+ */
+preLaunchTaskDone: boolean, };

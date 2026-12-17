@@ -8,6 +8,8 @@ import type {
   DebugConfiguration,
   DebugOutputParams,
   DebugRunInTerminalParams,
+  DebugStartParams,
+  DebugStartResult,
   DebugState,
   HoverResult,
   VariableInput,
@@ -21,6 +23,7 @@ import type { PickRequest } from "./extensions/service"
 import type { LanguageProvider } from "./language-providers"
 import type { PickerItem } from "./picker"
 import type { RpcClient } from "./rpc"
+import type { DebugTaskResult } from "./tasks-ui"
 import type { TaskTerminalSpec } from "./workbench"
 
 /** What debugging needs from the workbench. */
@@ -43,7 +46,17 @@ export interface DebugHost {
   /** Asks to trust the folder; `after` runs once it is trusted. */
   askTrust(after: () => Promise<void>): void
   runInTerminal(spec: TaskTerminalSpec): Promise<{ id: number }>
+  /** Runs a configuration's task (`TasksUi.runForDebug`). It waits for the
+   * queue: never await it inside a queued task. */
+  runTask(label: string): Promise<DebugTaskResult>
+  /** Tasks: Configure Task, from outside the queue. */
+  configureTasks(): Promise<void>
+  /** Shows the PROBLEMS panel. */
+  showProblems(): void
 }
+
+/** `debug.onTaskErrors`, as VS Code. */
+type OnTaskErrors = "debugAnyway" | "showErrors" | "prompt" | "abort"
 
 /** A breakpoint or the stopped line, as the editor's gutter draws it. */
 export type BreakpointMark = { enabled: boolean; verified: boolean; log: boolean; condition: boolean }
@@ -98,8 +111,9 @@ export class DebugUi {
   readonly model = new DebugViewModel()
   readonly console = new DebugConsoleModel()
   readonly consoleContent = new DebugConsoleContent(this.console)
-  /** The configuration of the session that runs, for its `postDebugTask`. */
-  private running: DebugConfiguration | null = null
+  /** The tasks of the session that runs: its `preLaunchTask` runs again
+   * on Restart, its `postDebugTask` when it ends. */
+  private tasks: { preLaunch: string | null; postDebug: string | null } | null = null
 
   constructor(
     private readonly rpc: RpcClient,
@@ -182,25 +196,63 @@ export class DebugUi {
       .catch(() => this.host.run(async () => this.model.setChildren(reference, [], generation)))
   }
 
-  /** postDebugTask: tasks come with a later stage of vstui. */
+  /** The session ended: its `postDebugTask` runs, not waited for; a
+   * failure only flashes (the task runner says it). Called in the queue. */
   private afterSession(): void {
-    const config = this.running
-    this.running = null
-    if (config?.postDebugTask) this.host.flash(`postDebugTask "${config.postDebugTask}" did not run: vstui cannot run tasks yet.`, true)
+    const label = this.tasks?.postDebug
+    this.tasks = null
+    if (!label) return
+    void this.host.runTask(label).then((result) => {
+      if (result.kind === "notFound") this.host.run(async () => this.host.flash(`Could not find the task '${label}'.`, true))
+    })
   }
 
-  /** Before a launch: preLaunchTask cannot run yet, so the person chooses
-   * to debug anyway or not (as VS Code asks when a task fails). */
-  private async beforeLaunch(config: DebugConfiguration): Promise<boolean> {
-    if (!config.preLaunchTask) return true
-    const answer = await this.host.ask({
-      kind: "items",
-      title: null,
-      placeholder: `preLaunchTask "${config.preLaunchTask}" cannot run: vstui cannot run tasks yet.`,
-      items: [option("Debug Anyway"), option("Abort")],
-      canPickMany: false,
-    })
-    return Array.isArray(answer) && answer[0] === 0
+  /** Runs a `preLaunchTask` and judges it as VS Code's debug task runner
+   * does: true to launch. An exit code of 0 is success; errors from its
+   * problem matchers, a failing code or an end without one follow
+   * `debug.onTaskErrors`. Called outside the queue. */
+  private async preLaunch(label: string): Promise<boolean> {
+    const result = await this.host.runTask(label)
+    if (result.kind === "cancelled") return false
+    if (result.kind === "notFound") {
+      const answer = await this.question(`Could not find the task '${label}'.`, ["Debug Anyway", "Configure Task", "Cancel"])
+      if (answer === 1) await this.host.configureTasks()
+      return answer === 0
+    }
+    const { code, errors = 0 } = result.outcome
+    if (code === 0 || (errors === 0 && result.outcome.ok)) return true
+    const onErrors = await this.onTaskErrors()
+    if (onErrors === "debugAnyway") return true
+    if (onErrors === "abort") return false
+    if (onErrors === "prompt") {
+      const name = result.label
+      const message =
+        errors > 1
+          ? `Errors exist after running preLaunchTask '${name}'.`
+          : errors === 1
+            ? `Error exists after running preLaunchTask '${name}'.`
+            : typeof code === "number"
+              ? `The preLaunchTask '${name}' terminated with exit code ${code}.`
+              : `The preLaunchTask '${name}' terminated.`
+      const answer = await this.question(message, ["Debug Anyway", "Show Errors", "Abort"])
+      if (answer === 0) return true
+      if (answer !== 1) return false
+    }
+    this.host.run(async () => this.host.showProblems())
+    return false
+  }
+
+  /** A question with buttons, as VS Code's dialog: the index chosen, or
+   * null when it was closed. */
+  private async question(placeholder: string, buttons: string[]): Promise<number | null> {
+    const answer = await this.host.ask({ kind: "items", title: null, placeholder, items: buttons.map(option), canPickMany: false })
+    return Array.isArray(answer) ? (answer[0] ?? null) : null
+  }
+
+  private async onTaskErrors(): Promise<OnTaskErrors> {
+    const state = await this.rpc.call("settings/get", {}).catch(() => null)
+    const value = state?.effective["debug.onTaskErrors"]
+    return value === "debugAnyway" || value === "showErrors" || value === "abort" ? value : "prompt"
   }
 
   async command(intent: DebugIntent): Promise<void> {
@@ -216,9 +268,16 @@ export class DebugUi {
       case "stop":
         await this.rpc.call("debug/stop", {})
         return
-      case "restart":
-        await this.rpc.call("debug/restart", {})
+      case "restart": {
+        // As VS Code, the preLaunchTask runs again first; outside the
+        // queue, as the task waits for it.
+        const label = this.tasks?.preLaunch
+        if (!label) return void (await this.rpc.call("debug/restart", {}))
+        void this.preLaunch(label)
+          .then(async (go) => void (go && (await this.rpc.call("debug/restart", {}))))
+          .catch((e: unknown) => this.host.run(async () => this.host.flash(e instanceof Error ? e.message : String(e), true)))
         return
+      }
       case "toggleBreakpoint":
         if (!tab || tab.isVirtual) return this.host.flash("Breakpoints need a file that is saved on disk.", false)
         await this.rpc.call("debug/toggleBreakpoint", { path: tab.path, line: tab.cursorLine })
@@ -285,29 +344,35 @@ export class DebugUi {
     }
     const index = this.model.configurations.indexOf(config)
     const bufferId = tab && !tab.isVirtual ? tab.bufferId : null
-    this.launchAside(config, index, bufferId, false)
+    this.launchAside(config, index, bufferId)
   }
 
   /** Runs `launch` outside the queue; its error is flashed. */
-  private launchAside(config: DebugConfiguration, index: number, bufferId: number | null, asked: boolean): void {
-    void this.launch(config, index, bufferId, asked).catch((e: unknown) =>
+  private launchAside(config: DebugConfiguration, index: number, bufferId: number | null): void {
+    void this.launch(config, index, bufferId).catch((e: unknown) =>
       this.host.run(async () => this.host.flash(e instanceof Error ? e.message : String(e), true)),
     )
   }
 
-  /** `asked`: the preLaunchTask question was answered already (before
-   * the trust question). */
-  private async launch(config: DebugConfiguration, index: number, bufferId: number | null, asked: boolean): Promise<void> {
-    if (!asked && !(await this.beforeLaunch(config))) return
+  /** Trust, then inputs, then the preLaunchTask, then the adapter: the
+   * server says which comes next. */
+  private async launch(config: DebugConfiguration, index: number, bufferId: number | null): Promise<void> {
     const inputs: Record<string, string> = {}
+    let preLaunch: string | null = null
     for (;;) {
-      const result = await this.rpc.call("debug/start", { index, name: config.name, bufferId, inputs })
+      const params: DebugStartParams = { index, name: config.name, bufferId, inputs, preLaunchTaskDone: preLaunch !== null }
+      const result: DebugStartResult = await this.rpc.call("debug/start", params)
       if (result.kind === "started") {
-        this.running = config
+        this.tasks = { preLaunch, postDebug: result.postDebugTask ?? null }
         return this.host.run(async () => this.host.showConsole(false))
       }
       if (result.kind === "untrusted") {
-        return this.host.run(async () => this.host.askTrust(async () => this.launchAside(config, index, bufferId, true)))
+        return this.host.run(async () => this.host.askTrust(async () => this.launchAside(config, index, bufferId)))
+      }
+      if (result.kind === "preLaunchTask") {
+        if (!(await this.preLaunch(result.label))) return
+        preLaunch = result.label
+        continue
       }
       for (const input of result.inputs) {
         const value = await this.askInput(input)

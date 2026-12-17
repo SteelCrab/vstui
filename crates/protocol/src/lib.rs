@@ -9,12 +9,16 @@ use ts_rs::TS;
 pub mod bindings;
 mod debug;
 mod language;
+mod snippets;
+mod tasks;
 mod terminal;
 mod trust;
 mod variables;
 
 pub use debug::*;
 pub use language::*;
+pub use snippets::*;
+pub use tasks::*;
 pub use terminal::*;
 pub use trust::*;
 pub use variables::*;
@@ -123,6 +127,14 @@ methods! {
     "debug/removeAllBreakpoints" => DebugRemoveAllBreakpoints(Empty) -> Empty;
     "debug/setWatches" => DebugSetWatches(DebugWatchesParams) -> Empty;
     "debug/runInTerminalDone" => DebugRunInTerminalDone(DebugRunInTerminalDoneParams) -> Empty;
+    "snippets/list" => SnippetsList(SnippetsListParams) -> SnippetsListResult;
+    "snippets/completion" => SnippetsCompletion(BufferRef) -> CompletionResult;
+    "snippets/insert" => SnippetsInsert(SnippetsInsertParams) -> BufferState;
+    "snippets/contribute" => SnippetsContribute(SnippetsContributeParams) -> Empty;
+    "snippets/file" => SnippetsFile(SnippetsFileParams) -> SnippetsFileResult;
+    "tasks/list" => TasksList(Empty) -> TasksListResult;
+    "tasks/resolve" => TasksResolve(TasksResolveParams) -> TasksResolveResult;
+    "tasks/configure" => TasksConfigure(TasksConfigureParams) -> TasksConfigureResult;
     "shutdown" => Shutdown(Empty) -> Empty;
 }
 
@@ -725,6 +737,12 @@ pub enum EditorCommand {
     /// Selects chars `start..end` of a 0-based line, as a search result
     /// gives them, and scrolls it into view.
     Select { line: u32, start: u32, end: u32 },
+    /// Snippet mode: the next tab stop (Tab).
+    NextTabstop,
+    /// Snippet mode: the tab stop before (Shift+Tab).
+    PrevTabstop,
+    /// Ends snippet mode (Escape).
+    LeaveSnippet,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -891,6 +909,10 @@ pub struct BufferState {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Present in snippet mode.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<SnippetMode>,
     pub frame: Frame,
 }
 

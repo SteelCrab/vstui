@@ -8,6 +8,8 @@ import { DEBUG_COMMANDS } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
 import type { EditorAction, GlobalAction, LanguageCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
+import type { SnippetCommand } from "./snippets-ui"
+import type { TaskCommand } from "./tasks-ui"
 
 export type Action = GlobalAction | EditorAction
 
@@ -22,11 +24,13 @@ export type CommandSpec = {
   keys?: DefaultKey[]
   /** When the default keys apply. */
   when?: string
+  /** Other names the palette finds the command by. */
+  aliases?: string[]
   action: Action
 }
 
 /** A command the palette lists. Extension commands come with their own ids. */
-export type Command = { id: string; title: string; action: Action }
+export type Command = { id: string; title: string; aliases?: string[]; action: Action }
 
 type EditorCommandType =
   | "undo"
@@ -48,6 +52,10 @@ const move = (motion: MotionKind, extend: boolean): EditorAction => ({ kind: "co
 const TEXT = "editorTextFocus"
 const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
 const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
+const tasks = (command: TaskCommand): GlobalAction => ({ kind: "tasks", command })
+const snippets = (command: SnippetCommand): GlobalAction => ({ kind: "snippets", command })
+/** Snippet mode's keys; the open completion list takes its keys first. */
+const SNIPPET_MODE = "editorTextFocus && inSnippetMode && !suggestWidgetVisible"
 
 /** VS Code's cursor commands: `cursorLeft`, and `cursorLeftSelect` with Shift. */
 function cursor(id: string, motion: MotionKind, keys: string[]): CommandSpec[] {
@@ -200,6 +208,39 @@ export const COMMANDS: CommandSpec[] = [
     title: "Terminal: Send Custom Sequence to Terminal",
     action: { kind: "terminalSend" },
   },
+  // Tasks (stage 8). Ctrl+Shift+B needs the Kitty keyboard protocol;
+  // elsewhere it arrives as Ctrl+B.
+  { id: "workbench.action.tasks.runTask", title: "Tasks: Run Task", action: tasks("runTask") },
+  { id: "workbench.action.tasks.build", title: "Tasks: Run Build Task", keys: ["ctrl+shift+b"], when: "taskCommandsRegistered", action: tasks("build") },
+  { id: "workbench.action.tasks.test", title: "Tasks: Run Test Task", action: tasks("test") },
+  { id: "workbench.action.tasks.terminate", title: "Tasks: Terminate Task", action: tasks("terminate") },
+  { id: "workbench.action.tasks.restartTask", title: "Tasks: Restart Running Task", action: tasks("restart") },
+  { id: "workbench.action.tasks.reRunTask", title: "Tasks: Rerun Last Task", action: tasks("rerun") },
+  { id: "workbench.action.tasks.showTasks", title: "Tasks: Show Running Tasks", action: tasks("showRunning") },
+  { id: "workbench.action.tasks.configureTaskRunner", title: "Tasks: Configure Task", action: tasks("configure") },
+  { id: "workbench.action.tasks.configureDefaultBuildTask", title: "Tasks: Configure Default Build Task", action: tasks("configureDefaultBuild") },
+  { id: "workbench.action.tasks.configureDefaultTestTask", title: "Tasks: Configure Default Test Task", action: tasks("configureDefaultTest") },
+  // Snippets (stage 8). Snippet mode's keys come after `tab` and Escape's
+  // other commands: they win where their `when` holds.
+  { id: "editor.action.insertSnippet", title: "Snippets: Insert Snippet", action: snippets("insert") },
+  // VS Code's earlier name is still found.
+  {
+    id: "workbench.action.openSnippets",
+    title: "Snippets: Configure Snippets",
+    aliases: ["Preferences: Configure User Snippets"],
+    action: snippets("configure"),
+  },
+  { id: "jumpToNextSnippetPlaceholder", keys: ["tab"], when: `${SNIPPET_MODE} && hasNextTabstop`, action: snippets("next") },
+  { id: "jumpToPrevSnippetPlaceholder", keys: ["shift+tab"], when: `${SNIPPET_MODE} && hasPrevTabstop`, action: snippets("prev") },
+  { id: "leaveSnippet", keys: ["escape", "shift+escape"], when: SNIPPET_MODE, action: snippets("leave") },
+  // editor.tabCompletion: Tab after a snippet's prefix inserts it; where
+  // the `when` does not hold, `tab` indents and nothing is asked.
+  {
+    id: "insertBestCompletion",
+    keys: ["tab"],
+    when: "config.editor.tabCompletion != 'off' && editorTextFocus && !editorReadonly && !inSnippetMode && !suggestWidgetVisible && atEndOfWord",
+    action: snippets("tabComplete"),
+  },
   // The picker's commands, for keybindings.json: VS Code has no default
   // keys for them on Linux.
   { id: "workbench.action.quickOpenSelectNext", when: "inQuickOpen", action: { kind: "pickerKey", key: "down" } },
@@ -220,7 +261,7 @@ export function commandSpec(id: string): CommandSpec | undefined {
 
 /** Built-in commands with a title, then `extra` (the extensions'). */
 function listed(extra: Command[]): { itemId: string; command: Command }[] {
-  const builtin = COMMANDS.flatMap((c) => (c.title ? [{ itemId: c.id, command: { id: c.id, title: c.title, action: c.action } }] : []))
+  const builtin = COMMANDS.flatMap((c) => (c.title ? [{ itemId: c.id, command: { id: c.id, title: c.title, aliases: c.aliases, action: c.action } }] : []))
   return [...builtin, ...extra.map((command) => ({ itemId: `ext:${command.id}`, command }))]
 }
 
@@ -229,7 +270,10 @@ export function commandItems(query: string, extra: Command[], keyLabel: (id: str
   return listed(extra)
     .flatMap((entry, order) => {
       const match = fuzzyMatch(query, entry.command.title)
-      return match ? [{ ...entry, order, match }] : []
+      if (match) return [{ ...entry, order, match }]
+      // Found by another name: nothing of the title to mark.
+      const scores = (entry.command.aliases ?? []).flatMap((alias) => fuzzyMatch(query, alias)?.score ?? [])
+      return scores.length ? [{ ...entry, order, match: { score: Math.max(...scores), indices: [] as number[] } }] : []
     })
     .sort((a, b) => b.match.score - a.match.score || a.order - b.order)
     .map(({ itemId, command, match }) => ({ id: itemId, label: command.title, labelMatches: match.indices, keys: keyLabel(command.id) }))

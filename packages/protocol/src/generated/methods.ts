@@ -98,7 +98,18 @@ import type { SettingsFileResult } from "./SettingsFileResult";
 import type { SettingsResult } from "./SettingsResult";
 import type { SettingsState } from "./SettingsState";
 import type { SettingsUpdateParams } from "./SettingsUpdateParams";
+import type { SnippetsContributeParams } from "./SnippetsContributeParams";
+import type { SnippetsFileParams } from "./SnippetsFileParams";
+import type { SnippetsFileResult } from "./SnippetsFileResult";
+import type { SnippetsInsertParams } from "./SnippetsInsertParams";
+import type { SnippetsListParams } from "./SnippetsListParams";
+import type { SnippetsListResult } from "./SnippetsListResult";
 import type { SymbolsResult } from "./SymbolsResult";
+import type { TasksConfigureParams } from "./TasksConfigureParams";
+import type { TasksConfigureResult } from "./TasksConfigureResult";
+import type { TasksListResult } from "./TasksListResult";
+import type { TasksResolveParams } from "./TasksResolveParams";
+import type { TasksResolveResult } from "./TasksResolveResult";
 import type { TerminalCreateParams } from "./TerminalCreateParams";
 import type { TerminalCreateResult } from "./TerminalCreateResult";
 import type { TerminalExitParams } from "./TerminalExitParams";
@@ -202,6 +213,14 @@ export interface Methods {
   "debug/removeAllBreakpoints": { params: Empty; result: Empty };
   "debug/setWatches": { params: DebugWatchesParams; result: Empty };
   "debug/runInTerminalDone": { params: DebugRunInTerminalDoneParams; result: Empty };
+  "snippets/list": { params: SnippetsListParams; result: SnippetsListResult };
+  "snippets/completion": { params: BufferRef; result: CompletionResult };
+  "snippets/insert": { params: SnippetsInsertParams; result: BufferState };
+  "snippets/contribute": { params: SnippetsContributeParams; result: Empty };
+  "snippets/file": { params: SnippetsFileParams; result: SnippetsFileResult };
+  "tasks/list": { params: Empty; result: TasksListResult };
+  "tasks/resolve": { params: TasksResolveParams; result: TasksResolveResult };
+  "tasks/configure": { params: TasksConfigureParams; result: TasksConfigureResult };
   "shutdown": { params: Empty; result: Empty };
 }
 

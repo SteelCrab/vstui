@@ -53,17 +53,29 @@ pub struct DebugStartParams {
     pub buffer_id: Option<u32>,
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
+    /// The configuration's `preLaunchTask` ran (or the person chose to
+    /// debug anyway): start the adapter.
+    #[serde(default)]
+    pub pre_launch_task_done: bool,
 }
 
 /// What `debug/start` did.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DebugStartResult {
-    Started,
-    /// Ask for these, then start again with their values.
-    NeedsInputs {
-        inputs: Vec<VariableInput>,
+    Started {
+        /// The configuration's `postDebugTask`, its variables resolved: the
+        /// UI runs it when the session ends.
+        #[ts(optional)]
+        #[serde(default, rename = "postDebugTask", skip_serializing_if = "Option::is_none")]
+        post_debug_task: Option<String>,
     },
+    /// Run this task (the `preLaunchTask`, its variables resolved;
+    /// `${defaultBuildTask}` as it is), then start again with
+    /// `preLaunchTaskDone`.
+    PreLaunchTask { label: String },
+    /// Ask for these, then start again with their values.
+    NeedsInputs { inputs: Vec<VariableInput> },
     /// The workspace is not trusted (Restricted Mode): nothing started.
     Untrusted,
 }

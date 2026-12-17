@@ -4,4 +4,9 @@ import type { VariableInput } from "./VariableInput";
 /**
  * What `debug/start` did.
  */
-export type DebugStartResult = { "kind": "started" } | { "kind": "needsInputs", inputs: Array<VariableInput>, } | { "kind": "untrusted" };
+export type DebugStartResult = { "kind": "started", 
+/**
+ * The configuration's `postDebugTask`, its variables resolved: the
+ * UI runs it when the session ends.
+ */
+postDebugTask?: string, } | { "kind": "preLaunchTask", label: string, } | { "kind": "needsInputs", inputs: Array<VariableInput>, } | { "kind": "untrusted" };

@@ -11,6 +11,7 @@ use crate::buffer::Buffer;
 use crate::diagnostic::{self, Diagnostic};
 use crate::diff::{LineChange, line_changes};
 use crate::search::{FindStatus, Matcher, Query};
+use crate::snippet::{DocumentVariables, Layout, Session, SnippetEnv, SnippetState};
 use crate::syntax::{Lang, Syntax};
 use crate::view::{Frame, View};
 
@@ -61,6 +62,8 @@ pub struct Document {
     /// Edits are refused by the server, such as in an extension's output.
     pub read_only: bool,
     pub view: View,
+    /// Snippet mode: the tab stops of the snippet inserted last.
+    snippet: Option<Session>,
 }
 
 /// An active find query and its matches in the current text.
@@ -115,6 +118,7 @@ impl Document {
             is_virtual: false,
             read_only: false,
             view: View::new(80, 24),
+            snippet: None,
         })
     }
 
@@ -138,6 +142,7 @@ impl Document {
             is_virtual: true,
             read_only: false,
             view: View::new(80, 24),
+            snippet: None,
         }
     }
 
@@ -216,6 +221,98 @@ impl Document {
             diagnostic::shift(&mut self.diagnostics, &edits);
             self.refresh_changes();
         }
+        if let Some(session) = &mut self.snippet {
+            session.shift(&edits);
+            // A cursor outside the snippet ends snippet mode.
+            if !session.covers(self.buffer.selections()) {
+                self.snippet = None;
+            }
+        }
+    }
+
+    /// Replaces `range` with a snippet: its lines get the indent of the
+    /// line, its tabs follow the indent settings, and its first tab stop is
+    /// selected (snippet mode). Without tab stops the cursor goes to its
+    /// final stop. One undo step.
+    pub fn insert_snippet(&mut self, range: Range<usize>, snippet: &str, env: &SnippetEnv) {
+        let text = self.buffer.text();
+        let range = range.start.min(text.len_chars())..range.end.min(text.len_chars());
+        let line = text.char_to_line(range.start);
+        let line_start = text.line_to_char(line);
+        let line_text = text.line(line).to_string();
+        let line_text = line_text.trim_end_matches('\n');
+        let indent: String = line_text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let tab = self.buffer.insert_spaces().then(|| " ".repeat(self.buffer.tab_width()));
+        let before = text.slice(line_start..range.start).to_string();
+        let layout = Layout { indent, tab, line_start: before.trim().is_empty() };
+        let selection = self.buffer.primary();
+        let vars = DocumentVariables {
+            selected_text: text.slice(selection.start()..selection.end()).to_string(),
+            current_line: line_text.to_string(),
+            current_word: word_at(text, selection.head),
+            line_index: text.char_to_line(selection.head),
+            path: &self.path,
+            env,
+        };
+        let expanded = crate::snippet::expand(&crate::snippet::parse(snippet), &vars, &layout);
+        let at = range.start;
+        let end = expanded.stops.last().and_then(|s| s.occurrences.first()).map_or(0..0, |o| o.range.clone());
+        let session = Session::new(expanded.clone(), at);
+        self.snippet = None;
+        self.apply(|b| b.apply_edits(vec![(range, expanded.text)], Some(0)));
+        match session {
+            Some(session) => {
+                let ranges = session.editable();
+                self.snippet = Some(session);
+                self.apply(|b| b.select_ranges(&ranges, 0));
+            }
+            None => {
+                let end = end.start + at..end.end + at;
+                self.apply(|b| b.select_ranges(std::slice::from_ref(&end), 0));
+            }
+        }
+        self.view.scroll_to_cursor(&self.buffer);
+    }
+
+    /// Snippet mode, if on.
+    pub fn snippet_state(&self) -> Option<SnippetState> {
+        self.snippet.as_ref().map(Session::state)
+    }
+
+    /// Tab in snippet mode: the next tab stop, or the final one, which ends
+    /// snippet mode. Transformed mirrors of the stop left are updated.
+    pub fn next_tabstop(&mut self) {
+        self.jump(1);
+    }
+
+    /// Shift+Tab in snippet mode: the tab stop before.
+    pub fn prev_tabstop(&mut self) {
+        self.jump(-1);
+    }
+
+    /// Ends snippet mode; the selections stay.
+    pub fn leave_snippet(&mut self) {
+        self.snippet = None;
+    }
+
+    fn jump(&mut self, delta: isize) {
+        let Some(session) = &self.snippet else { return };
+        for (i, range, text) in session.transforms(self.buffer.text()) {
+            let len = text.chars().count();
+            self.apply(|b| b.apply_edits(vec![(range.clone(), text)], None));
+            if let Some(session) = &mut self.snippet {
+                session.set_range(i, range.start..range.start + len);
+            }
+        }
+        let Some(session) = &mut self.snippet else { return };
+        let ranges = if session.go(delta) {
+            session.editable()
+        } else {
+            let end = session.final_range();
+            self.snippet = None;
+            vec![end]
+        };
+        self.edit(|b| b.select_ranges(&ranges, 0));
     }
 
     /// Sets the text the gutter compares with; CRLF counts as LF, as in the
@@ -405,6 +502,18 @@ impl Document {
         let matches = self.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
         self.view.render_marked(&self.buffer, &styles, matches, &self.changes, &self.diagnostics)
     }
+}
+
+/// The word (letters, digits, `_`) around char `pos`.
+fn word_at(text: &Rope, pos: usize) -> Option<String> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let line = text.char_to_line(pos);
+    let start = text.line_to_char(line);
+    let chars: Vec<char> = text.line(line).chars().collect();
+    let at = pos - start;
+    let from = (0..at).rev().take_while(|&i| is_word(chars[i])).last().unwrap_or(at);
+    let to = (at..chars.len()).take_while(|&i| is_word(chars[i])).last().map_or(at, |i| i + 1);
+    (from < to).then(|| chars[from..to].iter().collect())
 }
 
 #[cfg(test)]
