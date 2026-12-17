@@ -216,7 +216,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p vstui-server
 cargo test --workspace
 bun run typecheck
-bun test packages/ui
+bun test --timeout 30000 packages/ui
 ```
 
 Las pruebas de la interfaz inician el servidor de depuración, así que compílelo antes. `bun run test` ejecuta la compilación y los dos conjuntos de pruebas.

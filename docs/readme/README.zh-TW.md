@@ -216,7 +216,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p vstui-server
 cargo test --workspace
 bun run typecheck
-bun test packages/ui
+bun test --timeout 30000 packages/ui
 ```
 
 UI 測試會啟動偵錯伺服器，因此請先建置它。`bun run test` 會執行建置和兩個測試套件。

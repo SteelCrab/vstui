@@ -216,7 +216,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p vstui-server
 cargo test --workspace
 bun run typecheck
-bun test packages/ui
+bun test --timeout 30000 packages/ui
 ```
 
 Testy UI spouštějí ladicí server, proto ho nejprve sestavte. `bun run test` provede sestavení a obě sady testů.

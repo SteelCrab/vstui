@@ -1,9 +1,10 @@
 // A debug adapter for the end-to-end tests: it speaks DAP on stdin and
 // stdout and "runs" the launch configuration's `program` file line by line.
 // It stops at the first breakpoint, steps one line per Step Over, and ends
-// on Continue. It never answers the expression `hang`.
+// on Continue. It never answers the expression `hang`. With `launchLog` in
+// the configuration, each launch adds a line to that file.
 
-export {}
+import { appendFileSync } from "node:fs"
 
 let seq = 0
 let program = ""
@@ -30,6 +31,7 @@ function handle(request: { seq: number; command: string; arguments?: Record<stri
       return reply({ supportsConfigurationDoneRequest: true, supportsSetVariable: true })
     case "launch":
       program = String(args.program)
+      if (args.launchLog) appendFileSync(String(args.launchLog), "launch\n")
       reply()
       emit("output", { category: "stdout", output: `started ${program.split("/").pop()}\n` })
       return emit("initialized")

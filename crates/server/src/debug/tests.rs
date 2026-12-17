@@ -600,6 +600,24 @@ fn stop_disconnects_and_terminates_a_launched_program() {
 }
 
 #[test]
+fn stop_after_restart_ends_the_session() {
+    let (mut h, _config) = harness(handler(|_, _| None));
+    h.stopped();
+    // Both come before the adapter answers the disconnect: the stop wins.
+    h.request("debug/restart", json!({}));
+    h.request("debug/stop", json!({}));
+    h.wait_end();
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        if let Ok(event) = h.rx.recv_timeout(Duration::from_millis(20)) {
+            h.write_lines(event);
+        }
+    }
+    assert_eq!(h.started.lock().unwrap().len(), 1, "no new adapter");
+    assert!(h.state().session.is_none());
+}
+
+#[test]
 fn the_exit_code_of_a_program_the_user_stopped_is_not_important() {
     let (mut h, _config) = harness(handler(|m, out| {
         (command(m) == "disconnect").then(|| {

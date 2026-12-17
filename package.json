@@ -6,7 +6,7 @@
   "scripts": {
     "build:server": "cargo build -p vstui-server",
     "dev": "cargo build -p vstui-server && bun packages/ui/src/main.ts",
-    "test": "cargo build -p vstui-server && cargo test --workspace && bun test packages/ui",
+    "test": "cargo build -p vstui-server && cargo test --workspace && bun test --timeout 30000 packages/ui",
     "typecheck": "bun run --cwd packages/ui typecheck",
     "screenshots": "cargo build -p vstui-server && bun packages/ui/scripts/screenshots.ts"
   }

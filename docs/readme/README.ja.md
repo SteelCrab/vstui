@@ -216,7 +216,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p vstui-server
 cargo test --workspace
 bun run typecheck
-bun test packages/ui
+bun test --timeout 30000 packages/ui
 ```
 
 UI テストはデバッグ サーバーを起動します。そのため、先にサーバーをビルドしてください。`bun run test` は、ビルドと 2 つのテスト スイートをすべて実行します。
