@@ -2,8 +2,7 @@
 // the real server binary and a fake ssh.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { App, type AppOptions } from "../src/app"
@@ -12,6 +11,7 @@ import { STALL_MS } from "../src/workbench"
 import type { LaunchTarget } from "../src/cli"
 import { writeExtension } from "./extension-harness"
 import { fakeSsh, removeFakes, type FakeSsh, type FakeSshOptions } from "./fake-ssh"
+import { tempDir } from "./temp"
 
 // Each connection copies the debug server binary to the fake remote home.
 setDefaultTimeout(30_000)
@@ -36,12 +36,12 @@ async function setup(
   extensions: AppOptions["extensions"] = false,
 ): Promise<Env> {
   const ssh = fakeSsh(sshOptions)
-  const local = realpathSync(mkdtempSync(join(tmpdir(), "vstui-app-local-")))
+  const local = realpathSync(tempDir("vstui-app-local-"))
   writeFileSync(join(local, "local.txt"), "on this machine\n")
   const remote = join(ssh.home, "proj")
   mkdirSync(remote)
   writeFileSync(join(remote, "hello.txt"), "hi there\n")
-  const config = mkdtempSync(join(tmpdir(), "vstui-app-config-"))
+  const config = tempDir("vstui-app-config-")
   const sshConfig = join(config, "ssh_config")
   writeFileSync(sshConfig, "Host box\n  HostName box.example\n")
   // Workspace Trust off: these tests are not about its prompt.
@@ -52,8 +52,8 @@ async function setup(
   e.app = new App(t.renderer, {
     serverBinary: SERVER,
     localFolder: local,
-    logDir: mkdtempSync(join(tmpdir(), "vstui-app-logs-")),
-    env: { VSTUI_CONFIG_DIR: config, HOME: mkdtempSync(join(tmpdir(), "vstui-app-home-")) },
+    logDir: tempDir("vstui-app-logs-"),
+    env: { VSTUI_CONFIG_DIR: config, HOME: tempDir("vstui-app-home-") },
     onQuit: () => void e.quits++,
     clipboard: { write: () => {} },
     extensions,
@@ -145,7 +145,7 @@ describe("app", () => {
   })
 
   test("closing the connection returns to the folder vstui opened", async () => {
-    const sub = realpathSync(mkdtempSync(join(tmpdir(), "vstui-app-sub-")))
+    const sub = realpathSync(tempDir("vstui-app-sub-"))
     writeFileSync(join(sub, "opened.txt"), "x\n")
     const { t } = await setup({ kind: "local", path: sub })
     await shows(t, "opened.txt")
@@ -276,11 +276,30 @@ describe("app", () => {
     expect(e.app.current).toBeNull()
   })
 
+  test("terminate (the terminal went away) stops the servers without asking about unsaved changes, and quits no window", async () => {
+    const e = await setup()
+    await shows(e.t, "local.txt")
+    const server = e.app.current!.server
+    e.t.mockInput.pressKey("p", { ctrl: true })
+    await e.t.mockInput.typeText("local")
+    await shows(e.t, "local.txt")
+    e.t.mockInput.pressEnter()
+    await shows(e.t, "on this machine")
+    await e.t.mockInput.typeText("unsaved ")
+    await shows(e.t, "unsaved on this machine")
+    await e.app.terminate(2000)
+    expect(e.app.current).toBeNull()
+    expect(readFileSync(join(e.local, "local.txt"), "utf8")).toBe("on this machine\n")
+    expect(await Promise.race([server.exited.then(() => true), Bun.sleep(1000).then(() => false)])).toBe(true)
+    // main.ts exits by itself: onQuit is the Quit of a window.
+    expect(e.quits).toBe(0)
+  })
+
   describe("extensions", () => {
     /** An installed extension whose command reads hello.txt through `workspace.fs`;
      * its `deactivate` writes a line to a file on this machine. */
     function probe(): { dir: string; log: string; hosts: HostConnection[]; options: AppOptions["extensions"] } {
-      const dir = mkdtempSync(join(tmpdir(), "vstui-app-extensions-"))
+      const dir = tempDir("vstui-app-extensions-")
       const log = join(dir, "deactivated.log")
       writeExtension(dir, {
         name: "probe",
@@ -351,6 +370,21 @@ exports.deactivate = () => require("fs").appendFileSync(${JSON.stringify(log)}, 
           // Already gone.
         }
       }
+    })
+
+    test("terminate kills a server and an extension host that hang once the grace time is over", async () => {
+      const p = probe()
+      const e = await setup({ kind: "local" }, {}, p.options)
+      await shows(e.t, "probe ready")
+      const server = e.app.current!.server
+      // Hung: neither answers `shutdown` nor reads its closed stdin.
+      process.kill(server.pid, "SIGSTOP")
+      process.kill(p.hosts[0]!.pid!, "SIGSTOP")
+      const start = Date.now()
+      await e.app.terminate(500)
+      expect(Date.now() - start).toBeLessThan(2000)
+      expect(await Promise.race([server.exited.then(() => true), Bun.sleep(1000).then(() => false)])).toBe(true)
+      expect(await ended(p.hosts[0]!, 1000)).toBe(true)
     })
   })
 })

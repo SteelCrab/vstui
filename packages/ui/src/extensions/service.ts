@@ -93,6 +93,8 @@ export class ExtensionsService {
   private readonly virtualUris = new Map<string, string>()
   private untitled = 0
   private connection: HostConnection | null = null
+  /** The host `stop` is ending, until it ended: `kill` reaches it too. */
+  private ending: HostConnection | null = null
   private restarted = false
   private stopping = false
   private settings: SettingsState | null = null
@@ -206,9 +208,19 @@ export class ExtensionsService {
     this.connection = null
     this.stopTimers()
     if (!connection) return
+    this.ending = connection
     await Promise.race([connection.peer.call("shutdown", {}).catch(() => {}), Bun.sleep(SHUTDOWN_TIMEOUT_MS)])
     connection.kill()
     await Promise.race([connection.exited, Bun.sleep(1000)])
+    this.ending = null
+  }
+
+  /** Ends the host at once, also one that `stop` is ending: the UI exits. */
+  kill(): void {
+    this.stopping = true
+    this.stopTimers()
+    this.connection?.kill()
+    this.ending?.kill()
   }
 
   /** Restarts a host that ended by itself, once. */

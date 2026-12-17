@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, existsSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync, existsSync } from "node:fs"
 import { join } from "node:path"
 import { extractZip, readZip } from "../src/extensions/zip"
 import { zip } from "./zip-writer"
+import { tempDir } from "./temp"
 
 const text = (data: Uint8Array) => new TextDecoder().decode(data)
 
@@ -35,7 +35,7 @@ describe("zip reader", () => {
   })
 
   test("extracts entries under a prefix into a folder", () => {
-    const dir = mkdtempSync(join(tmpdir(), "vstui-zip-"))
+    const dir = tempDir("vstui-zip-")
     const archive = zip([
       { name: "extension.vsixmanifest", data: "<x/>" },
       { name: "extension/package.json", data: "{}" },

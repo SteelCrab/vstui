@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import type { RemoteSshSettings } from "@vstui/protocol"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import {
   connectRemote,
@@ -15,6 +15,7 @@ import {
   type RemoteSession,
 } from "../src/ssh"
 import { fakeSsh, removeFakes, type FakeSsh } from "./fake-ssh"
+import { tempDir } from "./temp"
 
 // Each connection copies the debug server binary to the fake remote home.
 setDefaultTimeout(30_000)
@@ -35,7 +36,7 @@ afterEach(async () => {
 
 async function connect(ssh: FakeSsh, path: string, more: Partial<RemoteSshSettings> = {}) {
   const progress: string[] = []
-  const logPath = join(mkdtempSync(join(tmpdir(), "vstui-ssh-log-")), "ssh.log")
+  const logPath = join(tempDir("vstui-ssh-log-"), "ssh.log")
   const session = await connectRemote({
     host: "me@box",
     path,
@@ -175,7 +176,7 @@ describe("connectRemote", () => {
       path: "",
       settings: settings(ssh),
       localServer: SERVER,
-      logPath: join(mkdtempSync(join(tmpdir(), "vstui-ssh-log-")), "ssh.log"),
+      logPath: join(tempDir("vstui-ssh-log-"), "ssh.log"),
     }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(RemoteError)
     expect((err as Error).message).toContain("cannot start with -")
@@ -192,7 +193,7 @@ describe("connectRemote", () => {
       path: "",
       settings: settings(ssh),
       localServer: SERVER,
-      logPath: join(mkdtempSync(join(tmpdir(), "vstui-ssh-log-")), "ssh.log"),
+      logPath: join(tempDir("vstui-ssh-log-"), "ssh.log"),
       signal: controller.signal,
     }).catch((e: unknown) => e)
     expect((err as Error).message).toBe("Cancelled the connection to box.")

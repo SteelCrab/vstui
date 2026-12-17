@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { App } from "./app"
 import { parseArgs } from "./cli"
+import { exitCode, RENDERER_EXIT_SIGNALS, watchHangup, type Hangup } from "./hangup"
 import { iconSet } from "./panels"
 
 const USAGE = `Usage: vstui [folder | file]
@@ -44,6 +45,10 @@ function serverBinary(): string {
   return found
 }
 
+/** How long servers and extension hosts get to stop when the terminal goes
+ * away or SIGTERM comes, before they are killed. */
+const END_GRACE_MS = 2000
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   if (args.kind === "help") {
@@ -58,7 +63,9 @@ async function main(): Promise<void> {
   // indexed whole.)
   const localFolder = process.cwd()
 
-  const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 60 })
+  // SIGHUP and SIGTERM are not the renderer's: its handler takes the screen
+  // down and leaves the process, its servers and their shells running.
+  const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 60, exitSignals: RENDERER_EXIT_SIGNALS })
   const app = new App(renderer, {
     serverBinary: bin,
     localFolder,
@@ -69,6 +76,20 @@ async function main(): Promise<void> {
       process.exit(0)
     },
   })
+  watchHangup({ signals: process, stdin: process.stdin, stdout: process.stdout }, (hangup) => void end(hangup))
+
+  /** Ends like a terminal program that lost its terminal or got SIGTERM:
+   * the servers stop (or are killed after `END_GRACE_MS`), and the screen
+   * is restored only if the terminal is still there. */
+  async function end(hangup: Hangup): Promise<void> {
+    const code = exitCode(hangup)
+    // Whatever hangs, the process ends.
+    setTimeout(() => process.exit(code), END_GRACE_MS + 1000)
+    await app.terminate(END_GRACE_MS)
+    if (!hangup.terminalGone) renderer.destroy()
+    process.exit(code)
+  }
+
   try {
     await app.start(target)
   } catch (e) {

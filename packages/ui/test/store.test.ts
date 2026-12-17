@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { ExtensionStore, extensionsDir } from "../src/extensions/store"
 import { sampleExtension, vsix, zip } from "./zip-writer"
+import { tempDir } from "./temp"
 
-const fresh = () => new ExtensionStore(mkdtempSync(join(tmpdir(), "vstui-store-")))
+const fresh = () => new ExtensionStore(tempDir("vstui-store-"))
 
 describe("extension store", () => {
   test("the folder comes from VSTUI_EXTENSIONS_DIR, else ~/.vstui/extensions", () => {
@@ -73,7 +74,7 @@ describe("extension store", () => {
   })
 
   test("a VSIX whose name, publisher or version would leave the folder is refused and touches nothing", () => {
-    const parent = mkdtempSync(join(tmpdir(), "vstui-store-parent-"))
+    const parent = tempDir("vstui-store-parent-")
     const store = new ExtensionStore(join(parent, "extensions"))
     store.installVsix(vsix(sampleExtension({ name: "good" })), "vsix")
     const victim = join(parent, "victim")
@@ -105,7 +106,7 @@ describe("extension store", () => {
   })
 
   test("an extensions.json entry that points outside the folder is never removed", () => {
-    const parent = mkdtempSync(join(tmpdir(), "vstui-store-parent-"))
+    const parent = tempDir("vstui-store-parent-")
     const store = new ExtensionStore(join(parent, "extensions"))
     mkdirSync(store.root)
     const victim = join(parent, "victim")

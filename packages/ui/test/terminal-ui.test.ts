@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { KeyInput } from "../src/keymap"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { TerminalUi } from "../src/terminal-ui"
+import { tempDir } from "./temp"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 
@@ -17,9 +17,9 @@ afterEach(async () => {
 /** A TerminalUi on a real server whose shell is /bin/sh with a fixed prompt
  * and a temp HOME. */
 async function setup(): Promise<{ ui: TerminalUi; flashes: string[] }> {
-  const dir = mkdtempSync(join(tmpdir(), "vstui-tui-"))
-  const config = mkdtempSync(join(tmpdir(), "vstui-config-"))
-  const home = mkdtempSync(join(tmpdir(), "vstui-term-home-"))
+  const dir = tempDir("vstui-tui-")
+  const config = tempDir("vstui-config-")
+  const home = tempDir("vstui-term-home-")
   const settings = { "terminal.integrated.shell": "/bin/sh", "terminal.integrated.env": { PS1: "$ ", HOME: home, ENV: null } }
   writeFileSync(join(config, "settings.json"), JSON.stringify(settings))
   const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config })
