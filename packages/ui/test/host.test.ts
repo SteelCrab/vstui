@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { processLauncher, type HostConnection } from "../src/extensions/client"
 import { rig, start, until, writeExtension, type Rig } from "./extension-harness"
 import { fakeGallery } from "./fake-gallery"
+import { processInfo, running } from "./process"
 import { sampleExtension, vsix } from "./zip-writer"
 
 let r: Rig | null = null
@@ -496,17 +497,11 @@ exports.activate = () => vscode.commands.registerCommand("spin.go", () => { whil
     await start(r)
     await until(() => existsSync(pidFile), "the child", 10_000)
     const pid = Number(readFileSync(pidFile, "utf8"))
-    const alive = () => {
-      try {
-        process.kill(pid, 0)
-        return true
-      } catch {
-        return false
-      }
-    }
-    expect(alive()).toBe(true)
+    expect(running(pid)).toBe(true)
     await r.service.stop()
-    await until(() => !alive(), "the child stopped", 10_000)
+    await until(() => !running(pid), "the child stopped", 10_000).catch((e: Error) => {
+      throw new Error(`${e.message}: ${processInfo(pid)}`)
+    })
   }, 20_000)
 
   /** Opens `a.rs` in a tab the host knows. */
