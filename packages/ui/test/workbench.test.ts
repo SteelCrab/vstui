@@ -2029,10 +2029,28 @@ exports.activate = (context) => {
     await until(t, (f) => f.includes("⊗ 0 ⚠ 0") && f.includes("No problems have been detected"), "no problems")
   })
 
+  /** Shows the hover until the extension's part is in it. The extension
+   * activates on the file's language: a hover asked before that has only
+   * the language server's part ("The fn word." at the file's start). */
+  async function hoverWithHelper(t: TestRendererSetup): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      hover(t)
+      await shows(t, "The fn word.")
+      const deadline = Date.now() + 500
+      while (Date.now() < deadline) {
+        await t.renderOnce()
+        if (t.captureCharFrame().includes("Helper hover for rust")) return
+        await Bun.sleep(10)
+      }
+      if (attempt === 20) throw new Error("the extension's hover never showed")
+      t.mockInput.pressEscape()
+      await until(t, (f) => !f.includes("The fn word."), "the hover closed")
+    }
+  }
+
   test("providers are asked by the language files.associations gives, and only for their language", async () => {
     const { t } = await start("c.myrs")
-    hover(t)
-    await shows(t, "Helper hover for rust")
+    await hoverWithHelper(t)
     t.mockInput.pressEscape()
     // Escape and Ctrl+P sent together read as Ctrl+Alt+P.
     await until(t, (f) => !f.includes("Helper hover"), "the hover closed")
