@@ -25,6 +25,7 @@
 - **工作區信任**：在你信任某個資料夾之前，該資料夾中的任何內容都不會執行。語言伺服器會等待，工作和偵錯工作階段會先詢問你。
 - **代理程式檢視**：與以命令列程式形式執行的程式碼代理程式聊天（設定 `agents.provider`）。
 - **Markdown 預覽** (Ctrl+Shift+V、Ctrl+K V)：支援 `markdown.*` 設定。
+- **顯示語言**：除英文外，還支援與 VS Code 語言套件相同的 14 種介面語言 (Configure Display Language、`--locale`)。
 
 ## 需求
 
@@ -65,6 +66,7 @@ bun link
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui 使用 VS Code 的命令名稱，以及它在 Linux 和 Windows 上的預�
 | 鍵盤快速鍵 | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | 色彩佈景主題 | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Markdown 預覽、在側邊開啟預覽 | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| 變更顯示語言 | | Configure Display Language |
 | 延伸模組 | Ctrl+Shift+X | View: Show Extensions |
 | 代理程式 | Ctrl+Alt+I | Agents: Open Chat |
 | 結束 | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui 讀取 VS Code 的檔案格式（可含註解的 JSON）。
 | 鍵盤快速鍵 | `~/.config/vstui/keybindings.json` |
 | 使用者程式碼片段 | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | 信任的資料夾 | `~/.config/vstui/trusted-folders.json` |
+| 顯示語言 | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | 工作區設定 | `.vscode/settings.json`, `.vstui/settings.json`（兩者都存在時，以後者為準） |
 | 工作 | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | 啟動設定 | `.vscode/launch.json`, `.vstui/launch.json` |

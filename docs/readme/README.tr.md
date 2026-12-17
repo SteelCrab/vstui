@@ -25,6 +25,7 @@ Terminal için, VS Code gibi çalışan bir kod düzenleyicisi: aynı komutlar, 
 - **Çalışma Alanı Güveni**: siz güvenmeden bir klasörden hiçbir şey çalışmaz. Dil sunucuları bekler; görevler ve hata ayıklama oturumları önce sorar.
 - **Ajanlar görünümü**: komut satırı programı olarak çalışan bir kodlama ajanıyla sohbet edin (`agents.provider` ayarı).
 - **Markdown önizlemesi** (Ctrl+Shift+V, Ctrl+K V), `markdown.*` ayarlarıyla.
+- **Görüntüleme dilleri**: İngilizcenin yanı sıra VS Code dil paketlerindeki 14 dilde arayüz (Configure Display Language, `--locale`).
 
 ## Gereksinimler
 
@@ -65,6 +66,7 @@ Bu, `vstui` komutunu Bun'ın genel bin klasörüne koyar (varsayılan olarak `~/
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşla
 | Klavye kısayolları | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Renk teması | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Markdown önizlemesi, yanda önizleme | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Görüntüleme dilini değiştirme | | Configure Display Language |
 | Uzantılar | Ctrl+Shift+X | View: Show Extensions |
 | Ajanlar | Ctrl+Alt+I | Agents: Open Chat |
 | Çıkış | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui, VS Code'un dosya biçimlerini (yorum içerebilen JSON) okur.
 | Klavye kısayolları | `~/.config/vstui/keybindings.json` |
 | Kullanıcı kod parçacıkları | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Güvenilen klasörler | `~/.config/vstui/trusted-folders.json` |
+| Görüntüleme dili | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Çalışma alanı ayarları | `.vscode/settings.json`, `.vstui/settings.json` (ikisi de varsa bu geçerli olur) |
 | Görevler | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Başlatma yapılandırmaları | `.vscode/launch.json`, `.vstui/launch.json` |

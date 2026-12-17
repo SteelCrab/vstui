@@ -25,6 +25,7 @@ Kódszerkesztő a terminálhoz, amely úgy működik, mint a VS Code: ugyanazok 
 - **Munkaterület megbízhatósága**: a mappából semmi nem fut, amíg meg nem bízik benne. A nyelvi kiszolgálók várnak, a feladatok és a hibakeresési munkamenetek pedig előbb rákérdeznek.
 - **Agents nézet**: csevegés egy kódoló ügynökkel, amely parancssori programként fut (`agents.provider` beállítás).
 - **Markdown-előnézet** (Ctrl+Shift+V, Ctrl+K V), `markdown.*` beállításokkal.
+- **Megjelenítési nyelvek**: a felület a VS Code nyelvi csomagjainak 14 nyelvén az angol mellett (Configure Display Language, `--locale`).
 
 ## Követelmények
 
@@ -65,6 +66,7 @@ Ez a `vstui` parancsot a Bun globális bin mappájába helyezi (alapértelmezés
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-bi
 | Billentyűparancsok | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Színtéma | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Markdown-előnézet, előnézet oldalt | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| A megjelenítési nyelv módosítása | | Configure Display Language |
 | Bővítmények | Ctrl+Shift+X | View: Show Extensions |
 | Agents | Ctrl+Alt+I | Agents: Open Chat |
 | Kilépés | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ A vstui a VS Code fájlformátumait olvassa (JSON megjegyzésekkel).
 | Billentyűparancsok | `~/.config/vstui/keybindings.json` |
 | Felhasználói kódrészletek | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Megbízható mappák | `~/.config/vstui/trusted-folders.json` |
+| Megjelenítési nyelv | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Munkaterület-beállítások | `.vscode/settings.json`, `.vstui/settings.json` (ez az erősebb, ha mindkettő létezik) |
 | Feladatok | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Indítási konfigurációk | `.vscode/launch.json`, `.vstui/launch.json` |

@@ -25,6 +25,7 @@ Um editor de código para o terminal que funciona como o VS Code: os mesmos coma
 - **Confiança do Workspace**: nada de uma pasta é executado antes de você confiar nela. Os servidores de linguagem esperam, e as tarefas e sessões de depuração pedem confirmação antes.
 - **Agentes**: converse com um agente de programação que roda como um programa de linha de comando (configuração `agents.provider`).
 - **Visualização do Markdown** (Ctrl+Shift+V, Ctrl+K V), com as configurações `markdown.*`.
+- **Idiomas de exibição**: a interface nos 14 idiomas dos pacotes de idiomas do VS Code, além do inglês (Configure Display Language, `--locale`).
 
 ## Requisitos
 
@@ -65,6 +66,7 @@ Isso coloca `vstui` na pasta bin global do Bun (`~/.bun/bin` por padrão; `bun p
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ O vstui usa os nomes de comando do VS Code e as teclas padrão dele para Linux e
 | Atalhos de teclado | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Tema de cores | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Visualização do Markdown, visualização ao lado | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Alterar o idioma de exibição | | Configure Display Language |
 | Extensões | Ctrl+Shift+X | View: Show Extensions |
 | Agentes | Ctrl+Alt+I | Agents: Open Chat |
 | Sair | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ O vstui lê os formatos de arquivo do VS Code (JSON com comentários).
 | Atalhos de teclado | `~/.config/vstui/keybindings.json` |
 | Snippets do usuário | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Pastas confiáveis | `~/.config/vstui/trusted-folders.json` |
+| Idioma de exibição | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Configurações do workspace | `.vscode/settings.json`, `.vstui/settings.json` (este prevalece quando os dois existem) |
 | Tarefas | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Configurações de inicialização | `.vscode/launch.json`, `.vstui/launch.json` |

@@ -25,6 +25,7 @@ VS Code のように動作するターミナル用のコード エディター�
 - **ワークスペースの信頼**: フォルダーを信頼するまで、そのフォルダーの内容は何も実行されません。言語サーバーは待機します。タスクとデバッグ セッションは先に確認を求めます。
 - **エージェント ビュー**: コマンド ライン プログラムとして動作するコーディング エージェントとチャットします (設定 `agents.provider`)。
 - **Markdown プレビュー** (Ctrl+Shift+V、Ctrl+K V): `markdown.*` 設定に対応しています。
+- **表示言語**: 英語のほか、VS Code の言語パックと同じ 14 言語で UI を表示します (Configure Display Language、`--locale`)。
 
 ## 要件
 
@@ -65,6 +66,7 @@ bun link
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui は VS Code のコマンド名と、Linux と Windows 向けの既定の�
 | キーボード ショートカット | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | 配色テーマ | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Markdown プレビュー、横にプレビュー | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| 表示言語の変更 | | Configure Display Language |
 | 拡張機能 | Ctrl+Shift+X | View: Show Extensions |
 | エージェント | Ctrl+Alt+I | Agents: Open Chat |
 | 終了 | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui は VS Code のファイル形式 (コメントを書ける JSON) を読�
 | キーボード ショートカット | `~/.config/vstui/keybindings.json` |
 | ユーザー スニペット | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | 信頼するフォルダー | `~/.config/vstui/trusted-folders.json` |
+| 表示言語 | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | ワークスペース設定 | `.vscode/settings.json`, `.vstui/settings.json` (両方ある場合はこちらが優先されます) |
 | タスク | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | 起動構成 | `.vscode/launch.json`, `.vstui/launch.json` |

@@ -25,6 +25,7 @@ Un editor de código para el terminal que funciona como VS Code: los mismos coma
 - **Confianza del área de trabajo**: nada de una carpeta se ejecuta antes de que confíe en ella. Los servidores de lenguaje esperan, y las tareas y las sesiones de depuración piden confirmación primero.
 - **Vista Agents**: converse con un agente de programación que se ejecuta como un programa de línea de comandos (configuración `agents.provider`).
 - **Vista previa de Markdown** (Ctrl+Shift+V, Ctrl+K V), con la configuración `markdown.*`.
+- **Idiomas de visualización**: la interfaz en los 14 idiomas de los paquetes de idioma de VS Code, además del inglés (Configure Display Language, `--locale`).
 
 ## Requisitos
 
@@ -65,6 +66,7 @@ Esto coloca `vstui` en la carpeta bin global de Bun (`~/.bun/bin` de forma prede
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui usa los nombres de comando de VS Code y sus teclas predeterminadas para Li
 | Métodos abreviados de teclado | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Tema de color | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Vista previa de Markdown, vista previa al lado | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Cambiar el idioma de visualización | | Configure Display Language |
 | Extensiones | Ctrl+Shift+X | View: Show Extensions |
 | Agents | Ctrl+Alt+I | Agents: Open Chat |
 | Salir | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui lee los formatos de archivo de VS Code (JSON con comentarios).
 | Métodos abreviados de teclado | `~/.config/vstui/keybindings.json` |
 | Fragmentos de código del usuario | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Carpetas de confianza | `~/.config/vstui/trusted-folders.json` |
+| Idioma de visualización | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Configuración del área de trabajo | `.vscode/settings.json`, `.vstui/settings.json` (este último prevalece cuando existen ambos) |
 | Tareas | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Configuraciones de inicio | `.vscode/launch.json`, `.vstui/launch.json` |

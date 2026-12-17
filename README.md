@@ -25,6 +25,7 @@ A code editor for the terminal that works like VS Code: the same commands, keys,
 - **Workspace Trust**: nothing from a folder runs before you trust it. Language servers wait, and tasks and debug sessions ask first.
 - **Agents view**: chat with a coding agent that runs as a command-line program (setting `agents.provider`).
 - **Markdown preview** (Ctrl+Shift+V, Ctrl+K V), with `markdown.*` settings.
+- **Display languages**: the UI in the 14 languages of VS Code's language packs besides English (Configure Display Language, `--locale`).
 
 ## Requirements
 
@@ -65,6 +66,7 @@ This puts `vstui` in Bun's global bin folder (`~/.bun/bin` by default; `bun pm b
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui uses VS Code's command names and its default keys for Linux and Windows, w
 | Keyboard shortcuts | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Color theme | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Markdown preview, preview to the side | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Display language | | Configure Display Language |
 | Extensions | Ctrl+Shift+X | View: Show Extensions |
 | Agents | Ctrl+Alt+I | Agents: Open Chat |
 | Quit | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui reads VS Code's file formats (JSON with comments).
 | Keyboard shortcuts | `~/.config/vstui/keybindings.json` |
 | User snippets | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Trusted folders | `~/.config/vstui/trusted-folders.json` |
+| Display language | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Workspace settings | `.vscode/settings.json`, `.vstui/settings.json` (this one wins when both exist) |
 | Tasks | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Launch configurations | `.vscode/launch.json`, `.vstui/launch.json` |

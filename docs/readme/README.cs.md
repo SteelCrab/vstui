@@ -25,6 +25,7 @@ Editor kódu pro terminál, který funguje jako VS Code: stejné příkazy, klá
 - **Důvěryhodnost pracovního prostoru**: nic ze složky se nespustí, dokud jí nedůvěřujete. Jazykové servery čekají a úlohy a ladicí relace se nejprve zeptají.
 - **Zobrazení Agents**: chat s programátorským agentem, který běží jako program příkazového řádku (nastavení `agents.provider`).
 - **Náhled Markdownu** (Ctrl+Shift+V, Ctrl+K V), s nastavením `markdown.*`.
+- **Jazyky zobrazení**: rozhraní ve 14 jazycích jazykových sad VS Code kromě angličtiny (Configure Display Language, `--locale`).
 
 ## Požadavky
 
@@ -65,6 +66,7 @@ Tím se `vstui` umístí do globální složky bin programu Bun (výchozí `~/.b
 vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
+vstui --locale ja        # the UI in Japanese for this run
 vstui --help
 ```
 
@@ -126,6 +128,7 @@ vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a
 | Klávesové zkratky | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Barevný motiv | Ctrl+K Ctrl+T | Preferences: Color Theme |
 | Náhled Markdownu, náhled vedle | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
+| Změna jazyka zobrazení | | Configure Display Language |
 | Rozšíření | Ctrl+Shift+X | View: Show Extensions |
 | Agents | Ctrl+Alt+I | Agents: Open Chat |
 | Ukončit | Ctrl+Q | Quit |
@@ -142,6 +145,7 @@ vstui čte formáty souborů VS Code (JSON s komentáři).
 | Klávesové zkratky | `~/.config/vstui/keybindings.json` |
 | Uživatelské fragmenty kódu | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Důvěryhodné složky | `~/.config/vstui/trusted-folders.json` |
+| Jazyk zobrazení | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
 | Nastavení pracovního prostoru | `.vscode/settings.json`, `.vstui/settings.json` (ten má přednost, pokud existují oba) |
 | Úlohy | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Konfigurace spuštění | `.vscode/launch.json`, `.vstui/launch.json` |
