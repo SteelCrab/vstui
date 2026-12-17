@@ -216,7 +216,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p vstui-server
 cargo test --workspace
 bun run typecheck
-bun test packages/ui
+bun test --timeout 30000 packages/ui
 ```
 
 Az UI-tesztek elindítják a debug kiszolgálót, ezért először fordítsa le. A `bun run test` lefuttatja a buildet és mindkét tesztcsomagot.

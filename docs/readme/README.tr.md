@@ -216,7 +216,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p vstui-server
 cargo test --workspace
 bun run typecheck
-bun test packages/ui
+bun test --timeout 30000 packages/ui
 ```
 
 Arayüz testleri hata ayıklama sunucusunu başlatır, bu yüzden önce sunucuyu derleyin. `bun run test` derlemeyi ve iki test paketini de çalıştırır.

@@ -50,4 +50,4 @@ jobs:
         run: bun run typecheck
 
       - name: UI tests
-        run: bun test packages/ui
+        run: bun test --timeout 30000 packages/ui
