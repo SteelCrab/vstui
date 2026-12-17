@@ -490,7 +490,7 @@ describe("workbench", () => {
     expect(frame.split("\n")[1]![0]).toBe("▌")
     expect(frame).not.toContain("█")
     // The images sit on the lower two rows of each tile, four cells wide;
-    // 23 rows fit six views and settings.
+    // 23 rows fit five views, More (a glyph) and settings.
     const images: ImageRenderable[] = []
     const walk = (node: Renderable) => {
       if (node instanceof ImageRenderable && node.source !== undefined) images.push(node)
@@ -498,8 +498,9 @@ describe("workbench", () => {
     }
     walk(t.renderer.root)
     expect(images.map((i) => [i.x, i.y, i.width, i.height])).toEqual(
-      [1, 4, 7, 10, 13, 16, 21].map((y) => [1, y, 4, 2]),
+      [1, 4, 7, 10, 13, 21].map((y) => [1, y, 4, 2]),
     )
+    expect(frame.split("\n")[16]!.slice(0, 4)).toContain("…")
     // Without Kitty graphics again, the glyphs come back.
     setRendererCapabilities(t.renderer, { kitty_graphics: false })
     await shows(t, "\ueaf0")
@@ -516,8 +517,8 @@ describe("workbench", () => {
       for (const child of node.getChildren()) walk(child as Renderable)
     }
     walk(t.renderer.root)
-    // 11 rows hold three tiles: explorer and search, then settings at the bottom.
-    expect(shown).toEqual([1, 4, 9])
+    // 11 rows hold three tiles: explorer, More, then settings at the bottom.
+    expect(shown).toEqual([1, 9])
   })
 
   test("clicking the explorer icon hides and shows the sidebar", async () => {
@@ -536,13 +537,31 @@ describe("workbench", () => {
     await until(t, (f) => f.includes("SEARCH") && !f.includes("EXPLORER"), "the search view")
   })
 
-  test("the extensions icon shows the extensions view", async () => {
+  test("at 24 rows More holds the views that do not fit: it shows extensions", async () => {
     const { t } = await setup("a.rs", { size: { width: 90, height: 24 } })
-    await shows(t, "EXPLORER")
+    let frame = await shows(t, "EXPLORER")
+    // The bar has 23 rows: five views, More in the sixth slot, the gear.
+    expect(frame.split("\n")[16]!.slice(0, 4)).toContain("…")
     await t.mockMouse.click(2, 16)
-    await shows(t, "EXTENSIONS")
-    const frame = await shows(t, "INSTALLED  0")
+    frame = await shows(t, "Remote Explorer")
+    expect(frame).toContain("Extensions")
+    await t.mockInput.typeText("ext")
+    t.mockInput.pressEnter()
+    frame = await shows(t, "INSTALLED  0")
     expect(frame).not.toContain("later stage")
+  })
+
+  test("at 20 rows More holds agents, remote and extensions; the gear stays", async () => {
+    const { t } = await setup("a.rs", { size: { width: 90, height: 20 } })
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 13)
+    const frame = await shows(t, "Remote Explorer")
+    expect(frame).toContain("Agents")
+    expect(frame).toContain("Extensions")
+    t.mockInput.pressEnter()
+    await shows(t, "AGENTS")
+    await t.mockMouse.click(2, 17)
+    await shows(t, "SETTINGS")
   })
 
   test("the gear shows the settings view", async () => {
@@ -884,7 +903,7 @@ describe("settings", () => {
 
 describe("agents", () => {
   const tall = { width: 90, height: 24 }
-  const AGENTS_TILE = { x: 2, y: 10 }
+  const AGENTS_TILE = { x: 2, y: 13 }
 
   /** User settings that run `body` as a custom agent: an `sh` script that
    * gets the prompt on stdin. */
@@ -1459,7 +1478,14 @@ describe("test isolation", () => {
 
 describe("remote", () => {
   const tall = { width: 100, height: 24 }
-  const REMOTE_TILE = { x: 2, y: 13 }
+  /** At 24 rows REMOTE is behind More (see the activity bar tests). */
+  const MORE_TILE = { x: 2, y: 16 }
+  async function openRemote(t: TestRendererSetup): Promise<void> {
+    await t.mockMouse.click(MORE_TILE.x, MORE_TILE.y)
+    await shows(t, "Remote Explorer")
+    await t.mockInput.typeText("remote")
+    t.mockInput.pressEnter()
+  }
 
   /** User settings with a temp SSH config listing `hosts`. */
   function sshConfig(...hosts: string[]): string {
@@ -1488,7 +1514,7 @@ describe("remote", () => {
     const recentRemotes = [{ host: "alpha", path: "/srv/app" }]
     const { t } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha", "beta"), recentRemotes })
     await shows(t, "EXPLORER")
-    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await openRemote(t)
     const frame = await shows(t, "beta")
     expect(frame).toContain("REMOTE")
     expect(frame).toContain("Connect to Host...")
@@ -1528,7 +1554,7 @@ describe("remote", () => {
     const recentRemotes = [{ host: "beta", path: "/srv/app" }]
     const { t, switches } = await setup(undefined, { size: tall, userSettings: sshConfig("alpha", "beta"), recentRemotes })
     await shows(t, "EXPLORER")
-    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await openRemote(t)
     await shows(t, "Connect to Host...")
     t.mockInput.pressArrow("down")
     t.mockInput.pressEnter()
@@ -1598,7 +1624,7 @@ describe("remote", () => {
     await shows(t, "fn main")
     await t.mockInput.typeText("// ")
     await shows(t, "// fn main")
-    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await openRemote(t)
     await shows(t, "/srv/app")
     t.mockInput.pressArrow("down")
     t.mockInput.pressEnter()
@@ -1651,7 +1677,7 @@ describe("remote", () => {
     wb.disconnected()
     await shows(t, "Disconnected from box")
     t.mockInput.pressEscape()
-    await t.mockMouse.click(REMOTE_TILE.x, REMOTE_TILE.y)
+    await openRemote(t)
     await shows(t, "SSH: box (disconnected)")
     await palette(t, "Remote-SSH: Reconnect")
     await until(t, () => switches.length === 1, "a switch")
@@ -1752,7 +1778,13 @@ describe("keybindings and color themes", () => {
   })
 
   test("the color theme picker previews, Escape restores, Enter writes the setting", async () => {
-    const { t, config } = await setup("long.txt", { size: wide })
+    const { t, config, server } = await setup("long.txt", { size: wide })
+    // A slow server: the picker closes before the setting is written.
+    const call = server.client.call.bind(server.client)
+    server.client.call = (async (method: string, params: never) => {
+      if (method === "settings/update") await Bun.sleep(300)
+      return call(method as never, params)
+    }) as typeof server.client.call
     await shows(t, "line 16")
     expect(bgOf(t, "line 16")).toBe("#1f1f1f")
     t.mockInput.pressKey("F1")
@@ -1783,7 +1815,10 @@ describe("keybindings and color themes", () => {
     t.mockInput.pressEnter()
     await until(t, () => !t.captureCharFrame().includes("Select Color Theme"), "the picker closed")
     expect(bgOf(t, "line 16")).toBe("#ffffff")
-    expect(readFileSync(join(config, "settings.json"), "utf8")).toBe('{\n  "workbench.colorTheme": "Light Modern"\n}\n')
+    // The setting is written when the server answers, after the picker closed.
+    const file = join(config, "settings.json")
+    const written = '{\n  "workbench.colorTheme": "Light Modern"\n}\n'
+    await until(t, () => existsSync(file) && readFileSync(file, "utf8") === written, "the setting written")
   })
 
   test("a theme in settings.json applies at start", async () => {
@@ -2269,6 +2304,269 @@ describe("terminal", () => {
     await t.mockInput.typeText("build")
     t.mockInput.pressEnter()
     await shows(t, "2: build")
+  })
+})
+
+describe("debugging", () => {
+  const FAKE_DAP = join(import.meta.dir, "fake-dap.ts")
+  const tall = { width: 110, height: 30 }
+  const MAIN = "int main() {\n  int count = 0;\n  count++;\n  return count;\n}\n"
+  const launch = (configs: object[], inputs: object[] = []) => JSON.stringify({ version: "0.2.0", configurations: configs, inputs })
+  const fake = { name: "Fake", type: "fake", request: "launch", program: "${workspaceFolder}/main.c" }
+  const settings = JSON.stringify({ "vstui.debugAdapters": { fake: { command: [process.execPath, FAKE_DAP] } } })
+  const files = (configs: object[] = [fake], inputs: object[] = []) => ({ "main.c": MAIN, ".vscode/launch.json": launch(configs, inputs) })
+  /** The row of the screen that shows `text`. */
+  const row = (frame: string, text: string) => frame.split("\n").find((r) => r.includes(text)) ?? ""
+  /** The status bar shows the session's name while debugging. */
+  const debugging = (frame: string) => frame.trimEnd().split("\n").at(-1)!.includes("▷ Fake")
+
+  test("F9 sets a breakpoint, F5 stops there, F10 steps, the console evaluates, Shift+F5 stops", async () => {
+    const { t } = await setup("main.c", { size: tall, files: files(), userSettings: settings, kitty: true })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressKey("F9")
+    await until(t, (f) => row(f, "int count = 0;").includes("●"), "a breakpoint dot at line 2")
+
+    t.mockInput.pressKey("F5")
+    let frame = await shows(t, "PAUSED ON BREAKPO")
+    expect(frame).toContain("RUN AND DEBUG")
+    frame = await shows(t, "count: 20")
+    expect(row(frame, "int count = 0;")).toContain("→")
+    expect(debugging(frame)).toBe(true)
+    await shows(t, "started main.c")
+
+    t.mockInput.pressKey("F10")
+    frame = await shows(t, "count: 30")
+    expect(frame).toContain("PAUSED ON STEP")
+    expect(row(frame, "count++;")).toContain("→")
+    expect(row(frame, "int count = 0;")).not.toContain("→")
+
+    t.mockInput.pressKey("y", { ctrl: true, shift: true })
+    await t.mockInput.typeText("count")
+    t.mockInput.pressEnter()
+    await shows(t, "count=3")
+
+    t.mockInput.pressKey("F5", { shift: true })
+    await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
+    // The breakpoint stays for the next session.
+    expect(row(t.captureCharFrame(), "int count = 0;")).toContain("●")
+  })
+
+  test("an expression the adapter never answers blocks neither the console nor Shift+F5", async () => {
+    const { t } = await setup("main.c", { size: tall, files: files(), userSettings: settings, kitty: true })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    await shows(t, "PAUSED ON BREAKPO")
+    t.mockInput.pressKey("y", { ctrl: true, shift: true })
+    await t.mockInput.typeText("hang")
+    t.mockInput.pressEnter()
+    await shows(t, "> hang")
+    await t.mockInput.typeText("count")
+    t.mockInput.pressEnter()
+    await shows(t, "count=1")
+    t.mockInput.pressKey("F5", { shift: true })
+    await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
+  })
+
+  test("Continue runs to the end; the program's output and exit code show", async () => {
+    const { t } = await setup("main.c", { size: tall, files: files(), userSettings: settings, kitty: true })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    const frame = await shows(t, "PAUSED ON BREAKPO")
+    // The toolbar over the tab row: its first button is Continue.
+    const toolbar = locate(frame, "⋮")
+    await t.mockMouse.click(toolbar.x + 2, toolbar.y)
+    await shows(t, "Fake ended with exit code 0.")
+    await shows(t, "done")
+    await until(t, (f) => !debugging(f), "the session ended")
+  })
+
+  test("a click in the gutter toggles a breakpoint", async () => {
+    const { t } = await setup("main.c", { size: tall, files: files(), userSettings: settings })
+    const frame = await shows(t, "count++;")
+    const at = locate(frame, "count++;")
+    await t.mockMouse.click(ACTIVITY_WIDTH + 28, at.y)
+    await until(t, (f) => row(f, "count++;").includes("●"), "a breakpoint dot")
+    await t.mockMouse.click(ACTIVITY_WIDTH + 28, at.y)
+    await until(t, (f) => !row(f, "count++;").includes("●"), "no breakpoint dot")
+  })
+
+  test("an input is asked for before the session starts", async () => {
+    const configs = [{ ...fake, args: ["${input:level}"] }]
+    const inputs = [{ id: "level", type: "pickString", description: "Pick a level", options: ["low", "high"] }]
+    const { t } = await setup("main.c", { size: tall, files: files(configs, inputs), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    await shows(t, "Pick a level")
+    t.mockInput.pressEnter()
+    await shows(t, "PAUSED ON BREAKPO")
+  })
+
+  test("an untrusted folder asks for trust first, then starts", async () => {
+    // A text file: no language server asks for trust first.
+    const { t } = await setup("notes.txt", { size: tall, files: files(), userSettings: settings, trusted: false })
+    await shows(t, "Restricted Mode")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    await shows(t, "Do you trust the authors")
+    t.mockInput.pressEnter()
+    await shows(t, "PAUSED ON BREAKPO")
+  })
+
+  /** The files with tasks.json's `tasks`, and a configuration with these fields. */
+  const withTasks = (tasks: object[], fields: object = { preLaunchTask: "build" }) => ({
+    ...files([{ ...fake, ...fields }]),
+    ".vscode/tasks.json": JSON.stringify({ version: "2.0.0", tasks }),
+  })
+  /** A build that finds one $tsc error in main.c and exits 2. */
+  const failing = { label: "build", type: "shell", command: "printf 'main.c(2,7): error TS1: Bad count.\\n'; exit 2", problemMatcher: "$tsc" }
+  const settingsWith = (more: object) => JSON.stringify({ ...JSON.parse(settings), ...more })
+  /** The F5 picker's question after a failed preLaunchTask. */
+  const FAILED = "Error exists after running preLaunchTask 'build'."
+
+  test("a preLaunchTask runs first: once the folder is trusted, with one trust question", async () => {
+    const ok = { label: "build", type: "shell", command: "echo built > built.txt" }
+    const { t, root } = await setup("notes.txt", { size: tall, files: withTasks([ok]), userSettings: settings, trusted: false })
+    await shows(t, "Restricted Mode")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    await shows(t, "Do you trust the authors")
+    t.mockInput.pressEnter()
+    await shows(t, "PAUSED ON BREAKPO")
+    expect(readFileSync(join(root, "built.txt"), "utf8")).toBe("built\n")
+    expect(t.captureCharFrame()).not.toContain("Tasks are disabled in Restricted Mode")
+  })
+
+  test("a preLaunchTask that fails asks: Debug Anyway launches", async () => {
+    const { t } = await setup("main.c", { size: tall, files: withTasks([failing]), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    const frame = await shows(t, FAILED)
+    expect(frame).toContain("Show Errors")
+    expect(frame).toContain("Abort")
+    expect(debugging(frame)).toBe(false)
+    t.mockInput.pressEnter()
+    await shows(t, "PAUSED ON BREAKPO")
+  })
+
+  test("a preLaunchTask that fails: Show Errors shows PROBLEMS, Abort does not launch", async () => {
+    const { t } = await setup("main.c", { size: tall, files: withTasks([failing]), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F5")
+    await shows(t, FAILED)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Bad count.")
+    await until(t, (f) => !f.includes(FAILED), "the question closed")
+    t.mockInput.pressKey("F5")
+    await shows(t, FAILED)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes(FAILED), "the question closed")
+    await Bun.sleep(500)
+    expect(debugging(t.captureCharFrame())).toBe(false)
+  })
+
+  test('debug.onTaskErrors "abort": a failed preLaunchTask stops the launch without a question', async () => {
+    const userSettings = settingsWith({ "debug.onTaskErrors": "abort" })
+    const { t } = await setup("main.c", { size: tall, files: withTasks([failing]), userSettings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F5")
+    await shows(t, "Task build finished with exit code 2.")
+    await Bun.sleep(500)
+    const frame = t.captureCharFrame()
+    expect(frame).not.toContain(FAILED)
+    expect(debugging(frame)).toBe(false)
+  })
+
+  test("a preLaunchTask that does not exist: VS Code's message; Debug Anyway launches", async () => {
+    const { t } = await setup("main.c", { size: tall, files: files([{ ...fake, preLaunchTask: "nope" }]), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    const frame = await shows(t, "Could not find the task 'nope'.")
+    expect(frame).toContain("Configure Task")
+    expect(frame).toContain("Cancel")
+    t.mockInput.pressEnter()
+    await shows(t, "PAUSED ON BREAKPO")
+  })
+
+  test("a watcher preLaunchTask: launch when it is ready, keys work meanwhile; the next F5 launches at once", async () => {
+    const watcher = {
+      label: "build",
+      type: "shell",
+      isBackground: true,
+      problemMatcher: "$tsc-watch",
+      command: "echo '12:00:00 - Starting compilation in watch mode...'; sleep 1.5; echo '12:00:02 - Found 0 errors. Watching for file changes.'; sleep 300",
+    }
+    const { t } = await setup("main.c", { size: tall, files: withTasks([watcher]), userSettings: settings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    const first = Date.now()
+    t.mockInput.pressKey("F5")
+    await shows(t, "Starting compilation in watch mode")
+    // The input queue works while the task runs: Ctrl+B hides the sidebar.
+    expect(t.captureCharFrame()).toContain("EXPLORER")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, (f) => !f.includes("EXPLORER"), "the sidebar hidden")
+    expect(debugging(t.captureCharFrame())).toBe(false)
+    await shows(t, "PAUSED ON BREAKPO")
+    // Not before the watcher said its run ended, 1.5 s after it started.
+    expect(Date.now() - first).toBeGreaterThanOrEqual(1400)
+    t.mockInput.pressKey("F5", { shift: true })
+    await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
+    // The watcher still runs and is ready: no wait, no second watcher.
+    const again = Date.now()
+    t.mockInput.pressKey("F5")
+    await shows(t, "PAUSED ON BREAKPO")
+    expect(Date.now() - again).toBeLessThan(1500)
+    expect(t.captureCharFrame()).not.toContain("already active")
+  })
+
+  test("postDebugTask runs after the session ends; Restart runs VS Code's tasks in order, then restarts", async () => {
+    const step = (label: string) => ({ label, type: "shell", command: `echo ${label} >> order.txt` })
+    const tasks = [step("preLaunch"), step("postDebug"), step("preRestart"), step("postRestart")]
+    const fields = { preLaunchTask: "preLaunch", postDebugTask: "postDebug", preRestartTask: "preRestart", postRestartTask: "postRestart" }
+    const { t, root } = await setup("main.c", { size: tall, files: withTasks(tasks, fields), userSettings: settings })
+    const order = () => (existsSync(join(root, "order.txt")) ? readFileSync(join(root, "order.txt"), "utf8").trim().split("\n") : [])
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F9")
+    t.mockInput.pressKey("F5")
+    await shows(t, "PAUSED ON BREAKPO")
+    expect(order()).toEqual(["preLaunch"])
+    // Restart as VS Code's restartSession: each task after the last one ended.
+    t.mockInput.pressKey("F5", { ctrl: true, shift: true })
+    const restarted = ["preLaunch", "preRestart", "postDebug", "preLaunch", "postRestart"]
+    await until(t, () => order().length === restarted.length, "the restart tasks")
+    expect(order()).toEqual(restarted)
+    await shows(t, "PAUSED ON BREAKPO")
+    t.mockInput.pressKey("F5", { shift: true })
+    await until(t, (f) => !debugging(f) && !f.includes("PAUSED"), "the session ended")
+    await until(t, () => order().length === restarted.length + 1, "the postDebugTask")
+    expect(order()).toEqual([...restarted, "postDebug"])
+  })
+
+  test("without launch.json, F5 makes one with examples", async () => {
+    const { t, root } = await setup("main.c", { size: tall, files: { "main.c": MAIN } })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F5")
+    await shows(t, "Created launch.json")
+    await shows(t, '"configurations"')
+    expect(existsSync(join(root, ".vscode/launch.json"))).toBe(true)
+  })
+
+  test("a missing adapter says what to install", async () => {
+    const configs = [{ name: "Py", type: "python", request: "launch", program: "${file}" }]
+    const userSettings = JSON.stringify({ "vstui.debugAdapters": { python: { command: ["no-such-adapter-xyz"] } } })
+    const { t } = await setup("main.c", { size: tall, files: files(configs), userSettings })
+    await shows(t, "int count = 0;")
+    t.mockInput.pressKey("F5")
+    await shows(t, "The debug adapter no-such-adapter-xyz was not found")
   })
 })
 

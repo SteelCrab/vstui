@@ -5,7 +5,7 @@
 import type { TaskInfo, VariableInput } from "@vstui/protocol"
 import type { PickRequest } from "./extensions/service"
 import type { RpcClient } from "./rpc"
-import { TaskRunner, type TaskTerminal } from "./task-runner"
+import { TaskRunner, type TaskOutcome, type TaskTerminal } from "./task-runner"
 import { TRUST_QUESTION } from "./trust"
 
 export type TaskCommand =
@@ -19,6 +19,11 @@ export type TaskCommand =
   | "configure"
   | "configureDefaultBuild"
   | "configureDefaultTest"
+
+/** A debug configuration's task: it ran (`label` is the task's, for
+ * `${defaultBuildTask}` the default build task's), there is no such task,
+ * or the person did not let it run (trust, an input). */
+export type DebugTaskResult = { kind: "ran"; label: string; outcome: TaskOutcome } | { kind: "notFound"; label: string } | { kind: "cancelled" }
 
 /** What the tasks need from the workbench. */
 export interface TasksHost {
@@ -114,22 +119,38 @@ export class TasksUi {
     return this.runChecked(label, (l) => this.runner.ensure(l))
   }
 
+  /** A debug configuration's `preLaunchTask` or `postDebugTask`, as
+   * `runTaskByLabel` runs it, with what the launch needs to judge it.
+   * `${defaultBuildTask}` is the default build task. */
+  async runForDebug(label: string): Promise<DebugTaskResult> {
+    const tasks = (await this.rpc.call("tasks/list", {}).catch(() => null))?.tasks ?? []
+    const task = label === "${defaultBuildTask}" ? tasks.find((t) => t.group?.kind === "build" && t.group.isDefault) : tasks.find((t) => t.label === label)
+    if (!task) return { kind: "notFound", label }
+    const outcome = await this.runOutcome(task.label, (l) => this.runner.ensure(l))
+    if (!outcome || outcome.message === "cancelled") return { kind: "cancelled" }
+    return { kind: "ran", label: task.label, outcome }
+  }
+
   /** Runs a task when the folder is trusted; asks to trust it first. */
   private async runChecked(label: string, start = (l: string) => this.runner.run(l)): Promise<boolean> {
+    return (await this.runOutcome(label, start))?.ok ?? false
+  }
+
+  /** `runChecked`'s outcome; null when the folder stays untrusted. */
+  private async runOutcome(label: string, start: (l: string) => Promise<TaskOutcome>): Promise<TaskOutcome | null> {
     const trust = await this.rpc.call("workspace/trust", {}).catch(() => null)
     if (trust && !trust.trusted) {
       const answer = await this.host.pick(
         items([{ label: "Manage Workspace Trust" }, { label: "Cancel" }], "Tasks are disabled in Restricted Mode. Trust this folder to run them."),
       )
-      if (!Array.isArray(answer) || answer[0] !== 0) return false
+      if (!Array.isArray(answer) || answer[0] !== 0) return null
       // The trust question; once the folder is trusted the task runs.
       const yes = await this.host.pick(items([{ label: "Yes, I trust the authors" }, { label: "No, stay in Restricted Mode" }], TRUST_QUESTION))
-      if (!Array.isArray(yes) || yes[0] !== 0) return false
+      if (!Array.isArray(yes) || yes[0] !== 0) return null
       const state = await this.rpc.call("workspace/setTrust", { trusted: true })
-      if (!state.trusted) return false
+      if (!state.trusted) return null
     }
-    const outcome = await start(label)
-    return outcome.ok
+    return start(label)
   }
 
   /** The tasks Run Task offers: tasks.json's first, then the detected

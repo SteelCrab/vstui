@@ -44,8 +44,8 @@ export interface TaskHost {
 }
 
 /** How a task run ended: it succeeded (or a watcher got ready), failed,
- * or did not start. */
-export type TaskOutcome = { ok: boolean; code?: number | null; message?: string }
+ * or did not start. `errors`: the errors its problem matchers found. */
+export type TaskOutcome = { ok: boolean; code?: number | null; message?: string; errors?: number }
 
 /** A task whose program runs. */
 export class RunningTask {
@@ -53,6 +53,8 @@ export class RunningTask {
   /** A watcher finished its first run; a task, its program. */
   ready = false
   terminated = false
+  /** The errors its problem matchers have now. */
+  errors = 0
   /** Resolves when the program ends. */
   readonly done: Promise<TaskOutcome>
   /** Resolves when it is ready: when it ends, or a watcher's run ends. */
@@ -120,7 +122,8 @@ export class TaskRunner {
    * ready, another task when it ends. */
   ensure(label: string): Promise<TaskOutcome> {
     const running = this.running.get(label)
-    if (running) return running.readied
+    // A watcher's errors are those of its last run.
+    if (running) return running.readied.then((o) => ({ ...o, errors: running.errors }))
     return this.starting.get(label) ?? this.run(label)
   }
 
@@ -217,9 +220,10 @@ export class TaskRunner {
           const result = matcher.line(line)
           if (result.begin) problems.clear(matcher)
           if (result.problem) problems.add(matcher, result.problem.path, result.problem.diagnostic)
-          if (result.end && !run.ready) run.markReady({ ok: true })
+          if (result.end && !run.ready) run.markReady({ ok: true, errors: (run.errors = problems.errors()) })
         }
       }
+      run.errors = problems.errors()
       void this.publish(task.label, problems)
     }
     let started: { id: number; exited: Promise<number | null> }
@@ -256,7 +260,7 @@ export class TaskRunner {
         this.host.changed()
         return
       }
-      const outcome: TaskOutcome = { ok: code === 0, code }
+      const outcome: TaskOutcome = { ok: code === 0, code, errors: run.errors }
       this.host.message(`Task ${task.label} finished with exit code ${code}.`, code !== 0)
       run.end(outcome)
       this.host.changed()
@@ -325,6 +329,13 @@ class Problems {
       this.byPath.set(path, kept)
       this.changed.add(path)
     }
+  }
+
+  /** How many errors there are (VS Code's severity 0). */
+  errors(): number {
+    let n = 0
+    for (const list of this.byPath.values()) n += list.filter((p) => p.diagnostic.severity === 0).length
+    return n
   }
 
   of(path: string): ExternalDiagnostic[] {

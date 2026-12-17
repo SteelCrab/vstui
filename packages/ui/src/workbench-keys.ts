@@ -2,8 +2,9 @@
 // test, the rows of Preferences: Open Keyboard Shortcuts, and the entries a
 // recorded key writes to keybindings.json.
 
-import type { BufferState, KeybindingEntry, KeybindingsState } from "@vstui/protocol"
+import type { BufferState, DebugState, KeybindingEntry, KeybindingsState } from "@vstui/protocol"
 import { COMMANDS } from "./commands"
+import { DEBUG_TERMINAL_COMMANDS, debugContextKeys } from "./debug-commands"
 import type { Binding, Source } from "./keybindings"
 import { keysLabel, keysString, type Chord } from "./keys"
 import { evaluate } from "./when"
@@ -36,7 +37,11 @@ export type ContextSource = {
   /** Keys that extensions set with the `setContext` command. */
   extra: Map<string, unknown>
   platform: string
+  /** The debug session, for `inDebugMode`, `debugState` and the like. */
+  debug?: DebugState
 }
+
+const NO_DEBUG: DebugState = { session: null, threads: [], threadId: null, frames: [], frameId: null, scopes: [], watches: [], breakpoints: [], stop: 0 }
 
 const VIEWLETS: Record<SidebarView, { viewlet: string; view?: string }> = {
   explorer: { viewlet: "workbench.view.explorer", view: "workbench.explorer.fileView" },
@@ -46,10 +51,11 @@ const VIEWLETS: Record<SidebarView, { viewlet: string; view?: string }> = {
   remote: { viewlet: "workbench.view.remote" },
   extensions: { viewlet: "workbench.view.extensions", view: "workbench.views.extensions.installed" },
   settings: { viewlet: "workbench.view.settings" },
+  debug: { viewlet: "workbench.view.debug", view: "workbench.debug.variablesView" },
 }
 
 /** VS Code's ids of the panel's tabs, for `activePanel`. */
-const PANELS: Record<string, string> = { problems: "workbench.panel.markers", terminal: "terminal" }
+const PANELS: Record<string, string> = { problems: "workbench.panel.markers", terminal: "terminal", debugConsole: "workbench.panel.repl" }
 
 /** The context keys of the workbench as VS Code names them. A key that
  * vstui knows wins over one that an extension set. */
@@ -108,6 +114,7 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     isLinux: s.platform === "linux",
     isMac: s.platform === "darwin",
     isWindows: s.platform === "win32",
+    ...debugContextKeys(s.debug ?? NO_DEBUG, panelFocus && s.panelView === "debugConsole"),
   }
   return (key) => {
     if (key in keys) return keys[key]
@@ -148,6 +155,7 @@ const TERMINAL_COMMANDS = new Set([
   "workbench.actions.view.problems",
   "workbench.action.terminal.sendSequence",
   "workbench.action.quit",
+  ...DEBUG_TERMINAL_COMMANDS,
 ])
 
 /** Which bindings apply now, by the context keys `get`. With the picker

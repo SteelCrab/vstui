@@ -184,7 +184,11 @@ fn parse_input(item: &Value) -> Result<VariableInput, String> {
 
 /// The inputs `value` uses that have no value in `resolved`, in the order
 /// they first appear. An id `declared` does not have is an error.
-pub fn inputs_needed(value: &Value, declared: &[VariableInput], resolved: &BTreeMap<String, String>) -> Result<Vec<VariableInput>, VarError> {
+pub fn inputs_needed(
+    value: &Value,
+    declared: &[VariableInput],
+    resolved: &BTreeMap<String, String>,
+) -> Result<Vec<VariableInput>, VarError> {
     let mut ids = Vec::new();
     input_ids(value, &mut ids);
     let mut needed: Vec<VariableInput> = Vec::new();

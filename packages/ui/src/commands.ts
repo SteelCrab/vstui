@@ -4,6 +4,7 @@
 // keybindings.json all use it.
 
 import type { MotionKind } from "@vstui/protocol"
+import { DEBUG_COMMANDS } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
 import type { EditorAction, GlobalAction, LanguageCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
@@ -247,6 +248,9 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.acceptSelectedQuickOpenItem", when: "inQuickOpen", action: { kind: "pickerKey", key: "return" } },
   { id: "workbench.action.closeQuickOpen", when: "inQuickOpen", action: { kind: "pickerKey", key: "escape" } },
   { id: "workbench.action.quit", title: "Quit", keys: ["ctrl+q"], action: { kind: "quit" } },
+  // Run and Debug (stage 7). Last: in a debug session Ctrl+K Ctrl+I shows
+  // the debug hover, as the later binding wins.
+  ...DEBUG_COMMANDS,
 ]
 
 const BY_ID = new Map(COMMANDS.map((c) => [c.id, c]))

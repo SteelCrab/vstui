@@ -2,6 +2,7 @@
 // typing in the editor and moving in the explorer.
 
 import type { EditorCommand, SettingsScope } from "@vstui/protocol"
+import type { DebugIntent } from "./debug-commands"
 import type { SidebarView } from "./panels"
 import type { SnippetCommand } from "./snippets-ui"
 import type { TaskCommand } from "./tasks-ui"
@@ -82,6 +83,8 @@ export type GlobalAction =
   | { kind: "pickerKey"; key: "down" | "up" | "return" | "escape" }
   /** `workbench.action.terminal.sendSequence`: `args.text` to the active terminal. */
   | { kind: "terminalSend" }
+  /** Run and Debug; the commands are in `debug-commands`. */
+  | { kind: "debug"; intent: DebugIntent }
   | { kind: "tasks"; command: TaskCommand }
   | { kind: "snippets"; command: SnippetCommand }
 

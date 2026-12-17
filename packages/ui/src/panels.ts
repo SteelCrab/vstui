@@ -13,16 +13,17 @@ export const ACTIVITY_WIDTH = 6
 export const SIDEBAR_WIDTH = 28
 
 /** Settings is a view too: the gear at the bottom of the activity bar shows it. */
-export type SidebarView = "explorer" | "search" | "scm" | "agents" | "remote" | "extensions" | "settings"
+export type SidebarView = "explorer" | "search" | "scm" | "debug" | "agents" | "remote" | "extensions" | "settings"
 export type ActivityItem = SidebarView
 
 /** The views in activity bar order, from the top; the gear is not one. */
-export const SIDEBAR_VIEWS: SidebarView[] = ["explorer", "search", "scm", "agents", "remote", "extensions"]
+export const SIDEBAR_VIEWS: SidebarView[] = ["explorer", "search", "scm", "debug", "agents", "remote", "extensions"]
 
 export const VIEW_TITLES: Record<SidebarView, string> = {
   explorer: "EXPLORER",
   search: "SEARCH",
   scm: "SOURCE CONTROL",
+  debug: "RUN AND DEBUG",
   agents: "AGENTS",
   remote: "REMOTE",
   extensions: "EXTENSIONS",
@@ -38,12 +39,13 @@ const GLYPHS: Record<"nerd" | "unicode", Record<ActivityItem, string>> = {
     explorer: "\ueaf0",
     search: "\uea6d",
     scm: "\uea68",
+    debug: "\ueb91",
     agents: "\ueb08",
     remote: "\ueb39",
     extensions: "\ueae6",
     settings: "\ueb51",
   },
-  unicode: { explorer: "▤", search: "⌕", scm: "⑂", agents: "✦", remote: "⇄", extensions: "⊞", settings: "⚙" },
+  unicode: { explorer: "▤", search: "⌕", scm: "⑂", debug: "▷", agents: "✦", remote: "⇄", extensions: "⊞", settings: "⚙" },
 }
 
 export interface Icons {
@@ -72,18 +74,50 @@ const IMAGE_HEIGHT = 2
  * that draw a Nerd Font icon two cells wide (Rio, Ghostty) have room for it. */
 const ICON_COLUMN = 2
 
-/** View tiles that fit above the settings tile. */
-function viewTiles(height: number): number {
-  return Math.max(0, Math.min(SIDEBAR_VIEWS.length, Math.floor(height / TILE) - 1))
+/** The names of the views, as the More list shows them. */
+export const VIEW_NAMES: Record<SidebarView, string> = {
+  explorer: "Explorer",
+  search: "Search",
+  scm: "Source Control",
+  debug: "Run and Debug",
+  agents: "Agents",
+  remote: "Remote Explorer",
+  extensions: "Extensions",
+  settings: "Settings",
 }
 
-/** The item at a row of a bar `height` rows tall. Views fill tiles from the
- * top, settings takes the bottom tile, and a view that does not fit is not there. */
-export function activityItemAt(row: number, height: number): ActivityItem | null {
+/** What a tile of the bar is: a view, More (the views that do not fit),
+ * or the gear. */
+export type ActivityTile = ActivityItem | "more"
+
+/** The glyph of More. */
+const MORE_GLYPH = "…"
+
+/** Tiles that fit above the settings tile. */
+function slots(height: number): number {
+  return Math.max(0, Math.floor(height / TILE) - 1)
+}
+
+/** View tiles shown above the settings tile: when not all fit, the last
+ * slot is More, as in VS Code. */
+function viewTiles(height: number): number {
+  const n = slots(height)
+  return n >= SIDEBAR_VIEWS.length ? SIDEBAR_VIEWS.length : Math.max(0, n - 1)
+}
+
+/** The views behind More in a bar `height` rows tall. */
+export function hiddenViews(height: number): SidebarView[] {
+  return slots(height) === 0 ? [] : SIDEBAR_VIEWS.slice(viewTiles(height))
+}
+
+/** The tile at a row of a bar `height` rows tall. Views fill tiles from the
+ * top, More follows them when some do not fit, settings takes the bottom tile. */
+export function activityItemAt(row: number, height: number): ActivityTile | null {
   if (row < 0 || row >= height || height < TILE * 2) return null
   if (row >= height - TILE) return "settings"
   const tile = Math.floor(row / TILE)
-  return tile < viewTiles(height) ? SIDEBAR_VIEWS[tile]! : null
+  if (tile < viewTiles(height)) return SIDEBAR_VIEWS[tile]!
+  return tile === viewTiles(height) && hiddenViews(height).length > 0 ? "more" : null
 }
 
 /** A count on an activity icon: nothing at 0, `99+` past 99. */
@@ -119,7 +153,7 @@ export class ActivityBar extends Renderable {
   constructor(
     ctx: RenderContext,
     private readonly icons: Icons,
-    onClick: (item: ActivityItem) => void,
+    onClick: (item: ActivityTile) => void,
   ) {
     super(ctx, { width: ACTIVITY_WIDTH, height: "100%" })
     this.onMouseDown = (e) => {
@@ -182,6 +216,17 @@ export class ActivityBar extends Renderable {
       const badge = item === "settings" ? "" : badgeText(this.badges[item] ?? 0)
       if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), this.y + top + TILE - 1, color(theme.badgeFg), color(theme.badge))
     }
+    // More: active when the shown view is one of its views; its badge sums theirs.
+    const hidden = hiddenViews(this.height)
+    if (hidden.length === 0) return
+    const top = this.y + viewTiles(this.height) * TILE
+    const active = this.active !== null && hidden.includes(this.active)
+    const bg = color(theme.activityBar)
+    if (active) for (let r = 0; r < TILE; r++) buf.drawText("▌", this.x, top + r, color(theme.activityBarActiveBorder), bg)
+    const fg = color(active ? theme.activityBarFg : theme.activityBarInactiveFg)
+    buf.drawText(MORE_GLYPH, this.x + ICON_COLUMN, top + Math.floor(TILE / 2), fg, bg)
+    const badge = badgeText(hidden.reduce((sum, view) => sum + (this.badges[view] ?? 0), 0))
+    if (badge) buf.drawText(badge, this.x + ACTIVITY_WIDTH - width(badge), top + TILE - 1, color(theme.badgeFg), color(theme.badge))
   }
 
   /** One tile: the accent bar when active, and the icon glyph unless an
@@ -369,6 +414,9 @@ export class StatusBar extends Renderable {
   hint = ""
   /** The folder is not trusted: "Restricted Mode" shows; a click asks. */
   restricted = false
+  /** The name of the session being debugged: the bar takes the debugging
+   * color and shows it; empty when not debugging. */
+  debugging = ""
   rightItems: string[] = []
   /** Extension items after the branch, and before the right items. */
   extensionLeft: StatusItem[] = []
@@ -393,14 +441,17 @@ export class StatusBar extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.statusBar)
-    const fgColor = color(theme.statusBarFg)
+    // VS Code's status bar takes the debugging colors while a session runs.
+    const [bgHex, fgHex] = this.debugging ? [theme.statusBarDebugging, theme.statusBarDebuggingFg] : [theme.statusBar, theme.statusBarFg]
+    const bg = color(bgHex)
+    const fgColor = color(fgHex)
     fill(buf, this.x, this.y, this.width, 1, bg)
     this.hits = []
     const remote = this.remote ? ` ${this.remote} ` : ""
     const restricted = this.restricted ? RESTRICTED : ""
     const workspace = ` ${this.workspace} `
-    const extLeft = this.extensionLeft.map((i) => ` ${i.text} `).join("")
+    const debug = this.debugging ? ` ▷ ${this.debugging} ` : ""
+    const extLeft = debug + this.extensionLeft.map((i) => ` ${i.text} `).join("")
     const extRight = this.extensionRight.map((i) => ` ${i.text} `).join("")
     const hint = this.hint ? ` ${this.hint} ` : ""
     const allRight = hint + extRight + this.rightItems.map((s) => ` ${s} `).join("")
@@ -411,7 +462,7 @@ export class StatusBar extends Renderable {
     const rightWidth = width(rightText)
     let x = this.x
     if (remote) {
-      const [fg, back] = this.remoteActive ? [theme.remoteFg, theme.remoteBg] : [theme.statusBarFg, theme.statusBar]
+      const [fg, back] = this.remoteActive ? [theme.remoteFg, theme.remoteBg] : [fgHex, bgHex]
       x += text(buf, x, this.y, remote, this.width - rightWidth, color(fg), color(back), this.remoteActive)
     }
     if (restricted) {
@@ -429,6 +480,7 @@ export class StatusBar extends Renderable {
         this.hits.push({ start: start - this.x, end: start - this.x + used, id: PROBLEMS })
         x = start + used
       }
+      if (debug) x += text(buf, x, this.y, debug, room(), fgColor, bg)
       for (const item of this.extensionLeft) {
         const start = x - this.x
         x += text(buf, x, this.y, ` ${item.text} `, room(), fgColor, bg)

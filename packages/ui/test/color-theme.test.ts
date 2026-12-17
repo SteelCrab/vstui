@@ -91,6 +91,25 @@ describe("the panel, problems, widgets and the terminal", () => {
     for (const field of ["hoverBg", "suggestBg", "errorBg", "warningBg", "infoBg"] as const) expect(light(c[field]), field).toBe(true)
   })
 
+  test("Run and Debug takes VS Code's debug colors: Light Modern stays light", () => {
+    const c = builtin("Light Modern")
+    expect([c.statusBarDebugging, c.statusBarDebuggingFg]).toEqual(["#fd716c", "#000000"])
+    expect([c.breakpoint, c.breakpointDisabled, c.stackFrame, c.debugStop, c.debugContinue, c.debugRestart]).toEqual([
+      "#e51400",
+      "#848484",
+      "#be8700",
+      "#a1260d",
+      "#007acc",
+      "#388a34",
+    ])
+    for (const field of ["stackFrameBg", "focusedFrameBg", "debugToolBar"] as const) expect(light(c[field]), field).toBe(true)
+    expect([c.debugConsoleError, c.debugConsoleWarning, c.debugConsoleInfo]).toEqual([c.error, c.editorWarning, c.editorInfo])
+    const dark = builtin("Dark Modern")
+    expect([dark.statusBarDebugging, dark.debugToolBar, dark.stackFrame]).toEqual(["#0078d4", "#181818", "#ffcc00"])
+    expect(light(dark.stackFrameBg)).toBe(false)
+    expect(builtin("Dark+").statusBarDebugging).toBe("#cc6633")
+  })
+
   test("Dark Modern keeps VS Code's dark colors", () => {
     const c = builtin("Dark Modern")
     expect([c.panelBg, c.terminalBg, c.terminalFg, c.panelTitleActive, c.panelBorder]).toEqual(["#181818", "#181818", "#cccccc", "#cccccc", "#2b2b2b"])

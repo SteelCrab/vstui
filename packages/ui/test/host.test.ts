@@ -474,6 +474,9 @@ exports.activate = () => vscode.commands.registerCommand("spin.go", () => { whil
     expect(r.port.flashes).toContain("Extension test.spin is not responding; the extension host was restarted.")
   })
 
+  // A real host: under load its answer to "shutdown" may take up to
+  // SHUTDOWN_TIMEOUT_MS (6 s), and stop() then waits 1 s for its exit; bun's
+  // default limit of 5 s per test is less than that.
   test("stopping the host also stops the programs its extensions started", async () => {
     let pidFile = ""
     r = await rig({
@@ -504,7 +507,7 @@ exports.activate = () => vscode.commands.registerCommand("spin.go", () => { whil
     expect(alive()).toBe(true)
     await r.service.stop()
     await until(() => !alive(), "the child stopped", 5000)
-  })
+  }, 20_000)
 
   /** Opens `a.rs` in a tab the host knows. */
   async function openRust(rig: Rig) {

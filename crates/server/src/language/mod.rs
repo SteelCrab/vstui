@@ -34,10 +34,13 @@ use vstui_protocol::*;
 use crate::settings::{Effective, ServerConfig};
 use crate::{Event, real_path, state};
 use client::{Asked, Client, Pending, Synced};
+/// For debug adapters, which frame their messages as language servers do.
+pub(crate) use framing::{read_message, write_message};
 use position::{Encoding, range_from_lsp, to_lsp};
 use transport::Transport;
 pub use snippet::plain as plain_snippet;
 pub use transport::{Incoming, Processes, Spawner};
+pub(crate) use transport::{kill_group, kill_group_only};
 
 /// A server that stops by itself more than `CRASHES` times in
 /// `CRASH_WINDOW` is not started again (as in VS Code).
@@ -1385,7 +1388,7 @@ fn read_text(path: &Path) -> Option<Rope> {
 }
 
 /// The char at a cell of the view; `None` past the end of its line.
-fn pos_at_cell(doc: &Document, cell: CellPosition) -> Option<usize> {
+pub(crate) fn pos_at_cell(doc: &Document, cell: CellPosition) -> Option<usize> {
     let buffer = doc.buffer();
     let line = doc.view.top + cell.row as usize;
     if line >= buffer.text().len_lines() {
@@ -1399,7 +1402,7 @@ fn pos_at_cell(doc: &Document, cell: CellPosition) -> Option<usize> {
 
 /// The first and last chars that differ: `start..old_end` of `old` became
 /// `start..new_end` of `new`.
-fn changed_range(old: &Rope, new: &Rope) -> (usize, usize, usize) {
+pub(crate) fn changed_range(old: &Rope, new: &Rope) -> (usize, usize, usize) {
     let prefix = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
     let room = old.len_chars().min(new.len_chars()) - prefix;
     let (old_back, new_back) = (old.chars_at(old.len_chars()).reversed(), new.chars_at(new.len_chars()).reversed());

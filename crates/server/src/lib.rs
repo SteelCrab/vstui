@@ -14,6 +14,7 @@ use vstui_protocol::*;
 
 mod agents;
 mod commands;
+mod debug;
 mod documents;
 mod files;
 mod fs;
@@ -58,6 +59,8 @@ pub enum Event {
     Language(language::Incoming),
     /// A terminal's screen changed, or its program ended.
     Terminal(terminal::Output),
+    /// A debug adapter sent something, or its connection ended.
+    Debug(debug::Incoming),
     /// The input ended.
     Closed,
 }
@@ -87,6 +90,7 @@ pub struct Server {
     agents: agents::Agents,
     language: Languages,
     terminals: terminal::Terminals,
+    debug: debug::Debugger,
     snippets: snippets::Snippets,
     /// The id of the request being handled; a language request answers it
     /// later.
@@ -139,6 +143,7 @@ impl Server {
             agents: agents::Agents::default(),
             language: Languages::new(Box::new(Processes::default())),
             terminals: terminal::Terminals::default(),
+            debug: debug::Debugger::default(),
             snippets: snippets::Snippets::default(),
             request_id: 0,
             trust: trust::Trust::default(),
@@ -170,6 +175,7 @@ impl Server {
     pub fn with_agent_launcher(mut self, launcher: PathBuf) -> Self {
         self.language.set_spawner(Box::new(Processes { launcher: Some(launcher.clone()) }));
         self.terminals.launcher = Some(launcher.clone());
+        self.debug.set_spawner(Box::new(debug::Processes { launcher: Some(launcher.clone()) }));
         self.agents.launcher = Some(launcher);
         self
     }
@@ -191,12 +197,22 @@ impl Server {
         self
     }
 
+    /// Starts debug adapters through `spawner`; what they send comes as
+    /// events on `events`.
+    #[cfg(test)]
+    fn with_debug(mut self, spawner: Box<dyn debug::Spawner>, events: Sender<Event>) -> Self {
+        self.debug.set_spawner(spawner);
+        self.debug.set_events(events);
+        self
+    }
+
     /// A server that watches its root, from `initialize` on, and sends the
     /// changes to `events`.
     pub fn with_watch(root: PathBuf, events: Sender<Event>) -> Self {
         let mut server = Self::new(root);
         server.language.set_events(events.clone());
         server.terminals.set_events(events.clone());
+        server.debug.set_events(events.clone());
         server.events = Some(events);
         server
     }
@@ -324,6 +340,7 @@ impl Server {
                 self.agents.stop();
                 self.language.shutdown();
                 self.terminals.shutdown();
+                self.debug.shutdown();
                 json(Empty {})
             }
             Request::LanguageHover(p) => self.ask(Ask::Hover(p)),
@@ -397,6 +414,7 @@ impl Server {
             Request::TasksConfigure(p) => tasks::configure(&self.root, &p).map_err(server_error).and_then(json),
             Request::WorkspaceTrust(_) => json(self.current_trust()),
             Request::WorkspaceSetTrust(p) => self.set_trust(p.trusted, p.folder).and_then(json),
+            other => self.debug_request(other),
         };
         (result, flow)
     }
@@ -434,6 +452,7 @@ impl Server {
         self.files.set_root(self.root.clone());
         self.find_repo();
         self.reload_settings();
+        self.debug.open_workspace(&self.root, self.config_dir.as_deref());
         if let Some(events) = &self.events {
             let git_dir = self.repo.as_ref().map(|r| r.git_dir.clone());
             let extra = self.config_dir.iter().cloned().collect();
@@ -1131,12 +1150,17 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             server.terminals.event(output);
             (Vec::new(), Flow::Continue)
         }
+        Event::Debug(incoming) => {
+            server.debug_event(incoming);
+            (Vec::new(), Flow::Continue)
+        }
         Event::Closed => return Ok(Flow::Exit),
     };
     // Servers hear of every change before anything else is asked of them.
     server.language.sync(&server.docs);
     let mut lines = lines;
-    for out in server.language.take_outbox() {
+    let outs = server.language.take_outbox().into_iter().chain(server.debug_outbox());
+    for out in outs {
         lines.push(match out {
             Out::Reply(id, Ok(result)) => serde_json::to_string(&Response { jsonrpc: "2.0", id, result }).expect("JSON values serialize"),
             Out::Reply(id, Err(error)) => {

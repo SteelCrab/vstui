@@ -28,7 +28,7 @@ const ESCAPES = /\u001b(\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(\u0007|\u001b\\
 const CONTROLS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g
 
 /** Output as text: no escapes, no carriage returns or bells, tabs as spaces. */
-function clean(s: string): string {
+export function clean(s: string): string {
   return s.replace(/\r\n/g, "\n").replace(/\t/g, TAB).replace(ESCAPES, "").replace(CONTROLS, "")
 }
 

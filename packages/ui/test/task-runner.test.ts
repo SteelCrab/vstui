@@ -94,7 +94,7 @@ describe("TaskRunner", () => {
     expect(host.programs[0]!.spec.command).toEqual(["run", "build"])
     expect(runner.running.has("build")).toBe(true)
     host.programs[0]!.exit(2)
-    expect(await outcome).toEqual({ ok: false, code: 2 })
+    expect(await outcome).toEqual({ ok: false, code: 2, errors: 0 })
     expect(host.messages).toEqual(["Task build finished with exit code 2."])
     expect(runner.running.size).toBe(0)
     expect(runner.last).toBe("build")
@@ -289,12 +289,33 @@ describe("TaskRunner", () => {
     void runner.run("build")
     await tick()
     // The watcher has no begin and end patterns: it is ready at once.
-    expect(await runner.ensure("watch")).toEqual({ ok: true })
+    expect(await runner.ensure("watch")).toEqual({ ok: true, errors: 0 })
     const build = runner.ensure("build")
     host.programs[1]!.exit(0)
     expect((await build).ok).toBe(true)
     expect(host.started()).toEqual(["watch", "build"])
     expect(host.messages.filter((m) => m.includes("already active"))).toEqual([])
+  })
+
+  test("an outcome counts the errors the problem matchers found: at the end, and a watcher's of its last run", async () => {
+    const host = new FakeHost()
+    host.tasks = [task("tsc", { problemMatchers: ["$tsc"] }), task("watch", { isBackground: true, problemMatchers: ["$tsc-watch"] })]
+    const runner = new TaskRunner(host)
+    const tsc = runner.run("tsc")
+    await tick()
+    host.programs[0]!.write("a.ts(1,1): error TS1: one.\na.ts(2,1): warning TS2: two.\na.ts(3,1): error TS3: three.\n")
+    host.programs[0]!.exit(2)
+    expect(await tsc).toEqual({ ok: false, code: 2, errors: 2 })
+    const watch = runner.ensure("watch")
+    await tick()
+    const watcher = host.programs[1]!
+    watcher.write("[1:00:00 PM] Starting compilation in watch mode...\na.ts(1,1): error TS1: one.\n")
+    watcher.write("[1:00:01 PM] Found 1 error. Watching for file changes.\n")
+    expect(await watch).toEqual({ ok: true, errors: 1 })
+    // Fixed in the next run: a launch then sees no errors.
+    watcher.write("[1:01:00 PM] File change detected. Starting incremental compilation...\n")
+    watcher.write("[1:01:01 PM] Found 0 errors. Watching for file changes.\n")
+    expect(await runner.ensure("watch")).toEqual({ ok: true, errors: 0 })
   })
 
   test("Terminate while the terminal is still starting kills the program once it has one", async () => {

@@ -171,7 +171,7 @@ impl Drop for Process {
 
 /// Kills the server and every process it started: they share its group.
 #[cfg(unix)]
-fn kill_group(pid: u32) {
+pub fn kill_group(pid: u32) {
     // SAFETY: kill only sends a signal. The child is not reaped yet, so its
     // pid, and the group id, still belong to it.
     unsafe {
@@ -185,7 +185,7 @@ fn kill_group(pid: u32) {
 /// a new process while a group with its number has members, so this
 /// reaches only the server's own children.
 #[cfg(unix)]
-fn kill_group_only(pid: u32) {
+pub fn kill_group_only(pid: u32) {
     // SAFETY: kill only sends a signal.
     unsafe {
         libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
@@ -193,10 +193,10 @@ fn kill_group_only(pid: u32) {
 }
 
 #[cfg(not(unix))]
-fn kill_group_only(_pid: u32) {}
+pub fn kill_group_only(_pid: u32) {}
 
 #[cfg(not(unix))]
-fn kill_group(pid: u32) {
+pub fn kill_group(pid: u32) {
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
 }
 

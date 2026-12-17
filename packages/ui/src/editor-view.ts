@@ -2,6 +2,8 @@
 
 import { Renderable, type MouseEvent, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
 import type { BufferState, CellRange, LineChange, ProblemMark, ProblemSeverity, RenderLine } from "@vstui/protocol"
+import { breakpointColor, breakpointGlyph } from "./debug-view"
+import type { EditorDebug } from "./debug-ui"
 import { fill, text, width } from "./draw"
 import { color, styleAttributes, styleColor, theme } from "./theme"
 
@@ -14,6 +16,8 @@ export type EditorEvents = {
   hover?: (cell: { row: number; col: number } | null) => void
   /** Ctrl+click on a cell: go to the definition there. */
   definition?: (row: number, col: number) => void
+  /** A click in the gutter's first column (VS Code's glyph margin): toggle a breakpoint at a row. */
+  gutter?: (row: number) => void
 }
 
 /** OpenTUI's text attribute for an underline. */
@@ -58,6 +62,8 @@ const CHANGE_MARKS: Record<LineChange, { glyph: string; color: "gutterAdded" | "
 export class EditorView extends Renderable {
   state: BufferState | null = null
   hasFocus = true
+  /** Breakpoints and the stopped line of the shown file. */
+  debug: EditorDebug | null = null
   private reported = { width: -1, height: -1 }
   /** The cell the mouse is on, for `hover`. */
   private hovered: { row: number; col: number } | null = null
@@ -68,6 +74,7 @@ export class EditorView extends Renderable {
   ) {
     super(ctx, { flexGrow: 1, width: "100%" })
     this.onMouseDown = (e) => {
+      if (e.button === 0 && e.x === this.x && this.state && this.events.gutter) return this.events.gutter(e.y - this.y)
       this.mouse(e, e.modifiers.shift)
       if (e.button === 0 && e.modifiers.ctrl && this.state) {
         const col = e.x - this.x - this.gutter()
@@ -132,7 +139,8 @@ export class EditorView extends Renderable {
       if (row >= this.height) return
       const y = this.y + row
       const current = primary?.row === row
-      const rowBg = color(current ? theme.currentLine : theme.bg)
+      const stopped = this.debug?.stopped?.line === line.number ? this.debug.stopped : null
+      const rowBg = color(stopped ? (stopped.top ? theme.stackFrameBg : theme.focusedFrameBg) : current ? theme.currentLine : theme.bg)
       fill(buf, this.x, y, this.width, 1, rowBg)
       if (this.lineNumbers) {
         const number = String(line.number).padStart(g - 2)
@@ -142,6 +150,10 @@ export class EditorView extends Renderable {
       if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(theme[mark.color]), rowBg)
       const worst = SEVERITY_ORDER.find((sev) => line.marks?.some((m) => m.severity === sev))
       if (worst && worst !== "hint") buf.drawText("●", this.x, y, color(markColors(worst).dot), rowBg)
+      // Breakpoints and the stopped line take the first column over problems, as VS Code's glyph margin.
+      const bp = this.debug?.breakpoints.get(line.number)
+      if (bp) buf.drawText(breakpointGlyph(bp.log, bp.condition), this.x, y, color(breakpointColor(bp, this.debug!.debugging)), rowBg)
+      if (stopped) buf.drawText("→", this.x, y, color(stopped.top ? theme.stackFrame : theme.stackFrameOther), rowBg)
       this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
     })
 

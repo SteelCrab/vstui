@@ -34,6 +34,9 @@ import {
   type ThemeInfo,
 } from "./color-theme"
 import { COMMANDS, commandById, commandItems, commandSpec, type Action, type Command } from "./commands"
+import type { DebugIntent } from "./debug-commands"
+import { DebugUi } from "./debug-ui"
+import { DebugToolbar, DebugView } from "./debug-view"
 import { ExtensionsModel, ExtensionsView, type ExtensionsIntent } from "./extensions-view"
 import { processLauncher, type HostLauncher } from "./extensions/client"
 import type { ExtensionInfo } from "./extensions/protocol"
@@ -58,7 +61,9 @@ import {
   StatusBar,
   TabBar,
   VIEW_TITLES,
-  type ActivityItem,
+  type ActivityTile,
+  hiddenViews,
+  VIEW_NAMES,
   type Icons,
   type SidebarView,
   type StatusMessage,
@@ -220,6 +225,9 @@ export class Workbench {
   private readonly panel: PanelView
   private panelOpen = false
   private readonly term: TerminalUi
+  private readonly debug: DebugUi
+  private readonly debugView: DebugView
+  private readonly debugToolbar: DebugToolbar
   private readonly tasks: TasksUi
   private readonly snippets: SnippetsUi
   /** Where Go Back and Go Forward go. */
@@ -422,6 +430,12 @@ export class Workbench {
         this.textSize = { width, height }
         this.run(() => this.command({ type: "resize", width, height }))
       },
+      gutter: (row) =>
+        click(async () => {
+          const tab = this.tabs[this.active]
+          const line = tab?.frame.lines[row]
+          if (tab && line) await this.debug.gutterClick(tab, line.number)
+        }),
     })
     this.status = new StatusBar(renderer, {
       click: (id) =>
@@ -461,6 +475,40 @@ export class Workbench {
       flash: (text, error) => this.flash(text, error),
       empty: () => this.leaveEmptyTerminal(),
     })
+    this.debug = new DebugUi(rpc, {
+      run: (task) => this.run(task),
+      flash: (text, error) => this.flash(text, error),
+      pick,
+      ask: (request) => this.pick(request),
+      tab: () => this.tabs[this.active] ?? null,
+      openAt: (path, line, start, end) => this.openAt(path, line, start, end),
+      openFile: (path) => this.openFile(path),
+      showConsole: (focus) => {
+        this.panelOpen = true
+        this.panel.activeId = "debugConsole"
+        if (focus) this.focus = "panel"
+      },
+      showView: (focus) => {
+        this.sidebarOpen = true
+        this.sidebarView = "debug"
+        if (focus) this.focus = "sidebar"
+      },
+      askTrust: (after) => this.trust.ask(after),
+      runInTerminal: (spec) => this.runInTerminal(spec),
+      runTask: (label) => this.tasks.runForDebug(label),
+      configureTasks: () => this.tasks.command("configure"),
+      showProblems: () => this.showPanel("problems"),
+    })
+    this.lang.providers.add(this.debug.hoverProvider())
+    this.debugView = new DebugView(renderer, this.debug.model, {
+      row: (index, col) =>
+        click(async () => {
+          this.focus = "sidebar"
+          const intent = this.debug.model.click(index, col)
+          if (intent && (await this.debug.onView(intent)) === "close") this.focus = "editor"
+        }),
+    })
+    this.debugToolbar = new DebugToolbar(renderer, this.icons.glyph.debug !== "▷", { action: (intent) => this.input(() => this.onDebug(intent)) })
     // Tasks wait for the picker and for their programs: they run outside
     // the input queue and change the window through it. A task's program
     // runs in a terminal of the panel, whose output (every chunk) goes to
@@ -493,12 +541,13 @@ export class Workbench {
       click: (row) =>
         click(async () => {
           this.focus = "panel"
-          if (this.panel.active()?.id === "terminal") return
+          if (this.panel.active()?.id !== "problems") return
           if (this.lang.problemsContent.click(row) === "open") await this.openProblem()
         }),
       scroll: (direction, row, col) =>
         this.input(async () => {
           if (this.panel.active()?.id === "terminal") await this.term.wheel(direction, row, col)
+          if (this.panel.active()?.id === "debugConsole") this.debug.console.scroll = Math.max(0, this.debug.console.scroll - direction * 3)
         }),
       action: (id) =>
         click(async () => {
@@ -516,7 +565,7 @@ export class Workbench {
           if (this.focus === "panel") this.focus = "editor"
         }),
     })
-    this.panel.tabs = [this.lang.problemsContent, this.term.content]
+    this.panel.tabs = [this.lang.problemsContent, this.debug.consoleContent, this.term.content]
     this.extensionsView = new ExtensionsView(renderer, this.extensionsModel, {
       focus: (field) =>
         click(async () => {
@@ -570,12 +619,14 @@ export class Workbench {
     editorColumn.add(this.editor)
     editorColumn.add(this.findWidget)
     editorColumn.add(this.panel)
+    editorColumn.add(this.debugToolbar)
     const main = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
     main.add(this.activity)
     main.add(this.explorer)
     main.add(this.placeholder)
     main.add(this.searchView)
     main.add(this.scmView)
+    main.add(this.debugView)
     main.add(this.agentsView)
     main.add(this.settingsView)
     main.add(this.extensionsView)
@@ -655,6 +706,7 @@ export class Workbench {
       this.applyKeybindings(await this.rpc.call("keybindings/get", {}))
       // Without an answer the trust stays unknown: extensions see an untrusted folder.
       await this.trust.load().catch((e: unknown) => this.flash(`Workspace Trust: ${errorText(e)}`, true))
+      await this.debug.load().catch((e: unknown) => this.flash(`Run and Debug: ${errorText(e)}`, true))
       await this.tree.load()
       await this.refreshScm()
       if (openPath) await this.openFile(openPath)
@@ -957,6 +1009,7 @@ export class Workbench {
       settings: this.settingsModel.state?.effective ?? {},
       extra: this.contexts,
       platform: process.platform,
+      debug: this.debug.state,
     })
   }
 
@@ -973,6 +1026,8 @@ export class Workbench {
         return this.extensionsModel.field === "query"
       case "agents":
         return true
+      case "debug":
+        return this.debug.model.editing !== null
       case "explorer":
       case "remote":
         return false
@@ -1148,8 +1203,24 @@ export class Workbench {
     await this.setSetting(inWorkspace ? "workspace" : "user", "workbench.colorTheme", value)
   }
 
-  /** A key for the panel's PROBLEMS tab. */
+  private async onDebug(intent: DebugIntent): Promise<void> {
+    if (intent === "showView") return this.showView("debug")
+    if (intent === "toggleRepl") return this.togglePanel("debugConsole")
+    if (intent === "showHover") {
+      this.focus = "editor"
+      return this.lang.command("hover")
+    }
+    return this.debug.command(intent)
+  }
+
+  /** A key for the panel's PROBLEMS or DEBUG CONSOLE tab. */
   private async onPanelKey(k: KeyEvent): Promise<void> {
+    if (this.panel.active()?.id === "debugConsole") {
+      const intent = this.debug.console.key(k)
+      if (intent?.kind === "close") this.focus = "editor"
+      if (intent?.kind === "evaluate") this.debug.evaluate(intent.expression)
+      return
+    }
     const intent = this.lang.problems.key(k)
     if (intent === "close") this.focus = "editor"
     if (intent === "open") await this.openProblem()
@@ -1306,6 +1377,11 @@ export class Workbench {
     if (this.sidebarView === "remote") {
       const intent = this.remoteModel.key(k)
       if (intent) await this.onRemote(intent)
+      return
+    }
+    if (this.sidebarView === "debug") {
+      const intent = this.debug.model.key(k)
+      if (intent && (await this.debug.onView(intent)) === "close") this.focus = "editor"
       return
     }
     if (k.name === "escape") this.focus = "editor"
@@ -1953,9 +2029,25 @@ export class Workbench {
 
   /** A click on the activity bar (VS Code): the showing view's icon hides
    * the sidebar, another icon, the gear too, shows its view. */
-  private async onActivity(item: ActivityItem): Promise<void> {
+  private async onActivity(item: ActivityTile): Promise<void> {
+    if (item === "more") return this.moreViews()
     if (this.sidebarOpen && this.sidebarView === item) return this.toggleSidebar()
     return this.showView(item)
+  }
+
+  /** More in the activity bar: a list of the views that do not fit. */
+  private moreViews(): void {
+    const views = hiddenViews(this.activity.height)
+    this.closePicker()
+    this.lang.closeAll()
+    this.picker.showList(
+      "Select a view to show",
+      views.map((view, i) => ({ id: String(i), label: VIEW_NAMES[view], labelMatches: [] })),
+    )
+    this.pickList = async (index) => {
+      const view = views[index]
+      if (view) await this.showView(view)
+    }
   }
 
   /** Shows the sidebar with `view` and focuses it. Search focuses its query. */
@@ -1974,6 +2066,7 @@ export class Workbench {
       await this.refreshScm()
     }
     if (view === "remote") await this.refreshRemote()
+    if (view === "debug") await this.debug.loadConfigurations()
   }
 
   private async onEditor(action: EditorAction): Promise<void> {
@@ -2014,6 +2107,14 @@ export class Workbench {
     }
     if (this.focus === "sidebar" && this.sidebarView === "scm") {
       if (this.scmModel.field === "message") this.scmModel.message.insert(text)
+      return
+    }
+    if (this.focus === "sidebar" && this.sidebarView === "debug") {
+      this.debug.model.editing?.input.insert(text)
+      return
+    }
+    if (this.focus === "panel" && this.panel.active()?.id === "debugConsole") {
+      this.debug.console.input.insert(text)
       return
     }
     if (this.focus === "sidebar" && this.sidebarView === "agents") {
@@ -2160,6 +2261,8 @@ export class Workbench {
         return this.pickOutput()
       case "extensionCommand":
         return this.runExtensionCommand(action.command)
+      case "debug":
+        return this.onDebug(action.intent)
     }
   }
 
@@ -2448,7 +2551,9 @@ export class Workbench {
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
     this.explorer.visible = this.sidebarOpen && this.sidebarView === "explorer"
     this.explorer.hasFocus = this.focus === "sidebar"
-    const built = ["explorer", "search", "scm", "agents", "settings", "remote", "extensions"].includes(this.sidebarView)
+    const built = ["explorer", "search", "scm", "debug", "agents", "settings", "remote", "extensions"].includes(this.sidebarView)
+    this.debugView.visible = this.sidebarOpen && this.sidebarView === "debug"
+    this.debugView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.extensionsView.visible = this.sidebarOpen && this.sidebarView === "extensions"
     this.extensionsView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.placeholder.visible = this.sidebarOpen && !built
@@ -2459,7 +2564,7 @@ export class Workbench {
     this.remoteView.visible = this.sidebarOpen && this.sidebarView === "remote"
     this.remoteView.hasFocus = this.focus === "sidebar" && !this.picker.open
     // Read back, `width` is the last layout's value, so keep the new one here.
-    const views = [this.explorer, this.placeholder, this.searchView, this.scmView, this.agentsView, this.settingsView, this.remoteView, this.extensionsView]
+    const views = [this.explorer, this.placeholder, this.searchView, this.scmView, this.debugView, this.agentsView, this.settingsView, this.remoteView, this.extensionsView]
     for (const view of views) {
       view.width = this.sidebarWidth
     }
@@ -2487,6 +2592,10 @@ export class Workbench {
     this.status.problems = this.lang.statusProblems()
     this.status.hint = this.lang.statusHint(tab)
     this.status.restricted = this.trust.restricted
+    this.status.debugging = this.debug.state.session?.name ?? ""
+    this.editor.debug = this.debug.editorDebug(tab)
+    this.debugToolbar.state = this.debug.state
+    this.debugToolbar.visible = this.debug.debugging
     this.syncExtensions(tab)
     this.status.rightItems = tab
       ? [
