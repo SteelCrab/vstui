@@ -10,6 +10,7 @@ VS Code처럼 동작하는 터미널용 코드 편집기입니다. 명령, 키, 
 
 - **워크벤치**: 탐색기, 편집기 탭, Go to File (Ctrl+P), 명령 팔레트(Ctrl+Shift+P, F1), 상태 표시줄. 마우스도 사용할 수 있습니다.
 - **편집**: 다중 커서, 실행 취소와 다시 실행, 파일 안에서 찾기와 바꾸기(대/소문자 구분, 단어 단위, 정규식), 여러 파일에서 검색과 바꾸기.
+- **접기, 개요, 이동 경로**: 코드 블록을 접습니다(언어 서버의 범위, 없으면 들여쓰기와 `#region` 표시). 탐색기의 개요 섹션에 파일의 기호를 보여 주고, 편집기 위에 이동 경로 표시줄을 보여 줍니다.
 - **구문 강조**: tree-sitter로 Rust, TypeScript, JavaScript, JSON을 강조합니다.
 - **언어 기능**: 언어 서버(LSP)가 제공합니다. 가리키기(hover), 자동 완성, 정의로 이동, 참조, 이름 바꾸기, 서식, 기호, 문제를 지원합니다. PATH에 rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-json-language-server가 있으면 vstui가 이들을 시작합니다. 다른 언어 서버도 추가할 수 있습니다.
 - **소스 제어**(git): 변경 내용, 스테이징, 스테이징 취소, 변경 내용 취소, 커밋, 상태 표시줄의 분기, 편집기 여백의 변경 표시.
@@ -119,6 +120,9 @@ vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사�
 | 자동 완성 표시 | Ctrl+Space | Trigger Suggest |
 | 파일 서식 지정 | Shift+Alt+F | Format Document |
 | 위 또는 아래에 커서 추가 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| 블록 접기, 펼치기 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| 모두 접기, 모두 펼치기 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| 이동 경로에서 파일이나 기호로 이동 | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | 디버깅 시작, 계속 | F5 | Debug: Start Debugging, Debug: Continue |
 | 중단점 설정/해제 | F9 | Debug: Toggle Breakpoint |
 | 단계 실행: 건너뛰기, 들어가기, 나가기 | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

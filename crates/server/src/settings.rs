@@ -65,6 +65,38 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Text("off".into()),
         ),
         def(
+            "editor.folding",
+            "Folding",
+            "Editor",
+            "Controls whether the editor has code folding enabled.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "editor.foldingStrategy",
+            "Folding Strategy",
+            "Editor",
+            "Controls the strategy for computing folding ranges. \"auto\" uses the ranges of a language server or an extension when there are some, else indentation; \"indentation\" always uses indentation.",
+            SettingKind::Enum { options: vec!["auto".into(), "indentation".into()] },
+            SettingValue::Text("auto".into()),
+        ),
+        def(
+            "editor.showFoldingControls",
+            "Show Folding Controls",
+            "Editor",
+            "Controls when the folding controls on the gutter are shown. \"mouseover\" shows the controls of folded ranges always and the others while the mouse is over the gutter.",
+            SettingKind::Enum { options: vec!["always".into(), "never".into(), "mouseover".into()] },
+            SettingValue::Text("mouseover".into()),
+        ),
+        def(
+            "editor.foldingMaximumRegions",
+            "Folding Maximum Regions",
+            "Editor",
+            "The maximum number of foldable regions. Increasing this value may result in the editor becoming less responsive when the current source has a large number of foldable regions.",
+            int(10, 65000),
+            SettingValue::Int(5000),
+        ),
+        def(
             "files.trimTrailingWhitespace",
             "Trim Trailing Whitespace",
             "Files",
@@ -137,6 +169,30 @@ pub fn schema() -> Vec<SettingSchema> {
             "Controls whether the last typed input to the command palette should be restored when opening it the next time.",
             SettingKind::Boolean,
             SettingValue::Bool(false),
+        ),
+        def(
+            "breadcrumbs.enabled",
+            "Enabled",
+            "Breadcrumbs",
+            "Enable/disable navigation breadcrumbs.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "breadcrumbs.filePath",
+            "File Path",
+            "Breadcrumbs",
+            "Controls whether and how file paths are shown in the breadcrumbs view. \"last\" shows only the file.",
+            SettingKind::Enum { options: vec!["on".into(), "off".into(), "last".into()] },
+            SettingValue::Text("on".into()),
+        ),
+        def(
+            "breadcrumbs.symbolPath",
+            "Symbol Path",
+            "Breadcrumbs",
+            "Controls whether and how symbols are shown in the breadcrumbs view. \"last\" shows only the innermost symbol.",
+            SettingKind::Enum { options: vec!["on".into(), "off".into(), "last".into()] },
+            SettingValue::Text("on".into()),
         ),
         user_only(def(
             "agents.provider",
@@ -624,6 +680,22 @@ pub struct Effective {
     pub terminal: TerminalSettings,
     /// `vstui.debugAdapters` as the user wrote it; see `debug::adapters`.
     pub debug_adapters: serde_json::Map<String, Value>,
+    pub folding: FoldingSettings,
+}
+
+/// `editor.folding`, `editor.foldingStrategy` and `editor.foldingMaximumRegions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoldingSettings {
+    pub enabled: bool,
+    /// `editor.foldingStrategy` is "indentation": providers are left out.
+    pub indentation_only: bool,
+    pub max_regions: usize,
+}
+
+impl Default for FoldingSettings {
+    fn default() -> Self {
+        Self { enabled: true, indentation_only: false, max_regions: 5000 }
+    }
 }
 
 /// The `terminal.integrated.*` settings.
@@ -804,8 +876,14 @@ impl Settings {
             env: object("terminal.integrated.env").into_iter().map(|(k, v)| (k, v.as_str().map(String::from))).collect(),
             scrollback: int("terminal.integrated.scrollback"),
         };
+        let folding = FoldingSettings {
+            enabled: flag("editor.folding"),
+            indentation_only: text("editor.foldingStrategy") == "indentation",
+            max_regions: int("editor.foldingMaximumRegions"),
+        };
         Effective {
             terminal,
+            folding,
             debug_adapters: object("vstui.debugAdapters"),
             format_on_save: flag("editor.formatOnSave"),
             associations,
@@ -933,7 +1011,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 45);
+        assert_eq!(state.schema.len(), 52);
         assert_eq!(state.effective.get("workbench.commandPalette.history"), Some(&SettingValue::Int(50)));
         assert_eq!(state.effective.get("workbench.commandPalette.preserveInput"), Some(&SettingValue::Bool(false)));
         let on_errors = state.schema.iter().find(|d| d.key == "debug.onTaskErrors").expect("debug.onTaskErrors");
@@ -1010,6 +1088,10 @@ mod tests {
                 "editor.lineNumbers",
                 "editor.formatOnSave",
                 "editor.tabCompletion",
+                "editor.folding",
+                "editor.foldingStrategy",
+                "editor.showFoldingControls",
+                "editor.foldingMaximumRegions",
                 "files.trimTrailingWhitespace",
                 "files.insertFinalNewline",
                 "files.exclude",
@@ -1019,6 +1101,9 @@ mod tests {
                 "workbench.colorTheme",
                 "workbench.commandPalette.history",
                 "workbench.commandPalette.preserveInput",
+                "breadcrumbs.enabled",
+                "breadcrumbs.filePath",
+                "breadcrumbs.symbolPath",
                 "agents.provider",
                 "agents.claude.path",
                 "agents.claude.permissionMode",

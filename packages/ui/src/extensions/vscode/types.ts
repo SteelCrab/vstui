@@ -686,6 +686,89 @@ export class CodeAction {
   ) {}
 }
 
+/** VS Code's symbol kinds, from 0: LSP's are one more. */
+export enum SymbolKind {
+  File = 0,
+  Module = 1,
+  Namespace = 2,
+  Package = 3,
+  Class = 4,
+  Method = 5,
+  Property = 6,
+  Field = 7,
+  Constructor = 8,
+  Enum = 9,
+  Interface = 10,
+  Function = 11,
+  Variable = 12,
+  Constant = 13,
+  String = 14,
+  Number = 15,
+  Boolean = 16,
+  Array = 17,
+  Object = 18,
+  Key = 19,
+  Null = 20,
+  EnumMember = 21,
+  Struct = 22,
+  Event = 23,
+  Operator = 24,
+  TypeParameter = 25,
+}
+
+export enum SymbolTag {
+  Deprecated = 1,
+}
+
+export class DocumentSymbol {
+  children: DocumentSymbol[] = []
+  tags?: SymbolTag[]
+  constructor(
+    public name: string,
+    public detail: string,
+    public kind: SymbolKind,
+    public range: Range,
+    public selectionRange: Range,
+  ) {}
+}
+
+export class SymbolInformation {
+  location: Location
+  containerName: string
+  tags?: SymbolTag[]
+  constructor(name: string, kind: SymbolKind, containerName: string | undefined, location: Location)
+  constructor(name: string, kind: SymbolKind, range: Range, uri?: Uri, containerName?: string)
+  constructor(
+    public name: string,
+    public kind: SymbolKind,
+    rangeOrContainer: string | Range | undefined,
+    locationOrUri?: Location | Uri,
+    containerName?: string,
+  ) {
+    if (rangeOrContainer instanceof Range) {
+      this.location = new Location(locationOrUri instanceof Uri ? locationOrUri : Uri.parse("untitled:"), rangeOrContainer)
+      this.containerName = containerName ?? ""
+    } else {
+      this.containerName = rangeOrContainer ?? ""
+      this.location = locationOrUri as Location
+    }
+  }
+}
+
+export enum FoldingRangeKind {
+  Comment = 1,
+  Imports = 2,
+  Region = 3,
+}
+
+export class FoldingRange {
+  constructor(
+    public start: number,
+    public end: number,
+    public kind?: FoldingRangeKind,
+  ) {}
+}
+
 export class TreeItem {
   constructor(
     public label: string | { label: string },

@@ -105,6 +105,20 @@ export type CompletionData = {
 }
 export type LocationData = { uri: string; range: TextRange }
 export type DiagnosticData = { range: TextRange; message: string; severity: number; source: string | null; code: string | null }
+/** A document symbol: chars (not UTF-16 units) of its name's line, the
+ * lines of the whole symbol, LSP's kind (VS Code's plus one). */
+export type SymbolData = {
+  name: string
+  detail?: string
+  kind: number
+  depth: number
+  line: number
+  start: number
+  end: number
+  startLine: number
+  endLine: number
+}
+export type FoldingRangeData = { startLine: number; endLine: number; kind?: string }
 
 /** Calls the UI makes to the host. */
 export type HostMethods = {
@@ -125,6 +139,10 @@ export type HostMethods = {
   "languages/hover": { params: { uri: string; line: number; character: number }; result: string[] }
   "languages/definition": { params: { uri: string; line: number; character: number }; result: LocationData[] }
   "languages/diagnostics": { params: {}; result: Record<string, DiagnosticData[]> }
+  /** The document's symbols and folding ranges; `null` when no provider
+   * of the document's language is registered. */
+  "languages/documentSymbols": { params: { uri: string }; result: SymbolData[] | null }
+  "languages/foldingRanges": { params: { uri: string }; result: FoldingRangeData[] | null }
   shutdown: { params: {}; result: null }
 }
 
@@ -199,4 +217,7 @@ export type UiNotifications = {
   /** The diagnostics a collection (`owner`, such as `publisher.name:collection`)
    * has for a document now; an empty list takes them away. */
   "languages/diagnostics": { owner: string; uri: string; diagnostics: DiagnosticData[] }
+  /** Symbol or folding range providers were registered or disposed: the
+   * UI asks again. */
+  "languages/providers": { generation: number }
 }

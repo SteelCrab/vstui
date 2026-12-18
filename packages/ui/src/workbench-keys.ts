@@ -13,7 +13,7 @@ import type { SidebarView } from "./panels"
 import type { PickerItem } from "./picker"
 
 export type ContextSource = {
-  focus: "editor" | "sidebar" | "find" | "panel"
+  focus: "editor" | "sidebar" | "find" | "panel" | "breadcrumbs"
   pickerOpen: boolean
   sidebarOpen: boolean
   sidebarView: SidebarView
@@ -48,6 +48,10 @@ export type ContextSource = {
   platform: string
   /** The debug session, for `inDebugMode`, `debugState` and the like. */
   debug?: DebugState
+  /** The breadcrumbs bar shows (`breadcrumbsVisible`). */
+  breadcrumbsVisible?: boolean
+  /** The Outline view has the focus in the Explorer, and its state. */
+  outline?: { focus: boolean; followCursor: boolean; filterOnType: boolean; sortBy: string; allCollapsed: boolean; filtered: boolean }
 }
 
 const NO_DEBUG: DebugState = { session: null, threads: [], threadId: null, frames: [], frameId: null, scopes: [], watches: [], breakpoints: [], stop: 0 }
@@ -100,10 +104,11 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     sideBarVisible: s.sidebarOpen,
     sideBarFocus,
     explorerViewletVisible: s.sidebarOpen && s.sidebarView === "explorer",
-    filesExplorerFocus: sideBarFocus && s.sidebarView === "explorer",
+    filesExplorerFocus: sideBarFocus && s.sidebarView === "explorer" && !s.outline?.focus,
     searchViewletVisible: s.sidebarOpen && s.sidebarView === "search",
     activeViewlet: viewlet?.viewlet,
-    view: sideBarFocus ? viewlet?.view : undefined,
+    view: sideBarFocus ? (s.sidebarView === "explorer" && s.outline?.focus ? "outline" : viewlet?.view) : undefined,
+    focusedView: sideBarFocus ? (s.sidebarView === "explorer" && s.outline?.focus ? "outline" : viewlet?.view) : undefined,
     panelVisible: s.panelOpen,
     panelFocus,
     activePanel: s.panelOpen && s.panelView ? (PANELS[s.panelView] ?? s.panelView) : undefined,
@@ -128,6 +133,18 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     // vstui's task commands are there from the start.
     taskCommandsRegistered: true,
     findWidgetVisible: s.findOpen,
+    // `editor.folding` of the active editor.
+    foldingEnabled: s.tab !== null && s.settings["editor.folding"] !== false,
+    // Breadcrumbs: a file's editor can have them; they show; they have the focus.
+    breadcrumbsPossible: s.tab !== null && !s.tab.isVirtual,
+    breadcrumbsVisible: s.breadcrumbsVisible ?? false,
+    breadcrumbsActive: !s.pickerOpen && s.focus === "breadcrumbs",
+    // The Outline view, as VS Code's outline pane sets them.
+    outlineFollowsCursor: s.outline?.followCursor ?? true,
+    outlineFiltersOnType: s.outline?.filterOnType ?? true,
+    outlineSortMode: s.outline?.sortBy ?? "position",
+    outlineAllCollapsed: s.outline?.allCollapsed ?? false,
+    outlineFiltered: s.outline?.filtered ?? false,
     // The Markdown preview, as VS Code's Markdown extension and webviews set them.
     markdownPreviewFocus: !s.pickerOpen && s.focus === "editor" && Boolean(s.preview),
     activeWebviewPanelId: s.preview ? "markdown.preview" : undefined,

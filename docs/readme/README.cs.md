@@ -10,6 +10,7 @@ Editor kódu pro terminál, který funguje jako VS Code: stejné příkazy, klá
 
 - **Pracovní prostředí**: Průzkumník, karty editoru, Go to File (Ctrl+P), paleta příkazů (Ctrl+Shift+P, F1) a stavový řádek. Funguje i myš.
 - **Úpravy**: více kurzorů, zpět a znovu, hledání a nahrazení v souboru (velikost písmen, celá slova, regulární výrazy), hledání a nahrazení ve více souborech.
+- **Sbalování, osnova a navigační cesty**: sbalování bloků kódu (rozsahy z jazykového serveru, jinak podle odsazení a značek `#region`), symboly souboru v oddílu Osnova v Průzkumníkovi a panel navigačních cest nad editorem.
 - **Zvýraznění syntaxe** pomocí tree-sitter pro Rust, TypeScript, JavaScript a JSON.
 - **Jazykové funkce** z jazykových serverů (LSP): popisek při najetí myší, dokončování, přejít na definici, odkazy, přejmenování, formátování, symboly a problémy. vstui spouští rust-analyzer, typescript-language-server, pyright, gopls, clangd a vscode-json-language-server, pokud jsou v proměnné PATH. Můžete přidat další.
 - **Správa zdrojového kódu** s git: změny, přidání do indexu, odebrání z indexu, zahození, potvrzení, větev ve stavovém řádku a značky změn v okraji editoru.
@@ -119,6 +120,9 @@ vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a
 | Zobrazit návrhy dokončení | Ctrl+Space | Trigger Suggest |
 | Naformátovat soubor | Shift+Alt+F | Format Document |
 | Přidat kurzor nad nebo pod | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Sbalení, rozbalení bloku | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Sbalit vše, rozbalit vše | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| Přechod na soubor nebo symbol v navigačních cestách | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Spustit ladění, pokračovat | F5 | Debug: Start Debugging, Debug: Continue |
 | Přepnout zarážku | F9 | Debug: Toggle Breakpoint |
 | Krok přes, dovnitř, ven | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

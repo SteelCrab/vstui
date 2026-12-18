@@ -12,4 +12,8 @@ depth: number, line: number,
 /**
  * Chars of `line` of the symbol's name.
  */
-start: number, end: number, };
+start: number, end: number, 
+/**
+ * The first and the last line of the whole symbol, its body included.
+ */
+startLine: number, endLine: number, };

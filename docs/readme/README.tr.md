@@ -10,6 +10,7 @@ Terminal için, VS Code gibi çalışan bir kod düzenleyicisi: aynı komutlar, 
 
 - **Çalışma ekranı**: Gezgin, düzenleyici sekmeleri, Go to File (Ctrl+P), Komut Paleti (Ctrl+Shift+P, F1) ve Durum Çubuğu. Fare de çalışır.
 - **Düzenleme**: birden çok imleç, geri alma ve yineleme, dosyada bulma ve değiştirme (büyük/küçük harf, tam sözcük, normal ifadeler), dosyalar arasında arama ve değiştirme.
+- **Katlama, ana hat ve içerik haritası**: kod bloklarını katlama (aralıklar dil sunucusundan, yoksa girintiden ve `#region` işaretlerinden), dosyanın simgeleri Gezgin'in Ana Hat bölümünde ve düzenleyicinin üstünde içerik haritası çubuğu.
 - **Söz dizimi vurgulama**: Rust, TypeScript, JavaScript ve JSON için tree-sitter ile.
 - **Dil özellikleri**, dil sunucularından (LSP): üzerine gelince bilgi, tamamlama, tanıma gitme, başvurular, yeniden adlandırma, biçimlendirme, semboller ve sorunlar. rust-analyzer, typescript-language-server, pyright, gopls, clangd ve vscode-json-language-server PATH üzerindeyse vstui bunları başlatır. Başka sunucular da ekleyebilirsiniz.
 - **Kaynak Denetimi**, git ile: değişiklikler, hazırlama, hazırlıktan çıkarma, atma, commit, Durum Çubuğunda dal ve düzenleyicinin kenar boşluğunda değişiklik işaretleri.
@@ -119,6 +120,9 @@ vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşla
 | Tamamlamaları gösterme | Ctrl+Space | Trigger Suggest |
 | Dosyayı biçimlendirme | Shift+Alt+F | Format Document |
 | Yukarıya veya aşağıya imleç ekleme | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Bir bloğu katlama, katlamayı açma | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Tümünü katlama, tümünün katlamasını açma | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| İçerik haritasında bir dosyaya veya simgeye gitme | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Hata ayıklamayı başlatma, devam etme | F5 | Debug: Start Debugging, Debug: Continue |
 | Kesme noktası ekleme veya kaldırma | F9 | Debug: Toggle Breakpoint |
 | Üzerinden, içine, dışına adımlama | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

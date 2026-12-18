@@ -393,14 +393,21 @@ impl Buffer {
     /// selection, each line that holds a cursor is copied once, with its
     /// line break. Otherwise the selected texts are joined with `\n`.
     pub fn copy_text(&self) -> (String, bool) {
+        self.copy_text_over(&|line| line)
+    }
+
+    /// [`Buffer::copy_text`] where the line of a cursor is a block of
+    /// lines through `last_of(line)`, as a folded range shows as one line.
+    pub fn copy_text_over(&self, last_of: &dyn Fn(usize) -> usize) -> (String, bool) {
         if !self.selections.iter().all(Selection::is_empty) {
             let parts: Vec<String> =
                 self.selections.iter().filter(|s| !s.is_empty()).map(|s| self.text.slice(s.start()..s.end()).into()).collect();
             return (parts.join("\n"), false);
         }
         let text = self
-            .cursor_lines()
+            .cursor_runs(last_of)
             .into_iter()
+            .flat_map(|(first, end)| first..=end)
             .map(|line| {
                 let mut s: String = self.text.line(line).into();
                 if !s.ends_with('\n') {
@@ -414,18 +421,17 @@ impl Buffer {
 
     /// Removes what [`Buffer::copy_text`] copies.
     pub fn cut(&mut self) {
+        self.cut_over(&|line| line);
+    }
+
+    /// Removes what [`Buffer::copy_text_over`] copies.
+    pub fn cut_over(&mut self, last_of: &dyn Fn(usize) -> usize) {
         if !self.selections.iter().all(Selection::is_empty) {
             let changes = self.selections.iter().map(|s| Change { start: s.start(), end: s.end(), text: String::new() }).collect();
             return self.edit(changes, EditKind::Other);
         }
         let last = self.text.len_lines() - 1;
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        for line in self.cursor_lines() {
-            match runs.last_mut() {
-                Some((_, end)) if *end + 1 == line => *end = line,
-                _ => runs.push((line, line)),
-            }
-        }
+        let runs = self.cursor_runs(last_of);
         // Each run's cursor keeps the column of the first cursor in it.
         let columns: Vec<usize> = runs
             .iter()
@@ -598,6 +604,21 @@ impl Buffer {
         lines
     }
 
+    /// The blocks of lines that hold a cursor head, each through
+    /// `last_of` its first line, joined where they touch.
+    fn cursor_runs(&self, last_of: &dyn Fn(usize) -> usize) -> Vec<(usize, usize)> {
+        let last = self.text.len_lines() - 1;
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for line in self.cursor_lines() {
+            let end = last_of(line).clamp(line, last);
+            match runs.last_mut() {
+                Some((_, run_end)) if line <= *run_end + 1 => *run_end = (*run_end).max(end),
+                _ => runs.push((line, end)),
+            }
+        }
+        runs
+    }
+
     /// Edits applied since the last call, in the order they were applied.
     pub fn take_edits(&mut self) -> Vec<AppliedEdit> {
         std::mem::take(&mut self.edits)
@@ -640,12 +661,23 @@ impl Buffer {
     }
 
     pub fn move_cursors(&mut self, motion: Motion, extend: bool) {
+        let last = self.text.len_lines() - 1;
+        self.move_cursors_over(motion, extend, &|line, delta| {
+            let target = line.saturating_add_signed(delta).min(last);
+            (target != line).then_some(target)
+        });
+    }
+
+    /// [`Buffer::move_cursors`] where `lines(line, delta)` is the line
+    /// `delta` lines from `line` as the screen shows them, skipping folded
+    /// lines; `None` when there is none in that direction.
+    pub fn move_cursors_over(&mut self, motion: Motion, extend: bool, lines: &dyn Fn(usize, isize) -> Option<usize>) {
         let targets: Vec<(Selection, Option<usize>)> = self
             .selections
             .iter()
             .zip(&self.goals)
             .map(|(s, goal)| {
-                let (head, goal) = self.motion_target(s, *goal, motion, extend);
+                let (head, goal) = self.motion_target(s, *goal, motion, extend, lines);
                 (Selection { anchor: if extend { s.anchor } else { head }, head }, goal)
             })
             .collect();
@@ -658,7 +690,14 @@ impl Buffer {
     }
 
     /// New head position and goal column for one selection.
-    fn motion_target(&self, s: &Selection, goal: Option<usize>, motion: Motion, extend: bool) -> (usize, Option<usize>) {
+    fn motion_target(
+        &self,
+        s: &Selection,
+        goal: Option<usize>,
+        motion: Motion,
+        extend: bool,
+        lines: &dyn Fn(usize, isize) -> Option<usize>,
+    ) -> (usize, Option<usize>) {
         let len = self.text.len_chars();
         let head = s.head;
         let pos = match motion {
@@ -666,10 +705,10 @@ impl Buffer {
             Motion::Right if !extend && !s.is_empty() => s.end(),
             Motion::Left => head.saturating_sub(1),
             Motion::Right => (head + 1).min(len),
-            Motion::Up => return self.vertical_target(head, goal, -1),
-            Motion::Down => return self.vertical_target(head, goal, 1),
-            Motion::PageUp(n) => return self.vertical_target(head, goal, -(n.max(1) as isize)),
-            Motion::PageDown(n) => return self.vertical_target(head, goal, n.max(1) as isize),
+            Motion::Up => return self.vertical_target(head, goal, -1, lines),
+            Motion::Down => return self.vertical_target(head, goal, 1, lines),
+            Motion::PageUp(n) => return self.vertical_target(head, goal, -(n.max(1) as isize), lines),
+            Motion::PageDown(n) => return self.vertical_target(head, goal, n.max(1) as isize, lines),
             Motion::WordLeft => self.word_left(head),
             Motion::WordRight => self.word_right(head),
             Motion::LineStart => {
@@ -688,18 +727,24 @@ impl Buffer {
         (pos, None)
     }
 
-    fn vertical_target(&self, head: usize, goal: Option<usize>, delta: isize) -> (usize, Option<usize>) {
+    /// Up from the first line goes to the start of the text; down from the
+    /// last shown line, to its end.
+    fn vertical_target(
+        &self,
+        head: usize,
+        goal: Option<usize>,
+        delta: isize,
+        lines: &dyn Fn(usize, isize) -> Option<usize>,
+    ) -> (usize, Option<usize>) {
         let line = self.text.char_to_line(head);
-        let last = self.text.len_lines() - 1;
-        if delta < 0 && line == 0 {
-            return (0, None);
+        match lines(line, delta) {
+            Some(target) => {
+                let goal = goal.unwrap_or_else(|| self.col_at(head));
+                (self.pos_at(target, goal), Some(goal))
+            }
+            None if delta < 0 => (0, None),
+            None => (self.text.line_to_char(line) + self.line_len(line), None),
         }
-        if delta > 0 && line == last {
-            return (self.text.len_chars(), None);
-        }
-        let goal = goal.unwrap_or_else(|| self.col_at(head));
-        let target = line.saturating_add_signed(delta).min(last);
-        (self.pos_at(target, goal), Some(goal))
     }
 
     fn word_right(&self, mut pos: usize) -> usize {
@@ -747,15 +792,20 @@ impl Buffer {
 
     /// Adds a cursor one line below the last selection or above the first.
     pub fn add_cursor(&mut self, direction: Motion) {
+        let last = self.text.len_lines() - 1;
+        self.add_cursor_over(direction, &|line, delta| {
+            let target = line.saturating_add_signed(delta).min(last);
+            (target != line).then_some(target)
+        });
+    }
+
+    /// [`Buffer::add_cursor`] on the next line `lines` gives; see
+    /// [`Buffer::move_cursors_over`].
+    pub fn add_cursor_over(&mut self, direction: Motion, lines: &dyn Fn(usize, isize) -> Option<usize>) {
         let down = matches!(direction, Motion::Down);
         let base = if down { self.selections[self.selections.len() - 1] } else { self.selections[0] };
         let line = self.text.char_to_line(base.head);
-        let target = match (down, line) {
-            (false, 0) => return,
-            (false, l) => l - 1,
-            (true, l) if l + 1 >= self.text.len_lines() => return,
-            (true, l) => l + 1,
-        };
+        let Some(target) = lines(line, if down { 1 } else { -1 }) else { return };
         let pos = self.pos_at(target, self.col_at(base.head));
         let mut selections = self.selections.clone();
         selections.push(Selection::cursor(pos));

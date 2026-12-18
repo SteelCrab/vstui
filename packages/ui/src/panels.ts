@@ -6,6 +6,7 @@ import { bakeIconImages, canvasSize, loadIconMasks, type IconImages, type Mask }
 import type { FileTree } from "./file-tree"
 import { fill, fit, text, width } from "./draw"
 import { t, upper } from "./l10n"
+import { symbolIcon, symbolIconColor, type OutlineModel } from "./outline"
 import { changeColor, changeLetter } from "./scm-view"
 import { color, theme } from "./theme"
 
@@ -49,6 +50,11 @@ export interface Icons {
   glyph: Record<ActivityItem, string>
   /** Whether the activity bar shows icon images where the terminal can. */
   images: boolean
+}
+
+/** Whether the icons are a Nerd Font's codicons, not plain symbols. */
+export function nerdIcons(icons: Icons): boolean {
+  return icons.glyph !== GLYPHS.unicode
 }
 
 /** The icons for `VSTUI_ICONS`: `nerd` for one-cell codicons only,
@@ -296,30 +302,75 @@ export class PlaceholderView extends Renderable {
   }
 }
 
+/** What the Explorer's parts do with a click: the files' rows and the
+ * Outline view's header, menu button and rows. */
+export type ExplorerEvents = {
+  outlineHeader: () => void
+  outlineMenu: () => void
+  outlineRow: (index: number) => void
+}
+
+/** The Explorer: its folder's files, and under them the Outline view. */
 export class ExplorerView extends Renderable {
   tree: FileTree | null = null
   hasFocus = false
   /** Git changes by absolute NFC path, files and their folders. */
   decorations: Map<string, ChangeKind> = new Map()
+  /** The Outline view, and whether it is expanded and has the focus. */
+  outline: OutlineModel | null = null
+  outlineOpen = false
+  outlineFocus = false
+  /** What the outline says when it has no symbols to show. */
+  outlineMessage = ""
+  /** Symbol icons from a Nerd Font, else letters. */
+  nerd = true
   private scrollTop = 0
   /** The selection the scroll last followed. The wheel scrolls freely
    * until the selection changes. */
   private followed = -1
+  private outlineTop = 0
+  private outlineFollowed = -1
   /** Rows above the tree: title and workspace name. */
   private static readonly HEADER = 2
 
-  constructor(ctx: RenderContext, onRow: (index: number) => void) {
+  constructor(ctx: RenderContext, onRow: (index: number) => void, events?: ExplorerEvents) {
     super(ctx, { width: SIDEBAR_WIDTH, height: "100%" })
     this.onMouseDown = (e) => {
-      const row = e.y - this.y - ExplorerView.HEADER
-      if (e.button === 0 && row >= 0) onRow(row + this.scrollTop)
+      if (e.button !== 0) return
+      const parts = this.parts()
+      const y = e.y - this.y
+      if (y === parts.outlineY) {
+        if (this.outlineOpen && e.x - this.x === this.width - 3) return events?.outlineMenu()
+        return events?.outlineHeader()
+      }
+      if (y > parts.outlineY) return events?.outlineRow(y - parts.outlineY - 1 + this.outlineTop)
+      const row = y - ExplorerView.HEADER
+      if (row >= 0) onRow(row + this.scrollTop)
     }
     this.onMouseScroll = (e) => {
-      const rows = this.tree?.rows().length ?? 0
       const step = e.scroll?.direction === "up" ? -3 : 3
-      this.scrollTop = Math.max(0, Math.min(Math.max(0, rows - 1), this.scrollTop + step))
+      if (e.y - this.y > this.parts().outlineY) {
+        const rows = this.outline?.rows().length ?? 0
+        this.outlineTop = Math.max(0, Math.min(Math.max(0, rows - 1), this.outlineTop + step))
+      } else {
+        const rows = this.tree?.rows().length ?? 0
+        this.scrollTop = Math.max(0, Math.min(Math.max(0, rows - 1), this.scrollTop + step))
+      }
       this.requestRender()
     }
+  }
+
+  /** Rows of the files, and the row of the Outline view's header: at the
+   * bottom when collapsed, else half way down, as VS Code splits them. */
+  parts(): { treeRows: number; outlineY: number } {
+    const below = this.height - ExplorerView.HEADER
+    const outline = this.outlineOpen ? Math.max(2, Math.floor(below / 2)) : 1
+    return { treeRows: Math.max(0, below - outline), outlineY: this.height - outline }
+  }
+
+  /** Rows the outline's list shows. */
+  outlineRows(): number {
+    return Math.max(0, this.height - this.parts().outlineY - 1)
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
@@ -328,13 +379,15 @@ export class ExplorerView extends Renderable {
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
     text(buf, this.x + 1, this.y, viewTitle("explorer"), w - 1, color(theme.fg), bg, true)
+    this.drawOutline(buf, bg, w)
     const tree = this.tree
     if (!tree) return
     const name = tree.root.split("/").filter(Boolean).pop() ?? tree.root
     text(buf, this.x + 1, this.y + 1, `▾ ${name.toUpperCase()}`, w - 1, color(theme.fg), bg, true)
 
     const rows = tree.rows()
-    const visible = this.height - ExplorerView.HEADER
+    const visible = this.parts().treeRows
+    const treeFocus = this.hasFocus && !this.outlineFocus
     if (tree.selected !== this.followed) {
       this.followed = tree.selected
       if (tree.selected < this.scrollTop) this.scrollTop = tree.selected
@@ -347,19 +400,83 @@ export class ExplorerView extends Renderable {
       if (!row) break
       const y = this.y + ExplorerView.HEADER + i
       const selected = index === tree.selected
-      const rowBg = selected ? color(this.hasFocus ? theme.treeSelectedFocused : theme.treeSelected) : bg
+      const rowBg = selected ? color(treeFocus ? theme.treeSelectedFocused : theme.treeSelected) : bg
       fill(buf, this.x, y, w, 1, rowBg)
       const marker = row.entry.isDir ? (row.expanded ? "▾ " : "▸ ") : "  "
       const label = `${"  ".repeat(row.depth + 1)}${marker}${row.entry.name}`
       const kind = this.decorations.get(row.entry.path.normalize("NFC"))
       if (!kind) {
-        text(buf, this.x, y, label, w, color(selected ? (this.hasFocus ? theme.listSelectionFg : theme.bright) : theme.fg), rowBg)
+        text(buf, this.x, y, label, w, color(selected ? (treeFocus ? theme.listSelectionFg : theme.bright) : theme.fg), rowBg)
         continue
       }
       // A changed file: its kind's color and letter; a folder holding changes: a dot.
       const fg = color(changeColor(kind))
       text(buf, this.x, y, label, w - 3, fg, rowBg)
       buf.drawText(row.entry.isDir ? "•" : changeLetter(kind), this.x + w - 2, y, fg, rowBg)
+    }
+  }
+
+  /** The Outline view: its header, then its symbols or why it has none. */
+  private drawOutline(buf: OptimizedBuffer, bg: ReturnType<typeof color>, w: number): void {
+    const { outlineY } = this.parts()
+    const y0 = this.y + outlineY
+    const model = this.outline
+    fill(buf, this.x, y0, w, 1, bg)
+    text(buf, this.x + 1, y0, `${this.outlineOpen ? "▾" : "▸"} ${upper(t("Outline"))}`, w - 1, color(theme.fg), bg, true)
+    if (!this.outlineOpen || !model) return
+    // The type filter, then the button of the view's other actions.
+    buf.drawText("⋯", this.x + w - 2, y0, color(theme.fg), bg)
+    if (model.filter) {
+      const shown = fit(model.filter, Math.max(1, Math.floor(w / 2) - 2))
+      const x = this.x + w - 4 - width(shown)
+      buf.drawText(shown, x, y0, color(theme.fg), color(theme.input))
+    }
+    const rows = model.rows()
+    const visible = this.outlineRows()
+    if (rows.length === 0) {
+      const message = model.filter ? t("No results found.") : this.outlineMessage
+      text(buf, this.x + 2, y0 + 1, message, w - 3, color(theme.dim), bg)
+      return
+    }
+    if (model.selected !== this.outlineFollowed) {
+      this.outlineFollowed = model.selected
+      if (model.selected < this.outlineTop) this.outlineTop = model.selected
+      if (model.selected >= this.outlineTop + visible) this.outlineTop = model.selected - visible + 1
+    }
+    this.outlineTop = Math.max(0, Math.min(this.outlineTop, Math.max(0, rows.length - visible)))
+    const focused = this.hasFocus && this.outlineFocus
+    for (let i = 0; i < visible; i++) {
+      const index = this.outlineTop + i
+      const row = rows[index]
+      if (!row) break
+      const y = y0 + 1 + i
+      const selected = index === model.selected
+      const rowBg = selected ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : bg
+      fill(buf, this.x, y, w, 1, rowBg)
+      const fg = color(selected ? (focused ? theme.listSelectionFg : theme.bright) : theme.fg)
+      const marker = row.expandable ? (row.expanded ? "▾ " : "▸ ") : "  "
+      const lead = `${"  ".repeat(row.depth)} ${marker}`
+      let x = this.x + text(buf, this.x, y, lead, w, fg, rowBg)
+      const icon = symbolIcon(row.node.item.kind, this.nerd)
+      if (x + 2 <= this.x + w) {
+        buf.drawText(icon, x, y, color(symbolIconColor(row.node.item.kind)), rowBg)
+        x += 2
+      }
+      const room = this.x + w - x
+      const name = fit(row.node.item.name, room)
+      text(buf, x, y, name, room, fg, rowBg)
+      // The chars the filter matched, in the highlight color.
+      if (row.matches.length > 0) {
+        const chars = [...name]
+        let cx = x
+        chars.forEach((ch, i) => {
+          if (row.matches.includes(i) && cx + width(ch) <= this.x + w) buf.drawText(ch, cx, y, color(theme.accent), rowBg)
+          cx += width(ch)
+        })
+      }
+      const detail = row.node.item.detail
+      const used = width(name)
+      if (detail && used + 2 < room) text(buf, x + used + 1, y, detail, room - used - 1, color(theme.dim), rowBg)
     }
   }
 }

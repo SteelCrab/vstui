@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { linkAt, markdownDefinition, markdownSymbols, readMarkdownText } from "../src/markdown-language"
+import { linkAt, markdownDefinition, markdownFoldingRanges, markdownSymbols, readMarkdownText } from "../src/markdown-language"
 import type { RpcClient } from "../src/rpc"
 
 describe("linkAt", () => {
@@ -66,11 +66,28 @@ describe("markdownSymbols", () => {
   test("the headings, nested by level; each selects the heading's text on its line", () => {
     const text = "# Title\n\nUsage\n-----\n\n  ### `run` it ✔️ ###\n\n## Next\n"
     expect(markdownSymbols(text)).toEqual([
-      { name: "# Title", kind: 15, depth: 0, line: 0, start: 0, end: 7 },
-      { name: "## Usage", kind: 15, depth: 1, line: 2, start: 0, end: 5 },
-      { name: "### run it ✔️", kind: 15, depth: 2, line: 5, start: 2, end: [..."  ### `run` it ✔️ ###"].length },
-      { name: "## Next", kind: 15, depth: 1, line: 7, start: 0, end: 7 },
+      { name: "# Title", kind: 15, depth: 0, line: 0, start: 0, end: 7, startLine: 0, endLine: 8 },
+      { name: "## Usage", kind: 15, depth: 1, line: 2, start: 0, end: 5, startLine: 2, endLine: 6 },
+      { name: "### run it ✔️", kind: 15, depth: 2, line: 5, start: 2, end: [..."  ### `run` it ✔️ ###"].length, startLine: 5, endLine: 6 },
+      { name: "## Next", kind: 15, depth: 1, line: 7, start: 0, end: 7, startLine: 7, endLine: 8 },
     ])
+  })
+})
+
+describe("markdownFoldingRanges", () => {
+  test("regions, heading sections and blocks of more than one line, without a blank last line", () => {
+    const text = "# A\n\n- one\n  more\n- two\n\n```\ncode\n```\n<!-- #region x -->\ntext\n<!-- #endregion -->\n\n## B\nb\n"
+    expect(markdownFoldingRanges(text)).toEqual([
+      { startLine: 9, endLine: 11, kind: "region" },
+      { startLine: 0, endLine: 14 },
+      { startLine: 13, endLine: 14 },
+      { startLine: 2, endLine: 3 },
+      { startLine: 6, endLine: 8 },
+    ])
+  })
+
+  test("a comment of several lines folds as a comment; an unmatched end marker is no range", () => {
+    expect(markdownFoldingRanges("<!--\na\nb\n-->\n\n<!-- #endregion -->\n")).toEqual([{ startLine: 0, endLine: 3, kind: "comment" }])
   })
 })
 

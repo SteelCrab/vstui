@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 use ropey::Rope;
 
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, Motion, Selection};
 use crate::diagnostic::{self, Diagnostic};
 use crate::diff::{LineChange, line_changes};
+use crate::folding::{self, FoldAction, FoldRange, Folding, Rules};
 use crate::search::{FindStatus, Matcher, Query};
 use crate::snippet::{DocumentVariables, Layout, Session, SnippetEnv, SnippetState};
 use crate::syntax::{Lang, Syntax};
-use crate::view::{Frame, View};
+use crate::view::{Decorations, Frame, View};
 
 /// What [`Document::check_disk`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +65,9 @@ pub struct Document {
     pub view: View,
     /// Snippet mode: the tab stops of the snippet inserted last.
     snippet: Option<Session>,
+    folding: Folding,
+    /// How the language folds by indentation.
+    fold_rules: Rules,
 }
 
 /// An active find query and its matches in the current text.
@@ -119,7 +123,10 @@ impl Document {
             read_only: false,
             view: View::new(80, 24),
             snippet: None,
-        })
+            folding: Folding::default(),
+            fold_rules: Rules::default(),
+        }
+        .with_folds())
     }
 
     /// A document that holds `text` and has no file: `name` stands in
@@ -143,7 +150,15 @@ impl Document {
             read_only: false,
             view: View::new(80, 24),
             snippet: None,
+            folding: Folding::default(),
+            fold_rules: Rules::default(),
         }
+        .with_folds()
+    }
+
+    fn with_folds(mut self) -> Self {
+        self.refresh_folding();
+        self
     }
 
     /// Whether the document has no file; see [`Document::from_text`].
@@ -172,8 +187,11 @@ impl Document {
         self.language_id.as_deref()
     }
 
+    /// Sets VS Code's language id, which also says how the text folds.
     pub fn set_language_id(&mut self, id: Option<String>) {
+        self.fold_rules = folding::rules(id.as_deref());
         self.language_id = id;
+        self.refresh_folding();
     }
 
     /// Grows with every change of the text, so a reader can tell whether
@@ -202,12 +220,15 @@ impl Document {
     /// scrolls the view to the primary cursor.
     pub fn edit(&mut self, f: impl FnOnce(&mut Buffer)) {
         self.apply(f);
-        self.view.scroll_to_cursor(&self.buffer);
+        self.view.scroll_to_cursor(&self.buffer, self.folding.hidden());
     }
 
-    /// Runs an edit and updates the syntax tree and matches. The view does
-    /// not follow the cursor.
+    /// Runs an edit and updates the syntax tree, matches and folds. A
+    /// selection that starts in folded lines unfolds them, as VS Code. The
+    /// view does not follow the cursor.
     fn apply(&mut self, f: impl FnOnce(&mut Buffer)) {
+        // A cheap copy: a rope shares its unchanged parts.
+        let before = self.buffer.text().clone();
         f(&mut self.buffer);
         let edits = self.buffer.take_edits();
         if let Some(syntax) = &mut self.syntax {
@@ -220,7 +241,13 @@ impl Document {
             self.version += 1;
             diagnostic::shift(&mut self.diagnostics, &edits);
             self.refresh_changes();
+            let unfolded = self.folding.edited(&edits);
+            let (text, tab_width) = (self.buffer.text(), self.buffer.tab_width());
+            if unfolded || !self.folding.still_right(&before, text, &edits, tab_width, &self.fold_rules) {
+                self.refresh_folding();
+            }
         }
+        self.reveal_selections();
         if let Some(session) = &mut self.snippet {
             session.shift(&edits);
             // A cursor outside the snippet ends snippet mode.
@@ -271,7 +298,7 @@ impl Document {
                 self.apply(|b| b.select_ranges(std::slice::from_ref(&end), 0));
             }
         }
-        self.view.scroll_to_cursor(&self.buffer);
+        self.view.scroll_to_cursor(&self.buffer, self.folding.hidden());
     }
 
     /// Snippet mode, if on.
@@ -420,7 +447,7 @@ impl Document {
     /// does not pull the view to the cursor.
     pub fn reload(&mut self, content: &str) {
         self.apply(|b| b.reload(content));
-        self.view.scroll_by(&self.buffer, 0);
+        self.view.scroll_by(&self.buffer, 0, self.folding.hidden());
         self.disk = Some(fingerprint(content.as_bytes()));
     }
 
@@ -456,25 +483,208 @@ impl Document {
         let len = self.buffer.line_len(line);
         let range = first + start.min(len)..first + end.min(len);
         self.apply(|b| b.select_ranges(&[range], 0));
-        self.view.reveal_line(line);
-        self.view.scroll_to_cursor(&self.buffer);
+        self.view.reveal_line(line, self.folding.hidden(), self.buffer.text().len_lines());
+        self.view.scroll_to_cursor(&self.buffer, self.folding.hidden());
+    }
+
+    /// Scrolls a line that is off screen to a third of the way down; a
+    /// folded line counts as its header.
+    pub fn reveal_line(&mut self, line: usize) {
+        let count = self.buffer.text().len_lines();
+        self.view.reveal_line(line.min(count - 1), self.folding.hidden(), count);
     }
 
     /// Sets the size of the text area in cells.
     pub fn resize(&mut self, width: usize, height: usize) {
         self.view.width = width;
         self.view.height = height;
-        self.view.scroll_to_cursor(&self.buffer);
+        self.view.scroll_to_cursor(&self.buffer, self.folding.hidden());
     }
 
     /// Scrolls without moving the cursor, as a mouse wheel does.
     pub fn scroll(&mut self, lines: isize) {
-        self.view.scroll_by(&self.buffer, lines);
+        self.view.scroll_by(&self.buffer, lines, self.folding.hidden());
     }
 
-    /// See [`Buffer::set_indent`].
+    /// Scrolls so that a buffer line is at the top, as a Markdown preview's
+    /// place asks; a folded line counts as its header. The cursor stays.
+    pub fn scroll_to(&mut self, line: usize) {
+        let count = self.buffer.text().len_lines();
+        self.view.top = folding::shown(self.folding.hidden(), line.min(count - 1));
+    }
+
+    /// The buffer line shown at a row of the text area; past the text, the
+    /// line count.
+    pub fn line_at_row(&self, row: usize) -> usize {
+        self.view.line_at_row(&self.buffer, row, self.folding.hidden())
+    }
+
+    /// A click at a cell of the text area. Below the text it goes to the
+    /// end of the last shown line.
+    pub fn click(&mut self, row: usize, col: usize, extend: bool) {
+        let count = self.buffer.text().len_lines();
+        let line = self.line_at_row(row);
+        let (line, col) =
+            if line >= count { (folding::shown(self.folding.hidden(), count - 1), usize::MAX) } else { (line, self.view.left + col) };
+        self.edit(|b| b.click(line, col, extend));
+    }
+
+    /// Moves the cursors over shown lines: up and down skip folded lines,
+    /// and a move across a folded range lands after it, or at the end of
+    /// its header, as VS Code moves on the lines it shows.
+    pub fn move_cursors(&mut self, motion: Motion, extend: bool) {
+        let hidden = self.folding.hidden().to_vec();
+        let count = self.buffer.text().len_lines();
+        let forward = matches!(motion, Motion::Right | Motion::WordRight);
+        let across = forward || matches!(motion, Motion::Left | Motion::WordLeft | Motion::DocEnd);
+        self.edit(|b| {
+            b.move_cursors_over(motion, extend, &|line, delta| folding::step(&hidden, line, delta, count));
+            if across && !hidden.is_empty() {
+                out_of_folds(b, &hidden, forward);
+            }
+        });
+    }
+
+    /// Adds a cursor on the shown line above the first selection or below the last.
+    pub fn add_cursor(&mut self, direction: Motion) {
+        let hidden = self.folding.hidden().to_vec();
+        let count = self.buffer.text().len_lines();
+        self.edit(|b| b.add_cursor_over(direction, &|line, delta| folding::step(&hidden, line, delta, count)));
+    }
+
+    /// The text to copy; see [`Buffer::copy_text`]. The line of a cursor on
+    /// a folded header is the whole folded range, as VS Code copies it.
+    pub fn copy_text(&self) -> (String, bool) {
+        let hidden = self.folding.hidden();
+        self.buffer.copy_text_over(&|line| folded_end(hidden, line))
+    }
+
+    /// Removes what [`Document::copy_text`] copies.
+    pub fn cut(&mut self) {
+        let hidden = self.folding.hidden().to_vec();
+        self.edit(|b| b.cut_over(&|line| folded_end(&hidden, line)));
+    }
+
+    /// See [`Buffer::set_indent`]. Indentation folds follow the tab width.
     pub fn set_indent(&mut self, tab_width: usize, insert_spaces: bool) -> bool {
-        self.buffer.set_indent(tab_width, insert_spaces)
+        let changed = self.buffer.set_indent(tab_width, insert_spaces);
+        if changed {
+            self.refresh_folding();
+        }
+        changed
+    }
+
+    /// Applies `editor.folding`, `editor.foldingStrategy` ("indentation"
+    /// leaves providers out) and `editor.foldingMaximumRegions`. Returns
+    /// whether anything changed.
+    pub fn configure_folding(&mut self, enabled: bool, indentation_only: bool, limit: usize) -> bool {
+        if !self.folding.configure(enabled, indentation_only, limit) {
+            return false;
+        }
+        self.refresh_folding();
+        self.after_folding(false);
+        true
+    }
+
+    /// Takes the ranges providers (a language server, extensions) gave for
+    /// text version `version`; `None`: no provider has any, and indentation
+    /// gives them. Ranges for an older version are dropped: the providers
+    /// are asked again. Returns whether they were taken.
+    pub fn provide_folds(&mut self, version: u32, ranges: Option<Vec<FoldRange>>) -> bool {
+        if version != self.version {
+            return false;
+        }
+        self.folding.provide(self.buffer.text(), self.buffer.tab_width(), &self.fold_rules, ranges);
+        self.after_folding(false);
+        true
+    }
+
+    /// Whether ranges come from providers rather than indentation.
+    pub fn folds_provided(&self) -> bool {
+        self.folding.uses_provider()
+    }
+
+    /// Runs a folding command at the selections' first lines (VS Code's
+    /// fold actions). A selection end that becomes hidden goes to the end
+    /// of its header line. Returns whether a range changed.
+    pub fn fold(&mut self, action: FoldAction) -> bool {
+        let text = self.buffer.text();
+        let lines: Vec<usize> = self.buffer.selections().iter().map(|s| text.char_to_line(s.start())).collect();
+        let header = |r: &FoldRange| text.line(r.start).to_string();
+        let changed = match action {
+            FoldAction::Fold => self.folding.fold(&lines),
+            FoldAction::Unfold => self.folding.unfold(&lines),
+            FoldAction::Toggle => self.folding.toggle(&lines),
+            FoldAction::FoldRecursively => self.folding.set_recursively(&lines, true),
+            FoldAction::UnfoldRecursively => self.folding.set_recursively(&lines, false),
+            FoldAction::FoldAll => self.folding.set_all(true),
+            FoldAction::UnfoldAll => self.folding.set_all(false),
+            FoldAction::FoldLevel(level) => self.folding.fold_level(level, &lines),
+            FoldAction::FoldBlockComments => {
+                let start = self.fold_rules.block_comment;
+                self.folding.set_matching(true, |r| {
+                    r.kind == Some(folding::FoldKind::Comment)
+                        || (r.kind.is_none() && start.is_some_and(|c| header(r).trim_start().starts_with(c)))
+                })
+            }
+            FoldAction::FoldMarkerRegions | FoldAction::UnfoldMarkerRegions => {
+                let markers = self.fold_rules.markers.as_ref().map(|(start, _)| start);
+                self.folding.set_matching(action == FoldAction::FoldMarkerRegions, |r| {
+                    r.kind == Some(folding::FoldKind::Region) || (r.kind.is_none() && markers.is_some_and(|m| m.is_match(&header(r))))
+                })
+            }
+            FoldAction::ToggleLine(line) => match self.folding.mark(line) {
+                Some(mark) => {
+                    let collapsed = mark == folding::FoldMark::Expanded;
+                    self.folding.set_matching(collapsed, |r| r.start == line)
+                }
+                None => false,
+            },
+        };
+        if changed {
+            self.after_folding(true);
+        }
+        changed
+    }
+
+    /// After folds changed: selection ends in hidden lines go to the end
+    /// of their header (VS Code's `adjustSelections`). After a fold
+    /// command the view keeps the cursor on screen (`follow`); new ranges
+    /// or settings leave it where it is, as a scrolled view may be.
+    fn after_folding(&mut self, follow: bool) {
+        let hidden = self.folding.hidden();
+        let text = self.buffer.text();
+        let place = |pos: usize| match folding::hidden_at(hidden, text.char_to_line(pos)) {
+            Some(h) => text.line_to_char(h.start - 1) + self.buffer.line_len(h.start - 1),
+            None => pos,
+        };
+        let selections: Vec<Selection> =
+            self.buffer.selections().iter().map(|s| Selection { anchor: place(s.anchor), head: place(s.head) }).collect();
+        if selections != self.buffer.selections() {
+            let primary = self.buffer.primary_index();
+            self.buffer.set_selections(selections, primary);
+        }
+        if follow {
+            self.view.scroll_to_cursor(&self.buffer, self.folding.hidden());
+        } else {
+            self.view.scroll_by(&self.buffer, 0, self.folding.hidden());
+        }
+    }
+
+    /// Unfolds what hides the start of a selection (VS Code's `revealCursor`).
+    fn reveal_selections(&mut self) {
+        if self.folding.hidden().is_empty() {
+            return;
+        }
+        let text = self.buffer.text();
+        let lines: Vec<usize> = self.buffer.selections().iter().map(|s| text.char_to_line(s.anchor)).collect();
+        for line in lines {
+            self.folding.reveal(line);
+        }
+    }
+
+    fn refresh_folding(&mut self) {
+        self.folding.refresh(self.buffer.text(), self.buffer.tab_width(), &self.fold_rules);
     }
 
     /// Cleans the text up before a save; see [`Buffer::clean_up`]. The view
@@ -494,13 +704,59 @@ impl Document {
     }
 
     pub fn frame(&self) -> Frame {
-        let lines = self.view.visible_lines(&self.buffer);
+        let lines = self.view.visible_lines(&self.buffer, self.folding.hidden());
+        // Highlighted a run of lines in a row at a time: the folded lines between are left out.
         let styles = match &self.syntax {
-            Some(syntax) => syntax.highlight(self.buffer.text(), lines),
+            Some(syntax) => runs(&lines).into_iter().flat_map(|run| syntax.highlight(self.buffer.text(), run)).collect(),
             None => Vec::new(),
         };
         let matches = self.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
-        self.view.render_marked(&self.buffer, &styles, matches, &self.changes, &self.diagnostics)
+        let deco = Decorations { matches, changes: &self.changes, marks: &self.diagnostics, folding: &self.folding };
+        self.view.render_lines(&self.buffer, &lines, &styles, &deco)
+    }
+
+    /// The folding ranges, sorted by header line, and whether each is folded.
+    pub fn folds(&self) -> impl Iterator<Item = (&FoldRange, bool)> {
+        self.folding.ranges()
+    }
+}
+
+/// Ascending `lines` as runs of lines in a row.
+fn runs(lines: &[usize]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for &line in lines {
+        match out.last_mut() {
+            Some(run) if run.end == line => run.end = line + 1,
+            _ => out.push(line..line + 1),
+        }
+    }
+    out
+}
+
+/// The last line of the block a line shows: the end of the folded range
+/// whose header it is, else the line itself.
+fn folded_end(hidden: &[Range<usize>], line: usize) -> usize {
+    match folding::hidden_at(hidden, line + 1) {
+        Some(h) if h.start == line + 1 => h.end - 1,
+        _ => line,
+    }
+}
+
+/// Moves selection ends that a move left in folded lines out of them:
+/// forward to the start of the line after, else back to the end of the
+/// header line.
+fn out_of_folds(b: &mut Buffer, hidden: &[Range<usize>], forward: bool) {
+    let text = b.text();
+    let count = text.len_lines();
+    let place = |pos: usize| match folding::hidden_at(hidden, text.char_to_line(pos)) {
+        Some(h) if forward && h.end < count => text.line_to_char(h.end),
+        Some(h) => text.line_to_char(h.start - 1) + b.line_len(h.start - 1),
+        None => pos,
+    };
+    let selections: Vec<Selection> = b.selections().iter().map(|s| Selection { anchor: place(s.anchor), head: place(s.head) }).collect();
+    if selections != b.selections() {
+        let primary = b.primary_index();
+        b.set_selections(selections, primary);
     }
 }
 
@@ -904,6 +1160,242 @@ mod tests {
         assert_eq!(doc.language_id(), None);
         doc.set_language_id(Some("rust".into()));
         assert_eq!(doc.language_id(), Some("rust"));
+    }
+
+    const CODE: &str = "fn a() {\n    let x = 1;\n    if x {\n        y();\n    }\n}\nfn b() {}\n";
+
+    fn code() -> (tempfile::TempDir, Document) {
+        let (dir, mut doc) = open_with(CODE);
+        doc.resize(40, 10);
+        (dir, doc)
+    }
+
+    fn numbers(doc: &Document) -> Vec<usize> {
+        doc.frame().lines.iter().map(|l| l.number).collect()
+    }
+
+    fn cursor(doc: &Document) -> (usize, usize) {
+        let head = doc.buffer().primary().head;
+        let line = doc.buffer().text().char_to_line(head);
+        (line, head - doc.buffer().text().line_to_char(line))
+    }
+
+    #[test]
+    fn folding_hides_lines_and_marks_the_header() {
+        let (_dir, mut doc) = code();
+        let pairs: Vec<(usize, usize)> = doc.folds().map(|(r, _)| (r.start, r.end)).collect();
+        assert_eq!(pairs, [(0, 4), (2, 3)]);
+        assert_eq!(doc.frame().lines[0].fold, Some(folding::FoldMark::Expanded));
+        assert!(doc.fold(FoldAction::Fold));
+        assert_eq!(numbers(&doc), [1, 6, 7, 8]);
+        assert_eq!(doc.frame().lines[0].fold, Some(folding::FoldMark::Collapsed));
+        assert!(doc.fold(FoldAction::Unfold));
+        assert_eq!(numbers(&doc).len(), 8);
+    }
+
+    #[test]
+    fn up_and_down_skip_folded_lines() {
+        let (_dir, mut doc) = code();
+        doc.fold(FoldAction::Fold);
+        doc.move_cursors(Motion::Down, false);
+        assert_eq!(cursor(&doc).0, 5);
+        doc.move_cursors(Motion::Up, false);
+        assert_eq!(cursor(&doc).0, 0);
+        assert!(doc.folds().any(|(_, folded)| folded), "moving over it keeps it folded");
+    }
+
+    #[test]
+    fn folding_moves_a_hidden_cursor_to_the_end_of_the_header() {
+        let (_dir, mut doc) = code();
+        doc.edit(|b| b.click(3, 4, false));
+        doc.fold(FoldAction::FoldAll);
+        assert_eq!(cursor(&doc), (0, 8));
+        assert_eq!(numbers(&doc), [1, 6, 7, 8]);
+    }
+
+    #[test]
+    fn left_and_right_go_around_a_folded_range() {
+        let (_dir, mut doc) = code();
+        doc.fold(FoldAction::Fold);
+        doc.edit(|b| b.click(0, 99, false));
+        doc.move_cursors(Motion::Right, false);
+        assert_eq!(cursor(&doc), (5, 0));
+        doc.move_cursors(Motion::Left, false);
+        assert_eq!(cursor(&doc), (0, 8));
+        assert!(doc.folds().any(|(_, folded)| folded));
+    }
+
+    #[test]
+    fn a_cursor_put_inside_a_folded_range_unfolds_it() {
+        let (_dir, mut doc) = code();
+        doc.fold(FoldAction::FoldAll);
+        doc.find_search(Query { text: "y()".into(), ..Query::default() });
+        assert_eq!(cursor(&doc).0, 3);
+        assert!(doc.folds().all(|(_, folded)| !folded));
+        doc.fold(FoldAction::FoldAll);
+        doc.select_in_line(1, 0, 3);
+        assert_eq!(numbers(&doc)[..3], [1, 2, 3], "the inner range stays folded");
+    }
+
+    #[test]
+    fn copying_on_a_folded_header_copies_the_range() {
+        let (_dir, mut doc) = code();
+        doc.edit(|b| b.click(2, 0, false));
+        doc.fold(FoldAction::Fold);
+        assert_eq!(doc.copy_text(), ("    if x {\n        y();\n".to_string(), true));
+        doc.cut();
+        assert_eq!(doc.buffer().text().to_string(), "fn a() {\n    let x = 1;\n    }\n}\nfn b() {}\n");
+    }
+
+    #[test]
+    fn typing_at_the_end_of_a_folded_header_unfolds_it() {
+        let (_dir, mut doc) = code();
+        doc.fold(FoldAction::Fold);
+        doc.edit(|b| b.insert("x"));
+        assert!(doc.folds().any(|(_, folded)| folded), "typing at the start keeps it");
+        doc.edit(|b| b.move_cursors(Motion::LineEnd, false));
+        doc.edit(|b| b.insert(" "));
+        assert!(doc.folds().all(|(_, folded)| !folded));
+    }
+
+    #[test]
+    fn typing_inside_lines_keeps_the_ranges_without_reading_every_line() {
+        let text = "fn a() {\n    let x = 1;\n    if x {\n        y();\n    }\n}\n\n// #region r\nfn b() {}\n// #endregio\n";
+        let (_dir, mut doc) = open_with(text);
+        doc.set_language_id(Some("rust".into()));
+        doc.resize(40, 20);
+        doc.edit(|b| b.click(2, 0, false));
+        doc.fold(FoldAction::Fold);
+        let pairs = |doc: &Document| doc.folds().map(|(r, folded)| (r.start, r.end, folded)).collect::<Vec<_>>();
+        assert_eq!(pairs(&doc), [(0, 4, false), (2, 3, true)]);
+        // `scanned`: whether the edit made the ranges be worked out from every line.
+        let step = |doc: &mut Document, edit: &dyn Fn(&mut Buffer), scanned: bool, what: &str| {
+            let before = doc.folding.scans();
+            doc.edit(|b| edit(b));
+            assert_eq!(doc.folding.scans() > before, scanned, "{what}");
+            assert!(doc.folding.as_refreshed(doc.buffer.text(), doc.buffer.tab_width(), &doc.fold_rules), "{what}");
+        };
+        step(&mut doc, &|b| b.click(1, 9, false), false, "a click");
+        step(&mut doc, &|b| b.insert("z"), false, "a char inside a line");
+        step(&mut doc, &|b| b.click(2, 6, false), false, "a click on a folded header");
+        step(&mut doc, &|b| b.insert("y"), false, "a char inside a folded header");
+        assert_eq!(pairs(&doc), [(0, 4, false), (2, 3, true)], "it stays folded");
+        step(&mut doc, &|b| b.click(0, 5, false), false, "a click");
+        step(&mut doc, &|b| b.add_cursor(Motion::Down), false, "a second cursor");
+        step(&mut doc, &|b| b.insert("q"), false, "a char on two lines");
+        step(&mut doc, &|b| b.backspace(), false, "a char gone on two lines");
+        step(&mut doc, &|b| b.click(0, 0, false), false, "a click at a header's start");
+        step(&mut doc, &|b| b.insert("w"), false, "a char at a header's start");
+        step(&mut doc, &|b| b.click(1, 0, false), false, "a click");
+        step(&mut doc, &|b| b.insert(" "), true, "a deeper indentation");
+        step(&mut doc, &|b| b.click(6, 0, false), false, "a click on a blank line");
+        step(&mut doc, &|b| b.insert("x"), true, "a blank line with text");
+        step(&mut doc, &|b| b.click(9, 99, false), false, "a click");
+        step(&mut doc, &|b| b.insert("n"), true, "an end marker");
+        assert!(pairs(&doc).contains(&(7, 9, false)), "{:?}", pairs(&doc));
+        step(&mut doc, &|b| b.insert("\n"), true, "a new line");
+        step(&mut doc, &|b| b.click(2, 99, false), false, "a click at a folded header's end");
+        step(&mut doc, &|b| b.insert("v"), true, "a char where the ellipsis is unfolds the range");
+        assert_eq!(pairs(&doc)[..2], [(0, 4, false), (2, 3, false)]);
+        // A provider's ranges stay on their lines too.
+        assert!(doc.provide_folds(doc.version(), Some(vec![FoldRange { start: 0, end: 4, kind: None }])));
+        step(&mut doc, &|b| b.click(0, 3, false), false, "a click");
+        step(&mut doc, &|b| b.insert("p"), false, "a char in a provided header");
+        assert_eq!(pairs(&doc), [(0, 4, false)]);
+    }
+
+    #[test]
+    fn edits_above_a_fold_move_it() {
+        let (_dir, mut doc) = code();
+        doc.edit(|b| b.click(2, 0, false));
+        doc.fold(FoldAction::Fold);
+        doc.edit(|b| b.click(0, 0, false));
+        doc.edit(|b| b.insert("// top\n"));
+        assert_eq!(numbers(&doc), [1, 2, 3, 4, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn levels_comments_markers_and_clicks() {
+        let text = "/*\n * doc\n */\n// #region r\nfn a() {\n    x\n}\n// #endregion\n";
+        let (_dir, mut doc) = open_with(text);
+        doc.set_language_id(Some("rust".into()));
+        doc.fold(FoldAction::FoldBlockComments);
+        assert_eq!(doc.folds().filter(|(_, f)| *f).map(|(r, _)| r.start).collect::<Vec<_>>(), [0]);
+        doc.fold(FoldAction::FoldMarkerRegions);
+        assert_eq!(doc.folds().filter(|(_, f)| *f).map(|(r, _)| r.start).collect::<Vec<_>>(), [0, 3]);
+        doc.fold(FoldAction::UnfoldMarkerRegions);
+        doc.fold(FoldAction::UnfoldAll);
+        doc.fold(FoldAction::FoldLevel(2));
+        assert_eq!(doc.folds().filter(|(_, f)| *f).map(|(r, _)| r.start).collect::<Vec<_>>(), [4]);
+        doc.fold(FoldAction::ToggleLine(4));
+        doc.fold(FoldAction::ToggleLine(3));
+        assert_eq!(doc.folds().filter(|(_, f)| *f).map(|(r, _)| r.start).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn provided_ranges_need_the_current_version() {
+        let (_dir, mut doc) = code();
+        let range = FoldRange { start: 1, end: 3, kind: None };
+        assert!(!doc.provide_folds(doc.version() + 1, Some(vec![range.clone()])));
+        assert!(doc.provide_folds(doc.version(), Some(vec![range])));
+        assert!(doc.folds_provided());
+        assert_eq!(doc.folds().map(|(r, _)| (r.start, r.end)).collect::<Vec<_>>(), [(1, 3)]);
+        doc.configure_folding(true, true, 5000);
+        assert!(!doc.folds_provided(), "the indentation strategy leaves providers out");
+        doc.configure_folding(false, false, 5000);
+        assert_eq!(doc.folds().count(), 0);
+    }
+
+    #[test]
+    fn new_ranges_and_settings_leave_a_scrolled_view_where_it_is() {
+        let text: String = (0..40).map(|i| if i % 4 == 0 { format!("block {i}\n") } else { format!("    line {i}\n") }).collect();
+        let (_dir, mut doc) = open_with(&text);
+        doc.resize(40, 10);
+        doc.scroll(20);
+        assert_eq!(numbers(&doc)[0], 21);
+        assert!(doc.provide_folds(doc.version(), Some(vec![FoldRange { start: 0, end: 3, kind: None }])));
+        assert_eq!(numbers(&doc)[0], 21, "the cursor on line 1 does not pull the view back");
+        doc.configure_folding(true, true, 5000);
+        assert_eq!(numbers(&doc)[0], 21);
+        // A fold command keeps the cursor on screen.
+        doc.fold(FoldAction::Fold);
+        assert_eq!(numbers(&doc)[0], 1);
+    }
+
+    #[test]
+    fn enter_at_the_end_of_an_open_header_keeps_a_provided_range_on_its_header() {
+        let (_dir, mut doc) = open_with("fn a() {\n    x\n}\n");
+        assert!(doc.provide_folds(doc.version(), Some(vec![FoldRange { start: 0, end: 1, kind: None }])));
+        doc.move_cursors(Motion::LineEnd, false);
+        doc.edit(|b| b.insert("\n"));
+        assert_eq!(doc.folds().map(|(r, _)| (r.start, r.end)).collect::<Vec<_>>(), [(0, 2)]);
+        doc.move_cursors(Motion::Up, false);
+        doc.fold(FoldAction::Fold);
+        assert_eq!(numbers(&doc), [1, 4, 5], "the header folds its range");
+    }
+
+    #[test]
+    fn scroll_to_puts_a_buffer_line_at_the_top_past_folded_lines() {
+        let (_dir, mut doc) = open_with("a\n  b\n  c\n  d\ne\nf\ng\nh\n");
+        doc.resize(40, 3);
+        doc.fold(FoldAction::FoldAll);
+        assert_eq!(numbers(&doc), [1, 5, 6]);
+        doc.scroll_to(5);
+        assert_eq!(numbers(&doc), [6, 7, 8], "buffer line 5 at the top, not 5 shown lines down");
+        doc.scroll_to(2);
+        assert_eq!(numbers(&doc)[0], 1, "a folded line counts as its header");
+        doc.scroll_to(99);
+        assert_eq!(numbers(&doc)[0], 9);
+    }
+
+    #[test]
+    fn a_click_below_the_text_goes_to_the_last_shown_line() {
+        let (_dir, mut doc) = open_with("a\n  b\n  c");
+        doc.fold(FoldAction::FoldAll);
+        doc.click(5, 0, false);
+        assert_eq!(cursor(&doc), (0, 1));
+        doc.move_cursors(Motion::DocEnd, false);
+        assert_eq!(cursor(&doc), (0, 1), "the end of the text is folded");
     }
 
     #[test]

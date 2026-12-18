@@ -76,6 +76,7 @@ pub enum Ask {
         insert_spaces: bool,
     },
     Symbols(BufferRef),
+    FoldingRanges(BufferRef),
     Restart(LanguageRestartParams),
     /// A save with `editor.formatOnSave`.
     Save {
@@ -91,16 +92,28 @@ impl Ask {
             Ask::Hover(p) => Some(p.buffer_id),
             Ask::Locations(p) => Some(p.buffer_id),
             Ask::Completion(p) => Some(p.buffer_id),
-            Ask::PrepareRename(p) | Ask::Symbols(p) => Some(p.buffer_id),
+            Ask::PrepareRename(p) | Ask::Symbols(p) | Ask::FoldingRanges(p) => Some(p.buffer_id),
             Ask::Rename(p) => Some(p.buffer_id),
             Ask::Format { buffer, .. } | Ask::Save { buffer, .. } => Some(*buffer),
             Ask::Resolve(_) | Ask::Apply(_) | Ask::Restart(_) => None,
         }
     }
 
+    /// A request the UI makes in the background for a document: a newer
+    /// one for the same document makes this one stale.
+    fn gives_way_to(&self, newer: &Ask) -> bool {
+        match (self, newer) {
+            (Ask::Symbols(a), Ask::Symbols(b)) | (Ask::FoldingRanges(a), Ask::FoldingRanges(b)) => a.buffer_id == b.buffer_id,
+            _ => false,
+        }
+    }
+
     /// The UI waits on it, so it has a time limit.
     fn limited(&self) -> bool {
-        matches!(self, Ask::PrepareRename(_) | Ask::Rename(_) | Ask::Format { .. } | Ask::Symbols(_) | Ask::Save { .. })
+        matches!(
+            self,
+            Ask::PrepareRename(_) | Ask::Rename(_) | Ask::Format { .. } | Ask::Symbols(_) | Ask::FoldingRanges(_) | Ask::Save { .. }
+        )
     }
 }
 
@@ -533,6 +546,13 @@ impl Languages {
             {
                 transport::after(events, deadline.saturating_duration_since(Instant::now()), Incoming::Waited { ui });
             }
+            // An older wait of the same kind for the document is answered empty now.
+            let (stale, waiting) = std::mem::take(&mut self.waiting).into_iter().partition(|(_, w, _)| w.gives_way_to(&ask));
+            self.waiting = waiting;
+            for (id, older, _) in stale {
+                let kind = if matches!(older, Ask::Symbols(_)) { Asked::Symbols } else { Asked::FoldingRanges };
+                self.outbox.push(Out::Reply(id, Ok(empty(&kind))));
+            }
             self.waiting.push((ui, ask, deadline));
             return None;
         }
@@ -622,6 +642,10 @@ impl Languages {
                 let method = ("textDocument/documentSymbol", "documentSymbolProvider");
                 self.send_ui(ui, p.buffer_id, method, 0, json!({}), Asked::Symbols)
             }
+            Ask::FoldingRanges(p) => {
+                let method = ("textDocument/foldingRange", "foldingRangeProvider");
+                self.send_ui(ui, p.buffer_id, method, 0, json!({}), Asked::FoldingRanges)
+            }
             Ask::Save { buffer, settings } => {
                 let Some(revision) = docs.get(&buffer).map(Document::revision) else { return missing(buffer) };
                 if self.format_before_save(ui, buffer, &settings, revision) {
@@ -651,7 +675,7 @@ impl Languages {
         if client.capabilities.pointer("/completionProvider/resolveProvider") != Some(&Value::Bool(true)) {
             return now;
         }
-        cancel_stale(client, &asked, &mut self.outbox);
+        cancel_stale(client, &asked, buffer, &mut self.outbox);
         client.request("completionItem/resolve", item, Pending::Ui { ui, buffer, ask: asked });
         None
     }
@@ -693,6 +717,10 @@ impl Languages {
     /// Answers a UI request that waited too long for its server to start:
     /// empty, and a save happens without formatting.
     fn give_up(&mut self, ask: Ask, docs: &mut HashMap<u32, Document>) -> Result<Value, RpcError> {
+        // Nobody waits on folding ranges: no message for them.
+        if let Ask::FoldingRanges(_) = ask {
+            return json_ok(FoldingRangesResult { ranges: None });
+        }
         self.tell(TIMED_OUT);
         match ask {
             Ask::Save { buffer, settings } => self.save_now(buffer, &settings, docs),
@@ -751,7 +779,7 @@ impl Languages {
         if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
             params.extend(extra.clone());
         }
-        cancel_stale(client, &asked, &mut self.outbox);
+        cancel_stale(client, &asked, buffer, &mut self.outbox);
         let limited = asked.limited();
         let request = client.request(method.0, params, Pending::Ui { ui, buffer, ask: asked });
         if limited {
@@ -810,7 +838,9 @@ impl Languages {
                 let Some(pending) = client.pending.remove(&request) else { return };
                 client.notify("$/cancelRequest", json!({"id": request}));
                 eprintln!("[{}] request {request} took too long", client.name);
-                self.tell(TIMED_OUT);
+                if !matches!(&pending, Pending::Ui { ask, .. } if ask.quiet()) {
+                    self.tell(TIMED_OUT);
+                }
                 self.fail(vec![pending], TIMED_OUT, docs);
             }
             Incoming::Waited { ui } => {
@@ -953,6 +983,11 @@ impl Languages {
             Asked::Symbols => {
                 let Some(doc) = docs.get(&buffer) else { return Ok(empty(ask)) };
                 json_ok(SymbolsResult { symbols: convert::symbols(&result, doc.buffer().text(), encoding) })
+            }
+            // `null`: the server has none, and indentation folds; `[]`: nothing folds.
+            Asked::FoldingRanges => {
+                let Some(doc) = docs.get(&buffer).filter(|_| !result.is_null()) else { return Ok(empty(ask)) };
+                json_ok(FoldingRangesResult { ranges: Some(convert::folding_ranges(&result, doc.buffer().text())) })
             }
         }
     }
@@ -1249,6 +1284,7 @@ fn empty(ask: &Asked) -> Value {
         Asked::PrepareRename { .. } => serde_json::to_value(PrepareRenameResult { placeholder: None, error: Some("No result.".into()) }),
         Asked::Rename { .. } => serde_json::to_value(EditResult { buffers: Vec::new(), files: 0, errors: vec!["No result.".into()] }),
         Asked::Symbols => serde_json::to_value(SymbolsResult { symbols: Vec::new() }),
+        Asked::FoldingRanges => serde_json::to_value(FoldingRangesResult { ranges: None }),
         Asked::Format { .. } | Asked::FormatOnSave { .. } => Ok(Value::Null),
     };
     value.unwrap_or(Value::Null)
@@ -1270,11 +1306,16 @@ fn failed(ask: &Asked, buffer: u32, error: &str, docs: &mut HashMap<u32, Documen
     }
 }
 
-/// Drops an older request of the same kind: it is answered empty and the
-/// server is told to cancel it.
-fn cancel_stale(client: &mut Client, asked: &Asked, outbox: &mut Vec<Out>) {
-    let stale: Vec<i64> =
-        client.pending.iter().filter(|(_, p)| matches!(p, Pending::Ui { ask, .. } if ask.same_kind(asked))).map(|(&id, _)| id).collect();
+/// Drops an older request of the same kind (and document, for the kinds of
+/// one document): it is answered empty and the server is told to cancel it.
+fn cancel_stale(client: &mut Client, asked: &Asked, buffer: u32, outbox: &mut Vec<Out>) {
+    let stale_for = |ask: &Asked, of: u32| ask.same_kind(asked) && (!asked.per_document() || of == buffer);
+    let stale: Vec<i64> = client
+        .pending
+        .iter()
+        .filter(|(_, p)| matches!(p, Pending::Ui { ask, buffer, .. } if stale_for(ask, *buffer)))
+        .map(|(&id, _)| id)
+        .collect();
     for id in stale {
         if let Some(Pending::Ui { ui, ask, .. }) = client.pending.remove(&id) {
             outbox.push(Out::Reply(ui, Ok(empty(&ask))));
@@ -1390,7 +1431,7 @@ fn read_text(path: &Path) -> Option<Rope> {
 /// The char at a cell of the view; `None` past the end of its line.
 pub(crate) fn pos_at_cell(doc: &Document, cell: CellPosition) -> Option<usize> {
     let buffer = doc.buffer();
-    let line = doc.view.top + cell.row as usize;
+    let line = doc.line_at_row(cell.row as usize);
     if line >= buffer.text().len_lines() {
         return None;
     }
@@ -1523,6 +1564,7 @@ fn initialize_params(root: &Path, options: Option<Value>) -> Value {
                 "implementation": {"linkSupport": true},
                 "references": {},
                 "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                "foldingRange": {"lineFoldingOnly": true, "rangeLimit": 5000},
                 "formatting": {},
                 "rename": {"prepareSupport": true},
                 "publishDiagnostics": {"relatedInformation": false},

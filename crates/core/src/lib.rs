@@ -8,3 +8,4 @@ pub mod search;
 pub mod snippet;
 pub mod syntax;
 pub mod document;
+pub mod folding;

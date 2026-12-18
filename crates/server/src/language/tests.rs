@@ -99,6 +99,7 @@ fn capabilities() -> Value {
         "renameProvider": {"prepareProvider": true},
         "documentFormattingProvider": true,
         "documentSymbolProvider": true,
+        "foldingRangeProvider": true,
     })
 }
 
@@ -697,9 +698,96 @@ fn symbols_of_the_document() {
     let got = h.call("language/symbols", json!({"bufferId": id}));
     assert_eq!(
         got["symbols"],
-        json!([{"name": "A", "kind": 23, "depth": 0, "line": 0, "start": 7, "end": 8},
-            {"name": "b", "kind": 6, "depth": 1, "line": 1, "start": 3, "end": 4}])
+        json!([{"name": "A", "kind": 23, "depth": 0, "line": 0, "start": 7, "end": 8, "startLine": 0, "endLine": 0},
+            {"name": "b", "kind": 6, "depth": 1, "line": 1, "start": 3, "end": 4, "startLine": 1, "endLine": 1}])
     );
+}
+
+#[test]
+fn symbol_names_lose_control_characters_and_lines_stay_in_the_text() {
+    let symbols = handler(|m, out| {
+        (method(m) == "textDocument/documentSymbol").then(|| {
+            let whole = json!({"start": {"line": 0, "character": 0}, "end": {"line": 500, "character": 0}});
+            out.push(reply(m, json!([{"name": "a\u{1b}[2Jb\n", "kind": 12, "range": whole, "selectionRange": range(0, 3, 4)}])));
+            true
+        })
+    });
+    let mut h = H::new(&[("a.rs", "fn a() {\n}\n")], symbols);
+    let id = h.open("a.rs");
+    let got = h.call("language/symbols", json!({"bufferId": id}));
+    assert_eq!(got["symbols"][0]["name"], "a [2Jb ");
+    assert_eq!(got["symbols"][0]["endLine"], 2, "the last line of the text");
+}
+
+#[test]
+fn folding_ranges_of_the_server_are_clamped() {
+    let ranges = handler(|m, out| {
+        (method(m) == "textDocument/foldingRange").then(|| {
+            let list = json!([
+                {"startLine": 0, "endLine": 2, "kind": "region"},
+                {"startLine": 1, "endLine": 99},
+                {"startLine": 2, "endLine": 1},
+                {"startLine": 3, "endLine": 3, "kind": "other"},
+            ]);
+            out.push(reply(m, list));
+            true
+        })
+    });
+    let mut h = H::new(&[("a.rs", "fn a() {\n    b();\n}\nfn c() {}\n")], ranges);
+    let id = h.open("a.rs");
+    let got = h.call("language/foldingRanges", json!({"bufferId": id}));
+    assert_eq!(got["ranges"], json!([{"startLine": 0, "endLine": 2, "kind": "region"}, {"startLine": 1, "endLine": 4}]));
+    let asked = h.received("initialize", 1);
+    let capability = &asked["params"]["capabilities"]["textDocument"]["foldingRange"];
+    assert_eq!(capability["lineFoldingOnly"], true);
+}
+
+#[test]
+fn folding_ranges_are_none_without_a_provider_or_a_result() {
+    let mut h = H::new(&[("a.rs", "fn a() {}\n")], handler(|_, _| None));
+    let id = h.open("a.rs");
+    assert_eq!(h.call("language/foldingRanges", json!({"bufferId": id})), json!({"ranges": null}));
+}
+
+#[test]
+fn folding_range_requests_give_way_to_newer_ones_of_their_document_and_have_a_time_limit() {
+    // The fake answers for b.rs at once and never for a.rs.
+    let ranges = handler(|m, out| {
+        (method(m) == "textDocument/foldingRange").then(|| {
+            if m["params"]["textDocument"]["uri"].as_str().unwrap().ends_with("b.rs") {
+                out.push(reply(m, json!([{"startLine": 0, "endLine": 1}])));
+            }
+            true
+        })
+    });
+    let mut h = H::new(&[("a.rs", "fn a() {\n    x\n}\n"), ("b.rs", "fn b() {\n    y\n}\n")], ranges);
+    let a = h.open("a.rs");
+    let b = h.open("b.rs");
+    h.received("textDocument/didOpen", 2);
+    let first = h.send("language/foldingRanges", json!({"bufferId": a}));
+    let other = h.send("language/foldingRanges", json!({"bufferId": b}));
+    let started = Instant::now();
+    let second = h.send("language/foldingRanges", json!({"bufferId": a}));
+    // The older request of a.rs is answered at once and cancelled; b.rs's is not.
+    assert_eq!(h.reply(first), json!({"ranges": null}));
+    let asked = h.received("textDocument/foldingRange", 1)["id"].clone();
+    assert_eq!(h.received("$/cancelRequest", 1)["params"]["id"], asked);
+    assert_eq!(h.reply(other)["ranges"], json!([{"startLine": 0, "endLine": 1}]));
+    // The newer one does not wait for ever, and nothing is told: nobody waits on it.
+    assert_eq!(h.reply(second), json!({"ranges": null}));
+    assert!(started.elapsed() < ANSWER_LIMIT + SLACK, "it waited {:?}", started.elapsed());
+    assert!(!h.lines.iter().any(|l| l["method"] == "language/message"), "{:#?}", h.lines);
+    // While the server starts, a request waits only so long, and quietly too.
+    let mut h = H::with(&[("a.rs", "x\n")], None, never("initialize"), &[]);
+    let id = h.open("a.rs");
+    let started = Instant::now();
+    let older = h.send("language/foldingRanges", json!({"bufferId": id}));
+    let newer = h.send("language/foldingRanges", json!({"bufferId": id}));
+    // A newer request of the document answers the older waiting one at once.
+    assert!(h.lines.iter().any(|l| l["id"] == older && l["result"] == json!({"ranges": null})), "{:#?}", h.lines);
+    assert_eq!(h.reply(newer), json!({"ranges": null}));
+    assert!(started.elapsed() < ANSWER_LIMIT + SLACK, "it waited {:?}", started.elapsed());
+    assert!(!h.lines.iter().any(|l| l["method"] == "language/message"), "{:#?}", h.lines);
 }
 
 #[test]

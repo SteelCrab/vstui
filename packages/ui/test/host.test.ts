@@ -578,6 +578,62 @@ exports.activate = (context) => {
     expect(r.port.flashes.some((f) => f.includes("not responding"))).toBe(false)
   })
 
+  test("symbol and folding range providers: trees in document order, chars of lines, LSP kinds", async () => {
+    r = await rig({
+      files: { "a.rs": "struct S {\n    fn b() {}\n    fn a() {}\n}\nfn \u{1F980}x() {}\n" },
+      before: (dir) =>
+        writeExtension(dir, {
+          manifest: { activationEvents: ["onLanguage:rust"] },
+          main: `const vscode = require("vscode")
+const { DocumentSymbol: D, SymbolInformation: I, SymbolKind: K, Range: R, Location: L, FoldingRange: F, FoldingRangeKind } = vscode
+exports.activate = (context) => {
+  context.subscriptions.push(
+    vscode.languages.registerDocumentSymbolProvider("rust", {
+      provideDocumentSymbols: () => {
+        const s = new D("S", "", K.Struct, new R(0, 0, 99, 1), new R(0, 7, 0, 8))
+        s.children = [new D("a", "fn()", K.Method, new R(2, 4, 2, 13), new R(2, 7, 2, 8)), new D("b", "", K.Method, new R(1, 4, 1, 13), new R(1, 7, 1, 8))]
+        // The crab is two UTF-16 units: x is char 4 of its line.
+        return [new D("\u{1F980}x", "", K.Function, new R(4, 0, 4, 12), new R(4, 3, 4, 6)), s]
+      },
+    }),
+    vscode.languages.registerDocumentSymbolProvider({ language: "rust" }, {
+      provideDocumentSymbols: (doc) => [
+        new I("inner", K.Field, "", new L(doc.uri, new R(1, 4, 1, 13))),
+        new I("Outer", K.Struct, "", new L(doc.uri, new R(0, 0, 3, 1))),
+      ],
+    }),
+    vscode.languages.registerFoldingRangeProvider("rust", {
+      provideFoldingRanges: () => [new F(0, 3, FoldingRangeKind.Region), { start: 2.5, end: 1 }, { start: "x", end: 2 }],
+    }),
+  )
+  vscode.window.showInformationMessage("ready")
+}`,
+        }),
+    })
+    await start(r)
+    const state = await openRust(r)
+    await until(() => r!.port.flashes.includes("ready"), "activation")
+    const providers = r.service.languageProvider()
+    const symbols = await providers.documentSymbols!(state)
+    // [name, depth, kind, line, start, end, startLine, endLine]: each
+    // provider's tree, its levels in document order; S's end line clamped.
+    expect(symbols?.map((s) => [s.name, s.depth, s.kind, s.line, s.start, s.end, s.startLine, s.endLine])).toEqual([
+      ["S", 0, 23, 0, 7, 8, 0, 5],
+      ["b", 1, 6, 1, 7, 8, 1, 1],
+      ["a", 1, 6, 2, 7, 8, 2, 2],
+      ["\u{1F980}x", 0, 12, 4, 3, 5, 4, 4],
+      // SymbolInformation nests by range; a range over lines ends at its first line's end.
+      ["Outer", 0, 23, 0, 0, 10, 0, 3],
+      ["inner", 1, 8, 1, 4, 13, 1, 1],
+    ])
+    expect(await providers.foldingRanges!(state)).toEqual([
+      { startLine: 0, endLine: 3, kind: "region" },
+      { startLine: 2, endLine: 1 },
+    ])
+    // Registering them told the window to ask again.
+    expect(r.service.providersKey()).not.toBe("0")
+  })
+
   test("a provider that never gives the host back kills it and names its extension", async () => {
     r = await rig({
       files: { "a.rs": "fn main() {}\n" },

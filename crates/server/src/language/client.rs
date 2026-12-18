@@ -61,21 +61,42 @@ pub enum Asked {
         revision: u64,
     },
     Symbols,
+    FoldingRanges,
 }
 
 impl Asked {
-    /// A newer request of the same kind makes an older one stale.
+    /// A newer request of the same kind makes an older one stale; for the
+    /// kinds of one document (see `per_document`), of the same document.
     pub fn same_kind(&self, other: &Asked) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
-            && matches!(self, Asked::Hover | Asked::Locations | Asked::Completion { .. } | Asked::Resolve { .. } | Asked::Symbols)
+            && matches!(
+                self,
+                Asked::Hover | Asked::Locations | Asked::Completion { .. } | Asked::Resolve { .. } | Asked::Symbols | Asked::FoldingRanges
+            )
+    }
+
+    /// A newer request makes only an older one of the same document stale:
+    /// the UI asks for these of a document in the background.
+    pub fn per_document(&self) -> bool {
+        matches!(self, Asked::Symbols | Asked::FoldingRanges)
     }
 
     /// The UI waits on it, so it has a time limit.
     pub fn limited(&self) -> bool {
         matches!(
             self,
-            Asked::PrepareRename { .. } | Asked::Rename { .. } | Asked::Format { .. } | Asked::FormatOnSave { .. } | Asked::Symbols
+            Asked::PrepareRename { .. }
+                | Asked::Rename { .. }
+                | Asked::Format { .. }
+                | Asked::FormatOnSave { .. }
+                | Asked::Symbols
+                | Asked::FoldingRanges
         )
+    }
+
+    /// Nobody waits on it: running out of time is not told.
+    pub fn quiet(&self) -> bool {
+        matches!(self, Asked::FoldingRanges)
     }
 
     /// The document revision the answer must be for.

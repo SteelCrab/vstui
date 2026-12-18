@@ -34,7 +34,7 @@ import {
   type ThemeInfo,
 } from "./color-theme"
 import { CommandHistory } from "./command-history"
-import { COMMANDS, commandById, commandItems, commandSpec, type Action, type Command } from "./commands"
+import { COMMANDS, commandById, commandItems, commandSpec, localTitle, type Action, type Command } from "./commands"
 import type { DebugIntent } from "./debug-commands"
 import { DebugUi } from "./debug-ui"
 import { DebugToolbar, DebugView } from "./debug-view"
@@ -44,7 +44,7 @@ import type { ExtensionInfo } from "./extensions/protocol"
 import { ExtensionsService, type PickRequest, type WorkbenchPort } from "./extensions/service"
 import { extensionsDir } from "./extensions/store"
 import { hostError, remotePathError, type LaunchTarget } from "./cli"
-import { availableLocales, currentLocale, ENGLISH, LOCALES, plural, t } from "./l10n"
+import { availableLocales, currentLocale, ENGLISH, LOCALES, plural, t, upper } from "./l10n"
 import { argvPath, readArgvLocale, resolveLocale, writeArgvLocale } from "./locale"
 import { EditorGroup } from "./editor-group"
 import { EditorView } from "./editor-view"
@@ -58,14 +58,16 @@ import {
   type ExplorerAction,
   type GlobalAction,
   type KeyInput,
+  type BreadcrumbsCommand,
   type LanguageCommand,
   type MarkdownCommand,
+  type OutlineCommand,
   type TerminalCommand,
 } from "./keymap"
 import { chordLabel, chordOf, sameChord } from "./keys"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
-import { markdownProvider, markdownSymbols, readMarkdownText } from "./markdown-language"
+import { markdownProvider, readMarkdownText } from "./markdown-language"
 import { isMarkdownPath, lineFragment, resolveLink, slugMatches } from "./markdown-links"
 import { DOUBLE_CLICK_MS, MarkdownPreview, PreviewView } from "./markdown-preview"
 import { lineForRow, markdownHeadings } from "./markdown-render"
@@ -76,6 +78,7 @@ import {
   ActivityBar,
   ExplorerView,
   iconSet,
+  nerdIcons,
   PlaceholderView,
   SIDEBAR_WIDTH,
   StatusBar,
@@ -91,6 +94,10 @@ import {
 import { fileItem, filterItems, PICKER_WIDTH, PickerModel, PickerView, symbolItem, type PickerIntent, type PickerItem, type Prompt } from "./picker"
 import type { SymbolItem } from "@vstui/protocol"
 import { RemoteModel, RemoteView, type RemoteIntent } from "./remote-view"
+import { BreadcrumbsBar, breadcrumbSegments, type BreadcrumbsPathSetting } from "./breadcrumbs"
+import { FoldingRangeSource } from "./folding-ranges"
+import { OutlineModel, symbolIcon } from "./outline"
+import { DocumentSymbols, plainName, symbolPath } from "./symbols"
 import type { RpcClient } from "./rpc"
 import {
   badgeCount,
@@ -176,7 +183,7 @@ type Asking =
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
 
-type Focus = "editor" | "sidebar" | "find" | "panel"
+type Focus = "editor" | "sidebar" | "find" | "panel" | "breadcrumbs"
 
 /** A command for `Workbench.runInTerminal`, as tasks run them. */
 export type { TaskTerminalSpec }
@@ -284,8 +291,21 @@ export class Workbench {
   private readonly pickerView: PickerView
   /** What accepting an item of a list in the picker does. */
   private pickList: ((index: number) => Promise<void>) | null = null
-  /** The symbols the picker's `@` mode lists, and the buffer state they are of. */
-  private symbols: { seq: number; bufferId: number; items: SymbolItem[] } | null = null
+  /** The symbols the picker's `@` mode lists. */
+  private pickedSymbols: SymbolItem[] = []
+  /** The active editor's symbols, for the outline, the breadcrumbs and `@`. */
+  private readonly docSymbols: DocumentSymbols
+  /** Folding ranges of providers, given to the server. */
+  private readonly foldingSource: FoldingRangeSource
+  /** The Outline view in the Explorer: expanded, and whether it (not the files) has the focus there. */
+  private readonly outline = new OutlineModel()
+  private outlineOpen = false
+  private outlineFocus = false
+  /** Where Follow Cursor last saw the cursor. */
+  private outlineCursor = ""
+  private readonly breadcrumbs: BreadcrumbsBar
+  /** The breadcrumbs' segment with the focus, while they have it. */
+  private breadcrumbIndex = -1
   private readonly lang: LanguageUi
   private readonly trust: WorkspaceTrust
   private readonly panel: PanelView
@@ -398,7 +418,23 @@ export class Workbench {
     this.activity = new ActivityBar(renderer, this.icons, (item) =>
       click(async () => this.onActivity(item)),
     )
-    this.explorer = new ExplorerView(renderer, (row) => click(() => this.clickTreeRow(row)))
+    this.explorer = new ExplorerView(renderer, (row) => click(() => this.clickTreeRow(row)), {
+      outlineHeader: () =>
+        click(async () => {
+          this.outlineOpen = !this.outlineOpen
+          this.focus = "sidebar"
+          this.outlineFocus = this.outlineOpen
+        }),
+      outlineMenu: () => click(async () => this.outlineMenu()),
+      outlineRow: (index) =>
+        click(async () => {
+          this.focus = "sidebar"
+          this.outlineFocus = true
+          if (index >= this.outline.rows().length) return
+          this.outline.select(index)
+          await this.revealOutline(index, false)
+        }),
+    })
     this.placeholder = new PlaceholderView(renderer)
     this.searchView = new SearchView(renderer, this.searchModel, {
       focus: (field) =>
@@ -501,6 +537,15 @@ export class Workbench {
       })
     this.tabBar = tabBar("main")
     this.sideTabBar = tabBar("side")
+    this.breadcrumbs = new BreadcrumbsBar(renderer, {
+      click: (index) =>
+        click(async () => {
+          this.activeGroup = "main"
+          this.focus = "breadcrumbs"
+          this.breadcrumbs.active = index
+          await this.breadcrumbPick(index)
+        }),
+    })
     this.editor = new EditorView(renderer, {
       click: (row, col, extend) =>
         click(async () => {
@@ -515,6 +560,12 @@ export class Workbench {
         this.textSize = { width, height }
         this.run(() => this.command({ type: "resize", width, height }, this.mainTab()))
       },
+      fold: (line) =>
+        click(async () => {
+          this.focus = "editor"
+          this.activeGroup = "main"
+          await this.command({ type: "folding", command: { type: "toggleLine", line } }, this.mainTab())
+        }),
       gutter: (row) =>
         click(async () => {
           const tab = this.mainTab()
@@ -611,8 +662,24 @@ export class Workbench {
       showProblems: () => this.showPanel("problems"),
     })
     this.lang.providers.add(this.debug.hoverProvider())
-    // Go to Definition on links of Markdown files.
+    // Go to Definition on links of Markdown files, and their symbols and folding ranges.
     this.lang.providers.add(markdownProvider(rpc, root))
+    // Symbols and folding ranges come a moment after the text changes,
+    // outside the input queue; what they change goes through it.
+    this.docSymbols = new DocumentSymbols(
+      (tab) => this.lang.providers.documentSymbols(tab),
+      () => this.mainTab() ?? null,
+      () => this.run(async () => {}),
+    )
+    this.foldingSource = new FoldingRangeSource(
+      (tab) => this.lang.providers.foldingRanges(tab),
+      () => this.mainTab() ?? null,
+      async (tab, ranges) =>
+        this.run(async () => {
+          if (this.buffer(tab.bufferId)?.version !== tab.version) return
+          this.update(await this.rpc.call("buffer/setFoldingRanges", { bufferId: tab.bufferId, version: tab.version, ranges }))
+        }),
+    )
     this.debugView = new DebugView(renderer, this.debug.model, {
       row: (index, col) =>
         click(async () => {
@@ -731,6 +798,7 @@ export class Workbench {
     // Open Preview to the Side, each half wide.
     const mainColumn = new BoxRenderable(renderer, { flexDirection: "column", flexGrow: 1, flexBasis: 0 })
     mainColumn.add(this.tabBar)
+    mainColumn.add(this.breadcrumbs)
     mainColumn.add(this.editor)
     mainColumn.add(this.mainPreview)
     mainColumn.add(this.findWidget)
@@ -770,6 +838,8 @@ export class Workbench {
    * The app calls it before it builds the window of another folder. */
   destroy(): void {
     this.destroyed = true
+    this.docSymbols.dispose()
+    this.foldingSource.dispose()
     this.term.dispose()
     this.markdown.dispose()
     this.closePicker()
@@ -1119,6 +1189,8 @@ export class Workbench {
       if (intent) await this.onFind(intent)
       return
     }
+    // The focused breadcrumbs take only their commands' keys, as VS Code's.
+    if (this.focus === "breadcrumbs") return
     const preview = this.activePreview()
     if (preview) return this.onPreviewKey(preview, k)
     const action = editorAction(k)
@@ -1164,6 +1236,15 @@ export class Workbench {
       extra: this.contexts,
       platform: process.platform,
       debug: this.debug.state,
+      breadcrumbsVisible: this.breadcrumbs.visible,
+      outline: {
+        focus: this.outlineFocus && this.outlineOpen,
+        followCursor: this.outline.followCursor,
+        filterOnType: this.outline.filterOnType,
+        sortBy: this.outline.sortBy,
+        allCollapsed: this.outline.allCollapsed(),
+        filtered: this.outline.filter !== "",
+      },
     })
   }
 
@@ -1544,6 +1625,12 @@ export class Workbench {
 
   /** A key for the focused sidebar view. */
   private async onSidebarKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
+    if (this.sidebarView === "explorer" && this.outlineFocus && this.outlineOpen) {
+      const intent = this.outline.key(k)
+      if (intent?.kind === "leave") this.focus = "editor"
+      if (intent?.kind === "reveal") await this.revealOutline(intent.row, intent.focus)
+      return
+    }
     if (this.sidebarView === "explorer") {
       const action = explorerAction(k)
       if (action) await this.onExplorer(action)
@@ -2255,6 +2342,9 @@ export class Workbench {
     const value = state.effective
     this.editor.lineNumbers = value["editor.lineNumbers"] !== "off"
     this.editor.changeMarks = value["scm.diffDecorations"] !== false
+    this.editor.folding = value["editor.folding"] !== false
+    const controls = value["editor.showFoldingControls"]
+    this.editor.foldingControls = controls === "always" || controls === "never" ? controls : "mouseover"
     const width = value["workbench.sideBar.width"]
     this.sidebarWidth = typeof width === "number" ? width : SIDEBAR_WIDTH
     const command = value["agents.customCommand"]
@@ -2433,6 +2523,10 @@ export class Workbench {
         this.sidebarOpen = true
         this.focus = "sidebar"
         return
+      case "outline":
+        return this.onOutline(action.command)
+      case "breadcrumbs":
+        return this.onBreadcrumbs(action.command)
       case "focusEditor":
         this.focus = "editor"
         return
@@ -2563,19 +2657,11 @@ export class Workbench {
     this.picker.input.selectFrom(1)
   }
 
-  /** The symbols of the active editor, asked for once per state. */
+  /** The symbols of the active editor (asked once per version of its text). */
   private async editorSymbols(): Promise<SymbolItem[]> {
     const tab = this.activeTab()
-    if (!tab) return []
-    if (this.symbols?.bufferId !== tab.bufferId || this.symbols.seq !== tab.seq) {
-      const markdown = tab.language === "markdown"
-      // Markdown's symbols are its headings, as VS Code's Markdown extension gives them.
-      const server = this.rpc.call("language/symbols", { bufferId: tab.bufferId })
-      const symbols = markdown ? await server.then((r) => r.symbols, () => []) : (await server).symbols
-      const items = markdown && symbols.length === 0 ? markdownSymbols(await this.readText(tab.path)) : symbols
-      this.symbols = { seq: tab.seq, bufferId: tab.bufferId, items }
-    }
-    return this.symbols.items
+    this.pickedSymbols = tab ? await this.docSymbols.get(tab) : []
+    return this.pickedSymbols
   }
 
   private async onPicker(intent: PickerIntent): Promise<void> {
@@ -2618,7 +2704,7 @@ export class Workbench {
         if (mode === "files") return this.openFile(join(this.root, item.id))
         if (mode === "list") return this.pickList?.(Number(item.id))
         if (mode === "symbols") {
-          const symbol = this.symbols?.items[Number(item.id)]
+          const symbol = this.pickedSymbols[Number(item.id)]
           const tab = this.activeTab()
           if (symbol && tab) await this.openAt(tab.path, symbol.line, symbol.start, symbol.end)
           return
@@ -2713,10 +2799,198 @@ export class Workbench {
   }
 
   private async clickTreeRow(row: number): Promise<void> {
+    this.outlineFocus = false
     if (row >= this.tree.rows().length) return
     this.tree.select(row)
     this.focus = "sidebar"
     await this.onExplorer({ kind: "activate" })
+  }
+
+  // --- Outline and breadcrumbs ---
+
+  /** Goes to the symbol of an outline row: the cursor at the start of its
+   * name, as VS Code's. `focus`: the editor takes the focus, else the
+   * outline keeps it (a click). */
+  private async revealOutline(row: number, focus: boolean): Promise<void> {
+    const symbol = this.outline.rows()[row]?.node.item
+    const tab = this.mainTab()
+    if (!symbol || !tab || this.outline.bufferId !== tab.bufferId) return
+    await this.openAt(tab.path, symbol.line, symbol.start, symbol.start)
+    this.focus = focus ? "editor" : "sidebar"
+    this.outlineFocus = !focus
+  }
+
+  private async onOutline(command: OutlineCommand): Promise<void> {
+    switch (command) {
+      case "focus":
+        this.sidebarOpen = true
+        this.sidebarView = "explorer"
+        this.focus = "sidebar"
+        this.outlineOpen = true
+        this.outlineFocus = true
+        return
+      case "collapse":
+        return this.outline.collapseAll()
+      case "followCursor":
+        this.outline.followCursor = !this.outline.followCursor
+        this.outlineCursor = ""
+        return
+      case "filterOnType":
+        this.outline.filterOnType = !this.outline.filterOnType
+        return
+      case "sortByPosition":
+        return this.outline.setSort("position")
+      case "sortByName":
+        return this.outline.setSort("name")
+      case "sortByKind":
+        return this.outline.setSort("kind")
+    }
+  }
+
+  /** The outline's "⋯" button: its title bar's actions, with checks on
+   * the toggles and the sort order in use, as VS Code's menu. */
+  private outlineMenu(): void {
+    const model = this.outline
+    const check = (on: boolean) => (on ? "✓ " : "  ")
+    const actions: [OutlineCommand, string][] = [
+      ["collapse", `${check(false)}${localTitle("Collapse All")}`],
+      ["followCursor", `${check(model.followCursor)}${localTitle("Follow Cursor")}`],
+      ["filterOnType", `${check(model.filterOnType)}${localTitle("Filter on Type")}`],
+      ["sortByPosition", `${check(model.sortBy === "position")}${localTitle("Sort By: Position")}`],
+      ["sortByName", `${check(model.sortBy === "name")}${localTitle("Sort By: Name")}`],
+      ["sortByKind", `${check(model.sortBy === "kind")}${localTitle("Sort By: Category")}`],
+    ]
+    const items = actions.map(([, label], i) => ({ id: String(i), label, labelMatches: [] }))
+    this.showPick(upper(t("Outline")), items, async (index) => {
+      const action = actions[index]
+      if (action) await this.onOutline(action[0])
+      this.focus = "sidebar"
+      this.outlineFocus = true
+    })
+  }
+
+  /** Shows a list in the picker; `accept` gets the index of the chosen item. */
+  private showPick(placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>, selected = 0): void {
+    this.closePicker()
+    this.lang.closeAll()
+    this.picker.showList(placeholder, items)
+    this.picker.selected = Math.max(0, Math.min(selected, items.length - 1))
+    this.pickList = accept
+  }
+
+  private async onBreadcrumbs(command: BreadcrumbsCommand): Promise<void> {
+    const count = this.breadcrumbs.segments.length
+    switch (command) {
+      case "toggle": {
+        const on = this.settingsModel.state?.effective["breadcrumbs.enabled"] !== false
+        return this.setSetting("user", "breadcrumbs.enabled", !on)
+      }
+      case "focus":
+      case "focusAndSelect":
+        if (!this.breadcrumbs.visible || count === 0) return
+        this.activeGroup = "main"
+        this.focus = "breadcrumbs"
+        this.breadcrumbIndex = count - 1
+        if (command === "focusAndSelect") await this.breadcrumbPick(this.breadcrumbIndex)
+        return
+      case "focusNext":
+        this.breadcrumbIndex = Math.min(count - 1, this.breadcrumbIndex + 1)
+        return
+      case "focusPrevious":
+        this.breadcrumbIndex = Math.max(0, this.breadcrumbIndex - 1)
+        return
+      case "selectFocused":
+        return this.breadcrumbPick(this.breadcrumbIndex)
+      case "revealFocused": {
+        const segment = this.breadcrumbs.segments[this.breadcrumbIndex]
+        const tab = this.mainTab()
+        const item = segment?.kind === "symbol" ? segment.node.item : null
+        if (item && tab) await this.openAt(tab.path, item.line, item.start, item.start)
+        else if (segment?.kind === "file") await this.openFile(segment.path)
+        else return this.breadcrumbPick(this.breadcrumbIndex)
+        this.focus = "editor"
+        return
+      }
+      case "selectEditor":
+        this.focus = "editor"
+        return
+    }
+  }
+
+  /** A segment's list of its siblings: a folder's or the file's folder's
+   * files and folders, or a symbol's fellow symbols. Choosing a file or a
+   * symbol goes there; a folder lists its own. */
+  private async breadcrumbPick(index: number): Promise<void> {
+    const segment = this.breadcrumbs.segments[index]
+    const tab = this.mainTab()
+    if (!segment || !tab) return
+    this.breadcrumbIndex = index
+    if (segment.kind !== "symbol") return this.pickFolder(segment.path.slice(0, segment.path.lastIndexOf("/")) || "/", segment.path)
+    const roots = this.docSymbols.latest(tab.bufferId)?.roots ?? []
+    const nodes = segment.node.parent ? segment.node.parent.children : roots
+    const nerd = nerdIcons(this.icons)
+    const items = nodes.map((n, i) => ({ id: String(i), label: `${symbolIcon(n.item.kind, nerd)} ${n.item.name}`, labelMatches: [], detail: n.item.detail }))
+    this.showPick(basename(tab.path), items, async (i) => {
+      const item = nodes[i]?.item
+      if (!item) return
+      await this.openAt(tab.path, item.line, item.start, item.start)
+      this.focus = "editor"
+    }, nodes.indexOf(segment.node))
+  }
+
+  /** Lists a folder in the picker, folders first, `current` selected. */
+  private async pickFolder(dir: string, current: string | null): Promise<void> {
+    const { entries } = await this.rpc.call("fs/list", { path: dir })
+    const items = entries.map((e, i) => ({ id: String(i), label: `${e.isDir ? "▸" : " "} ${plainName(e.name)}`, labelMatches: [] }))
+    this.showPick(plainName(basename(dir) || dir), items, async (i) => {
+      const entry = entries[i]
+      if (!entry) return
+      if (entry.isDir) return this.pickFolder(entry.path, null)
+      await this.openFile(entry.path)
+      this.focus = "editor"
+    }, Math.max(0, entries.findIndex((e) => e.path === current)))
+  }
+
+  /** The symbols, folding ranges, outline and breadcrumbs of the main
+   * editor, after any change. */
+  private syncDocument(editorTab: BufferState | null): void {
+    const settings = this.settingsModel.state?.effective ?? {}
+    const providers = this.lang.servers.map((s) => `${s.name}:${s.state}`).join(",") + `|${this.extensions?.providersKey() ?? ""}`
+    const strategy = settings["editor.foldingStrategy"] === "indentation" ? "indentation" : "auto"
+    const folding = settings["editor.folding"] !== false
+    this.foldingSource.follow(editorTab, `${providers}|${strategy}|${folding}`, folding && strategy === "auto")
+    const crumbsOn = settings["breadcrumbs.enabled"] !== false
+    const setting = (key: string): BreadcrumbsPathSetting => (settings[key] === "off" || settings[key] === "last" ? settings[key] : "on")
+    const symbolSetting = setting("breadcrumbs.symbolPath")
+    const outlineShown = this.sidebarOpen && this.sidebarView === "explorer" && this.outlineOpen
+    if (outlineShown || (crumbsOn && symbolSetting !== "off")) this.docSymbols.follow(editorTab, providers)
+    const known = this.docSymbols.latest(editorTab?.bufferId ?? null)
+    const roots = known?.roots ?? []
+    if (this.outline.bufferId !== (editorTab?.bufferId ?? null) || this.outline.roots !== roots) {
+      this.outline.setSymbols(editorTab?.bufferId ?? null, roots)
+      this.outlineCursor = ""
+    }
+    // Follow Cursor: the symbol at the cursor, when the cursor or the symbols move.
+    const where = editorTab ? `${editorTab.bufferId}:${editorTab.cursorLine}:${known?.version ?? -1}` : ""
+    const outlineKeys = this.focus === "sidebar" && this.outlineFocus
+    if (this.outline.followCursor && editorTab && where !== this.outlineCursor && !outlineKeys) this.outline.reveal(editorTab.cursorLine - 1)
+    this.outlineCursor = where
+    this.explorer.outline = this.outline
+    this.explorer.outlineOpen = this.outlineOpen
+    this.explorer.outlineFocus = this.outlineFocus && this.outlineOpen
+    this.explorer.nerd = nerdIcons(this.icons)
+    this.explorer.outlineMessage = editorTab
+      ? t("The active editor cannot provide outline information.")
+      : t("There are no editors open that can provide outline information.")
+    // Breadcrumbs: under the tabs of a file's editor.
+    const preview = this.main.preview() !== null
+    this.breadcrumbs.visible = crumbsOn && editorTab !== null && !editorTab.isVirtual && !preview
+    if (!this.breadcrumbs.visible && this.focus === "breadcrumbs") this.focus = "editor"
+    const path = editorTab ? symbolPath(roots, editorTab.cursorLine - 1) : []
+    this.breadcrumbs.segments = editorTab ? breadcrumbSegments(this.root, editorTab.path, path, setting("breadcrumbs.filePath"), symbolSetting) : []
+    this.breadcrumbIndex = Math.min(this.breadcrumbIndex, this.breadcrumbs.segments.length - 1)
+    this.breadcrumbs.active = this.focus === "breadcrumbs" ? this.breadcrumbIndex : -1
+    this.breadcrumbs.nerd = this.explorer.nerd
   }
 
   /** Sends a command to a buffer: by default the active editor's. */
@@ -2804,6 +3078,7 @@ export class Workbench {
       return this.flash(t("Unsaved changes in {0}. Press Ctrl+W again to close without saving.", basename(tab.path)), true)
     }
     await this.rpc.call("buffer/close", { bufferId: tab.bufferId })
+    this.foldingSource.forget(tab.bufferId)
     this.tabs = this.tabs.filter((t) => t.bufferId !== tab.bufferId)
     this.main.removeBuffer(tab.bufferId)
     this.extensions?.closed(tab)
@@ -2942,7 +3217,8 @@ export class Workbench {
     const line = p.topLine()
     await this.openFile(p.resource)
     const tab = this.activeTab()
-    if (tab) await this.command({ type: "scroll", lines: line - tab.frame.top }, tab)
+    // A buffer line: the server maps it past folded lines.
+    if (tab) await this.command({ type: "scrollTo", line }, tab)
   }
 
   /** Closes a preview's tab; an empty side group goes away. */
@@ -3006,7 +3282,8 @@ export class Workbench {
     if (line === tab.frame.top) return
     // The editor's state that this scroll brings does not scroll the preview back.
     p.expectTop = line
-    await this.command({ type: "scroll", lines: line - tab.frame.top }, tab)
+    // A buffer line: the server maps it past folded lines.
+    await this.command({ type: "scrollTo", line }, tab)
     p.expectTop = null
   }
 
@@ -3152,6 +3429,7 @@ export class Workbench {
     const groupFocused = (group: GroupName) => this.focus === "editor" && !this.picker.open && this.activeGroup === group
     this.editor.state = editorTab
     this.editor.visible = mainPreview === null
+    this.syncDocument(editorTab)
     this.mainPreview.visible = mainPreview !== null
     this.mainPreview.preview = mainPreview
     this.mainPreview.hasFocus = groupFocused("main")

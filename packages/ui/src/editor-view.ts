@@ -19,7 +19,18 @@ export type EditorEvents = {
   definition?: (row: number, col: number) => void
   /** A click in the gutter's first column (VS Code's glyph margin): toggle a breakpoint at a row. */
   gutter?: (row: number) => void
+  /** A click on the fold marker of a line (1-based, as `RenderLine.number`). */
+  fold?: (line: number) => void
 }
+
+/** `editor.showFoldingControls`. */
+export type FoldingControls = "always" | "never" | "mouseover"
+
+/** VS Code's folding icons: the range is open (⌄) or folded (›). */
+export const FOLD_EXPANDED = "⌄"
+export const FOLD_COLLAPSED = "›"
+/** Drawn after the text of a folded line, as VS Code's "⋯". */
+export const FOLDED_TEXT = "…"
 
 /** OpenTUI's text attribute for an underline. */
 const UNDERLINE = 8
@@ -70,6 +81,8 @@ export class EditorView extends Renderable {
   private reported = { width: -1, height: -1 }
   /** The cell the mouse is on, for `hover`. */
   private hovered: { row: number; col: number } | null = null
+  /** The mouse is over the gutter: "mouseover" fold markers show. */
+  private overGutter = false
 
   constructor(
     ctx: RenderContext,
@@ -78,6 +91,8 @@ export class EditorView extends Renderable {
     super(ctx, { flexGrow: 1, width: "100%" })
     this.onMouseDown = (e) => {
       if (e.button === 0 && e.x === this.x && this.state && this.events.gutter) return this.events.gutter(e.y - this.y)
+      const line = this.foldColumn() && e.x - this.x === this.gutter() - 1 ? this.state?.frame.lines[e.y - this.y] : undefined
+      if (e.button === 0 && line?.fold && this.events.fold) return this.events.fold(line.number)
       this.mouse(e, e.modifiers.shift)
       if (e.button === 0 && e.modifiers.ctrl && this.state) {
         const col = e.x - this.x - this.gutter()
@@ -87,6 +102,7 @@ export class EditorView extends Renderable {
     this.onMouseDrag = (e) => this.mouse(e, true)
     this.onMouseMove = (e) => {
       const col = e.x - this.x - this.gutter()
+      this.hoverGutter(col < 0)
       const cell = this.state && col >= 0 ? { row: e.y - this.y, col } : null
       if (cell?.row === this.hovered?.row && cell?.col === this.hovered?.col) return
       this.hovered = cell
@@ -96,18 +112,36 @@ export class EditorView extends Renderable {
       const dir = e.scroll?.direction
       if (dir === "up" || dir === "down") this.events.scroll(dir === "up" ? -3 : 3)
     }
+    this.onMouseOut = () => this.hoverGutter(false)
   }
 
   /** Draw line numbers (`editor.lineNumbers`). */
   lineNumbers = true
   /** Draw gutter change marks (`scm.diffDecorations`). */
   changeMarks = true
+  /** `editor.folding`. */
+  folding = true
+  /** `editor.showFoldingControls`. */
+  foldingControls: FoldingControls = "mouseover"
 
-  /** Width of the gutter: a margin, the line numbers, the change mark. */
+  private hoverGutter(over: boolean): void {
+    if (over === this.overGutter) return
+    this.overGutter = over
+    if (this.foldingControls === "mouseover") this.requestRender()
+  }
+
+  /** The gutter has a column for fold markers. */
+  foldColumn(): boolean {
+    return this.folding && this.foldingControls !== "never"
+  }
+
+  /** Width of the gutter: a margin, the line numbers, the change mark and
+   * the fold marker, as VS Code's. */
   gutter(): number {
-    if (!this.lineNumbers) return 2
+    const fold = this.foldColumn() ? 1 : 0
+    if (!this.lineNumbers) return 2 + fold
     const digits = String(this.state?.frame.lineCount ?? 1).length
-    return Math.max(3, digits) + 2
+    return Math.max(3, digits) + 2 + fold
   }
 
   textArea(): { width: number; height: number } {
@@ -145,19 +179,26 @@ export class EditorView extends Renderable {
       const stopped = this.debug?.stopped?.line === line.number ? this.debug.stopped : null
       const rowBg = color(stopped ? (stopped.top ? theme.stackFrameBg : theme.focusedFrameBg) : current ? theme.currentLine : theme.bg)
       fill(buf, this.x, y, this.width, 1, rowBg)
+      const fold = this.foldColumn() ? 1 : 0
       if (this.lineNumbers) {
-        const number = String(line.number).padStart(g - 2)
+        const number = String(line.number).padStart(g - 2 - fold)
         buf.drawText(number, this.x + 1, y, color(current ? theme.lineNumberActive : theme.lineNumber), rowBg)
       }
       const mark = line.change && this.changeMarks ? CHANGE_MARKS[line.change] : null
-      if (mark) buf.drawText(mark.glyph, this.x + g - 1, y, color(theme[mark.color]), rowBg)
+      if (mark) buf.drawText(mark.glyph, this.x + g - 1 - fold, y, color(theme[mark.color]), rowBg)
+      // "mouseover": a folded range's marker always shows, an open one's with the mouse on the gutter.
+      const shown = line.fold === "collapsed" || this.foldingControls === "always" || this.overGutter
+      if (fold && line.fold && shown) {
+        buf.drawText(line.fold === "collapsed" ? FOLD_COLLAPSED : FOLD_EXPANDED, this.x + g - 1, y, color(theme.foldControl), rowBg)
+      }
       const worst = SEVERITY_ORDER.find((sev) => line.marks?.some((m) => m.severity === sev))
       if (worst && worst !== "hint") buf.drawText("●", this.x, y, color(markColors(worst).dot), rowBg)
       // Breakpoints and the stopped line take the first column over problems, as VS Code's glyph margin.
       const bp = this.debug?.breakpoints.get(line.number)
       if (bp) buf.drawText(breakpointGlyph(bp.log, bp.condition), this.x, y, color(breakpointColor(bp, this.debug!.debugging)), rowBg)
       if (stopped) buf.drawText("→", this.x, y, color(stopped.top ? theme.stackFrame : theme.stackFrameOther), rowBg)
-      this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
+      const end = this.drawLine(buf, this.x + g, y, line, rowBg, area.width)
+      if (line.fold === "collapsed" && end + 2 <= area.width) buf.drawText(FOLDED_TEXT, this.x + g + end + 1, y, color(theme.foldPlaceholder), rowBg)
     })
 
     for (const c of state.frame.cursors) {
@@ -173,8 +214,8 @@ export class EditorView extends Renderable {
     }
   }
 
-  /** Draws text in runs of equal colors. */
-  private drawLine(buf: OptimizedBuffer, x: number, y: number, line: RenderLine, rowBg: RGBA, maxCells: number): void {
+  /** Draws text in runs of equal colors; returns the cells it took. */
+  private drawLine(buf: OptimizedBuffer, x: number, y: number, line: RenderLine, rowBg: RGBA, maxCells: number): number {
     const selected = color(theme.selection)
     const match = color(theme.findMatch)
     for (const m of line.matches) fill(buf, x + m.start, y, Math.min(m.end, maxCells) - m.start, 1, match)
@@ -234,6 +275,7 @@ export class EditorView extends Renderable {
     const end = Math.min(maxCells, Math.max(0, ...marks.map((m) => m.end)))
     while (col < end) draw(" ", color(theme.fg))
     flush()
+    return col
   }
 
   private drawWelcome(buf: OptimizedBuffer): void {

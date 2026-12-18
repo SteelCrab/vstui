@@ -3,11 +3,11 @@
 // key handling (keybindings.ts), extensions' `executeCommand` and
 // keybindings.json all use it.
 
-import type { MotionKind } from "@vstui/protocol"
+import type { FoldingCommand, MotionKind } from "@vstui/protocol"
 import { DEBUG_COMMANDS } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
 import { currentLocale, t, translate } from "./l10n"
-import type { EditorAction, GlobalAction, LanguageCommand, MarkdownCommand, TerminalCommand } from "./keymap"
+import type { BreadcrumbsCommand, EditorAction, GlobalAction, LanguageCommand, MarkdownCommand, OutlineCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 import type { SnippetCommand } from "./snippets-ui"
 import type { TaskCommand } from "./tasks-ui"
@@ -74,8 +74,23 @@ const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal"
 const tasks = (command: TaskCommand): GlobalAction => ({ kind: "tasks", command })
 const snippets = (command: SnippetCommand): GlobalAction => ({ kind: "snippets", command })
 const markdown = (command: MarkdownCommand): GlobalAction => ({ kind: "markdown", command })
+const outline = (command: OutlineCommand): GlobalAction => ({ kind: "outline", command })
+const breadcrumbs = (command: BreadcrumbsCommand): GlobalAction => ({ kind: "breadcrumbs", command })
+const BREADCRUMBS = "breadcrumbsPossible && breadcrumbsVisible"
 const MARKDOWN_EDITOR = "editorLangId == markdown"
 const MARKDOWN_PREVIEW = "activeWebviewPanelId == 'markdown.preview'"
+const fold = (command: FoldingCommand): EditorAction => ({ kind: "command", command: { type: "folding", command } })
+/** VS Code's folding actions: their keys and their palette entries need `editor.folding`. */
+const FOLDING_KEYS = `${TEXT} && foldingEnabled`
+const FOLDING_EDITOR = `${TEXT_EDITOR} && foldingEnabled`
+const folding = (id: string, title: string, command: FoldingCommand, keys: string[]): CommandSpec => ({
+  id,
+  title,
+  keys,
+  when: FOLDING_KEYS,
+  palette: FOLDING_EDITOR,
+  action: fold(command),
+})
 /** Snippet mode's keys; the open completion list takes its keys first. */
 const SNIPPET_MODE = "editorTextFocus && inSnippetMode && !suggestWidgetVisible"
 
@@ -242,6 +257,46 @@ export const COMMANDS: CommandSpec[] = [
     action: language("hover"),
   },
   { id: "vstui.languageServer.restart", title: "Developer: Restart Language Server", action: language("restart") },
+  // Folding (stage 12). Ctrl+Shift+[ and the Ctrl+K Ctrl+digit chords need
+  // the Kitty keyboard protocol: elsewhere Ctrl+[ arrives as Escape, Ctrl+J
+  // as Enter and Ctrl+/ as Ctrl+_.
+  folding("editor.fold", "Fold", { type: "fold" }, ["ctrl+shift+["]),
+  folding("editor.unfold", "Unfold", { type: "unfold" }, ["ctrl+shift+]"]),
+  folding("editor.toggleFold", "Toggle Fold", { type: "toggleFold" }, ["ctrl+k ctrl+l"]),
+  folding("editor.foldRecursively", "Fold Recursively", { type: "foldRecursively" }, ["ctrl+k ctrl+["]),
+  folding("editor.unfoldRecursively", "Unfold Recursively", { type: "unfoldRecursively" }, ["ctrl+k ctrl+]"]),
+  folding("editor.foldAll", "Fold All", { type: "foldAll" }, ["ctrl+k ctrl+0"]),
+  folding("editor.unfoldAll", "Unfold All", { type: "unfoldAll" }, ["ctrl+k ctrl+j", "ctrl+k enter"]),
+  ...[1, 2, 3, 4, 5, 6, 7].map((level) => folding(`editor.foldLevel${level}`, `Fold Level ${level}`, { type: "foldLevel", level }, [`ctrl+k ctrl+${level}`])),
+  folding("editor.foldAllBlockComments", "Fold All Block Comments", { type: "foldAllBlockComments" }, ["ctrl+k ctrl+/", "ctrl+k ctrl+_"]),
+  folding("editor.foldAllMarkerRegions", "Fold All Regions", { type: "foldAllMarkerRegions" }, ["ctrl+k ctrl+8"]),
+  folding("editor.unfoldAllMarkerRegions", "Unfold All Regions", { type: "unfoldAllMarkerRegions" }, ["ctrl+k ctrl+9"]),
+  // The Outline view (stage 12). Its actions are in its title bar, not in
+  // the palette (VS Code's `f1: false`); keybindings.json can bind them.
+  { id: "outline.focus", title: "Explorer: Focus on Outline View", action: outline("focus") },
+  { id: "outline.collapse", title: "Collapse All", palette: "false", action: outline("collapse") },
+  { id: "outline.followCursor", title: "Follow Cursor", palette: "false", action: outline("followCursor") },
+  { id: "outline.filterOnType", title: "Filter on Type", palette: "false", action: outline("filterOnType") },
+  { id: "outline.sortByPosition", title: "Sort By: Position", palette: "false", action: outline("sortByPosition") },
+  { id: "outline.sortByName", title: "Sort By: Name", palette: "false", action: outline("sortByName") },
+  { id: "outline.sortByKind", title: "Sort By: Category", palette: "false", action: outline("sortByKind") },
+  // Breadcrumbs (stage 12). Ctrl+Shift+. and Ctrl+Shift+; need the Kitty
+  // keyboard protocol. The keys of the focused bar are VS Code's.
+  { id: "breadcrumbs.toggle", title: "View: Toggle Breadcrumbs", action: breadcrumbs("toggle") },
+  {
+    id: "breadcrumbs.focusAndSelect",
+    title: "Focus and Select Breadcrumbs",
+    keys: ["ctrl+shift+."],
+    when: BREADCRUMBS,
+    palette: BREADCRUMBS,
+    action: breadcrumbs("focusAndSelect"),
+  },
+  { id: "breadcrumbs.focus", title: "Focus Breadcrumbs", keys: ["ctrl+shift+;"], when: BREADCRUMBS, palette: BREADCRUMBS, action: breadcrumbs("focus") },
+  { id: "breadcrumbs.focusNext", keys: ["right"], when: "breadcrumbsActive", action: breadcrumbs("focusNext") },
+  { id: "breadcrumbs.focusPrevious", keys: ["left"], when: "breadcrumbsActive", action: breadcrumbs("focusPrevious") },
+  { id: "breadcrumbs.selectFocused", keys: ["enter", "down"], when: "breadcrumbsActive", action: breadcrumbs("selectFocused") },
+  { id: "breadcrumbs.revealFocused", keys: ["space", "ctrl+enter"], when: "breadcrumbsActive", action: breadcrumbs("revealFocused") },
+  { id: "breadcrumbs.selectEditor", keys: ["escape"], when: "breadcrumbsActive", action: breadcrumbs("selectEditor") },
   { id: "workbench.trust.manage", title: "Workspaces: Manage Workspace Trust", action: { kind: "manageTrust" } },
   // The panel and the terminal (stage 5). Ctrl+` needs the Kitty keyboard
   // protocol: elsewhere it arrives as Ctrl+Space.

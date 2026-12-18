@@ -9,6 +9,7 @@ import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } f
 import type { RemoteFolder } from "@vstui/protocol"
 import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
+import { width } from "../src/draw"
 import { ACTIVITY_WIDTH } from "../src/panels"
 import type { TaskTerminal, TaskTerminalSpec } from "../src/task-runner"
 import { STALL_MS, Workbench } from "../src/workbench"
@@ -307,8 +308,8 @@ describe("workbench", () => {
 
   test("the first file fills a window taller than the default size", async () => {
     const { t } = await setup("long.txt", { size: { width: 90, height: 40 }, renderBeforeOpen: true })
-    // 40 rows minus the tab bar and the status bar.
-    await shows(t, "line 38")
+    // 40 rows minus the tab bar, the breadcrumbs and the status bar.
+    await shows(t, "line 37")
   })
 
   test("Ctrl+Q right after typing still sees the unsaved change", async () => {
@@ -803,7 +804,7 @@ describe("source control", () => {
   test("the gutter marks a changed line", async () => {
     const { t, root } = await setup("notes.txt", { git: true })
     writeFileSync(join(root, "notes.txt"), "hello\nworld\n")
-    await shows(t, "2▎world")
+    await shows(t, "2▎ world")
   })
 
   test("the status bar shows the branch, the badge counts changes, the explorer marks files", async () => {
@@ -855,7 +856,7 @@ describe("settings", () => {
 
   test("a workspace tab size re-renders the editor", async () => {
     const { t, root } = await setup("tabs.txt", { size: tall, files: { "tabs.txt": "\tx\n" } })
-    await until(t, (f) => /1 {5}x/.test(f), "x after a tab of 4")
+    await until(t, (f) => /1 {6}x/.test(f), "x after a tab of 4")
     await openSettings(t)
     t.mockInput.pressTab()
     await pick(t, "tab size")
@@ -864,27 +865,27 @@ describe("settings", () => {
     t.mockInput.pressBackspace()
     await t.mockInput.typeText("8")
     t.mockInput.pressEnter()
-    await until(t, (f) => /1 {9}x/.test(f), "x after a tab of 8")
+    await until(t, (f) => /1 {10}x/.test(f), "x after a tab of 8")
     expect(readFileSync(join(root, ".vstui/settings.json"), "utf8")).toBe('{\n  "editor.tabSize": 8\n}\n')
   })
 
   test("line numbers off hides the numbers", async () => {
     const { t } = await setup("a.rs", { size: tall })
-    await until(t, (f) => /1 fn main/.test(f), "numbered lines")
+    await until(t, (f) => /1 {2}fn main/.test(f), "numbered lines")
     await openSettings(t)
     await pick(t, "line numbers")
     t.mockInput.pressArrow("right")
-    await until(t, (f) => f.includes("fn main() {}") && !/1 fn main/.test(f) && !/2 let x/.test(f), "lines without numbers")
+    await until(t, (f) => f.includes("fn main() {}") && !/1 {2}fn main/.test(f) && !/2 {2}let x/.test(f), "lines without numbers")
   })
 
   test("diff decorations off hides change marks", async () => {
     const { t, root } = await setup("notes.txt", { git: true, size: tall })
     writeFileSync(join(root, "notes.txt"), "hello\nworld\n")
-    await shows(t, "2▎world")
+    await shows(t, "2▎ world")
     await openSettings(t)
     await pick(t, "diff")
     t.mockInput.pressEnter()
-    await until(t, (f) => f.includes("2 world") && !f.includes("▎world"), "no change mark")
+    await until(t, (f) => f.includes("2  world") && !f.includes("▎ world"), "no change mark")
   })
 
   test("side bar width widens the sidebar", async () => {
@@ -910,7 +911,7 @@ describe("settings", () => {
 
   test("a settings file saved in the editor applies", async () => {
     const { t, root } = await setup("tabs.txt", { size: tall, files: { "tabs.txt": "\tx\n" } })
-    await until(t, (f) => /1 {5}x/.test(f), "x after a tab of 4")
+    await until(t, (f) => /1 {6}x/.test(f), "x after a tab of 4")
     t.mockInput.pressKey("F1")
     await t.mockInput.typeText("workspace settings json")
     await shows(t, "Preferences: Open Workspace Settings (JSON)")
@@ -924,7 +925,7 @@ describe("settings", () => {
     expect(readFileSync(join(root, ".vstui/settings.json"), "utf8")).toBe('{\n"editor.tabSize": 2\n}\n')
     const tab = locate(await shows(t, "tabs.txt"), "tabs.txt")
     await t.mockMouse.click(tab.x, tab.y)
-    await until(t, (f) => /1 {3}x/.test(f), "x after a tab of 2")
+    await until(t, (f) => /1 {4}x/.test(f), "x after a tab of 2")
   })
 
   test("Ctrl+, opens settings", async () => {
@@ -1832,28 +1833,28 @@ describe("keybindings and color themes", () => {
     t.mockInput.pressKey("j", { ctrl: true })
     await Bun.sleep(50)
     t.mockInput.pressEnter()
-    await shows(t, "1 two")
+    await shows(t, "1  two")
   })
 
   test("word deletes, a new line below and above, and Alt+Enter", async () => {
     const { t } = await setup("w.txt", { size: wide, kitty: true, files: { "w.txt": "  foo bar\n" } })
-    await shows(t, "1   foo bar")
+    await shows(t, "1    foo bar")
     t.mockInput.pressKey("END")
     t.mockInput.pressBackspace({ meta: true })
-    await shows(t, "1   foo ")
+    await shows(t, "1    foo ")
     await until(t, (f) => !f.includes("foo bar"), "bar deleted")
     t.mockInput.pressEnter({ ctrl: true })
     await t.mockInput.typeText("x")
-    await shows(t, "2   x")
+    await shows(t, "2    x")
     t.mockInput.pressEnter({ ctrl: true, shift: true })
     await t.mockInput.typeText("y")
-    await shows(t, "2   y")
-    await shows(t, "3   x")
+    await shows(t, "2    y")
+    await shows(t, "3    x")
     t.mockInput.pressEnter({ meta: true })
-    await until(t, (f) => f.includes("2   y") && f.includes("3  ") && f.includes("4   x"), "a line broken by Alt+Enter")
+    await until(t, (f) => f.includes("2    y") && f.includes("3   ") && f.includes("4    x"), "a line broken by Alt+Enter")
     t.mockInput.pressKey("HOME", { ctrl: true })
     t.mockInput.pressKey("DELETE", { ctrl: true })
-    await shows(t, "1 foo")
+    await shows(t, "1  foo")
   })
 
   test("a key of the user's keybindings.json runs its command", async () => {
@@ -1870,7 +1871,7 @@ describe("keybindings and color themes", () => {
     await shows(t, "(Ctrl+K) was pressed. Waiting for second key of chord...")
     await t.mockInput.typeText("x")
     await shows(t, "The key combination (Ctrl+K, X) is not a command.")
-    expect(t.captureCharFrame()).toContain("1 fn main() {}")
+    expect(t.captureCharFrame()).toContain("1  fn main() {}")
     t.mockInput.pressKey("k", { ctrl: true })
     t.mockInput.pressKey("t", { ctrl: true })
     await shows(t, "Select Color Theme")
@@ -1985,7 +1986,7 @@ describe("keybindings and color themes", () => {
 
   test("a .vscode/settings.json tab size applies", async () => {
     const { t } = await setup("tabs.txt", { files: { "tabs.txt": "\tx\n", ".vscode/settings.json": '{\n  // VS Code\n  "editor.tabSize": 2,\n}\n' } })
-    await until(t, (f) => /1 {3}x/.test(f), "x after a tab of 2")
+    await until(t, (f) => /1 {4}x/.test(f), "x after a tab of 2")
   })
 })
 
@@ -2954,7 +2955,7 @@ describe("snippets", () => {
     t.mockInput.pressTab()
     await t.mockInput.typeText("|")
     // Tab indented; F8 completes.
-    await until(t, (f) => /1 hi\s+\|/.test(f), "the indent")
+    await until(t, (f) => /1 {2}hi\s+\|/.test(f), "the indent")
     await Bun.sleep(200)
     t.mockInput.pressEscape()
     t.mockInput.pressEnter()
@@ -3144,7 +3145,8 @@ describe("markdown preview", () => {
     frame = await until(
       t,
       (f) => {
-        const top = /Paragraph \d+ of/.exec(halves(f).left[1] ?? "")?.[0]
+        // The editor's first row is under its tabs and breadcrumbs; the preview's, under its tabs.
+        const top = /Paragraph \d+ of/.exec(halves(f).left[2] ?? "")?.[0]
         return top !== undefined && (halves(f).right[1] ?? "").includes(top)
       },
       "the preview at the editor's top paragraph",
@@ -3162,6 +3164,40 @@ describe("markdown preview", () => {
     t.mockInput.pressKey("k", { ctrl: true })
     t.mockInput.pressKey("v")
     await until(t, (f) => !f.includes("Preview README.md"), "the side preview closed")
+  })
+
+  test("with a block folded above, the editor follows the preview to the same line", async () => {
+    const items = Array.from({ length: 40 }, (_, i) => `- Item ${i + 1}`)
+    const text = ["```sh", "a", "b", "c", "d", "```", ...items, ""].join("\n")
+    const { t } = await setup("list.md", { files: { "list.md": text }, size, kitty: true })
+    await shows(t, "- Item 1")
+    // The fence folds once Markdown's ranges came: five lines hidden.
+    let folded = false
+    for (let i = 0; i < 20 && !folded; i++) {
+      t.mockInput.pressKey("[", { ctrl: true, shift: true })
+      const deadline = Date.now() + 500
+      while (!folded && Date.now() < deadline) {
+        await t.renderOnce()
+        folded = t.captureCharFrame().includes("```sh …")
+        await Bun.sleep(10)
+      }
+    }
+    expect(folded).toBe(true)
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await until(t, (f) => f.includes("Preview list.md") && halves(f).right.some((r) => r.includes("Item 3")), "the side preview")
+    // The preview scrolls a page down (Ctrl+2 focuses it): the editor's top line is the preview's.
+    t.mockInput.pressKey("2", { ctrl: true })
+    t.mockInput.pressKey("END")
+    const item = (row: string | undefined) => /Item (\d+)\b/.exec(row ?? "")?.[1]
+    await until(
+      t,
+      (f) => {
+        const top = item(halves(f).right[1])
+        return top !== undefined && Number(top) > 5 && item(halves(f).left[2]) === top
+      },
+      "the editor at the preview's top item",
+    )
   })
 
   test("Ctrl+K V in the focused side preview closes it, and Ctrl+W closes a preview's tab", async () => {
@@ -3662,5 +3698,277 @@ describe("command palette", () => {
     await t.mockInput.typeText("toggle sidebar")
     await shows(t, ">toggle sidebar")
     await close(t)
+  })
+})
+
+describe("folding, outline and breadcrumbs", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  const lsp = JSON.stringify({ "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } } })
+  const size = { width: 100, height: 24 }
+  const code = "fn main() {\n    let a = 1;\n    let b = 2;\n}\nfn other() {\n    call();\n}\n"
+  /** The function icon in front of a symbol (Nerd Font codicon). */
+  const FN = ""
+
+  const chord = (t: TestRendererSetup, key: string, modifiers: { ctrl?: boolean; shift?: boolean } = { ctrl: true }) => {
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey(key, modifiers)
+  }
+
+  /** Runs `act` until the screen matches: for keys that need ranges or
+   * symbols the window asks for after a short wait. */
+  async function retry(t: TestRendererSetup, act: () => void, pred: (frame: string) => boolean, what: string): Promise<string> {
+    for (let i = 0; i < 20; i++) {
+      act()
+      const deadline = Date.now() + 500
+      while (Date.now() < deadline) {
+        await t.renderOnce()
+        const frame = t.captureCharFrame()
+        if (pred(frame)) return frame
+        await Bun.sleep(10)
+      }
+    }
+    return until(t, pred, what)
+  }
+
+  /** Runs a command from the palette by its title. */
+  async function palette(t: TestRendererSetup, title: string): Promise<void> {
+    t.mockInput.pressKey("F1")
+    await shows(t, ">")
+    await t.mockInput.typeText(title)
+    await until(t, (f) => (f.split("\n")[2] ?? "").includes(title), `${title} first`)
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes(`>${title}`), "the palette closed")
+  }
+
+  /** The side bar's rows below its OUTLINE header. */
+  const outlineRows = (frame: string) => {
+    const rows = frame.split("\n").map((r) => r.slice(ACTIVITY_WIDTH, ACTIVITY_WIDTH + 28))
+    return rows.slice(rows.findIndex((r) => r.includes("OUTLINE")) + 1)
+  }
+
+  /** The background color of a cell, as `#rrggbb`. */
+  function bgAt(t: TestRendererSetup, x: number, y: number): string {
+    let at = 0
+    for (const span of t.captureSpans().lines[y]!.spans) {
+      if (x < at + span.width) return span.bg.toInts().slice(0, 3).map((v) => v.toString(16).padStart(2, "0")).join("")
+      at += span.width
+    }
+    return ""
+  }
+
+  /** Renders until `pred` holds, or fails after 10 s. */
+  async function settle(t: TestRendererSetup, pred: () => boolean, what: string): Promise<void> {
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      await t.renderOnce()
+      if (pred()) return
+      await Bun.sleep(5)
+    }
+    throw new Error(`never ${what}:\n${t.captureCharFrame()}`)
+  }
+
+  /** The background color of the outline row that shows `name`. */
+  function outlineBg(t: TestRendererSetup, name: string): string {
+    const frame = t.captureCharFrame()
+    const rows = frame.split("\n")
+    const header = rows.findIndex((r) => r.slice(ACTIVITY_WIDTH, ACTIVITY_WIDTH + 28).includes("OUTLINE"))
+    const y = rows.findIndex((r, i) => i > header && r.slice(ACTIVITY_WIDTH, ACTIVITY_WIDTH + 28).includes(name))
+    return bgAt(t, ACTIVITY_WIDTH + 1, y)
+  }
+
+  test("Ctrl+Shift+[ folds the block at the cursor and … shows; Down skips it; Ctrl+Shift+] opens it", async () => {
+    const { t } = await setup("f.rs", { files: { "f.rs": code }, size, kitty: true })
+    await shows(t, "let a = 1;")
+    t.mockInput.pressKey("[", { ctrl: true, shift: true })
+    let frame = await until(t, (f) => f.includes("›fn main() { …") && !f.includes("let a = 1;"), "the folded block")
+    expect(frame).toContain("}")
+    t.mockInput.pressArrow("down")
+    await shows(t, "Ln 4, Col 1")
+    t.mockInput.pressArrow("up")
+    await shows(t, "Ln 1, Col 1")
+    t.mockInput.pressKey("]", { ctrl: true, shift: true })
+    frame = await until(t, (f) => f.includes("let a = 1;") && !f.includes("{ …"), "the open block")
+    t.mockInput.pressArrow("down")
+    await shows(t, "Ln 2, Col 1")
+  })
+
+  test("Ctrl+K Ctrl+0 folds all and Ctrl+K Ctrl+J unfolds all", async () => {
+    const { t } = await setup("f.rs", { files: { "f.rs": code }, size, kitty: true })
+    await shows(t, "call();")
+    chord(t, "0")
+    await until(t, (f) => f.includes("fn main() { …") && f.includes("fn other() { …") && !f.includes("call();"), "everything folded")
+    chord(t, "j")
+    await until(t, (f) => f.includes("let b = 2;") && f.includes("call();") && !f.includes("{ …"), "everything open")
+  })
+
+  test("a click on a fold marker folds its block, and a click on › opens it", async () => {
+    const { t } = await setup("f.rs", { files: { "f.rs": code }, size })
+    const at = locate(await shows(t, "fn other() {"), "fn other() {")
+    await t.mockMouse.click(at.x - 1, at.y)
+    await until(t, (f) => f.includes("›fn other() { …") && !f.includes("call();"), "the folded block")
+    // The cursor stays where it was: on line 1.
+    expect(t.captureCharFrame()).toContain("Ln 1, Col 1")
+    await t.mockMouse.click(at.x - 1, at.y)
+    await until(t, (f) => f.includes("call();") && !f.includes("{ …"), "the open block")
+  })
+
+  test("the language server's folding ranges are used: Ctrl+K Ctrl+/ folds its comment blocks", async () => {
+    const text = "// one\n// two\n// three\nfn main() {\n    let a = 1;\n}\n"
+    const { t } = await setup("b.rs", { files: { "b.rs": text }, userSettings: lsp, size, kitty: true })
+    await until(t, (f) => f.includes("⊗ "), "the language server")
+    // Indentation alone finds no range in the comment lines.
+    await retry(t, () => chord(t, "/"), (f) => f.includes("// one …") && !f.includes("// two"), "the folded comment")
+    expect(t.captureCharFrame()).toContain("let a = 1;")
+  })
+
+  test("the outline lists the language server's symbols, follows the cursor, and Enter goes to one", async () => {
+    const text = "fn alpha() {\n    let a = 1;\n}\n\nfn omega() {\n    alpha();\n}\n"
+    const { t } = await setup("src/main.rs", { files: { "src/main.rs": text }, userSettings: lsp, size })
+    await until(t, (f) => f.includes("⊗ "), "the language server")
+    await palette(t, "Explorer: Focus on Outline View")
+    await until(t, (f) => outlineRows(f).some((r) => r.includes(`${FN} alpha`)) && outlineRows(f).some((r) => r.includes(`${FN} omega`)), "the symbols")
+    // The cursor is in alpha: its row is selected, in the focused list's color.
+    const focused = outlineBg(t, "alpha")
+    const plain = outlineBg(t, "omega")
+    expect(plain).not.toBe(focused)
+    // Escape goes back to the editor: the selection keeps an unfocused color.
+    t.mockInput.pressEscape()
+    await settle(t, () => outlineBg(t, "alpha") !== focused, "an unfocused selection")
+    const selected = outlineBg(t, "alpha")
+    expect(selected).not.toBe(plain)
+    // The outline follows the cursor into omega.
+    for (let i = 0; i < 5; i++) t.mockInput.pressArrow("down")
+    await shows(t, "Ln 6, Col 1")
+    await settle(t, () => outlineBg(t, "omega") === selected && outlineBg(t, "alpha") === plain, "omega selected")
+    // In the outline, Up selects alpha and Enter goes there: the editor has the focus.
+    await palette(t, "Explorer: Focus on Outline View")
+    t.mockInput.pressArrow("up")
+    t.mockInput.pressEnter()
+    await shows(t, "Ln 1, Col 4")
+    t.mockInput.pressKey("END")
+    await t.mockInput.typeText(" // x")
+    await shows(t, "fn alpha() { // x")
+  })
+
+  test("the outline lists a Markdown file's headings, nested; typing filters them", async () => {
+    const files = { "doc.md": "# Title\n\nintro\n\n## Usage\n\ntext\n\n## Notes\n\nmore\n" }
+    const { t } = await setup("doc.md", { files, size })
+    await shows(t, "## Usage")
+    await palette(t, "Explorer: Focus on Outline View")
+    const frame = await until(t, (f) => outlineRows(f).some((r) => r.includes("Notes")), "the headings")
+    const rows = outlineRows(frame)
+    const title = rows.findIndex((r) => r.includes("Title"))
+    expect(rows[title + 1]).toMatch(/^ {3,}.*Usage/)
+    expect(rows[title + 2]).toContain("Notes")
+    expect(rows[title + 1]!.indexOf("Usage")).toBeGreaterThan(rows[title]!.indexOf("Title"))
+    await t.mockInput.typeText("not")
+    await until(t, (f) => outlineRows(f).some((r) => r.includes("Notes")) && !outlineRows(f).some((r) => r.includes("Usage")), "the filtered outline")
+  })
+
+  test("breadcrumbs show the folders, the file and the symbol at the cursor; Ctrl+Shift+. lists its siblings", async () => {
+    const text = "fn helper() {\n}\n\nfn main() {\n    helper();\n}\n"
+    const files = { "src/main.rs": text, "src/util.rs": "fn util() {}\n" }
+    const { t } = await setup("src/main.rs", { files, userSettings: lsp, size, kitty: true })
+    await until(t, (f) => f.includes("⊗ "), "the language server")
+    // No side bar: its file tree has the same names.
+    t.mockInput.pressKey("b", { ctrl: true })
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("down")
+    await shows(t, "Ln 5, Col 1")
+    await shows(t, `src › main.rs › ${FN} main`)
+    // Ctrl+Shift+. focuses the last segment and lists the symbols beside it.
+    t.mockInput.pressKey(".", { ctrl: true, shift: true })
+    await until(t, (f) => f.includes(`${FN} helper`) && f.includes(`${FN} main`), "the symbol picker")
+    t.mockInput.pressArrow("up")
+    t.mockInput.pressEnter()
+    await shows(t, "Ln 1, Col 4")
+    await shows(t, `src › main.rs › ${FN} helper`)
+    // Ctrl+Shift+; focuses the bar; Left goes to the file; Enter lists its folder.
+    t.mockInput.pressKey(";", { ctrl: true, shift: true })
+    t.mockInput.pressArrow("left")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("  util.rs"), "the folder picker")
+    await t.mockInput.typeText("util")
+    t.mockInput.pressEnter()
+    await shows(t, "fn util() {}")
+    await shows(t, "src › util.rs")
+  })
+
+  test("while the breadcrumbs have the focus, keys no command of theirs takes leave the file alone", async () => {
+    const { t } = await setup("src/main.rs", { files: { "src/main.rs": "fn helper() {\n}\n" }, size, kitty: true })
+    await shows(t, "fn helper")
+    // No side bar: its file tree has the same names as the folder picker.
+    t.mockInput.pressKey("b", { ctrl: true })
+    t.mockInput.pressKey(";", { ctrl: true, shift: true })
+    await t.mockInput.typeText("zz")
+    // Escape gives the editor the focus back: its keys type again.
+    t.mockInput.pressEscape()
+    await t.mockInput.typeText("y")
+    await shows(t, "yfn helper() {")
+    // Escape from a segment's picker leaves the focus on the bar.
+    t.mockInput.pressKey(".", { ctrl: true, shift: true })
+    await shows(t, "  main.rs")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("  main.rs"), "the picker closed")
+    await t.mockInput.typeText("zz")
+    t.mockInput.pressEscape()
+    await t.mockInput.typeText("w")
+    const frame = await shows(t, "ywfn helper() {")
+    expect(frame).not.toContain("zz")
+  })
+
+  test("the segment with the keyboard focus is always drawn, highlighted, in a cut bar", async () => {
+    const path = "아주긴폴더이름/또다른긴폴더이름입니다/문서.md"
+    const text = "# 첫 제목\n\n## 두번째 수준의 아주 긴 한국어 제목입니다\n\n본문입니다.\n"
+    const { t } = await setup(path, { files: { [path]: text }, size: { width: 80, height: 24 }, kitty: true })
+    await shows(t, "본문입니다.")
+    t.mockInput.pressKey("b", { ctrl: true })
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("down")
+    await until(t, (f) => f.includes("Ln 5, Col 1") && f.includes("## 두번째 수준의 아주 긴 한국어 제목입니다"), "the cursor in the section")
+    const barRow = (f: string) => f.split("\n")[1] ?? ""
+    await until(t, (f) => barRow(f).includes("…") && !barRow(f).includes("아주긴폴더이름"), "a bar cut on the left")
+    t.mockInput.pressKey(";", { ctrl: true, shift: true })
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("left")
+    // The first folder shows, in the focused segment's colors.
+    const frame = await until(t, (f) => barRow(f).includes("아주긴폴더이름"), "the focused first folder")
+    // Cells, not string indexes: the names are wide chars.
+    const row = barRow(frame)
+    const name = width(row.slice(0, row.indexOf("아주긴폴더이름")))
+    const separator = width(row.slice(0, row.indexOf("›", row.indexOf("아주긴폴더이름"))))
+    expect(separator).toBeGreaterThan(name)
+    expect(bgAt(t, name, 1)).not.toBe(bgAt(t, separator, 1))
+    // Enter lists the workspace folder: the folder in the bar is the one chosen.
+    t.mockInput.pressEnter()
+    await shows(t, "▸ 아주긴폴더이름")
+  })
+
+  test("an extension's folding range and symbol providers feed folding, the outline and the breadcrumbs", async () => {
+    function folder(dir: string): void {
+      writeExtension(dir, {
+        name: "sections",
+        manifest: { activationEvents: ["onLanguage:plaintext"] },
+        main: `const vscode = require("vscode")
+exports.activate = (context) => {
+  const text = { language: "plaintext" }
+  context.subscriptions.push(
+    vscode.languages.registerFoldingRangeProvider(text, {
+      provideFoldingRanges: () => [new vscode.FoldingRange(0, 2, vscode.FoldingRangeKind.Region)],
+    }),
+    vscode.languages.registerDocumentSymbolProvider(text, {
+      provideDocumentSymbols: () => [
+        new vscode.DocumentSymbol("Section", "three lines", vscode.SymbolKind.Class, new vscode.Range(0, 0, 2, 5), new vscode.Range(0, 0, 0, 5)),
+      ],
+    }),
+  )
+}`,
+      })
+    }
+    const files = { "e.txt": "alpha\nbeta\ngamma\ndelta\n" }
+    const { t } = await setup("e.txt", { files, size, kitty: true, extensions: true, installed: folder })
+    await shows(t, "gamma")
+    // Ctrl+K Ctrl+8 folds the regions: the extension's range is one.
+    await retry(t, () => chord(t, "8"), (f) => f.includes("alpha …") && !f.includes("beta"), "the folded region")
+    await until(t, (f) => f.includes("e.txt › ") && f.includes("Section"), "the symbol in the breadcrumbs")
+    await palette(t, "Explorer: Focus on Outline View")
+    await until(t, (f) => outlineRows(f).some((r) => r.includes("Section three lines")), "the symbol in the outline")
   })
 })

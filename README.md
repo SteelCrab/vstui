@@ -10,6 +10,7 @@ A code editor for the terminal that works like VS Code: the same commands, keys,
 
 - **Workbench**: explorer, editor tabs, Go to File (Ctrl+P), the Command Palette (Ctrl+Shift+P, F1) and a status bar. The mouse works too.
 - **Editing**: multiple cursors, undo and redo, find and replace in a file (case, whole word, regular expressions), search and replace across files.
+- **Folding, Outline and breadcrumbs**: fold blocks of code (ranges from the language server, else indentation and `#region` markers), the file's symbols in the Outline section of the Explorer, and the breadcrumbs bar above the editor.
 - **Syntax highlighting** with tree-sitter for Rust, TypeScript, JavaScript and JSON.
 - **Language features** from language servers (LSP): hover, completion, go to definition, references, rename, formatting, symbols and problems. vstui starts rust-analyzer, typescript-language-server, pyright, gopls, clangd and vscode-json-language-server when they are on your PATH. You can add others.
 - **Source Control** with git: changes, stage, unstage, discard, commit, the branch in the status bar and change marks in the editor gutter.
@@ -119,6 +120,9 @@ vstui uses VS Code's command names and its default keys for Linux and Windows, w
 | Show completions | Ctrl+Space | Trigger Suggest |
 | Format the file | Shift+Alt+F | Format Document |
 | Add a cursor above or below | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Fold, unfold a block | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Fold all, unfold all | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| Go to a file or symbol in the breadcrumbs | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Start debugging, continue | F5 | Debug: Start Debugging, Debug: Continue |
 | Toggle a breakpoint | F9 | Debug: Toggle Breakpoint |
 | Step over, into, out | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

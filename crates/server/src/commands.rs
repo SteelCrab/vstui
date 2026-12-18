@@ -2,8 +2,9 @@
 
 use vstui_core::buffer::{Buffer, Motion};
 use vstui_core::document::Document;
+use vstui_core::folding::FoldAction;
 use vstui_core::search::Query;
-use vstui_protocol::{EditorCommand, FindAction, FindQuery, MotionKind};
+use vstui_protocol::{EditorCommand, FindAction, FindQuery, FoldingCommand, MotionKind};
 
 pub fn apply(doc: &mut Document, command: EditorCommand) {
     match command {
@@ -25,24 +26,43 @@ pub fn apply(doc: &mut Document, command: EditorCommand) {
         EditorCommand::Tab => doc.edit(Buffer::insert_tab),
         EditorCommand::Move { motion, extend } => {
             let page = doc.view.height.saturating_sub(1).max(1);
-            doc.edit(|b| b.move_cursors(motion_of(motion, page), extend));
+            doc.move_cursors(motion_of(motion, page), extend);
         }
         EditorCommand::Undo => doc.edit(Buffer::undo),
         EditorCommand::Redo => doc.edit(Buffer::redo),
         EditorCommand::SelectAll => doc.edit(Buffer::select_all),
-        EditorCommand::AddCursorAbove => doc.edit(|b| b.add_cursor(Motion::Up)),
-        EditorCommand::AddCursorBelow => doc.edit(|b| b.add_cursor(Motion::Down)),
+        EditorCommand::AddCursorAbove => doc.add_cursor(Motion::Up),
+        EditorCommand::AddCursorBelow => doc.add_cursor(Motion::Down),
         EditorCommand::CollapseCursors => doc.edit(Buffer::collapse_to_primary),
-        EditorCommand::Click { row, col, extend } => {
-            let (line, col) = (doc.view.top + row as usize, doc.view.left + col as usize);
-            doc.edit(|b| b.click(line, col, extend));
-        }
+        EditorCommand::Click { row, col, extend } => doc.click(row as usize, col as usize, extend),
         EditorCommand::Scroll { lines } => doc.scroll(lines as isize),
+        EditorCommand::ScrollTo { line } => doc.scroll_to(line as usize),
         EditorCommand::Resize { width, height } => doc.resize(width as usize, height as usize),
         EditorCommand::Select { line, start, end } => doc.select_in_line(line as usize, start as usize, end as usize),
         EditorCommand::NextTabstop => doc.next_tabstop(),
         EditorCommand::PrevTabstop => doc.prev_tabstop(),
         EditorCommand::LeaveSnippet => doc.leave_snippet(),
+        EditorCommand::Folding { command } => {
+            doc.fold(fold_action(command));
+        }
+    }
+}
+
+fn fold_action(command: FoldingCommand) -> FoldAction {
+    match command {
+        FoldingCommand::Fold => FoldAction::Fold,
+        FoldingCommand::Unfold => FoldAction::Unfold,
+        FoldingCommand::ToggleFold => FoldAction::Toggle,
+        FoldingCommand::FoldRecursively => FoldAction::FoldRecursively,
+        FoldingCommand::UnfoldRecursively => FoldAction::UnfoldRecursively,
+        FoldingCommand::FoldAll => FoldAction::FoldAll,
+        FoldingCommand::UnfoldAll => FoldAction::UnfoldAll,
+        FoldingCommand::FoldLevel { level } => FoldAction::FoldLevel(level as usize),
+        FoldingCommand::FoldAllBlockComments => FoldAction::FoldBlockComments,
+        FoldingCommand::FoldAllMarkerRegions => FoldAction::FoldMarkerRegions,
+        FoldingCommand::UnfoldAllMarkerRegions => FoldAction::UnfoldMarkerRegions,
+        // A line before the first counts as the first.
+        FoldingCommand::ToggleLine { line } => FoldAction::ToggleLine((line as usize).saturating_sub(1)),
     }
 }
 

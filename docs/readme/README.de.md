@@ -10,6 +10,7 @@ Ein Code-Editor für das Terminal, der wie VS Code funktioniert: dieselben Befeh
 
 - **Workbench**: Explorer, Editor-Registerkarten, Go to File (Ctrl+P), die Befehlspalette (Ctrl+Shift+P, F1) und eine Statusleiste. Die Maus funktioniert ebenfalls.
 - **Bearbeiten**: mehrere Cursor, Rückgängig und Wiederholen, Suchen und Ersetzen in einer Datei (Groß-/Kleinschreibung, ganzes Wort, reguläre Ausdrücke), Suchen und Ersetzen in mehreren Dateien.
+- **Falten, Gliederung und Breadcrumbs**: Codeblöcke falten (Bereiche vom Sprachserver, sonst nach Einrückung und `#region`-Markierungen), die Symbole der Datei im Abschnitt „Gliederung“ des Explorers und die Breadcrumbs-Leiste über dem Editor.
 - **Syntaxhervorhebung** mit tree-sitter für Rust, TypeScript, JavaScript und JSON.
 - **Sprachfunktionen** von Sprachservern (LSP): Hover, Vervollständigung, Gehe zu Definition, Verweise, Umbenennen, Formatierung, Symbole und Probleme. vstui startet rust-analyzer, typescript-language-server, pyright, gopls, clangd und vscode-json-language-server, wenn sie in Ihrem PATH liegen. Sie können weitere hinzufügen.
 - **Quellcodeverwaltung** mit git: Änderungen, Bereitstellen, Bereitstellung aufheben, Verwerfen, Commit, der Branch in der Statusleiste und Änderungsmarkierungen im Bundsteg des Editors.
@@ -119,6 +120,9 @@ vstui verwendet die Befehlsnamen von VS Code und dessen Standardtasten für Linu
 | Vervollständigungen anzeigen | Ctrl+Space | Trigger Suggest |
 | Datei formatieren | Shift+Alt+F | Format Document |
 | Cursor oberhalb oder unterhalb hinzufügen | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Einen Block falten, auffalten | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Alle falten, alle auffalten | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| In den Breadcrumbs zu einer Datei oder einem Symbol wechseln | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Debuggen starten, fortsetzen | F5 | Debug: Start Debugging, Debug: Continue |
 | Haltepunkt umschalten | F9 | Debug: Toggle Breakpoint |
 | Prozedurschritt, Einzelschritt, Ausführen bis Rücksprung | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

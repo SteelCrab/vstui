@@ -85,7 +85,7 @@ describe("filterItems", () => {
 
 describe("symbolItem", () => {
   test("nested symbols are indented and show their kind and line", () => {
-    const item = symbolItem({ name: "run", detail: "fn()", kind: 6, depth: 1, line: 9, start: 4, end: 7 }, 3)
+    const item = symbolItem({ name: "run", detail: "fn()", kind: 6, depth: 1, line: 9, start: 4, end: 7, startLine: 9, endLine: 12 }, 3)
     expect(item).toEqual({ id: "3", label: "  run", labelMatches: [], detail: "method · fn() · 10", detailMatches: [] })
   })
 })

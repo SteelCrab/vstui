@@ -197,6 +197,9 @@ pub struct SymbolItem {
     /// Chars of `line` of the symbol's name.
     pub start: u32,
     pub end: u32,
+    /// The first and the last line of the whole symbol, its body included.
+    pub start_line: u32,
+    pub end_line: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]

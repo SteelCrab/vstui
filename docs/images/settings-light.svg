@@ -13,10 +13,10 @@
 <rect x="432" y="30" width="648" height="18" fill="#f8f8f8"/>
 <rect x="63" y="48" width="225" height="18" fill="#efefef"/>
 <rect x="288" y="48" width="9" height="18" fill="#f8f8f8"/>
-<rect x="306" y="48" width="774" height="18" fill="#eeeeee"/>
 <rect x="0" y="48" width="63" height="36" fill="#f8f8f8"/>
 <rect x="63" y="66" width="54" height="18" fill="#bed6ed"/>
 <rect x="117" y="66" width="180" height="18" fill="#f8f8f8"/>
+<rect x="306" y="66" width="774" height="18" fill="#eeeeee"/>
 <rect x="0" y="84" width="297" height="18" fill="#f8f8f8"/>
 <rect x="0" y="102" width="54" height="18" fill="#f8f8f8"/>
 <rect x="54" y="102" width="243" height="18" fill="#e4e6f1"/>
@@ -39,171 +39,182 @@
 <text x="324" y="43.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">report.ts</text>
 <text x="418.5" y="43.5" text-anchor="middle" fill="#3b3b3b">×</text>
 <text x="63" y="61.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">editor</text>
-<text x="333" y="61.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#171184">1</text>
-<text x="351" y="61.5" textLength="486" lengthAdjust="spacingAndGlyphs" fill="#008000">// Formats the counts that the wordcount server sends.</text>
+<text x="315" y="61.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#818181">web</text>
+<text x="355.5" y="61.5" text-anchor="middle" fill="#818181">›</text>
+<text x="369" y="61.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#4e4e4e">report.ts</text>
 <text x="72" y="79.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">User</text>
 <text x="135" y="79.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Workspace</text>
-<text x="333" y="79.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">2</text>
+<text x="333" y="79.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#171184">1</text>
+<text x="360" y="79.5" textLength="486" lengthAdjust="spacingAndGlyphs" fill="#008000">// Formats the counts that the wordcount server sends.</text>
 <text x="67.5" y="97.5" text-anchor="middle" fill="#3b3b3b" font-weight="bold">▾</text>
 <text x="81" y="97.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b" font-weight="bold">Editor</text>
-<text x="333" y="97.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">3</text>
-<text x="351" y="97.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">export</text>
-<text x="414" y="97.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#0000ff">interface</text>
-<text x="504" y="97.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">Counts</text>
-<text x="567" y="97.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">{</text>
+<text x="333" y="97.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">2</text>
 <text x="72" y="115.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Tab Size</text>
 <text x="279" y="115.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">4</text>
-<text x="333" y="115.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">4</text>
-<text x="369" y="115.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">lines</text>
-<text x="414" y="115.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
-<text x="432" y="115.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">number</text>
+<text x="333" y="115.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">3</text>
+<text x="360" y="115.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">export</text>
+<text x="423" y="115.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#0000ff">interface</text>
+<text x="513" y="115.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">Counts</text>
+<text x="576" y="115.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">{</text>
 <text x="72" y="133.5" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Insert Spaces</text>
 <text x="283.5" y="133.5" text-anchor="middle" fill="#3b3b3b">✓</text>
-<text x="333" y="133.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">5</text>
-<text x="369" y="133.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">words</text>
-<text x="414" y="133.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
-<text x="432" y="133.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">number</text>
+<text x="333" y="133.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">4</text>
+<text x="378" y="133.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">lines</text>
+<text x="423" y="133.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
+<text x="441" y="133.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">number</text>
 <text x="72" y="151.5" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Line Numbers</text>
 <text x="270" y="151.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">on</text>
-<text x="333" y="151.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">6</text>
-<text x="369" y="151.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">bytes</text>
-<text x="414" y="151.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
-<text x="432" y="151.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">number</text>
+<text x="333" y="151.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">5</text>
+<text x="378" y="151.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">words</text>
+<text x="423" y="151.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
+<text x="441" y="151.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">number</text>
 <text x="72" y="169.5" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Format On Save</text>
 <text x="283.5" y="169.5" text-anchor="middle" fill="#3b3b3b">✗</text>
-<text x="333" y="169.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">7</text>
-<text x="351" y="169.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
+<text x="333" y="169.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">6</text>
+<text x="378" y="169.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">bytes</text>
+<text x="423" y="169.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
+<text x="441" y="169.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">number</text>
 <text x="72" y="187.5" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Tab Completion</text>
 <text x="261" y="187.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">off</text>
-<text x="333" y="187.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">8</text>
-<text x="67.5" y="205.5" text-anchor="middle" fill="#3b3b3b" font-weight="bold">▾</text>
-<text x="81" y="205.5" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b" font-weight="bold">Source Control</text>
-<text x="333" y="205.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">9</text>
-<text x="351" y="205.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">export</text>
-<text x="414" y="205.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#0000ff">interface</text>
-<text x="504" y="205.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#267f99">FileReport</text>
-<text x="603" y="205.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">{</text>
-<text x="72" y="223.5" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Diff Decorations</text>
-<text x="283.5" y="223.5" text-anchor="middle" fill="#3b3b3b">✓</text>
-<text x="324" y="223.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">10</text>
-<text x="369" y="223.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">path</text>
-<text x="405" y="223.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
-<text x="423" y="223.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">string</text>
-<text x="67.5" y="241.5" text-anchor="middle" fill="#3b3b3b" font-weight="bold">▾</text>
-<text x="81" y="241.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b" font-weight="bold">Markdown</text>
-<text x="324" y="241.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">11</text>
-<text x="369" y="241.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">counts</text>
-<text x="423" y="241.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
-<text x="441" y="241.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">Counts</text>
-<text x="72" y="259.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Scroll Preview With E</text>
-<text x="265.5" y="259.5" text-anchor="middle" fill="#3b3b3b">…</text>
-<text x="283.5" y="259.5" text-anchor="middle" fill="#3b3b3b">✓</text>
-<text x="324" y="259.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">12</text>
-<text x="351" y="259.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
-<text x="72" y="277.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Scroll Editor With Pr</text>
-<text x="265.5" y="277.5" text-anchor="middle" fill="#3b3b3b">…</text>
-<text x="283.5" y="277.5" text-anchor="middle" fill="#3b3b3b">✓</text>
-<text x="324" y="277.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">13</text>
-<text x="72" y="295.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Mark Editor Selection</text>
+<text x="333" y="187.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">7</text>
+<text x="360" y="187.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
+<text x="72" y="205.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Folding</text>
+<text x="283.5" y="205.5" text-anchor="middle" fill="#3b3b3b">✓</text>
+<text x="333" y="205.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">8</text>
+<text x="72" y="223.5" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Folding Strategy</text>
+<text x="252" y="223.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">auto</text>
+<text x="333" y="223.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">9</text>
+<text x="360" y="223.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">export</text>
+<text x="423" y="223.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#0000ff">interface</text>
+<text x="513" y="223.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#267f99">FileReport</text>
+<text x="612" y="223.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">{</text>
+<text x="72" y="241.5" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Show Folding</text>
+<text x="193.5" y="241.5" text-anchor="middle" fill="#3b3b3b">…</text>
+<text x="207" y="241.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">mouseover</text>
+<text x="324" y="241.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">10</text>
+<text x="378" y="241.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">path</text>
+<text x="414" y="241.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
+<text x="432" y="241.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">string</text>
+<text x="72" y="259.5" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Folding Maximum Re</text>
+<text x="238.5" y="259.5" text-anchor="middle" fill="#3b3b3b">…</text>
+<text x="252" y="259.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">5000</text>
+<text x="324" y="259.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">11</text>
+<text x="378" y="259.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">counts</text>
+<text x="432" y="259.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
+<text x="450" y="259.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">Counts</text>
+<text x="67.5" y="277.5" text-anchor="middle" fill="#3b3b3b" font-weight="bold">▾</text>
+<text x="81" y="277.5" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b" font-weight="bold">Source Control</text>
+<text x="324" y="277.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">12</text>
+<text x="360" y="277.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
+<text x="72" y="295.5" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Diff Decorations</text>
 <text x="283.5" y="295.5" text-anchor="middle" fill="#3b3b3b">✓</text>
-<text x="324" y="295.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">14</text>
-<text x="351" y="295.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#0000ff">const</text>
-<text x="405" y="295.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">units</text>
-<text x="459" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">=</text>
-<text x="477" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">[</text>
-<text x="486" y="295.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot;B&quot;</text>
-<text x="513" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">,</text>
-<text x="531" y="295.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot;KB&quot;</text>
-<text x="567" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">,</text>
-<text x="585" y="295.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot;MB&quot;</text>
-<text x="621" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">,</text>
-<text x="639" y="295.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot;GB&quot;</text>
-<text x="675" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">]</text>
-<text x="693" y="295.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#0000ff">as</text>
-<text x="720" y="295.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#0000ff">const</text>
-<text x="72" y="313.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Double Click To Switc</text>
-<text x="265.5" y="313.5" text-anchor="middle" fill="#3b3b3b">…</text>
-<text x="283.5" y="313.5" text-anchor="middle" fill="#3b3b3b">✓</text>
-<text x="324" y="313.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">15</text>
-<text x="72" y="331.5" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Open Markdown</text>
-<text x="193.5" y="331.5" text-anchor="middle" fill="#3b3b3b">…</text>
-<text x="207" y="331.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">inPreview</text>
-<text x="324" y="331.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">16</text>
-<text x="351" y="331.5" textLength="441" lengthAdjust="spacingAndGlyphs" fill="#008000">/** A byte count for people: 1536 is &quot;1.5 KB&quot;. */</text>
-<text x="67.5" y="349.5" text-anchor="middle" fill="#3b3b3b" font-weight="bold">▾</text>
-<text x="81" y="349.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b" font-weight="bold">Terminal</text>
-<text x="324" y="349.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">17</text>
-<text x="351" y="349.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">export</text>
-<text x="414" y="349.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#0000ff">function</text>
-<text x="495" y="349.5" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#001080">formatBytes</text>
-<text x="594" y="349.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
-<text x="603" y="349.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">bytes</text>
-<text x="648" y="349.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
-<text x="666" y="349.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">number</text>
-<text x="720" y="349.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">):</text>
-<text x="747" y="349.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">string</text>
-<text x="810" y="349.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">{</text>
-<text x="72" y="367.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Env</text>
-<text x="180" y="367.5" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Edit in set</text>
-<text x="283.5" y="367.5" text-anchor="middle" fill="#3b3b3b">…</text>
-<text x="324" y="367.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">18</text>
-<text x="369" y="367.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#0000ff">let</text>
-<text x="405" y="367.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">value</text>
-<text x="459" y="367.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">=</text>
-<text x="477" y="367.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">bytes</text>
-<text x="324" y="385.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">19</text>
-<text x="369" y="385.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#0000ff">let</text>
-<text x="405" y="385.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
-<text x="450" y="385.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">=</text>
-<text x="468" y="385.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">0</text>
-<text x="324" y="403.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">20</text>
-<text x="369" y="403.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#0000ff">while</text>
-<text x="423" y="403.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
-<text x="432" y="403.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">value</text>
-<text x="486" y="403.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">&gt;=</text>
-<text x="513" y="403.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#098658">1024</text>
-<text x="558" y="403.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">&amp;&amp;</text>
-<text x="585" y="403.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
-<text x="630" y="403.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">&lt;</text>
-<text x="648" y="403.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">units</text>
-<text x="693" y="403.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
-<text x="702" y="403.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">length</text>
-<text x="765" y="403.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">-</text>
-<text x="783" y="403.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">1</text>
-<text x="792" y="403.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">) {</text>
-<text x="324" y="421.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">21</text>
-<text x="387" y="421.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">value</text>
-<text x="441" y="421.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">/=</text>
-<text x="468" y="421.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#098658">1024</text>
-<text x="324" y="439.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">22</text>
-<text x="387" y="439.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
-<text x="423" y="439.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">++</text>
-<text x="324" y="457.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">23</text>
-<text x="369" y="457.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
-<text x="324" y="475.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">24</text>
-<text x="369" y="475.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">return</text>
-<text x="432" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">`</text>
-<text x="441" y="475.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">${</text>
-<text x="459" y="475.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">value</text>
-<text x="504" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
-<text x="513" y="475.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#001080">toFixed</text>
-<text x="576" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
-<text x="585" y="475.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
-<text x="630" y="475.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#000000">===</text>
-<text x="666" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">0</text>
-<text x="684" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">?</text>
-<text x="702" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">0</text>
-<text x="720" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">:</text>
-<text x="738" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">1</text>
-<text x="747" y="475.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">)}</text>
-<text x="774" y="475.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">${</text>
-<text x="792" y="475.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">units</text>
-<text x="837" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">[</text>
-<text x="846" y="475.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
-<text x="882" y="475.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">]}</text>
-<text x="900" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">`</text>
-<text x="324" y="493.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">25</text>
-<text x="351" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
+<text x="324" y="295.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">13</text>
+<text x="67.5" y="313.5" text-anchor="middle" fill="#3b3b3b" font-weight="bold">▾</text>
+<text x="81" y="313.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b" font-weight="bold">Markdown</text>
+<text x="324" y="313.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">14</text>
+<text x="360" y="313.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#0000ff">const</text>
+<text x="414" y="313.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">units</text>
+<text x="468" y="313.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">=</text>
+<text x="486" y="313.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">[</text>
+<text x="495" y="313.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot;B&quot;</text>
+<text x="522" y="313.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">,</text>
+<text x="540" y="313.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot;KB&quot;</text>
+<text x="576" y="313.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">,</text>
+<text x="594" y="313.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot;MB&quot;</text>
+<text x="630" y="313.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">,</text>
+<text x="648" y="313.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot;GB&quot;</text>
+<text x="684" y="313.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">]</text>
+<text x="702" y="313.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#0000ff">as</text>
+<text x="729" y="313.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#0000ff">const</text>
+<text x="72" y="331.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Scroll Preview With E</text>
+<text x="265.5" y="331.5" text-anchor="middle" fill="#3b3b3b">…</text>
+<text x="283.5" y="331.5" text-anchor="middle" fill="#3b3b3b">✓</text>
+<text x="324" y="331.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">15</text>
+<text x="72" y="349.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Scroll Editor With Pr</text>
+<text x="265.5" y="349.5" text-anchor="middle" fill="#3b3b3b">…</text>
+<text x="283.5" y="349.5" text-anchor="middle" fill="#3b3b3b">✓</text>
+<text x="324" y="349.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">16</text>
+<text x="360" y="349.5" textLength="441" lengthAdjust="spacingAndGlyphs" fill="#008000">/** A byte count for people: 1536 is &quot;1.5 KB&quot;. */</text>
+<text x="72" y="367.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Mark Editor Selection</text>
+<text x="283.5" y="367.5" text-anchor="middle" fill="#3b3b3b">✓</text>
+<text x="324" y="367.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">17</text>
+<text x="360" y="367.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">export</text>
+<text x="423" y="367.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#0000ff">function</text>
+<text x="504" y="367.5" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#001080">formatBytes</text>
+<text x="603" y="367.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
+<text x="612" y="367.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">bytes</text>
+<text x="657" y="367.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">:</text>
+<text x="675" y="367.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">number</text>
+<text x="729" y="367.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">):</text>
+<text x="756" y="367.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">string</text>
+<text x="819" y="367.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">{</text>
+<text x="72" y="385.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Double Click To Switc</text>
+<text x="265.5" y="385.5" text-anchor="middle" fill="#3b3b3b">…</text>
+<text x="283.5" y="385.5" text-anchor="middle" fill="#3b3b3b">✓</text>
+<text x="324" y="385.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">18</text>
+<text x="378" y="385.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#0000ff">let</text>
+<text x="414" y="385.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">value</text>
+<text x="468" y="385.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">=</text>
+<text x="486" y="385.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">bytes</text>
+<text x="72" y="403.5" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Open Markdown</text>
+<text x="193.5" y="403.5" text-anchor="middle" fill="#3b3b3b">…</text>
+<text x="207" y="403.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">inPreview</text>
+<text x="324" y="403.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">19</text>
+<text x="378" y="403.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#0000ff">let</text>
+<text x="414" y="403.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
+<text x="459" y="403.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">=</text>
+<text x="477" y="403.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">0</text>
+<text x="67.5" y="421.5" text-anchor="middle" fill="#3b3b3b" font-weight="bold">▾</text>
+<text x="81" y="421.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b" font-weight="bold">Terminal</text>
+<text x="324" y="421.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">20</text>
+<text x="378" y="421.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#0000ff">while</text>
+<text x="432" y="421.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
+<text x="441" y="421.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">value</text>
+<text x="495" y="421.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">&gt;=</text>
+<text x="522" y="421.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#098658">1024</text>
+<text x="567" y="421.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">&amp;&amp;</text>
+<text x="594" y="421.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
+<text x="639" y="421.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">&lt;</text>
+<text x="657" y="421.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">units</text>
+<text x="702" y="421.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
+<text x="711" y="421.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">length</text>
+<text x="774" y="421.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">-</text>
+<text x="792" y="421.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">1</text>
+<text x="801" y="421.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">) {</text>
+<text x="72" y="439.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Env</text>
+<text x="180" y="439.5" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">Edit in set</text>
+<text x="283.5" y="439.5" text-anchor="middle" fill="#3b3b3b">…</text>
+<text x="324" y="439.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">21</text>
+<text x="396" y="439.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">value</text>
+<text x="450" y="439.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">/=</text>
+<text x="477" y="439.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#098658">1024</text>
+<text x="324" y="457.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">22</text>
+<text x="396" y="457.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
+<text x="432" y="457.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">++</text>
+<text x="324" y="475.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">23</text>
+<text x="378" y="475.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
+<text x="324" y="493.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">24</text>
+<text x="378" y="493.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">return</text>
+<text x="441" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">`</text>
+<text x="450" y="493.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">${</text>
+<text x="468" y="493.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">value</text>
+<text x="513" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
+<text x="522" y="493.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#001080">toFixed</text>
+<text x="585" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
+<text x="594" y="493.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
+<text x="639" y="493.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#000000">===</text>
+<text x="675" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">0</text>
+<text x="693" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">?</text>
+<text x="711" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">0</text>
+<text x="729" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">:</text>
+<text x="747" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">1</text>
+<text x="756" y="493.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">)}</text>
+<text x="783" y="493.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">${</text>
+<text x="801" y="493.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">units</text>
+<text x="846" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">[</text>
+<text x="855" y="493.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">unit</text>
+<text x="891" y="493.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">]}</text>
+<text x="909" y="493.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">`</text>
 <path d="M54 507H63" stroke="#e5e5e5" stroke-width="1" fill="none"/>
 <path d="M63 507H72" stroke="#e5e5e5" stroke-width="1" fill="none"/>
 <path d="M72 507H81" stroke="#e5e5e5" stroke-width="1" fill="none"/>
@@ -231,75 +242,52 @@
 <path d="M270 507H279" stroke="#e5e5e5" stroke-width="1" fill="none"/>
 <path d="M279 507H288" stroke="#e5e5e5" stroke-width="1" fill="none"/>
 <path d="M288 507H297" stroke="#e5e5e5" stroke-width="1" fill="none"/>
-<text x="324" y="511.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">26</text>
+<text x="324" y="511.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">25</text>
+<text x="360" y="511.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
 <text x="63" y="529.5" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">editor.tabSize</text>
-<text x="324" y="529.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">27</text>
-<text x="351" y="529.5" textLength="315" lengthAdjust="spacingAndGlyphs" fill="#008000">/** One row of the report table. */</text>
+<text x="324" y="529.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">26</text>
 <text x="63" y="547.5" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">The columns a tab</text>
-<text x="324" y="547.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">28</text>
-<text x="351" y="547.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">export</text>
-<text x="414" y="547.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#0000ff">function</text>
-<text x="495" y="547.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#001080">reportRow</text>
-<text x="576" y="547.5" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">({ path, counts }:</text>
-<text x="747" y="547.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#267f99">FileReport</text>
-<text x="837" y="547.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">):</text>
-<text x="864" y="547.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">string</text>
-<text x="927" y="547.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">{</text>
+<text x="324" y="547.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">27</text>
+<text x="360" y="547.5" textLength="315" lengthAdjust="spacingAndGlyphs" fill="#008000">/** One row of the report table. */</text>
 <rect x="0" y="552" width="4.5" height="18" fill="#005fb8"/>
 <text x="63" y="565.5" textLength="216" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">character takes, and the</text>
-<text x="324" y="565.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">29</text>
-<text x="369" y="565.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#0000ff">const</text>
-<text x="423" y="565.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">cells</text>
-<text x="477" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">=</text>
-<text x="495" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">[</text>
-<text x="504" y="565.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">counts</text>
-<text x="558" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
-<text x="567" y="565.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">lines</text>
-<text x="612" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">,</text>
-<text x="630" y="565.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">counts</text>
-<text x="684" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
-<text x="693" y="565.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">words</text>
-<text x="738" y="565.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">].</text>
-<text x="756" y="565.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#001080">map</text>
-<text x="783" y="565.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">((</text>
-<text x="801" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#001080">n</text>
-<text x="810" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">)</text>
-<text x="828" y="565.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">=&gt;</text>
-<text x="855" y="565.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">String</text>
-<text x="909" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
-<text x="918" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#001080">n</text>
-<text x="927" y="565.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">).</text>
-<text x="945" y="565.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#001080">padStart</text>
-<text x="1017" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
-<text x="1026" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">8</text>
-<text x="1035" y="565.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">))</text>
+<text x="324" y="565.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">28</text>
+<text x="360" y="565.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">export</text>
+<text x="423" y="565.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#0000ff">function</text>
+<text x="504" y="565.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#001080">reportRow</text>
+<text x="585" y="565.5" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">({ path, counts }:</text>
+<text x="756" y="565.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#267f99">FileReport</text>
+<text x="846" y="565.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">):</text>
+<text x="873" y="565.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">string</text>
+<text x="936" y="565.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">{</text>
 <rect x="0" y="570" width="4.5" height="18" fill="#005fb8"/>
 <text x="63" y="583.5" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">spaces Tab inserts.</text>
-<text x="324" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">30</text>
-<text x="369" y="583.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#0000ff">return</text>
-<text x="432" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">`</text>
-<text x="441" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">${</text>
-<text x="459" y="583.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">cells</text>
-<text x="504" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
-<text x="513" y="583.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">join</text>
-<text x="549" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
-<text x="558" y="583.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a31515">&quot; &quot;</text>
-<text x="585" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">)}</text>
-<text x="612" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">${</text>
-<text x="630" y="583.5" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#001080">formatBytes</text>
-<text x="729" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
-<text x="738" y="583.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">counts</text>
-<text x="792" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
-<text x="801" y="583.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">bytes</text>
-<text x="846" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">).</text>
-<text x="864" y="583.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#001080">padStart</text>
-<text x="936" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
-<text x="945" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">9</text>
-<text x="954" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">)}</text>
-<text x="990" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">${</text>
-<text x="1008" y="583.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#001080">path</text>
-<text x="1044" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">}</text>
-<text x="1053" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a31515">`</text>
+<text x="324" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">29</text>
+<text x="378" y="583.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#0000ff">const</text>
+<text x="432" y="583.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">cells</text>
+<text x="486" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#000000">=</text>
+<text x="504" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">[</text>
+<text x="513" y="583.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">counts</text>
+<text x="567" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
+<text x="576" y="583.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">lines</text>
+<text x="621" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">,</text>
+<text x="639" y="583.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#001080">counts</text>
+<text x="693" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">.</text>
+<text x="702" y="583.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#001080">words</text>
+<text x="747" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">].</text>
+<text x="765" y="583.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#001080">map</text>
+<text x="792" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">((</text>
+<text x="810" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#001080">n</text>
+<text x="819" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">)</text>
+<text x="837" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#000000">=&gt;</text>
+<text x="864" y="583.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#267f99">String</text>
+<text x="918" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
+<text x="927" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#001080">n</text>
+<text x="936" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">).</text>
+<text x="954" y="583.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#001080">padStart</text>
+<text x="1026" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">(</text>
+<text x="1035" y="583.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#098658">8</text>
+<text x="1044" y="583.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3b3b3b">))</text>
 <image x="9" y="589.8" width="14.4" height="14.4" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAGJElEQVR42u2dfWhXVRjHtzaX6crWq5lZuYj+aFmRobuBrk1qWpJSwgoyV+uPcvVPOi3QFQZRUwikv6xMKTEoJGiFoAliqWu9vzhTjDJzRS/OLJe5ek4+v1zj95yXe8895748gy/8YPeel+dz7z0vz3POKQmCoITlT2wEBsAAWAyAAbAYAAPQ0TBQVUY1LIkArgU9DtoBOggaAP2dUQ1gHXdgna/xCWAiaGOGja2rt0HXuQRQCmoD/cXG/0/CFu2gU+IGIIy/mg1O6kW0UWwAlrGRlWqPC8ANGg3sd6AtoFczKlG3AxoN9WTbAMRrtVOSqegVTInj9UugSrGuMntst2mLwtNPZbYeVJHDAVIFvhWUXWptAlhBZNIDOjXHo9ThoN2EbTpsAugiMpnHUwXBvYRtdtoEQDU8FzKA4CJJh8QaAGrQVcYA/rUBNTizBoBqaHi28oRitQ8DYAAMgAEwAAbAABgAA2AADIABMAAGwAAYAANgAAyAATAANj4DSIQOMwD/Og80CdSC0YM9DCBD6wMYAANgAAyAAXiLBR0HqscgrFZcH9GGv5vxf+Piio3NI4CrQItBb4H6DELTxbWdoEWgGgZgpjNBC0CfWlwr8AnoEUybARA6B7Tc8Ek31SHQM6CzGcBJlYMeAv3scPXMT6D5mHeuAVwM2upxGZNY0HJZXgHMwk+C77Vkv4Jm5g2A+OQcT9jy1ta8AHgswSsrH806gIc9GVa8bSuDk3/PSd7A1qwCmOHps3MM1FSkPE9KYN2cNQDjHXczCzoKuo0o01hFN/WSrAAQ8zKbPBlf1ru5QHH/lqFzSmkF0OLB+MI1OVVRrqUa6cxLO4BK0I+Ojf9LoN6i4E5sG1Rp9YJGphnAYsfGF+3M9Yoy3WfYGViQVgBiC4EfHBr/e9CVijK1hthJ7GBhC4gSyc1J3JzjdofG/xZ0uaI8bRHSn10AQD1R5yYQwJuOjL8fdKmiLE9EzOONAoCPZIQSpNNAfzgCMFPRBe6wkMfvoOEiwVXEBdsS9hmaFqKSAtg72P82gVfpqBNQLxJslFywLEEA2g0r9yWoetD94ne35r01Ci/bB5YALCn0LPZKLloLGpMAAOsNK1dXJI1R+Gar7t2o8GwJP/B7FgCs0+1dHMVCPQt6KmZRvtWPDStXKRnIbda4/3XFbmGn46ctCoAPBye4LiHz59TbdsAwnVpFg96pkUYnXkulMyI4sblr6N7W0C26tiYAQKVhmDilbkVjWoFPuSqdTYp0xLZuG0LWta8Y0Zc9A6A2igqzm++7irgd8Z1/RSOdbdh+yDY1D/MFOUYleDfoa08AziDKFNbZ3o09F9muWM9rpNOliP0p0/ys/c95r5p3mQt6LcTrH0VjifLsj5CmiIgbrRhcrdSMhjtfkk6NYbm+MXGAiApMADUYqp/IvJG4fgRRhq6IYHtwEz5ZPZ/WSGeX5CEZZRpD5KL/To1ATfckXWPh7dqHrkxZPjobmO8l5ormGJZndZoALLI40XaFJJ9qg9nS+iFTJb2GZVmYJgC1Fk/KuF+ST5Vher0hDF/QpDQBKLcQdngcvVcq75YrN2dZmgCURByjCH/tXRpvWZ8jAGvCHmNVjuF2X6C/VKUBia+V0oNE3g0hK9uv4d+oc9zdrgsLoD1wE+JdLG9xjsueEI6P6Yo6NeJ1roy/u+BrCQNgn6NCUjH2zYaxPDdqhLT3Ox7tz41ykt4uR4XskMy77NFcVKc6aKFJM5bHpnoG+xrCAHjAYSTaWZJPhup+VW+n2dNxXdNsnCXZhBNP78csWa9FNYtZJbl3vqdTAddm6TDPKoUrtZq4b6GnWd6vik2Np30Z6tWS3stLQ6I6Sh314IrpCC4Qz+RxtmKRxp9ExTdjJHULhqf4MH4/tlmZPk94jofejO7o+468HOjcgMtDk2L8wxoDwMydqD1BcvaX675+TV6PNBcRDC94NP6qwQsw8nym/NQQwVxRJCYnbwpiPlM+jZt23AP6PEbDf4ZRJGVxnCmfpZ2xpmPszhELRv8NR+KNUSPI87hPm2gjbsXJvu2aXrZDeK3YF+gWk288A9DTaFyI14COm9n4e6IiDogBpF3/AA8f3j0JWsOtAAAAAElFTkSuQmCC"/>
 <text x="36" y="601.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#000000">sample-app</text>
 <image x="144" y="589.8" width="14.4" height="14.4" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAFWUlEQVR42u1dyU4VQRR9DIoCYlDjB7gR/QAjaRk1BHAKxr0Lx2hMHBDcqRAF4cUpcSExxoXDPwgkiqCJX6CA4IDgc6lg1ASwKrkvzVTV063uqu67OBtC31fvnn5VXffcOp2yLCulAHkMFQxphrcMGYZ/gAz8LQ3/k6doDEYAO+BahhZI8rxLZOCaNURAMBxm+OIh8UvBrz1EBHhHDsNVhrkAyc+Cx+hkyCUC3IEn6jlC4pfiWVJICBrguoLkZ9FGBDjP+U7TzguGYwxbGYoAZQzHGXpdTEdNRID4aUe24H5gqHQRp4phWBLnc9yfjvxe2CJJ2iuGUg+xNjAMSOI1EwHLN1kZyZ1f6iMmJ2FEEPN7nBdkPxdVSu7WmgCDqZLEtYgAG2nJght0QH2C2F1EgI23giQdRRjQCUHsQSLAxg9BkrYiDKhMsg4QAYC/giQVIwyoWBD7DxFgY1ohASWC2L+IABtjCqegbYLYH4kAG0OCJB1HGNBJQezXRICNm4Ik9SIMqF8QuyOuyp2fi/ZINkxVAQZTK4lbG1flzs9Fqxm+CQY5DGUFrzE3MowKYk7AZ8ZSuVNRjBvwSMJGmONF8S4ifdlc0C+wlLt2UAMjIYA/Lk5JBjjisi5UK7nz5+GXtg4p+Voqd0G+VKOLu6kPygvbYJ/AsR2edvpd3GX1SHe/SuWuPUpJ8o7CL3Ybcc7XVrnD+Gk/UpD8h0gagPbKHdbidgtxcetGFGC0V+4wn633OizMTuDXNiBvsrRX7rB3dkXw2OiFiEmG8wyFyGOpkHxmZYC4NZjKnaoaRz7Mm92SwXbD/+QrGoMRyl0YBScRAao/1wjlLs4EGKHcxZkAI5S7OBMQhXL3kwiIVrkbJQJsDEag3A0QAYYpd3EmoE6RwlYtiVtNBCxW7iZ0V+7iTEDYyt15HY6p6kZAieRXgK3cFREBK6M+BOWuTpeD2joSkHIoCgZFl04n5XUlgHcvPFCQ/J4oRXmTCMgKNFycn0VI/CzEytHNK0JnAhauCZ8CNmbVWJqadZhAAEcBw1kQ090mfpzhtA6tiXEgYOHasANUMpFcyn0wdurUnBsnArJ4JxjjNdP8gkwkYL9kjOVEgFpslqwDn8Jw80oyAZskUw/HGRMty0whYDecOxON7Su0NRIBSCgEKfIotCQ6bbJqLUNN+/wSkAd3ZQeUifn8O6OwfiPDDZNdE70SUAh19LGIkr0U9zHKC6YQUONQYw8TWbPAHMtw31AvBMxpkvwJOPkZC+NWLwREDd5G2OpXySICvIF7TbxneAllZN6VvSqO1sVBCJiDnp0jDFuSYmWsCwHDcKAiZZF1cegEDPns0SECEAgYg36bFBEQDQH1SU5+1AS8SXryVRKwCgpaaQkBvSB45BABeCiGzc0PD4+fvPR7jt6gERwHPCZ+pXaPRiLAX8PTPUSrgo4kvdgHo62jR0Hp4DG9QcMd7iqs36SJADn2uUhiUB+eBiJgZayHcq5qH54JOGRBBCzB5RB9eC4RAcsbWydD9OHBtq00noC6CN6gsYcIcD7uo9KHp5MIsBzNu49Z6nx4yLzbCscEo4zs650xE4EPzzQREI4RUgm9wsQZmQh8eKaIAGczPAwfnlP0Giv/j6G9ljofnptEgI1dEfjwlBMBiwWY7yH68EzRyzyXozlEH54LVIxbjjUOp8xHkHx4xqH4RwSsgKYQfHgOkCAjR5tCSfIKSZLuRPmnCpL/JCkNW1iGF61IPjzZs1qJ6IjAbsw6CIum3+SPJ2HOV92aWACPjZMeEp99g0ZB0pKvsjk3F3avnbAv4Jup34Ap+Fsn/E9uEhOfxX+8fAfSh2mFDQAAAABJRU5ErkJggg=="/>

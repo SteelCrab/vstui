@@ -10,6 +10,7 @@ Un editor di codice per il terminale che funziona come VS Code: gli stessi coman
 
 - **Interfaccia**: Esplora risorse, schede dell'editor, Go to File (Ctrl+P), il riquadro comandi (Ctrl+Shift+P, F1) e una barra di stato. Funziona anche il mouse.
 - **Modifica**: più cursori, annulla e ripeti, trova e sostituisci in un file (maiuscole e minuscole, parola intera, espressioni regolari), cerca e sostituisci in più file.
+- **Riduzione del codice, struttura e percorsi di navigazione**: riduzione dei blocchi di codice (intervalli dal server di linguaggio, altrimenti per rientro e marcatori `#region`), i simboli del file nella sezione Struttura di Esplora risorse e la barra dei percorsi di navigazione sopra l'editor.
 - **Evidenziazione della sintassi** con tree-sitter per Rust, TypeScript, JavaScript e JSON.
 - **Funzionalità del linguaggio** dai server di linguaggio (LSP): passaggio del mouse, completamento, vai alla definizione, riferimenti, ridenominazione, formattazione, simboli e problemi. vstui avvia rust-analyzer, typescript-language-server, pyright, gopls, clangd e vscode-json-language-server quando sono nel PATH. Puoi aggiungerne altri.
 - **Controllo del codice sorgente** con git: modifiche, staging, rimozione dallo staging, annullamento, commit, il ramo nella barra di stato e indicatori di modifica nel margine dell'editor.
@@ -119,6 +120,9 @@ vstui usa i nomi dei comandi di VS Code e i suoi tasti predefiniti per Linux e W
 | Mostrare i suggerimenti di completamento | Ctrl+Space | Trigger Suggest |
 | Formattare il file | Shift+Alt+F | Format Document |
 | Aggiungere un cursore sopra o sotto | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Ridurre, espandere un blocco | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Riduci tutto, espandi tutto | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| Andare a un file o simbolo nei percorsi di navigazione | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Avviare il debug, continuare | F5 | Debug: Start Debugging, Debug: Continue |
 | Attivare o disattivare un punto di interruzione | F9 | Debug: Toggle Breakpoint |
 | Passo avanti, nel dettaglio, fuori | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

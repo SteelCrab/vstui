@@ -37,6 +37,20 @@ export type LanguageCommand =
 /** Commands on the active terminal. */
 export type TerminalCommand = "kill" | "next" | "previous" | "clear" | "rename"
 
+/** The Outline view's commands (VS Code's `outline.*`). */
+export type OutlineCommand = "focus" | "collapse" | "followCursor" | "filterOnType" | "sortByPosition" | "sortByName" | "sortByKind"
+
+/** The breadcrumbs' commands (VS Code's `breadcrumbs.*`). */
+export type BreadcrumbsCommand =
+  | "focusAndSelect"
+  | "focus"
+  | "toggle"
+  | "focusNext"
+  | "focusPrevious"
+  | "selectFocused"
+  | "revealFocused"
+  | "selectEditor"
+
 /** The Markdown preview's commands (VS Code's `markdown.*`). */
 export type MarkdownCommand = "showPreview" | "showPreviewToSide" | "showLockedPreviewToSide" | "showSource" | "toggleLock" | "refresh"
 
@@ -93,6 +107,8 @@ export type GlobalAction =
   | { kind: "tasks"; command: TaskCommand }
   | { kind: "snippets"; command: SnippetCommand }
   | { kind: "markdown"; command: MarkdownCommand }
+  | { kind: "outline"; command: OutlineCommand }
+  | { kind: "breadcrumbs"; command: BreadcrumbsCommand }
   /** Focuses an editor group: 0 the first, 1 the side one. */
   | { kind: "focusGroup"; index: number }
 

@@ -7,6 +7,7 @@ use crate::buffer::Buffer;
 use crate::columns::{char_width, line_len};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::diff::LineChange;
+use crate::folding::{self, FoldMark, Folding};
 
 /// A styled char range inside one line. `start` and `end` are char indices
 /// in the line.
@@ -39,6 +40,8 @@ pub struct RenderLine {
     pub change: Option<LineChange>,
     /// Cell ranges of diagnostics. An empty diagnostic covers one cell.
     pub marks: Vec<(usize, usize, Severity)>,
+    /// The line starts a range that can fold: whether it is folded.
+    pub fold: Option<FoldMark>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,10 +62,32 @@ pub struct Frame {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
+    /// The first line on screen; never a hidden one.
     pub top: usize,
     pub left: usize,
     pub width: usize,
     pub height: usize,
+}
+
+/// What is drawn over the text besides its syntax colors.
+pub struct Decorations<'a> {
+    /// Ascending char ranges of find matches in the whole text.
+    pub matches: &'a [Range<usize>],
+    /// The gutter mark of each buffer line; missing entries have none.
+    pub changes: &'a [Option<LineChange>],
+    /// Problems, by chars of the whole text.
+    pub marks: &'a [Diagnostic],
+    pub folding: &'a Folding,
+}
+
+/// Shown lines in `from..to`: those no folded range hides.
+fn shown_between(hidden: &[Range<usize>], from: usize, to: usize) -> usize {
+    if to <= from {
+        return 0;
+    }
+    let first = hidden.partition_point(|h| h.end <= from);
+    let covered: usize = hidden[first..].iter().take_while(|h| h.start < to).map(|h| h.end.min(to) - h.start.max(from)).sum();
+    to - from - covered
 }
 
 impl View {
@@ -70,16 +95,18 @@ impl View {
         Self { top: 0, left: 0, width, height }
     }
 
-    /// Scrolls so that the primary cursor is on screen.
-    pub fn scroll_to_cursor(&mut self, buffer: &Buffer) {
+    /// Scrolls so that the primary cursor is on screen. `hidden` are the
+    /// lines folded ranges hide: a cursor there counts as on its header.
+    pub fn scroll_to_cursor(&mut self, buffer: &Buffer, hidden: &[Range<usize>]) {
         let head = buffer.primary().head;
-        let line = buffer.text().char_to_line(head);
+        let line = folding::shown(hidden, buffer.text().char_to_line(head));
         let col = buffer.col_at(head);
         let (height, width) = (self.height.max(1), self.width.max(1));
+        self.top = folding::shown(hidden, self.top);
         if line < self.top {
             self.top = line;
-        } else if line >= self.top + height {
-            self.top = line + 1 - height;
+        } else if shown_between(hidden, self.top, line) >= height {
+            self.top = folding::step(hidden, line, 1 - height as isize, buffer.text().len_lines()).unwrap_or(line);
         }
         if col < self.left {
             self.left = col;
@@ -89,23 +116,42 @@ impl View {
     }
 
     /// Scrolls a line that is off screen to a third of the way down.
-    pub fn reveal_line(&mut self, line: usize) {
+    pub fn reveal_line(&mut self, line: usize, hidden: &[Range<usize>], line_count: usize) {
         let height = self.height.max(1);
-        if line < self.top || line >= self.top + height {
-            self.top = line.saturating_sub(height / 3);
+        let line = folding::shown(hidden, line);
+        self.top = folding::shown(hidden, self.top);
+        if line < self.top || shown_between(hidden, self.top, line) >= height {
+            self.top = folding::step(hidden, line, -((height / 3) as isize), line_count).unwrap_or(line);
         }
     }
 
-    /// Scrolls by whole lines, as a mouse wheel does.
-    pub fn scroll_by(&mut self, buffer: &Buffer, lines: isize) {
-        let last = buffer.text().len_lines() - 1;
-        self.top = self.top.saturating_add_signed(lines).min(last);
+    /// Scrolls by whole shown lines, as a mouse wheel does.
+    pub fn scroll_by(&mut self, buffer: &Buffer, lines: isize, hidden: &[Range<usize>]) {
+        let count = buffer.text().len_lines();
+        let top = folding::shown(hidden, self.top.min(count - 1));
+        self.top = folding::step(hidden, top, lines, count).unwrap_or(top);
     }
 
-    /// Lines `top..top + height` that exist in the buffer.
-    pub fn visible_lines(&self, buffer: &Buffer) -> std::ops::Range<usize> {
-        let end = (self.top + self.height).min(buffer.text().len_lines());
-        self.top.min(end)..end
+    /// The buffer lines on screen, from `top`, skipping hidden ones.
+    pub fn visible_lines(&self, buffer: &Buffer, hidden: &[Range<usize>]) -> Vec<usize> {
+        let count = buffer.text().len_lines();
+        let mut lines = Vec::with_capacity(self.height);
+        let mut line = folding::shown(hidden, self.top);
+        while line < count && lines.len() < self.height {
+            lines.push(line);
+            match folding::step(hidden, line, 1, count) {
+                Some(next) => line = next,
+                None => break,
+            }
+        }
+        lines
+    }
+
+    /// The buffer line at a row of the screen; past the text, the line count.
+    pub fn line_at_row(&self, buffer: &Buffer, row: usize, hidden: &[Range<usize>]) -> usize {
+        let view = View { height: row + 1, ..*self };
+        let lines = view.visible_lines(buffer, hidden);
+        lines.get(row).copied().unwrap_or(buffer.text().len_lines())
     }
 
     /// `styles[i]` holds the style ranges of visible line `i`. `matches` are
@@ -125,28 +171,43 @@ impl View {
         changes: &[Option<LineChange>],
         marks: &[Diagnostic],
     ) -> Frame {
-        let range = self.visible_lines(buffer);
-        let lines = range
-            .clone()
+        let folding = Folding::default();
+        let lines = self.visible_lines(buffer, folding.hidden());
+        self.render_lines(buffer, &lines, styles, &Decorations { matches, changes, marks, folding: &folding })
+    }
+
+    /// Draws `lines`, the result of [`View::visible_lines`]; `styles[i]`
+    /// holds the style ranges of `lines[i]`.
+    pub fn render_lines(&self, buffer: &Buffer, lines: &[usize], styles: &[Vec<StyleRange>], deco: &Decorations) -> Frame {
+        let rendered = lines
+            .iter()
             .enumerate()
-            .map(|(row, line)| {
+            .map(|(row, &line)| {
                 let styles = styles.get(row).map(Vec::as_slice).unwrap_or(&[]);
-                self.render_line(buffer, line, styles, matches, changes.get(line).copied().flatten(), marks)
+                let mut l = self.render_line(buffer, line, styles, deco.matches, deco.changes.get(line).copied().flatten(), deco.marks);
+                l.fold = deco.folding.mark(line);
+                l
             })
             .collect();
         let right = self.left + self.width;
+        let hidden = deco.folding.hidden();
         let cursors = buffer
             .selections()
             .iter()
             .enumerate()
             .filter_map(|(i, s)| {
                 let line = buffer.text().char_to_line(s.head);
-                let col = buffer.col_at(s.head);
-                let visible = range.contains(&line) && (self.left..right).contains(&col);
-                visible.then(|| CursorCell { row: line - self.top, col: col - self.left, primary: i == buffer.primary_index() })
+                // A cursor in hidden lines shows at the end of their header.
+                let (line, col) = match folding::hidden_at(hidden, line) {
+                    Some(h) => (h.start - 1, buffer.col_at(buffer.text().line_to_char(h.start - 1) + buffer.line_len(h.start - 1))),
+                    None => (line, buffer.col_at(s.head)),
+                };
+                let row = lines.binary_search(&line).ok()?;
+                (self.left..right).contains(&col).then(|| CursorCell { row, col: col - self.left, primary: i == buffer.primary_index() })
             })
             .collect();
-        Frame { top: self.top, left: self.left, line_count: buffer.text().len_lines(), lines, cursors }
+        let top = lines.first().copied().unwrap_or(self.top);
+        Frame { top, left: self.left, line_count: buffer.text().len_lines(), lines: rendered, cursors }
     }
 
     fn render_line(
@@ -227,7 +288,7 @@ impl View {
             })
             .collect();
 
-        RenderLine { number: line + 1, text, spans, selections, matches, change, marks }
+        RenderLine { number: line + 1, text, spans, selections, matches, change, marks, fold: None }
     }
 }
 
@@ -251,7 +312,7 @@ mod tests {
         let mut b = buf(&lines(10));
         b.click(5, 0, false);
         let mut v = View::new(20, 3);
-        v.scroll_to_cursor(&b);
+        v.scroll_to_cursor(&b, &[]);
         assert_eq!(v.top, 3);
     }
 
@@ -260,7 +321,7 @@ mod tests {
         let mut b = buf(&lines(10));
         b.click(1, 0, false);
         let mut v = View { top: 4, left: 0, width: 20, height: 3 };
-        v.scroll_to_cursor(&b);
+        v.scroll_to_cursor(&b, &[]);
         assert_eq!(v.top, 1);
     }
 
@@ -268,7 +329,7 @@ mod tests {
     fn scrolls_right_to_cursor() {
         let b = buf("abcdef|");
         let mut v = View::new(4, 1);
-        v.scroll_to_cursor(&b);
+        v.scroll_to_cursor(&b, &[]);
         assert_eq!(v.left, 3);
     }
 
@@ -276,9 +337,9 @@ mod tests {
     fn wheel_scroll_stops_at_last_line() {
         let b = buf(&lines(5));
         let mut v = View::new(20, 2);
-        v.scroll_by(&b, 10);
+        v.scroll_by(&b, 10, &[]);
         assert_eq!(v.top, 4);
-        v.scroll_by(&b, -10);
+        v.scroll_by(&b, -10, &[]);
         assert_eq!(v.top, 0);
     }
 
@@ -358,6 +419,59 @@ mod tests {
         let f = View::new(10, 2).render(&b, &[], &[1..4], &[]);
         assert_eq!(f.lines[0].matches, vec![(1, 3)]);
         assert_eq!(f.lines[1].matches, vec![(0, 1)]);
+    }
+
+    /// Lines `line0`… with ranges 1..=3 and 6..=7 folded.
+    fn folded() -> (Buffer, Folding) {
+        let b = buf(&format!("|{}", lines(10)));
+        let mut f = Folding::default();
+        let r = |start, end| crate::folding::FoldRange { start, end, kind: None };
+        f.provide(b.text(), 4, &crate::folding::Rules::default(), Some(vec![r(1, 3), r(6, 7)]));
+        f.fold(&[1, 6]);
+        (b, f)
+    }
+
+    fn render_folded(v: &View, b: &Buffer, f: &Folding) -> Frame {
+        let lines = v.visible_lines(b, f.hidden());
+        v.render_lines(b, &lines, &[], &Decorations { matches: &[], changes: &[], marks: &[], folding: f })
+    }
+
+    #[test]
+    fn folded_lines_are_left_out_and_headers_marked() {
+        let (b, f) = folded();
+        let frame = render_folded(&View::new(20, 6), &b, &f);
+        assert_eq!(texts(&frame), vec!["line0", "line1", "line4", "line5", "line6", "line8"]);
+        let marks: Vec<_> = frame.lines.iter().map(|l| l.fold).collect();
+        assert_eq!(marks, vec![None, Some(FoldMark::Collapsed), None, None, Some(FoldMark::Collapsed), None]);
+        assert_eq!(View::new(20, 6).line_at_row(&b, 2, f.hidden()), 4);
+        assert_eq!(View::new(20, 6).line_at_row(&b, 9, f.hidden()), 10, "past the text");
+    }
+
+    #[test]
+    fn scrolling_counts_shown_lines() {
+        let (mut b, f) = folded();
+        b.click(9, 0, false);
+        let mut v = View::new(20, 3);
+        v.scroll_to_cursor(&b, f.hidden());
+        // Shown: 0 1 4 5 6 8 9; the last three on screen.
+        assert_eq!(v.top, 6);
+        v.scroll_by(&b, -2, f.hidden());
+        assert_eq!(v.top, 4);
+        v.scroll_by(&b, -1, f.hidden());
+        assert_eq!(v.top, 1);
+        v.reveal_line(9, f.hidden(), 10);
+        assert_eq!(v.top, 8);
+        v.top = 2;
+        v.scroll_by(&b, 0, f.hidden());
+        assert_eq!(v.top, 1, "a hidden top goes to its header");
+    }
+
+    #[test]
+    fn a_cursor_in_hidden_lines_shows_at_the_end_of_the_header() {
+        let (mut b, f) = folded();
+        b.click(2, 1, false);
+        let frame = render_folded(&View::new(20, 6), &b, &f);
+        assert_eq!(frame.cursors, vec![CursorCell { row: 1, col: 5, primary: true }]);
     }
 
     #[test]

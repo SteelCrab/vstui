@@ -10,6 +10,7 @@ Un editor de código para el terminal que funciona como VS Code: los mismos coma
 
 - **Interfaz**: Explorador, pestañas del editor, Go to File (Ctrl+P), la paleta de comandos (Ctrl+Shift+P, F1) y una barra de estado. El ratón también funciona.
 - **Edición**: varios cursores, deshacer y rehacer, buscar y reemplazar en un archivo (mayúsculas y minúsculas, palabra completa, expresiones regulares), buscar y reemplazar en varios archivos.
+- **Plegado, esquema y rutas de navegación**: plegar bloques de código (rangos del servidor de lenguaje o, si no, por sangría y marcadores `#region`), los símbolos del archivo en la sección Esquema del Explorador y la barra de rutas de navegación encima del editor.
 - **Resaltado de sintaxis** con tree-sitter para Rust, TypeScript, JavaScript y JSON.
 - **Funciones de lenguaje** de servidores de lenguaje (LSP): información al pasar el ratón, autocompletado, ir a la definición, referencias, cambio de nombre, formato, símbolos y problemas. vstui inicia rust-analyzer, typescript-language-server, pyright, gopls, clangd y vscode-json-language-server cuando están en su PATH. Puede añadir otros.
 - **Control de código fuente** con git: cambios, preparar, quitar de preparación, descartar, commit, la rama en la barra de estado y marcas de cambio en el margen del editor.
@@ -119,6 +120,9 @@ vstui usa los nombres de comando de VS Code y sus teclas predeterminadas para Li
 | Mostrar sugerencias de autocompletado | Ctrl+Space | Trigger Suggest |
 | Dar formato al archivo | Shift+Alt+F | Format Document |
 | Añadir un cursor encima o debajo | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Plegar, desplegar un bloque | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Plegar todo, desplegar todo | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| Ir a un archivo o símbolo en las rutas de navegación | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Iniciar la depuración, continuar | F5 | Debug: Start Debugging, Debug: Continue |
 | Activar o desactivar un punto de interrupción | F9 | Debug: Toggle Breakpoint |
 | Paso por encima, paso a paso por instrucciones, paso a paso para salir | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |
