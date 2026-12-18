@@ -4,6 +4,7 @@
 
 import type { DebugState } from "@vstui/protocol"
 import type { CommandSpec } from "./commands"
+import { TEXT_EDITOR } from "./when"
 /** What a debug command does; the workbench's debug side runs it. */
 export type DebugIntent =
   | "start"
@@ -34,8 +35,6 @@ const STOPPED = "debugState == 'stopped'"
 const STARTABLE = "debugState != 'initializing'"
 const IN_DEBUG = "inDebugMode"
 const PAUSED = `inDebugMode && ${STOPPED}`
-/** Editor actions: in the palette with a text editor active (see commands.ts). */
-const TEXT_EDITOR = "editorLangId"
 
 /** A registry entry that runs `intent`; `palette` as `CommandSpec.palette`. */
 function debug(id: string, title: string, intent: DebugIntent, keys?: CommandSpec["keys"], palette?: string): CommandSpec {

@@ -31,11 +31,11 @@ fn is_command_id(id: &str) -> bool {
 
 fn write(dir: &Path, list: &[String]) -> Result<(), String> {
     let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())? + "\n";
-    crate::write_file(&dir.join(HISTORY_FILE), &text)
+    crate::write_file_atomic(&dir.join(HISTORY_FILE), &text)
 }
 
 /// The command history, cut to `limit` commands in the file too (0 empties it).
-pub fn trim(config_dir: Option<&Path>, limit: u32) -> Result<Vec<String>, String> {
+pub fn get(config_dir: Option<&Path>, limit: u32) -> Result<Vec<String>, String> {
     let Some(dir) = config_dir else { return Ok(Vec::new()) };
     let all = read(dir, usize::MAX);
     let kept = read(dir, limit as usize);
@@ -54,7 +54,7 @@ pub fn add(config_dir: Option<&Path>, command: &str, limit: u32) -> Result<Vec<S
         return Err(format!("not a command id: {command:?}"));
     }
     if limit == 0 {
-        return trim(Some(dir), 0);
+        return get(Some(dir), 0);
     }
     let old = read(dir, usize::MAX);
     let mut list = old.clone();
@@ -78,11 +78,11 @@ mod tests {
     #[test]
     fn recently_used_commands_are_most_recent_first_without_repeats() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(trim(Some(dir.path()), 50).unwrap(), Vec::<String>::new());
+        assert_eq!(get(Some(dir.path()), 50).unwrap(), Vec::<String>::new());
         add(Some(dir.path()), "a", 50).unwrap();
         add(Some(dir.path()), "b", 50).unwrap();
         assert_eq!(add(Some(dir.path()), "a", 50).unwrap(), ids(&["a", "b"]));
-        assert_eq!(trim(Some(dir.path()), 50).unwrap(), ids(&["a", "b"]));
+        assert_eq!(get(Some(dir.path()), 50).unwrap(), ids(&["a", "b"]));
     }
 
     #[test]
@@ -93,11 +93,11 @@ mod tests {
         }
         assert_eq!(add(Some(dir.path()), "d", 2).unwrap(), ids(&["d", "c"]));
         add(Some(dir.path()), "e", 50).unwrap();
-        assert_eq!(trim(Some(dir.path()), 1).unwrap(), ids(&["e"]));
-        assert_eq!(trim(Some(dir.path()), 50).unwrap(), ids(&["e"]));
+        assert_eq!(get(Some(dir.path()), 1).unwrap(), ids(&["e"]));
+        assert_eq!(get(Some(dir.path()), 50).unwrap(), ids(&["e"]));
         // History off: nothing is added, and the list is gone from the file.
         assert_eq!(add(Some(dir.path()), "f", 0).unwrap(), Vec::<String>::new());
-        assert_eq!(trim(Some(dir.path()), 50).unwrap(), Vec::<String>::new());
+        assert_eq!(get(Some(dir.path()), 50).unwrap(), Vec::<String>::new());
         assert_eq!(std::fs::read_to_string(dir.path().join(HISTORY_FILE)).unwrap().trim(), "[]");
     }
 
@@ -107,19 +107,53 @@ mod tests {
         let file = dir.path().join(HISTORY_FILE);
         for text in ["not json", "{\"a\": 1}", "[1, 2]", "[\"a\", null]"] {
             std::fs::write(&file, text).unwrap();
-            assert_eq!(trim(Some(dir.path()), 50).unwrap(), Vec::<String>::new(), "{text}");
+            assert_eq!(get(Some(dir.path()), 50).unwrap(), Vec::<String>::new(), "{text}");
         }
         assert_eq!(add(Some(dir.path()), "a", 50).unwrap(), ids(&["a"]));
         // Entries that are no command ids are left out.
         let long = "x".repeat(MAX_ID + 1);
         std::fs::write(&file, serde_json::to_string(&["b", "", "c\u{1b}[2J", long.as_str(), "b", "d"]).unwrap()).unwrap();
-        assert_eq!(trim(Some(dir.path()), 50).unwrap(), ids(&["b", "d"]));
+        assert_eq!(get(Some(dir.path()), 50).unwrap(), ids(&["b", "d"]));
         assert!(add(Some(dir.path()), "bad\nid", 50).is_err());
     }
 
     #[test]
+    fn a_reader_never_sees_a_partly_written_file() {
+        // Two vstui processes share the user settings folder: a reader
+        // that saw half a file would take it for none and wipe the history.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        add(Some(&path), "first", 50).unwrap();
+        add(Some(&path), "second", 50).unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        add(Some(&path), &format!("w{t}.{i}"), 50).unwrap();
+                    }
+                })
+            })
+            .collect();
+        let file = path.join(HISTORY_FILE);
+        let mut reads = 0;
+        while writers.iter().any(|w| !w.is_finished()) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let list: Result<Vec<String>, _> = serde_json::from_str(&text);
+            assert!(list.is_ok_and(|l| l.len() > 1), "read {reads}: {text:?}");
+            reads += 1;
+        }
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        assert!(read(&path, usize::MAX).len() > 1);
+        let names: Vec<_> = std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [HISTORY_FILE], "no temporary file is left");
+    }
+
+    #[test]
     fn no_config_folder_means_no_history() {
-        assert_eq!(trim(None, 50).unwrap(), Vec::<String>::new());
+        assert_eq!(get(None, 50).unwrap(), Vec::<String>::new());
         assert!(add(None, "a", 50).is_err());
     }
 }

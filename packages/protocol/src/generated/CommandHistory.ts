@@ -2,6 +2,11 @@
 
 /**
  * The commands run from the Command Palette, most recent first: VS Code's
- * "recently used" commands, by id.
+ * "recently used" commands, by id. The server keeps them in its user
+ * settings folder, at most `limit`: `workbench.commandPalette.history` of
+ * its user settings, read fresh at each request (0: the history is off).
+ * So the machine that keeps the list sets its limit, whichever window
+ * asks. `commandHistory/get` also cuts the file to the limit, and
+ * `commandHistory/clear` empties it.
  */
-export type CommandHistory = { commands: Array<string>, };
+export type CommandHistory = { commands: Array<string>, limit: number, };

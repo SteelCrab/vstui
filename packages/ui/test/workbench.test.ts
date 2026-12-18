@@ -2813,6 +2813,11 @@ describe("tasks", () => {
     }
     // Each run prints its own process id.
     const pid = (f: string) => /started-(\d+)/.exec(f)?.[1]
+    // Listed with no task running, as VS Code: they say there is none.
+    await palette("Tasks: Show Running Tasks")
+    await shows(t, "There are no running tasks.")
+    await palette("Tasks: Restart Running Task")
+    await until(t, (f) => f.includes("There are no running tasks.") && !f.includes(">Tasks: Restart Running Task"), "no task to restart")
     await runSlow()
     const first = pid(await until(t, (f) => pid(f) !== undefined, "the first run"))
     await palette("Tasks: Terminate Task")
@@ -3628,7 +3633,9 @@ describe("command palette", () => {
     t.mockInput.pressEnter()
     await until(t, (f) => !f.includes("Do you want to clear"), "the question answered")
     t.mockInput.pressKey("F1")
-    list = await rows(t, "Go to File")
+    // All commands, by title.
+    list = await rows(t, "Agents: New Chat")
+    expect(list[1]).toContain("Agents: Open Chat")
     expect(list.join("\n")).not.toContain("recently used")
     expect(list.join("\n")).not.toContain("other commands")
     expect(JSON.parse(readFileSync(join(config, "command-history.json"), "utf8"))).toEqual([])
@@ -3640,7 +3647,7 @@ describe("command palette", () => {
     await run(t, "View: Toggle Panel")
     await shows(t, "PROBLEMS")
     t.mockInput.pressKey("F1")
-    expect((await rows(t, "Go to File")).join("\n")).not.toContain("recently used")
+    expect((await rows(t, "Agents: New Chat")).join("\n")).not.toContain("recently used")
     expect(existsSync(join(config, "command-history.json"))).toBe(false)
   })
 

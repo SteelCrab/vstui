@@ -6,12 +6,12 @@
 import type { MotionKind } from "@vstui/protocol"
 import { DEBUG_COMMANDS } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
-import { t, translate } from "./l10n"
+import { currentLocale, t, translate } from "./l10n"
 import type { EditorAction, GlobalAction, LanguageCommand, MarkdownCommand, TerminalCommand } from "./keymap"
 import type { PickerItem } from "./picker"
 import type { SnippetCommand } from "./snippets-ui"
 import type { TaskCommand } from "./tasks-ui"
-import { evaluate, parseWhen, type When } from "./when"
+import { evaluate, parseWhen, TEXT_EDITOR, type When } from "./when"
 
 export type Action = GlobalAction | EditorAction
 
@@ -67,12 +67,8 @@ const editor = (type: EditorCommandType): EditorAction => ({ kind: "command", co
 const move = (motion: MotionKind, extend: boolean): EditorAction => ({ kind: "command", command: { type: "move", motion, extend } })
 
 const TEXT = "editorTextFocus"
-/** VS Code lists an editor action in the palette only while a text editor
- * is active (its quick access asks the active code editor): `editorLangId`
- * is set only then. */
-const TEXT_EDITOR = "editorLangId"
 /** An editor action that edits, with `EditorContextKeys.writable` as its precondition. */
-const WRITABLE_EDITOR = "editorLangId && !editorReadonly"
+const WRITABLE_EDITOR = `${TEXT_EDITOR} && !editorReadonly`
 const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
 const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
 const tasks = (command: TaskCommand): GlobalAction => ({ kind: "tasks", command })
@@ -272,11 +268,13 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.tasks.runTask", title: "Tasks: Run Task", action: tasks("runTask") },
   { id: "workbench.action.tasks.build", title: "Tasks: Run Build Task", keys: ["ctrl+shift+b"], when: "taskCommandsRegistered", action: tasks("build") },
   { id: "workbench.action.tasks.test", title: "Tasks: Run Test Task", action: tasks("test") },
-  // With a task running, as VS Code's palette entries of task.contribution.
+  // With a task running, as VS Code's palette entry of task.contribution
+  // (TASK_RUNNING_STATE). Restart Running Task and Show Running Tasks are
+  // always listed there: with none they say there is no running task.
   { id: "workbench.action.tasks.terminate", title: "Tasks: Terminate Task", palette: "taskRunning", action: tasks("terminate") },
-  { id: "workbench.action.tasks.restartTask", title: "Tasks: Restart Running Task", palette: "taskRunning", action: tasks("restart") },
+  { id: "workbench.action.tasks.restartTask", title: "Tasks: Restart Running Task", action: tasks("restart") },
   { id: "workbench.action.tasks.reRunTask", title: "Tasks: Rerun Last Task", action: tasks("rerun") },
-  { id: "workbench.action.tasks.showTasks", title: "Tasks: Show Running Tasks", palette: "taskRunning", action: tasks("showRunning") },
+  { id: "workbench.action.tasks.showTasks", title: "Tasks: Show Running Tasks", action: tasks("showRunning") },
   { id: "workbench.action.tasks.configureTaskRunner", title: "Tasks: Configure Task", action: tasks("configure") },
   { id: "workbench.action.tasks.configureDefaultBuildTask", title: "Tasks: Configure Default Build Task", action: tasks("configureDefaultBuild") },
   { id: "workbench.action.tasks.configureDefaultTestTask", title: "Tasks: Configure Default Test Task", action: tasks("configureDefaultTest") },
@@ -401,19 +399,20 @@ export function commandItems(query: string, extra: Command[], keyLabel: (id: str
     const detail = command.english && command.english !== command.title ? command.english : undefined
     return { id: itemId, label: command.title, labelMatches: [], detail, detailMatches: [], keys: keyLabel(command.id), group }
   }
-  if (!query.trim() && palette?.recent.length) {
+  if (!query.trim()) {
+    // As VS Code: by title, as the display language sorts them.
+    const compare = new Intl.Collator(currentLocale()).compare
+    const sorted = [...entries].sort((a, b) => compare(a.command.title, b.command.title))
     // A built-in command comes before an extension's of the same id.
     const byId = new Map<string, Entry>()
     for (const entry of entries) if (!byId.has(entry.command.id)) byId.set(entry.command.id, entry)
-    const recent = palette.recent.flatMap((id) => byId.get(id) ?? [])
-    if (recent.length > 0) {
-      const used = new Set(recent)
-      const others = entries.filter((e) => !used.has(e))
-      return [
-        ...recent.map((e, i) => item(e, i === 0 ? t("recently used") : undefined)),
-        ...others.map((e, i) => item(e, i === 0 ? t("other commands") : undefined)),
-      ]
-    }
+    const recent = (palette?.recent ?? []).flatMap((id) => byId.get(id) ?? [])
+    if (recent.length === 0) return sorted.map((e) => item(e))
+    const used = new Set(recent)
+    return [
+      ...recent.map((e, i) => item(e, i === 0 ? t("recently used") : undefined)),
+      ...sorted.filter((e) => !used.has(e)).map((e, i) => item(e, i === 0 ? t("other commands") : undefined)),
+    ]
   }
   return entries
     .flatMap((entry, order) => {

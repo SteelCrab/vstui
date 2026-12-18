@@ -672,6 +672,17 @@ pub fn remote(user: Option<&SettingsLayer>) -> RemoteSshSettings {
     }
 }
 
+/// `workbench.commandPalette.history` of the user settings: how many
+/// commands the command history keeps (0: none).
+pub fn command_history_limit(user: Option<&SettingsLayer>) -> u32 {
+    const KEY: &str = "workbench.commandPalette.history";
+    let value = user.and_then(|u| u.values.get(KEY)).cloned().or_else(|| find(KEY).map(|s| s.default));
+    match value {
+        Some(SettingValue::Int(n)) => n.clamp(0, u32::MAX.into()) as u32,
+        _ => unreachable!("{KEY} is a number setting"),
+    }
+}
+
 /// The layers: user settings, when the server has a folder for them, and
 /// workspace settings, with `.vscode/settings.json` under them when both
 /// workspace files exist; and the settings extensions contribute.

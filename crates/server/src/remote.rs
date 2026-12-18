@@ -148,7 +148,7 @@ pub fn add_recent(config_dir: Option<&Path>, folder: RemoteFolder) -> Result<Vec
     list.insert(0, folder);
     list.truncate(RECENT_LIMIT);
     let text = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())? + "\n";
-    crate::write_file(&dir.join(RECENT_FILE), &text)?;
+    crate::write_file_atomic(&dir.join(RECENT_FILE), &text)?;
     Ok(list)
 }
 
@@ -263,6 +263,37 @@ mod tests {
         write(&dir.path().join(RECENT_FILE), "not json");
         assert!(recent(Some(dir.path())).is_empty());
         assert_eq!(add_recent(Some(dir.path()), folder("a", "/x")).unwrap(), [folder("a", "/x")]);
+    }
+
+    #[test]
+    fn a_reader_never_sees_a_partly_written_recent_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        add_recent(Some(&path), folder("a", "/1")).unwrap();
+        add_recent(Some(&path), folder("a", "/2")).unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        add_recent(Some(&path), folder(&format!("w{t}"), &format!("/{i}"))).unwrap();
+                    }
+                })
+            })
+            .collect();
+        let file = path.join(RECENT_FILE);
+        let mut reads = 0;
+        while writers.iter().any(|w| !w.is_finished()) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let list: Result<Vec<RemoteFolder>, _> = serde_json::from_str(&text);
+            assert!(list.is_ok_and(|l| l.len() > 1), "read {reads}: {text:?}");
+            reads += 1;
+        }
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let names: Vec<_> = std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [RECENT_FILE], "no temporary file is left");
     }
 
     #[test]

@@ -44,7 +44,6 @@ pub fn generate() -> Vec<(String, String)> {
         ChangeKind,
         CommandHistory,
         CommandHistoryAddParams,
-        CommandHistoryTrimParams,
         CompletionApplyParams,
         ContributedSnippets,
         SnippetFileTarget,

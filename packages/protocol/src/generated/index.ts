@@ -14,7 +14,6 @@ export * from "./CellRange";
 export * from "./ChangeKind";
 export * from "./CommandHistory";
 export * from "./CommandHistoryAddParams";
-export * from "./CommandHistoryTrimParams";
 export * from "./CompletionApplyParams";
 export * from "./ContributedSnippets";
 export * from "./SnippetFileTarget";

@@ -68,8 +68,9 @@ methods! {
     "remote/recent" => RemoteRecent(Empty) -> RemoteRecentResult;
     "remote/addRecent" => RemoteAddRecent(RemoteFolder) -> RemoteRecentResult;
     "remote/settings" => RemoteSettings(Empty) -> RemoteSshSettings;
-    "commandHistory/trim" => CommandHistoryTrim(CommandHistoryTrimParams) -> CommandHistory;
+    "commandHistory/get" => CommandHistoryGet(Empty) -> CommandHistory;
     "commandHistory/add" => CommandHistoryAdd(CommandHistoryAddParams) -> CommandHistory;
+    "commandHistory/clear" => CommandHistoryClear(Empty) -> CommandHistory;
     "buffer/open" => BufferOpen(OpenParams) -> BufferState;
     "buffer/command" => BufferCommand(CommandParams) -> BufferState;
     "buffer/copy" => BufferCopy(CopyParams) -> CopyResult;
@@ -210,27 +211,24 @@ pub struct RemoteRecentResult {
 }
 
 /// The commands run from the Command Palette, most recent first: VS Code's
-/// "recently used" commands, by id.
+/// "recently used" commands, by id. The server keeps them in its user
+/// settings folder, at most `limit`: `workbench.commandPalette.history` of
+/// its user settings, read fresh at each request (0: the history is off).
+/// So the machine that keeps the list sets its limit, whichever window
+/// asks. `commandHistory/get` also cuts the file to the limit, and
+/// `commandHistory/clear` empties it.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandHistory {
     pub commands: Vec<String>,
-}
-
-/// Reads the command history, keeping at most `limit` commands
-/// (`workbench.commandPalette.history`): a longer list is cut, 0 empties it.
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandHistoryTrimParams {
     pub limit: u32,
 }
 
-/// Puts `command` first in the command history, keeping at most `limit`.
+/// Puts `command` first in the command history; nothing while the history is off.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandHistoryAddParams {
     pub command: String,
-    pub limit: u32,
 }
 
 /// The `remote.SSH.*` settings of this machine's user settings.

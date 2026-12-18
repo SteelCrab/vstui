@@ -2,7 +2,7 @@
 // the real server binary and a fake ssh.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { App, type AppOptions } from "../src/app"
@@ -324,6 +324,65 @@ describe("app", () => {
     expect(await Promise.race([server.exited.then(() => true), Bun.sleep(5000).then(() => false)])).toBe(true)
     // main.ts exits by itself: onQuit is the Quit of a window.
     expect(e.quits).toBe(0)
+  })
+
+  describe("command history", () => {
+    const HISTORY = "command-history.json"
+    /** The command history files under `dir`, at any depth. */
+    const historyFiles = (dir: string) => readdirSync(dir, { recursive: true }).filter((p) => String(p).endsWith(HISTORY))
+    /** This machine's command history, once it starts with `first`. */
+    async function localHistory(config: string, first: string): Promise<string[]> {
+      const deadline = Date.now() + 15_000
+      let list: string[] = []
+      while (Date.now() < deadline) {
+        if (existsSync(join(config, HISTORY))) list = JSON.parse(readFileSync(join(config, HISTORY), "utf8")) as string[]
+        if (list[0] === first) return list
+        await Bun.sleep(20)
+      }
+      throw new Error(`the command history never started with ${first}: ${JSON.stringify(list)}`)
+    }
+    /** The palette's first rows, once it shows `first` with "recently used". */
+    async function recentRows(t: TestRendererSetup, first: string): Promise<string[]> {
+      t.mockInput.pressKey("F1")
+      const frame = await until(t, (f) => /recently used/.test(f.split("\n")[2] ?? "") && f.split("\n")[2]!.includes(first), "recently used")
+      const rows = frame.split("\n")
+      t.mockInput.pressEscape()
+      return rows
+    }
+
+    test("a remote window's palette commands go to this machine's history, never the remote host's", async () => {
+      const { t, ssh, config } = await setup()
+      await shows(t, "local.txt")
+      await connect(t, "~/proj")
+      await shows(t, "SSH: box")
+      await shows(t, "hello.txt")
+      await palette(t, "File: Save All")
+      const list = await localHistory(config, "workbench.action.files.saveAll")
+      expect(list).toEqual(["workbench.action.files.saveAll", "opensshremotes.openEmptyWindowInCurrentWindow"])
+      const rows = await recentRows(t, "File: Save All")
+      expect(rows[3]).toContain("Remote-SSH: Connect to Host...")
+      expect(historyFiles(ssh.home)).toEqual([])
+    })
+
+    test("a remote window keeps the history this machine's user settings set, not the remote host's", async () => {
+      const { t, ssh, config } = await setup()
+      await shows(t, "local.txt")
+      const ids = ["workbench.action.quickOpen", "workbench.action.toggleSidebarVisibility", "workbench.action.showCommands"]
+      writeFileSync(join(config, HISTORY), JSON.stringify(ids))
+      const settings = JSON.parse(readFileSync(join(config, "settings.json"), "utf8")) as Record<string, unknown>
+      writeFileSync(join(config, "settings.json"), JSON.stringify({ ...settings, "workbench.commandPalette.history": 2 }))
+      // The remote host's user settings turn the history off: that is not this machine's.
+      mkdirSync(join(ssh.home, ".config/vstui"), { recursive: true })
+      writeFileSync(join(ssh.home, ".config/vstui/settings.json"), JSON.stringify({ "workbench.commandPalette.history": 0 }))
+      await connect(t, "~/proj")
+      await shows(t, "SSH: box")
+      await shows(t, "hello.txt")
+      await palette(t, "File: Save All")
+      const list = await localHistory(config, "workbench.action.files.saveAll")
+      expect(list).toEqual(["workbench.action.files.saveAll", "opensshremotes.openEmptyWindowInCurrentWindow"])
+      await recentRows(t, "File: Save All")
+      expect(historyFiles(ssh.home)).toEqual([])
+    })
   })
 
   describe("extensions", () => {

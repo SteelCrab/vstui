@@ -22,6 +22,11 @@ export type When =
 export const MAX_WHEN_LENGTH = 10_000
 export const MAX_WHEN_DEPTH = 64
 
+/** The palette's clause for an editor action. VS Code lists one only while
+ * a text editor is active (its quick access asks the active code editor);
+ * vstui sets `editorLangId` only then (workbench-keys.ts). */
+export const TEXT_EDITOR = "editorLangId"
+
 type Token = { kind: "op"; text: string } | { kind: "word"; text: string } | { kind: "string"; text: string } | { kind: "regex"; regex: RegExp }
 
 const OPS = ["===", "!==", "==", "!=", "=~", "<=", ">=", "&&", "||", "<", ">", "!", "(", ")"]

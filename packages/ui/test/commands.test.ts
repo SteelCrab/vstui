@@ -316,6 +316,12 @@ describe("the palette's when clauses", () => {
   test("a terminal, a running task, a remote window and a place to go back to", () => {
     expect(listed({ terminalCount: 1 })).toContain("workbench.action.terminal.kill")
     expect(listed({ taskRunning: true })).toContain("workbench.action.tasks.terminate")
+    // VS Code's task.contribution: only Terminate Task waits for a running
+    // task; Restart Running Task and Show Running Tasks say there is none.
+    const idle = listed({})
+    expect(idle).not.toContain("workbench.action.tasks.terminate")
+    expect(idle).toContain("workbench.action.tasks.restartTask")
+    expect(idle).toContain("workbench.action.tasks.showTasks")
     expect(listed({ remote: true })).toContain("workbench.action.remote.close")
     expect(listed({ navigate: { back: true, forward: false } })).toContain("workbench.action.navigateBack")
   })
@@ -364,16 +370,40 @@ describe("recently used commands", () => {
   test("come first, most recent first, labelled; then the other commands", () => {
     const recent = ["hello.say", "workbench.action.files.save", "no.such.command", "markdown.preview.toggleLock", "workbench.action.quickOpen"]
     const items = commandItems("", extra, () => undefined, { context: get, recent })
-    expect(items.slice(0, 4).map((i) => [i.id, i.group])).toEqual([
+    expect(items.slice(0, 3).map((i) => [i.id, i.group])).toEqual([
       ["ext:hello.say", "recently used"],
       ["workbench.action.files.save", undefined],
       ["workbench.action.quickOpen", undefined],
-      ["workbench.action.showCommands", "other commands"],
     ])
+    expect(items[3]?.group).toBe("other commands")
     // Each once; a recent command the context leaves out is not listed.
     expect(items.filter((i) => i.id === "workbench.action.files.save")).toHaveLength(1)
     expect(items.some((i) => i.id === "markdown.preview.toggleLock")).toBe(false)
     expect(items.filter((i) => i.group)).toHaveLength(2)
+  })
+
+  test("the other commands, and all of them without a history, are in the order of their titles, as VS Code", () => {
+    const titles = (items: { label: string }[]) => items.map((i) => i.label)
+    const sorted = (labels: string[]) => [...labels].sort(new Intl.Collator("en").compare)
+    const all = commandItems("", extra, () => undefined, { context: get, recent: [] })
+    expect(titles(all)).toEqual(sorted(titles(all)))
+    expect(titles(all)).toContain("Hello: Say")
+    const others = commandItems("", extra, () => undefined, { context: get, recent: ["workbench.action.quickOpen"] }).slice(1)
+    expect(titles(others)).toEqual(sorted(titles(others)))
+    expect(titles(others)).not.toContain("Go to File")
+  })
+
+  test("the titles are sorted as the display language sorts them", () => {
+    // German puts Ö with O; by code point it would come after Z.
+    setMessages("de", { "Show All Commands": "Öffnen und Speichern", "Clear Command History": "Zeigen" })
+    try {
+      const titles = commandItems("", [], () => undefined, { context: get, recent: [] }).map((i) => i.label)
+      expect(titles.indexOf("Öffnen und Speichern")).toBeGreaterThan(titles.indexOf("Go to File"))
+      expect(titles.indexOf("Öffnen und Speichern")).toBeLessThan(titles.indexOf("Preferences: Open Settings"))
+      expect(titles.indexOf("Öffnen und Speichern")).toBeLessThan(titles.indexOf("Zeigen"))
+    } finally {
+      setMessages("en", {})
+    }
   })
 
   test("while typing, the order is the match order, without labels", () => {
