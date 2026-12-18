@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Uso
 
-O vstui usa os nomes de comando do VS Code e as teclas padrão dele para Linux e Windows, com Ctrl. Se o seu terminal envia a tecla Cmd (protocolo de teclado do Kitty), Cmd funciona no lugar de Ctrl. Todos os comandos estão na Paleta de Comandos: pressione F1 ou Ctrl+Shift+P e digite parte do nome.
+O vstui usa os nomes de comando do VS Code e as teclas padrão dele para Linux e Windows, com Ctrl. Se o seu terminal envia a tecla Cmd (protocolo de teclado do Kitty), Cmd funciona no lugar de Ctrl. Todos os comandos estão na Paleta de Comandos: pressione F1 ou Ctrl+Shift+P e digite parte do nome. A Paleta de Comandos mostra primeiro os comandos usados recentemente, e só os comandos que se aplicam agora (as cláusulas `when` do VS Code). Clear Command History limpa a lista.
 
 | Tarefa | Teclas | Comando na paleta |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ O vstui lê os formatos de arquivo do VS Code (JSON com comentários).
 | Snippets do usuário | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Pastas confiáveis | `~/.config/vstui/trusted-folders.json` |
 | Idioma de exibição | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| Histórico de comandos | `~/.config/vstui/command-history.json` |
 | Configurações do workspace | `.vscode/settings.json`, `.vstui/settings.json` (este prevalece quando os dois existem) |
 | Tarefas | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Configurações de inicialização | `.vscode/launch.json`, `.vstui/launch.json` |

@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Kullanım
 
-vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşlarını Ctrl ile kullanır. Terminaliniz Cmd tuşunu gönderiyorsa (Kitty klavye protokolü), Ctrl yerine Cmd de çalışır. Tüm komutlar Komut Paletinde bulunur: F1 veya Ctrl+Shift+P tuşlarına basın ve komut adının bir kısmını yazın.
+vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşlarını Ctrl ile kullanır. Terminaliniz Cmd tuşunu gönderiyorsa (Kitty klavye protokolü), Ctrl yerine Cmd de çalışır. Tüm komutlar Komut Paletinde bulunur: F1 veya Ctrl+Shift+P tuşlarına basın ve komut adının bir kısmını yazın. Komut Paleti önce son kullanılan komutları ve yalnızca şu anda uygulanabilen komutları gösterir (VS Code'un `when` koşulları). Clear Command History listeyi temizler.
 
 | Görev | Tuşlar | Paletteki komut |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ vstui, VS Code'un dosya biçimlerini (yorum içerebilen JSON) okur.
 | Kullanıcı kod parçacıkları | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Güvenilen klasörler | `~/.config/vstui/trusted-folders.json` |
 | Görüntüleme dili | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| Komut geçmişi | `~/.config/vstui/command-history.json` |
 | Çalışma alanı ayarları | `.vscode/settings.json`, `.vstui/settings.json` (ikisi de varsa bu geçerli olur) |
 | Görevler | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Başlatma yapılandırmaları | `.vscode/launch.json`, `.vstui/launch.json` |

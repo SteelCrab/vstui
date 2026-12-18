@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## 사용법
 
-vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사용)를 사용합니다. 터미널이 Cmd 키를 보내면(Kitty 키보드 프로토콜) Ctrl 대신 Cmd를 사용할 수 있습니다. 모든 명령은 명령 팔레트에 있습니다. F1 또는 Ctrl+Shift+P를 누르고 명령 이름의 일부를 입력하세요.
+vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사용)를 사용합니다. 터미널이 Cmd 키를 보내면(Kitty 키보드 프로토콜) Ctrl 대신 Cmd를 사용할 수 있습니다. 모든 명령은 명령 팔레트에 있습니다. F1 또는 Ctrl+Shift+P를 누르고 명령 이름의 일부를 입력하세요. 팔레트는 최근에 사용한 명령을 먼저 보여 주고, 지금 쓸 수 있는 명령만 보여 줍니다(VS Code의 `when` 절). Clear Command History는 이 목록을 지웁니다.
 
 | 할 일 | 키 | 팔레트의 명령 |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ vstui는 VS Code의 파일 형식(주석을 쓸 수 있는 JSON)을 읽습니다
 | 사용자 코드 조각 | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | 신뢰하는 폴더 | `~/.config/vstui/trusted-folders.json` |
 | 표시 언어 | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| 명령 기록 | `~/.config/vstui/command-history.json` |
 | 작업 영역 설정 | `.vscode/settings.json`, `.vstui/settings.json` (둘 다 있으면 이 파일이 우선합니다) |
 | 작업 | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | 시작 구성 | `.vscode/launch.json`, `.vstui/launch.json` |

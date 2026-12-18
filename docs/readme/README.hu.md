@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Használat
 
-A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-billentyűit használja, Ctrl-lal. Ha a terminál elküldi a Cmd billentyűt (Kitty billentyűzetprotokoll), a Cmd a Ctrl helyett működik. Minden parancs elérhető a parancskatalógusban: nyomja meg az F1-et vagy a Ctrl+Shift+P-t, és írja be a név egy részét.
+A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-billentyűit használja, Ctrl-lal. Ha a terminál elküldi a Cmd billentyűt (Kitty billentyűzetprotokoll), a Cmd a Ctrl helyett működik. Minden parancs elérhető a parancskatalógusban: nyomja meg az F1-et vagy a Ctrl+Shift+P-t, és írja be a név egy részét. A parancskatalógus először a legutóbb használt parancsokat mutatja, és csak azokat, amelyek éppen használhatók (a VS Code `when` feltételei). A Clear Command History törli a listát.
 
 | Feladat | Billentyűk | Parancs a katalógusban |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ A vstui a VS Code fájlformátumait olvassa (JSON megjegyzésekkel).
 | Felhasználói kódrészletek | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Megbízható mappák | `~/.config/vstui/trusted-folders.json` |
 | Megjelenítési nyelv | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| Parancselőzmények | `~/.config/vstui/command-history.json` |
 | Munkaterület-beállítások | `.vscode/settings.json`, `.vstui/settings.json` (ez az erősebb, ha mindkettő létezik) |
 | Feladatok | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Indítási konfigurációk | `.vscode/launch.json`, `.vstui/launch.json` |

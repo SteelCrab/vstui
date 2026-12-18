@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## 使い方
 
-vstui は VS Code のコマンド名と、Linux と Windows 向けの既定のキー (Ctrl を使用) を採用しています。ターミナルが Cmd キーを送信する場合 (Kitty キーボード プロトコル)、Ctrl の代わりに Cmd を使えます。すべてのコマンドはコマンド パレットにあります。F1 または Ctrl+Shift+P を押して、コマンド名の一部を入力してください。
+vstui は VS Code のコマンド名と、Linux と Windows 向けの既定のキー (Ctrl を使用) を採用しています。ターミナルが Cmd キーを送信する場合 (Kitty キーボード プロトコル)、Ctrl の代わりに Cmd を使えます。すべてのコマンドはコマンド パレットにあります。F1 または Ctrl+Shift+P を押して、コマンド名の一部を入力してください。パレットには最近使用したコマンドが先に表示され、今使えるコマンドだけが表示されます (VS Code の `when` 句)。Clear Command History でこの一覧を消去します。
 
 | 操作 | キー | パレットのコマンド |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ vstui は VS Code のファイル形式 (コメントを書ける JSON) を読�
 | ユーザー スニペット | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | 信頼するフォルダー | `~/.config/vstui/trusted-folders.json` |
 | 表示言語 | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| コマンド履歴 | `~/.config/vstui/command-history.json` |
 | ワークスペース設定 | `.vscode/settings.json`, `.vstui/settings.json` (両方ある場合はこちらが優先されます) |
 | タスク | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | 起動構成 | `.vscode/launch.json`, `.vstui/launch.json` |

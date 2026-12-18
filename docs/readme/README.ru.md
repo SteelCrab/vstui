@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Использование
 
-vstui использует названия команд VS Code и его стандартные клавиши для Linux и Windows, с Ctrl. Если терминал передает клавишу Cmd (протокол клавиатуры Kitty), Cmd работает вместо Ctrl. Все команды есть в палитре команд: нажмите F1 или Ctrl+Shift+P и введите часть названия.
+vstui использует названия команд VS Code и его стандартные клавиши для Linux и Windows, с Ctrl. Если терминал передает клавишу Cmd (протокол клавиатуры Kitty), Cmd работает вместо Ctrl. Все команды есть в палитре команд: нажмите F1 или Ctrl+Shift+P и введите часть названия. Палитра команд сначала показывает недавно использованные команды и только те команды, которые доступны сейчас (условия `when` из VS Code). Clear Command History очищает этот список.
 
 | Задача | Клавиши | Команда в палитре |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ vstui читает форматы файлов VS Code (JSON с коммента
 | Фрагменты кода пользователя | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Доверенные папки | `~/.config/vstui/trusted-folders.json` |
 | Язык интерфейса | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| Журнал команд | `~/.config/vstui/command-history.json` |
 | Параметры рабочей области | `.vscode/settings.json`, `.vstui/settings.json` (при наличии обоих действует этот) |
 | Задачи | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Конфигурации запуска | `.vscode/launch.json`, `.vstui/launch.json` |
