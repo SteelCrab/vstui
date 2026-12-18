@@ -10,6 +10,7 @@ VS Code のように動作するターミナル用のコード エディター�
 
 - **ワークベンチ**: エクスプローラー、エディターのタブ、Go to File (Ctrl+P)、コマンド パレット (Ctrl+Shift+P、F1)、ステータス バー。マウスも使えます。
 - **編集**: マルチ カーソル、元に戻すとやり直し、ファイル内の検索と置換 (大文字と小文字の区別、単語単位、正規表現)、複数ファイルの検索と置換。
+- **折りたたみ、アウトライン、階層リンク**: コードのブロックを折りたたみます (言語サーバーの範囲、なければインデントと `#region` マーカー)。エクスプローラーのアウトライン セクションにファイルのシンボルを表示し、エディターの上に階層リンクのバーを表示します。
 - **構文の強調表示**: Rust、TypeScript、JavaScript、JSON を tree-sitter で強調表示します。
 - **言語機能**: 言語サーバー (LSP) が提供します。ホバー、入力候補、定義へ移動、参照、名前の変更、書式設定、シンボル、問題に対応しています。rust-analyzer、typescript-language-server、pyright、gopls、clangd、vscode-json-language-server が PATH にあると、vstui がそれらを起動します。ほかの言語サーバーも追加できます。
 - **ソース管理** (git): 変更、ステージ、ステージ解除、破棄、コミット、ステータス バーのブランチ、エディターの余白の変更マーク。
@@ -119,6 +120,9 @@ vstui は VS Code のコマンド名と、Linux と Windows 向けの既定の�
 | 入力候補を表示 | Ctrl+Space | Trigger Suggest |
 | ファイルを整形 | Shift+Alt+F | Format Document |
 | 上または下にカーソルを追加 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| ブロックの折りたたみ、展開 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| すべて折りたたみ、すべて展開 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| 階層リンクからファイルやシンボルに移動 | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | デバッグの開始、続行 | F5 | Debug: Start Debugging, Debug: Continue |
 | ブレークポイントの切り替え | F9 | Debug: Toggle Breakpoint |
 | ステップ オーバー、ステップ イン、ステップ アウト | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

@@ -10,6 +10,7 @@
 
 - **工作台**：资源管理器、编辑器标签页、Go to File (Ctrl+P)、命令面板 (Ctrl+Shift+P、F1) 和状态栏。也可以使用鼠标。
 - **编辑**：多光标、撤消和恢复、在文件中查找和替换（区分大小写、全字匹配、正则表达式）、跨文件搜索和替换。
+- **折叠、大纲和痕迹导航**：折叠代码块 (范围来自语言服务器，否则按缩进和 `#region` 标记)；在资源管理器的大纲部分显示文件的符号；在编辑器上方显示痕迹导航栏。
 - **语法高亮**：通过 tree-sitter 为 Rust、TypeScript、JavaScript 和 JSON 提供语法高亮。
 - **语言功能**：由语言服务器 (LSP) 提供。支持悬停提示、代码补全、转到定义、引用、重命名、格式化、符号和问题。如果 PATH 中有 rust-analyzer、typescript-language-server、pyright、gopls、clangd 和 vscode-json-language-server，vstui 会启动它们。你也可以添加其他语言服务器。
 - **源代码管理** (git)：更改、暂存、取消暂存、放弃更改、提交、状态栏中的分支，以及编辑器装订线中的更改标记。
@@ -119,6 +120,9 @@ vstui 使用 VS Code 的命令名称，以及它在 Linux 和 Windows 上的默�
 | 显示代码补全 | Ctrl+Space | Trigger Suggest |
 | 格式化文件 | Shift+Alt+F | Format Document |
 | 在上方或下方添加光标 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| 折叠、展开代码块 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| 全部折叠、全部展开 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| 在痕迹导航中转到文件或符号 | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | 开始调试、继续 | F5 | Debug: Start Debugging, Debug: Continue |
 | 切换断点 | F9 | Debug: Toggle Breakpoint |
 | 单步跳过、单步调试、单步跳出 | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

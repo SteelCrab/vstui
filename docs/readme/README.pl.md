@@ -10,6 +10,7 @@ Edytor kodu dla terminala, który działa jak VS Code: te same polecenia, klawis
 
 - **Środowisko pracy**: Eksplorator, karty edytora, Go to File (Ctrl+P), paleta poleceń (Ctrl+Shift+P, F1) i pasek stanu. Mysz też działa.
 - **Edycja**: wiele kursorów, cofanie i ponawianie, znajdowanie i zamiana w pliku (wielkość liter, całe wyrazy, wyrażenia regularne), wyszukiwanie i zamiana w wielu plikach.
+- **Zwijanie, konspekt i linki do strony nadrzędnej**: zwijanie bloków kodu (zakresy z serwera języka, a bez niego według wcięć i znaczników `#region`), symbole pliku w sekcji Konspekt eksploratora i pasek linków nad edytorem.
 - **Kolorowanie składni** za pomocą tree-sitter dla Rust, TypeScript, JavaScript i JSON.
 - **Funkcje językowe** z serwerów języka (LSP): podpowiedzi po najechaniu, uzupełnianie, przejdź do definicji, odwołania, zmiana nazwy, formatowanie, symbole i problemy. vstui uruchamia rust-analyzer, typescript-language-server, pyright, gopls, clangd i vscode-json-language-server, gdy są w zmiennej PATH. Można dodać inne.
 - **Kontrola źródła** z git: zmiany, przygotowanie do zatwierdzenia, cofnięcie przygotowania, odrzucenie, zatwierdzenie, gałąź na pasku stanu i znaczniki zmian na marginesie edytora.
@@ -119,6 +120,9 @@ vstui używa nazw poleceń VS Code i jego domyślnych klawiszy dla Linuksa i Win
 | Pokaż uzupełnienia | Ctrl+Space | Trigger Suggest |
 | Sformatuj plik | Shift+Alt+F | Format Document |
 | Dodaj kursor powyżej lub poniżej | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Zwinięcie, rozwinięcie bloku | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Zwinięcie wszystkiego, rozwinięcie wszystkiego | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| Przejście do pliku lub symbolu w pasku linków | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Rozpocznij debugowanie, kontynuuj | F5 | Debug: Start Debugging, Debug: Continue |
 | Przełącz punkt przerwania | F9 | Debug: Toggle Breakpoint |
 | Krok z pominięciem, ze wstąpieniem, z wyjściem | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

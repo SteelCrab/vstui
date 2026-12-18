@@ -10,6 +10,7 @@ Kódszerkesztő a terminálhoz, amely úgy működik, mint a VS Code: ugyanazok 
 
 - **Munkaterület-felület**: Fájlkezelő, szerkesztőlapok, Go to File (Ctrl+P), a parancskatalógus (Ctrl+Shift+P, F1) és egy állapotsor. Az egér is működik.
 - **Szerkesztés**: több kurzor, visszavonás és újra, keresés és csere egy fájlban (kis- és nagybetű, egész szó, reguláris kifejezések), keresés és csere több fájlban.
+- **Összecsukás, vázlat és navigációs sáv**: kódblokkok összecsukása (tartományok a nyelvi kiszolgálótól, különben behúzás és `#region` jelölők szerint), a fájl szimbólumai a Fájlkezelő Vázlat szakaszában, és a navigációs sáv a szerkesztő fölött.
 - **Szintaxiskiemelés** tree-sitterrel Rust, TypeScript, JavaScript és JSON nyelvhez.
 - **Nyelvi funkciók** nyelvi kiszolgálóktól (LSP): súgó az egér fölé húzáskor, kiegészítés, ugrás a definícióra, hivatkozások, átnevezés, formázás, szimbólumok és problémák. A vstui elindítja a rust-analyzert, a typescript-language-servert, a pyrightot, a gopls-t, a clangdet és a vscode-json-language-servert, ha szerepelnek a PATH-ban. Másokat is hozzáadhat.
 - **Verziókezelés** git használatával: módosítások, előkészítés, előkészítés visszavonása, elvetés, véglegesítés, az ág az állapotsorban és módosításjelzők a szerkesztő margóján.
@@ -119,6 +120,9 @@ A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-bi
 | Kiegészítések megjelenítése | Ctrl+Space | Trigger Suggest |
 | A fájl formázása | Shift+Alt+F | Format Document |
 | Kurzor hozzáadása fölé vagy alá | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Blokk összecsukása, kibontása | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Az összes összecsukása, kibontása | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| Ugrás fájlra vagy szimbólumra a navigációs sávon | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Hibakeresés indítása, folytatás | F5 | Debug: Start Debugging, Debug: Continue |
 | Töréspont be- vagy kikapcsolása | F9 | Debug: Toggle Breakpoint |
 | Lépés át, be, ki | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

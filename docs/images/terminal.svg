@@ -11,10 +11,11 @@
 <g shape-rendering="crispEdges">
 <rect x="306" y="30" width="108" height="18" fill="#1f1f1f"/>
 <rect x="18" y="48" width="27" height="18" fill="#d7d7d7"/>
-<rect x="306" y="48" width="774" height="18" fill="#282828"/>
+<rect x="306" y="48" width="774" height="18" fill="#1f1f1f"/>
 <rect x="9" y="66" width="9" height="18" fill="#1c1c1c"/>
 <rect x="18" y="66" width="9" height="18" fill="#212121"/>
 <rect x="54" y="66" width="243" height="18" fill="#37373d"/>
+<rect x="306" y="66" width="774" height="18" fill="#282828"/>
 <rect x="9" y="102" width="9" height="36" fill="#868686"/>
 <rect x="36" y="120" width="9" height="18" fill="#868686"/>
 <rect x="18" y="156" width="18" height="18" fill="#868686"/>
@@ -34,7 +35,7 @@
 <rect x="27" y="336" width="18" height="18" fill="#868686"/>
 <rect x="27" y="372" width="18" height="18" fill="#868686"/>
 <rect x="9" y="390" width="36" height="18" fill="#868686"/>
-<rect x="306" y="66" width="774" height="342" fill="#1f1f1f"/>
+<rect x="306" y="84" width="774" height="324" fill="#1f1f1f"/>
 <rect x="9" y="552" width="9" height="18" fill="#1c1c1c"/>
 <rect x="18" y="552" width="27" height="36" fill="#868686"/>
 <rect x="297" y="30" width="9" height="558" fill="#2b2b2b"/>
@@ -48,98 +49,95 @@
 <rect x="0" y="48" width="4.5" height="18" fill="#0078d4"/>
 <text x="67.5" y="61.5" text-anchor="middle" fill="#cccccc" font-weight="bold">▾</text>
 <text x="81" y="61.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#cccccc" font-weight="bold">SAMPLE-APP</text>
-<text x="333" y="61.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">1</text>
-<text x="351" y="61.5" textLength="468" lengthAdjust="spacingAndGlyphs" fill="#6a9955">//! Counts the lines, words and bytes of text files.</text>
+<text x="315" y="61.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a9a9a9">src</text>
+<text x="355.5" y="61.5" text-anchor="middle" fill="#a9a9a9">›</text>
+<text x="369" y="61.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#e0e0e0">main.rs</text>
 <rect x="0" y="66" width="4.5" height="18" fill="#0078d4"/>
 <text x="76.5" y="79.5" text-anchor="middle" fill="#ffffff">▸</text>
 <text x="90" y="79.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#ffffff">.vscode</text>
-<text x="333" y="79.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">2</text>
+<text x="333" y="79.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">1</text>
+<text x="360" y="79.5" textLength="468" lengthAdjust="spacingAndGlyphs" fill="#6a9955">//! Counts the lines, words and bytes of text files.</text>
 <text x="76.5" y="97.5" text-anchor="middle" fill="#cccccc">▸</text>
 <text x="90" y="97.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">src</text>
-<text x="333" y="97.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">3</text>
-<text x="351" y="97.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">mod</text>
-<text x="387" y="97.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#cccccc">count;</text>
+<text x="333" y="97.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">2</text>
 <text x="76.5" y="115.5" text-anchor="middle" fill="#cccccc">▸</text>
 <text x="90" y="115.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">web</text>
-<text x="333" y="115.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">4</text>
+<text x="333" y="115.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">3</text>
+<text x="360" y="115.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">mod</text>
+<text x="396" y="115.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#cccccc">count;</text>
 <text x="90" y="133.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#cccccc">.gitignore</text>
-<text x="333" y="133.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">5</text>
-<text x="351" y="133.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">use</text>
-<text x="387" y="133.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#cccccc">std::env;</text>
+<text x="333" y="133.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">4</text>
 <text x="90" y="151.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#cccccc">Cargo.toml</text>
-<text x="333" y="151.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">6</text>
-<text x="351" y="151.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">use</text>
-<text x="387" y="151.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#cccccc">std::fs;</text>
+<text x="333" y="151.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">5</text>
+<text x="360" y="151.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">use</text>
+<text x="396" y="151.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#cccccc">std::env;</text>
 <text x="90" y="169.5" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#cccccc">package.json</text>
-<text x="333" y="169.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">7</text>
-<text x="351" y="169.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">use</text>
-<text x="387" y="169.5" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#cccccc">std::process::</text>
-<text x="513" y="169.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">ExitCode</text>
-<text x="585" y="169.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">;</text>
+<text x="333" y="169.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">6</text>
+<text x="360" y="169.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">use</text>
+<text x="396" y="169.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#cccccc">std::fs;</text>
 <text x="90" y="187.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#cccccc">README.md</text>
-<text x="333" y="187.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">8</text>
-<text x="333" y="205.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">9</text>
-<text x="351" y="205.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">use</text>
-<text x="387" y="205.5" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#cccccc">count::{count_text,</text>
-<text x="567" y="205.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">Counts</text>
-<text x="621" y="205.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">};</text>
-<text x="324" y="223.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">10</text>
-<text x="324" y="241.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">11</text>
-<text x="351" y="241.5" textLength="549" lengthAdjust="spacingAndGlyphs" fill="#6a9955">/// Prints the counts of each file named on the command line.</text>
-<text x="324" y="259.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">12</text>
-<text x="351" y="259.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#569cd6">fn</text>
-<text x="378" y="259.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#dcdcaa">main</text>
-<text x="414" y="259.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#cccccc">() -&gt;</text>
-<text x="468" y="259.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">ExitCode</text>
-<text x="549" y="259.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">{</text>
-<text x="324" y="277.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">13</text>
-<text x="387" y="277.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">let</text>
-<text x="423" y="277.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#cccccc">paths:</text>
-<text x="486" y="277.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">Vec</text>
-<text x="513" y="277.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">&lt;</text>
-<text x="522" y="277.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">String</text>
-<text x="576" y="277.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#cccccc">&gt; = env::</text>
-<text x="657" y="277.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#dcdcaa">args</text>
-<text x="693" y="277.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">().</text>
-<text x="720" y="277.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#9cdcfe">skip</text>
-<text x="756" y="277.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">(</text>
-<text x="765" y="277.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#569cd6">1</text>
-<text x="774" y="277.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">).</text>
-<text x="792" y="277.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#9cdcfe">collect</text>
-<text x="855" y="277.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">();</text>
-<text x="324" y="295.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">14</text>
-<text x="387" y="295.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#569cd6">if</text>
-<text x="414" y="295.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#cccccc">paths.</text>
-<text x="468" y="295.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#9cdcfe">is_empty</text>
-<text x="540" y="295.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#cccccc">() {</text>
-<text x="324" y="313.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">15</text>
-<text x="423" y="313.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#dcdcaa">eprintln!</text>
-<text x="504" y="313.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">(</text>
-<text x="513" y="313.5" textLength="252" lengthAdjust="spacingAndGlyphs" fill="#ce9178">&quot;usage: wordcount &lt;file&gt;...&quot;</text>
-<text x="765" y="313.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">);</text>
-<text x="324" y="331.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">16</text>
-<text x="423" y="331.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#569cd6">return</text>
-<text x="486" y="331.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">ExitCode</text>
-<text x="558" y="331.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">::</text>
-<text x="576" y="331.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">FAILURE</text>
-<text x="639" y="331.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">;</text>
-<text x="324" y="349.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">17</text>
-<text x="387" y="349.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">}</text>
-<text x="324" y="367.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">18</text>
-<text x="324" y="385.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">19</text>
-<text x="387" y="385.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">let</text>
-<text x="423" y="385.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">mut</text>
-<text x="459" y="385.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#cccccc">total =</text>
-<text x="531" y="385.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">Counts</text>
-<text x="585" y="385.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">::</text>
-<text x="603" y="385.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#dcdcaa">default</text>
-<text x="666" y="385.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">();</text>
-<text x="324" y="403.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">20</text>
-<text x="387" y="403.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">for</text>
-<text x="423" y="403.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#cccccc">path</text>
-<text x="468" y="403.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#569cd6">in</text>
-<text x="495" y="403.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">&amp;</text>
-<text x="504" y="403.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#cccccc">paths {</text>
+<text x="333" y="187.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">7</text>
+<text x="360" y="187.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">use</text>
+<text x="396" y="187.5" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#cccccc">std::process::</text>
+<text x="522" y="187.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">ExitCode</text>
+<text x="594" y="187.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">;</text>
+<text x="333" y="205.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">8</text>
+<text x="333" y="223.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#6e7681">9</text>
+<text x="360" y="223.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">use</text>
+<text x="396" y="223.5" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#cccccc">count::{count_text,</text>
+<text x="576" y="223.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">Counts</text>
+<text x="630" y="223.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">};</text>
+<text x="324" y="241.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">10</text>
+<text x="324" y="259.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">11</text>
+<text x="360" y="259.5" textLength="549" lengthAdjust="spacingAndGlyphs" fill="#6a9955">/// Prints the counts of each file named on the command line.</text>
+<text x="324" y="277.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">12</text>
+<text x="360" y="277.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#569cd6">fn</text>
+<text x="387" y="277.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#dcdcaa">main</text>
+<text x="423" y="277.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#cccccc">() -&gt;</text>
+<text x="477" y="277.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">ExitCode</text>
+<text x="558" y="277.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">{</text>
+<text x="324" y="295.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">13</text>
+<text x="396" y="295.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">let</text>
+<text x="432" y="295.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#cccccc">paths:</text>
+<text x="495" y="295.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">Vec</text>
+<text x="522" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">&lt;</text>
+<text x="531" y="295.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">String</text>
+<text x="585" y="295.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#cccccc">&gt; = env::</text>
+<text x="666" y="295.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#dcdcaa">args</text>
+<text x="702" y="295.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">().</text>
+<text x="729" y="295.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#9cdcfe">skip</text>
+<text x="765" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">(</text>
+<text x="774" y="295.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#569cd6">1</text>
+<text x="783" y="295.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">).</text>
+<text x="801" y="295.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#9cdcfe">collect</text>
+<text x="864" y="295.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">();</text>
+<text x="324" y="313.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">14</text>
+<text x="396" y="313.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#569cd6">if</text>
+<text x="423" y="313.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#cccccc">paths.</text>
+<text x="477" y="313.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#9cdcfe">is_empty</text>
+<text x="549" y="313.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#cccccc">() {</text>
+<text x="324" y="331.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">15</text>
+<text x="432" y="331.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#dcdcaa">eprintln!</text>
+<text x="513" y="331.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">(</text>
+<text x="522" y="331.5" textLength="252" lengthAdjust="spacingAndGlyphs" fill="#ce9178">&quot;usage: wordcount &lt;file&gt;...&quot;</text>
+<text x="774" y="331.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">);</text>
+<text x="324" y="349.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">16</text>
+<text x="432" y="349.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#569cd6">return</text>
+<text x="495" y="349.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">ExitCode</text>
+<text x="567" y="349.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">::</text>
+<text x="585" y="349.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">FAILURE</text>
+<text x="648" y="349.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">;</text>
+<text x="324" y="367.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">17</text>
+<text x="396" y="367.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">}</text>
+<text x="324" y="385.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">18</text>
+<text x="324" y="403.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#6e7681">19</text>
+<text x="396" y="403.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">let</text>
+<text x="432" y="403.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#569cd6">mut</text>
+<text x="468" y="403.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#cccccc">total =</text>
+<text x="540" y="403.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#4ec9b0">Counts</text>
+<text x="594" y="403.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#cccccc">::</text>
+<text x="612" y="403.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#dcdcaa">default</text>
+<text x="675" y="403.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">();</text>
 <text x="315" y="421.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#9d9d9d">PROBLEMS</text>
 <text x="414" y="421.5" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#9d9d9d">DEBUG CONSOLE</text>
 <text x="558" y="421.5" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#cccccc" font-weight="bold">TERMINAL</text>
@@ -162,6 +160,8 @@
 <text x="738" y="529.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">src</text>
 <text x="882" y="529.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#cccccc">web</text>
 <text x="306" y="547.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#cccccc">$</text>
+<text x="67.5" y="583.5" text-anchor="middle" fill="#cccccc" font-weight="bold">▸</text>
+<text x="81" y="583.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#cccccc" font-weight="bold">OUTLINE</text>
 <image x="9" y="589.8" width="14.4" height="14.4" href="data:image/png;base64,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"/>
 <text x="36" y="601.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#ffffff">sample-app</text>
 <image x="144" y="589.8" width="14.4" height="14.4" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAFWUlEQVR42u1dyU4VQRR9gIoCYlDjB7gR/AAjUUDQEEDFYNy7QNRoTBwQ3DlFmV6cEhcSY1w4/INAojiQmP4ARQVUBB5LBaMmoFXJfWkEqnq61V3VfRdnQ+j76t3Tr6rrnlunU5ZlpRQgj6GCIc0wxJBh+APIwN/S8D95isZgBLADrmFogyT/dYkMXLOaCAiGQwxfPCR+Mfi1B4kA78hhuMQwHyD5WfAYnQy5RIA78EQ9RUj8YjxJCglBA1xTkPwsrhABznO+07TzjOEIwxaGQkApQwtDn4vpqIkIED/tyBbc9wyVLuJUMQxL4nyO+9OR3wvbJEl7wVDiIdZ6hkFJvFYiYOkmKyO580t8xOQkfBDEnIrzguznokrJ3VodYDBVkrg7iAAbacmCG3RA/YLY3USAjSFBkpoRBnRUEPsVEWBjWpCkLQgDKpWsA0QA4LcgSUUIAyoSxP5FBNiYUUhAsSD2DyLAxojCKahMEPsTEWDjtSBJLQgDOiaI/ZIIsNElSFIfwoAGBLE74qrc+bloj2TDVBVgMDWSuDVxVe78XLSK4ZtgkMNQVvAacwPDR0HMcfjMWCp3Kopxgx5J2ABzvCjeOaQvmwv6BZZydxXUwEgI4I+Lk5IBfnBZF6qR3Pl/4Ze2Fin5Wip3Qb5Ug4u7qR/KC2WwT+DYCk87Ay7usjqku1+lcnc1SknylsIvdhNxztdWucP4aT9QkPz7SBqA9sod1uJ2A3Fx60EUYLRX7jCfrfc6LMxO4NfWI2+ytFfusHd2hfDY6IWICYYzDAXIY6mQfGZlgLjVmMqdqhrHCpg3eySD7YH/WaFoDEYod2EUnEQEqP5cI5S7OBNghHIXZwKMUO7iTEAUyt13IiBa5e4jEWDjVQTK3SARYJhyF2cCahUpbLskcXcRAf8rd+O6K3dxJiBs5e6MDsdUdSOgWPIrwFbuComA5VEXgnJXq8tBbR0JSDkUBYOiW6eT8roSwLsX7ilIfm+UorxJBGQFGi7OzyEkfg5i5ejmFaEzAQvXhLGAjVnVlqZmHSYQwJHPcArEdLeJH2U4oUNrYhwIWLg2bAOVTCSXch+M7To158aJgCzeCsZ42TS/IBMJ2C8ZYzkRoBabJOvAWBhuXkkmYKNk6uE4aaJlmSkE7IZzZ6KxfYW2RiIACQUgRTZDS6LTJqvGMtS0zy8BeXBXdkCZmM+/swrrNzJcN9k10SsBBVBHH4ko2YtxF6O8YAoB1Q419jCRNQvMsQz3DfVCwLwmyR+Hk5+xMG71QkDU4G2E7X6VLCLAG7jXxDuG51BG5l3ZK+NoXRyEgHno2TnMsDkpVsa6EDAMBypSFlkXh07Aa589OkQAAgEj0G+TIgKiIaAuycmPmoA3SU++SgJWQkErLSGgDwSPHCIAD0WwuZn28PjJS7+n6Q0awdHoMfHLtXs0EAH+Gp7uIFoVdCTpxT4YbR29CkoHD+kNGu5wW2H9Jk0EyLHPRRKD+vDUEwHLYx2Uc1X78IzDIQsiYBEuhOjDc54IWNrYOhGiDw+2baXxBNRG8AaNPUSA83EflT48nUSA5WjefcRS58ND5t1WOCYYpWRf74zZCHx4ZoiAcIyQiukVJs7IRODDM0kEOJvhYfjwHKfXWPl/DFXpw9NFBNjYGYEPTzkR8L8AMxWiD88kvcxzKVpD9OE5S8W4pVjtcMocy4dnFIp/RMAyaArBh6eRBBk5riiUJC+SJOlOlH+sIPmPktKwhWV40Y7kw5M9q5WIjgjsxqwDsGj6Tf5oEuZ81a2J+fDYOOEh8dk3aOQnLfkqm3NzYffaCfsCvpn6CZiEv3XC/+QmMfFZ/ANhIjdl7gKNaAAAAABJRU5ErkJggg=="/>

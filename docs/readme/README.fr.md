@@ -10,6 +10,7 @@ Un éditeur de code pour le terminal qui fonctionne comme VS Code : les mêmes c
 
 - **Interface** : Explorateur, onglets de l'éditeur, Go to File (Ctrl+P), la palette de commandes (Ctrl+Shift+P, F1) et une barre d'état. La souris fonctionne aussi.
 - **Édition** : curseurs multiples, annuler et rétablir, rechercher et remplacer dans un fichier (casse, mot entier, expressions régulières), rechercher et remplacer dans plusieurs fichiers.
+- **Pliage, plan et barre de navigation** : pliage des blocs de code (plages du serveur de langage, sinon selon l'indentation et les marqueurs `#region`), les symboles du fichier dans la section Plan de l'Explorateur, et la barre de navigation au-dessus de l'éditeur.
 - **Coloration syntaxique** avec tree-sitter pour Rust, TypeScript, JavaScript et JSON.
 - **Fonctionnalités de langage** fournies par des serveurs de langage (LSP) : survol, complétion, accès à la définition, références, renommage, mise en forme, symboles et problèmes. vstui démarre rust-analyzer, typescript-language-server, pyright, gopls, clangd et vscode-json-language-server quand ils se trouvent dans votre PATH. Vous pouvez en ajouter d'autres.
 - **Contrôle de code source** avec git : modifications, indexation, retrait de l'index, annulation, commit, la branche dans la barre d'état et marques de modification dans la marge de l'éditeur.
@@ -119,6 +120,9 @@ vstui utilise les noms de commandes de VS Code et ses touches par défaut pour L
 | Afficher les complétions | Ctrl+Space | Trigger Suggest |
 | Mettre le fichier en forme | Shift+Alt+F | Format Document |
 | Ajouter un curseur au-dessus ou en dessous | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| Plier, déplier un bloc | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| Plier tout, déplier tout | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| Aller à un fichier ou un symbole dans la barre de navigation | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | Démarrer le débogage, continuer | F5 | Debug: Start Debugging, Debug: Continue |
 | Activer ou désactiver un point d'arrêt | F9 | Debug: Toggle Breakpoint |
 | Pas à pas principal, détaillé, sortant | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |

@@ -10,6 +10,7 @@
 
 - **工作台**：檔案總管、編輯器索引標籤、Go to File (Ctrl+P)、命令選擇區 (Ctrl+Shift+P、F1) 和狀態列。也可以使用滑鼠。
 - **編輯**：多重游標、復原與取消復原、在檔案中尋找與取代（區分大小寫、全字拼寫相符、規則運算式）、跨檔案搜尋與取代。
+- **摺疊、大綱和階層連結**：摺疊程式碼區塊 (範圍來自語言伺服器，否則依縮排和 `#region` 標記)；在檔案總管的大綱區段顯示檔案的符號；在編輯器上方顯示階層連結列。
 - **語法醒目提示**：透過 tree-sitter 為 Rust、TypeScript、JavaScript 和 JSON 提供語法醒目提示。
 - **語言功能**：由語言伺服器 (LSP) 提供。支援暫留提示、程式碼完成、移至定義、參考、重新命名、格式化、符號和問題。如果 PATH 中有 rust-analyzer、typescript-language-server、pyright、gopls、clangd 和 vscode-json-language-server，vstui 會啟動它們。你也可以新增其他語言伺服器。
 - **原始檔控制** (git)：變更、暫存、取消暫存、捨棄變更、提交、狀態列中的分支，以及編輯器邊框中的變更標記。
@@ -119,6 +120,9 @@ vstui 使用 VS Code 的命令名稱，以及它在 Linux 和 Windows 上的預�
 | 顯示程式碼完成 | Ctrl+Space | Trigger Suggest |
 | 格式化檔案 | Shift+Alt+F | Format Document |
 | 在上方或下方新增游標 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
+| 摺疊、展開程式碼區塊 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
+| 全部摺疊、全部展開 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
+| 在階層連結中移至檔案或符號 | Ctrl+Shift+. | Focus and Select Breadcrumbs |
 | 開始偵錯、繼續 | F5 | Debug: Start Debugging, Debug: Continue |
 | 切換中斷點 | F9 | Debug: Toggle Breakpoint |
 | 逐程序、逐步執行、跳離 | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |
