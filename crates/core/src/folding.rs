@@ -258,7 +258,13 @@ struct Region {
     collapsed: bool,
     /// How deep it is nested: 0 at the top.
     depth: usize,
+    /// The start of the header line: it keeps the range on its header,
+    /// even when Enter is pressed at the header's end.
+    anchor: usize,
+    /// The end of the header line, where the ellipsis is: an edit there
+    /// unfolds the range.
     head: usize,
+    /// The end of the range's last line.
     tail: usize,
 }
 
@@ -281,11 +287,23 @@ pub struct Folding {
     regions: Vec<Region>,
     /// The lines folded ranges hide, sorted and apart.
     hidden: Vec<Range<usize>>,
+    /// How often `refresh` read every line for indentation ranges.
+    #[cfg(test)]
+    scans: usize,
 }
 
 impl Default for Folding {
     fn default() -> Self {
-        Self { enabled: true, indentation_only: false, limit: 5000, source: Source::Indentation, regions: Vec::new(), hidden: Vec::new() }
+        Self {
+            enabled: true,
+            indentation_only: false,
+            limit: 5000,
+            source: Source::Indentation,
+            regions: Vec::new(),
+            hidden: Vec::new(),
+            #[cfg(test)]
+            scans: 0,
+        }
     }
 }
 
@@ -321,10 +339,6 @@ impl Folding {
         changed
     }
 
-    pub fn enabled(&self) -> bool {
-        self.enabled
-    }
-
     /// Whether ranges come from a provider rather than indentation.
     pub fn uses_provider(&self) -> bool {
         self.source == Source::Provided
@@ -332,16 +346,56 @@ impl Folding {
 
     /// Moves the ranges with edits. An edit at or around the end of a
     /// folded header line, where the ellipsis is, unfolds its range.
-    pub fn edited(&mut self, edits: &[AppliedEdit]) {
+    /// Returns whether one was unfolded.
+    pub fn edited(&mut self, edits: &[AppliedEdit]) -> bool {
+        let mut unfolded = false;
         for edit in edits {
             for r in &mut self.regions {
                 if r.collapsed && edit.start_char <= r.head && r.head <= edit.old_end_char {
                     r.collapsed = false;
+                    unfolded = true;
                 }
+                r.anchor = moved(r.anchor, edit, edit.start_char);
                 r.head = moved(r.head, edit, edit.start_char);
                 r.tail = moved(r.tail, edit, edit.new_end_char);
             }
         }
+        unfolded
+    }
+
+    /// After `edited` unfolded nothing: whether the ranges are still right
+    /// for `after`, the text `edits` made of `before`, so that `refresh` is
+    /// not needed. They are when no edit added or removed a line and each
+    /// edited line folds as before (the same indentation, or blank, and the
+    /// same markers), as when typing inside a line: indentation gives the
+    /// same ranges then, and a provider's ranges stay on their lines. The
+    /// headers on edited lines start at their line again, as `refresh` puts
+    /// them. A large file then is not read line by line for each typed char.
+    pub fn still_right(&mut self, before: &Rope, after: &Rope, edits: &[AppliedEdit], tab_width: usize, rules: &Rules) -> bool {
+        if before.len_lines() != after.len_lines() {
+            return false;
+        }
+        let markers = |line: RopeSlice| {
+            rules.markers.as_ref().map(|(start, end)| {
+                let content = line_text(line);
+                (start.is_match(&content), end.is_match(&content))
+            })
+        };
+        let folds_as_before = |line: usize| {
+            let (old, new) = (before.line(line), after.line(line));
+            indent_level(old, tab_width) == indent_level(new, tab_width) && markers(old) == markers(new)
+        };
+        let in_line = |e: &AppliedEdit| e.old_end_point.0 == e.start_point.0 && e.new_end_point.0 == e.start_point.0;
+        if !edits.iter().all(|e| in_line(e) && folds_as_before(e.start_point.0)) {
+            return false;
+        }
+        for line in edits.iter().map(|e| e.start_point.0) {
+            let at = self.regions.partition_point(|r| r.range.start < line);
+            for r in self.regions[at..].iter_mut().take_while(|r| r.range.start == line) {
+                r.anchor = after.line_to_char(line);
+            }
+        }
+        true
     }
 
     /// Computes the ranges again for the text as it is: from indentation,
@@ -352,7 +406,7 @@ impl Folding {
     pub fn refresh(&mut self, text: &Rope, tab_width: usize, rules: &Rules) {
         let lines = text.len_lines();
         let to_range = |r: &Region| {
-            let start = text.char_to_line(r.head.min(text.len_chars()));
+            let start = text.char_to_line(r.anchor.min(text.len_chars()));
             let end = text.char_to_line(r.tail.min(text.len_chars()));
             FoldRange { start, end, kind: r.range.kind }
         };
@@ -362,6 +416,10 @@ impl Folding {
         } else if self.source == Source::Provided {
             sanitize(self.regions.iter().map(to_range).collect(), lines, self.limit)
         } else {
+            #[cfg(test)]
+            {
+                self.scans += 1;
+            }
             indentation_ranges(text, tab_width, rules, self.limit)
         };
         self.set_ranges(text, ranges, &folded);
@@ -443,8 +501,9 @@ impl Folding {
             }
             let depth = stack.len();
             stack.push(range.end);
+            let anchor = text.line_to_char(range.start.min(text.len_lines() - 1));
             let (head, tail) = (line_end(text, range.start), line_end(text, range.end));
-            regions.push(Region { range, collapsed, depth, head, tail });
+            regions.push(Region { range, collapsed, depth, anchor, head, tail });
         }
         self.regions = regions;
         self.update_hidden();
@@ -460,6 +519,20 @@ impl Folding {
             }
         }
         self.hidden = hidden;
+    }
+
+    /// How often `refresh` read every line for indentation ranges.
+    #[cfg(test)]
+    pub(crate) fn scans(&self) -> usize {
+        self.scans
+    }
+
+    /// Whether `refresh` would leave the ranges and folds as they are.
+    #[cfg(test)]
+    pub(crate) fn as_refreshed(&self, text: &Rope, tab_width: usize, rules: &Rules) -> bool {
+        let mut fresh = self.clone();
+        fresh.refresh(text, tab_width, rules);
+        fresh.regions == self.regions && fresh.hidden == self.hidden
     }
 
     /// The lines folded ranges hide, sorted and apart.
@@ -570,11 +643,6 @@ impl Folding {
     pub fn reveal(&mut self, line: usize) -> bool {
         let found: Vec<usize> = self.containing(line).into_iter().filter(|&i| line > self.regions[i].range.start).collect();
         self.set(found, false)
-    }
-
-    /// The hidden range `line` is in.
-    pub fn hidden_at(&self, line: usize) -> Option<Range<usize>> {
-        hidden_at(&self.hidden, line)
     }
 }
 

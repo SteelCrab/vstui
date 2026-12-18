@@ -1189,6 +1189,8 @@ export class Workbench {
       if (intent) await this.onFind(intent)
       return
     }
+    // The focused breadcrumbs take only their commands' keys, as VS Code's.
+    if (this.focus === "breadcrumbs") return
     const preview = this.activePreview()
     if (preview) return this.onPreviewKey(preview, k)
     const action = editorAction(k)
@@ -3215,7 +3217,8 @@ export class Workbench {
     const line = p.topLine()
     await this.openFile(p.resource)
     const tab = this.activeTab()
-    if (tab) await this.command({ type: "scroll", lines: line - tab.frame.top }, tab)
+    // A buffer line: the server maps it past folded lines.
+    if (tab) await this.command({ type: "scrollTo", line }, tab)
   }
 
   /** Closes a preview's tab; an empty side group goes away. */
@@ -3279,7 +3282,8 @@ export class Workbench {
     if (line === tab.frame.top) return
     // The editor's state that this scroll brings does not scroll the preview back.
     p.expectTop = line
-    await this.command({ type: "scroll", lines: line - tab.frame.top }, tab)
+    // A buffer line: the server maps it past folded lines.
+    await this.command({ type: "scrollTo", line }, tab)
     p.expectTop = null
   }
 

@@ -36,6 +36,7 @@ pub fn apply(doc: &mut Document, command: EditorCommand) {
         EditorCommand::CollapseCursors => doc.edit(Buffer::collapse_to_primary),
         EditorCommand::Click { row, col, extend } => doc.click(row as usize, col as usize, extend),
         EditorCommand::Scroll { lines } => doc.scroll(lines as isize),
+        EditorCommand::ScrollTo { line } => doc.scroll_to(line as usize),
         EditorCommand::Resize { width, height } => doc.resize(width as usize, height as usize),
         EditorCommand::Select { line, start, end } => doc.select_in_line(line as usize, start as usize, end as usize),
         EditorCommand::NextTabstop => doc.next_tabstop(),

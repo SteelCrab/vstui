@@ -9,6 +9,7 @@ import { createRequire } from "node:module"
 import { existsSync, readFileSync } from "node:fs"
 import { join, sep } from "node:path"
 import { currentLocale, loadLocale, t } from "../l10n"
+import { MAX_FOLDING_RANGES, MAX_SYMBOL_DEPTH, MAX_SYMBOLS } from "../symbols"
 import { Gallery, DEFAULT_GALLERY } from "./gallery"
 import { knownLanguages, languageIdOf } from "./languages"
 import { contributedSettings, runsUntrusted, type ExtensionManifest, type LanguageContribution } from "./manifest"
@@ -921,10 +922,6 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
 }
 
 const TIMED_OUT = Symbol("timed out")
-/** The most symbols and folding ranges taken from a provider. */
-const MAX_SYMBOLS = 10_000
-const MAX_SYMBOL_DEPTH = 64
-const MAX_FOLDING_RANGES = 100_000
 
 type RangeLike = { start: { line: number; character: number }; end: { line: number; character: number } }
 

@@ -760,6 +760,8 @@ pub enum EditorCommand {
     /// A click at a cell of the editor area, counted from its top left.
     Click { row: u32, col: u32, extend: bool },
     Scroll { lines: i32 },
+    /// Puts a buffer line (from 0) at the top; a folded one shows its header.
+    ScrollTo { line: u32 },
     Resize { width: u32, height: u32 },
     /// Clipboard text. `linewise` text goes above the line of each empty
     /// selection; see `CopyResult`.

@@ -9,6 +9,7 @@ import { ImageRenderable, TextAttributes, type NativeImage, type Renderable, typ
 import type { TestRendererSetup } from "@opentui/core/testing"
 import { loadIconMasks, type Mask } from "../src/activity-icons"
 import { iconSet, type ActivityItem } from "../src/panels"
+import { symbolIcon } from "../src/outline"
 
 /** A cell in SVG pixels. */
 const CELL_W = 9
@@ -142,6 +143,10 @@ const CODICONS: Map<string, ActivityItem> = new Map(
 )
 let masks: Record<string, Mask> | null | undefined
 
+/** The codicons of symbol kinds (Outline, breadcrumbs) have no icon file:
+ * they are drawn as the letter the UI shows without a Nerd Font. */
+const SYMBOL_LETTERS: Map<string, string> = new Map(Array.from({ length: 26 }, (_, i) => [symbolIcon(i + 1, true), symbolIcon(i + 1, false)]))
+
 function codiconPng(item: ActivityItem, fg: string): Uint8Array | null {
   masks ??= loadIconMasks([...CODICONS.values()])
   const mask = masks?.[item]
@@ -266,7 +271,8 @@ export function frameSvg(t: TestRendererSetup, options: FrameOptions): string {
         }
         run = ""
       }
-      for (const ch of span.text) {
+      for (const glyph of span.text) {
+        const ch = SYMBOL_LETTERS.get(glyph) ?? glyph
         const w = Bun.stringWidth(ch)
         if (covered.has(`${col},${row}`)) {
           flush()

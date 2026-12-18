@@ -227,6 +227,8 @@ impl Document {
     /// selection that starts in folded lines unfolds them, as VS Code. The
     /// view does not follow the cursor.
     fn apply(&mut self, f: impl FnOnce(&mut Buffer)) {
+        // A cheap copy: a rope shares its unchanged parts.
+        let before = self.buffer.text().clone();
         f(&mut self.buffer);
         let edits = self.buffer.take_edits();
         if let Some(syntax) = &mut self.syntax {
@@ -239,8 +241,11 @@ impl Document {
             self.version += 1;
             diagnostic::shift(&mut self.diagnostics, &edits);
             self.refresh_changes();
-            self.folding.edited(&edits);
-            self.refresh_folding();
+            let unfolded = self.folding.edited(&edits);
+            let (text, tab_width) = (self.buffer.text(), self.buffer.tab_width());
+            if unfolded || !self.folding.still_right(&before, text, &edits, tab_width, &self.fold_rules) {
+                self.refresh_folding();
+            }
         }
         self.reveal_selections();
         if let Some(session) = &mut self.snippet {
@@ -499,6 +504,13 @@ impl Document {
     /// Scrolls without moving the cursor, as a mouse wheel does.
     pub fn scroll(&mut self, lines: isize) {
         self.view.scroll_by(&self.buffer, lines, self.folding.hidden());
+    }
+
+    /// Scrolls so that a buffer line is at the top, as a Markdown preview's
+    /// place asks; a folded line counts as its header. The cursor stays.
+    pub fn scroll_to(&mut self, line: usize) {
+        let count = self.buffer.text().len_lines();
+        self.view.top = folding::shown(self.folding.hidden(), line.min(count - 1));
     }
 
     /// The buffer line shown at a row of the text area; past the text, the
@@ -1247,6 +1259,52 @@ mod tests {
     }
 
     #[test]
+    fn typing_inside_lines_keeps_the_ranges_without_reading_every_line() {
+        let text = "fn a() {\n    let x = 1;\n    if x {\n        y();\n    }\n}\n\n// #region r\nfn b() {}\n// #endregio\n";
+        let (_dir, mut doc) = open_with(text);
+        doc.set_language_id(Some("rust".into()));
+        doc.resize(40, 20);
+        doc.edit(|b| b.click(2, 0, false));
+        doc.fold(FoldAction::Fold);
+        let pairs = |doc: &Document| doc.folds().map(|(r, folded)| (r.start, r.end, folded)).collect::<Vec<_>>();
+        assert_eq!(pairs(&doc), [(0, 4, false), (2, 3, true)]);
+        // `scanned`: whether the edit made the ranges be worked out from every line.
+        let step = |doc: &mut Document, edit: &dyn Fn(&mut Buffer), scanned: bool, what: &str| {
+            let before = doc.folding.scans();
+            doc.edit(|b| edit(b));
+            assert_eq!(doc.folding.scans() > before, scanned, "{what}");
+            assert!(doc.folding.as_refreshed(doc.buffer.text(), doc.buffer.tab_width(), &doc.fold_rules), "{what}");
+        };
+        step(&mut doc, &|b| b.click(1, 9, false), false, "a click");
+        step(&mut doc, &|b| b.insert("z"), false, "a char inside a line");
+        step(&mut doc, &|b| b.click(2, 6, false), false, "a click on a folded header");
+        step(&mut doc, &|b| b.insert("y"), false, "a char inside a folded header");
+        assert_eq!(pairs(&doc), [(0, 4, false), (2, 3, true)], "it stays folded");
+        step(&mut doc, &|b| b.click(0, 5, false), false, "a click");
+        step(&mut doc, &|b| b.add_cursor(Motion::Down), false, "a second cursor");
+        step(&mut doc, &|b| b.insert("q"), false, "a char on two lines");
+        step(&mut doc, &|b| b.backspace(), false, "a char gone on two lines");
+        step(&mut doc, &|b| b.click(0, 0, false), false, "a click at a header's start");
+        step(&mut doc, &|b| b.insert("w"), false, "a char at a header's start");
+        step(&mut doc, &|b| b.click(1, 0, false), false, "a click");
+        step(&mut doc, &|b| b.insert(" "), true, "a deeper indentation");
+        step(&mut doc, &|b| b.click(6, 0, false), false, "a click on a blank line");
+        step(&mut doc, &|b| b.insert("x"), true, "a blank line with text");
+        step(&mut doc, &|b| b.click(9, 99, false), false, "a click");
+        step(&mut doc, &|b| b.insert("n"), true, "an end marker");
+        assert!(pairs(&doc).contains(&(7, 9, false)), "{:?}", pairs(&doc));
+        step(&mut doc, &|b| b.insert("\n"), true, "a new line");
+        step(&mut doc, &|b| b.click(2, 99, false), false, "a click at a folded header's end");
+        step(&mut doc, &|b| b.insert("v"), true, "a char where the ellipsis is unfolds the range");
+        assert_eq!(pairs(&doc)[..2], [(0, 4, false), (2, 3, false)]);
+        // A provider's ranges stay on their lines too.
+        assert!(doc.provide_folds(doc.version(), Some(vec![FoldRange { start: 0, end: 4, kind: None }])));
+        step(&mut doc, &|b| b.click(0, 3, false), false, "a click");
+        step(&mut doc, &|b| b.insert("p"), false, "a char in a provided header");
+        assert_eq!(pairs(&doc), [(0, 4, false)]);
+    }
+
+    #[test]
     fn edits_above_a_fold_move_it() {
         let (_dir, mut doc) = code();
         doc.edit(|b| b.click(2, 0, false));
@@ -1302,6 +1360,32 @@ mod tests {
         // A fold command keeps the cursor on screen.
         doc.fold(FoldAction::Fold);
         assert_eq!(numbers(&doc)[0], 1);
+    }
+
+    #[test]
+    fn enter_at_the_end_of_an_open_header_keeps_a_provided_range_on_its_header() {
+        let (_dir, mut doc) = open_with("fn a() {\n    x\n}\n");
+        assert!(doc.provide_folds(doc.version(), Some(vec![FoldRange { start: 0, end: 1, kind: None }])));
+        doc.move_cursors(Motion::LineEnd, false);
+        doc.edit(|b| b.insert("\n"));
+        assert_eq!(doc.folds().map(|(r, _)| (r.start, r.end)).collect::<Vec<_>>(), [(0, 2)]);
+        doc.move_cursors(Motion::Up, false);
+        doc.fold(FoldAction::Fold);
+        assert_eq!(numbers(&doc), [1, 4, 5], "the header folds its range");
+    }
+
+    #[test]
+    fn scroll_to_puts_a_buffer_line_at_the_top_past_folded_lines() {
+        let (_dir, mut doc) = open_with("a\n  b\n  c\n  d\ne\nf\ng\nh\n");
+        doc.resize(40, 3);
+        doc.fold(FoldAction::FoldAll);
+        assert_eq!(numbers(&doc), [1, 5, 6]);
+        doc.scroll_to(5);
+        assert_eq!(numbers(&doc), [6, 7, 8], "buffer line 5 at the top, not 5 shown lines down");
+        doc.scroll_to(2);
+        assert_eq!(numbers(&doc)[0], 1, "a folded line counts as its header");
+        doc.scroll_to(99);
+        assert_eq!(numbers(&doc)[0], 9);
     }
 
     #[test]

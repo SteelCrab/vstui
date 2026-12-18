@@ -750,6 +750,47 @@ fn folding_ranges_are_none_without_a_provider_or_a_result() {
 }
 
 #[test]
+fn folding_range_requests_give_way_to_newer_ones_of_their_document_and_have_a_time_limit() {
+    // The fake answers for b.rs at once and never for a.rs.
+    let ranges = handler(|m, out| {
+        (method(m) == "textDocument/foldingRange").then(|| {
+            if m["params"]["textDocument"]["uri"].as_str().unwrap().ends_with("b.rs") {
+                out.push(reply(m, json!([{"startLine": 0, "endLine": 1}])));
+            }
+            true
+        })
+    });
+    let mut h = H::new(&[("a.rs", "fn a() {\n    x\n}\n"), ("b.rs", "fn b() {\n    y\n}\n")], ranges);
+    let a = h.open("a.rs");
+    let b = h.open("b.rs");
+    h.received("textDocument/didOpen", 2);
+    let first = h.send("language/foldingRanges", json!({"bufferId": a}));
+    let other = h.send("language/foldingRanges", json!({"bufferId": b}));
+    let started = Instant::now();
+    let second = h.send("language/foldingRanges", json!({"bufferId": a}));
+    // The older request of a.rs is answered at once and cancelled; b.rs's is not.
+    assert_eq!(h.reply(first), json!({"ranges": null}));
+    let asked = h.received("textDocument/foldingRange", 1)["id"].clone();
+    assert_eq!(h.received("$/cancelRequest", 1)["params"]["id"], asked);
+    assert_eq!(h.reply(other)["ranges"], json!([{"startLine": 0, "endLine": 1}]));
+    // The newer one does not wait for ever, and nothing is told: nobody waits on it.
+    assert_eq!(h.reply(second), json!({"ranges": null}));
+    assert!(started.elapsed() < ANSWER_LIMIT + SLACK, "it waited {:?}", started.elapsed());
+    assert!(!h.lines.iter().any(|l| l["method"] == "language/message"), "{:#?}", h.lines);
+    // While the server starts, a request waits only so long, and quietly too.
+    let mut h = H::with(&[("a.rs", "x\n")], None, never("initialize"), &[]);
+    let id = h.open("a.rs");
+    let started = Instant::now();
+    let older = h.send("language/foldingRanges", json!({"bufferId": id}));
+    let newer = h.send("language/foldingRanges", json!({"bufferId": id}));
+    // A newer request of the document answers the older waiting one at once.
+    assert!(h.lines.iter().any(|l| l["id"] == older && l["result"] == json!({"ranges": null})), "{:#?}", h.lines);
+    assert_eq!(h.reply(newer), json!({"ranges": null}));
+    assert!(started.elapsed() < ANSWER_LIMIT + SLACK, "it waited {:?}", started.elapsed());
+    assert!(!h.lines.iter().any(|l| l["method"] == "language/message"), "{:#?}", h.lines);
+}
+
+#[test]
 fn watched_files_are_filtered_by_the_registered_watchers() {
     let watch = handler(|m, out| match method(m) {
         "textDocument/didOpen" => {

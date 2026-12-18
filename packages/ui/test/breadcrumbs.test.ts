@@ -15,10 +15,11 @@ const sym = (name: string, depth: number, startLine: number, endLine: number, ki
   endLine,
 })
 
-/** The bar's text as drawn: the placed segments with separators, after "… › " when cut. */
-function drawn(texts: string[], cells: number): string {
-  const { lead, placed } = layoutBreadcrumbs(texts, cells)
-  return (lead ? `…${SEPARATOR}` : "") + placed.map((p) => p.text).join(SEPARATOR)
+/** The bar's text as drawn: the placed segments with separators, after
+ * "… › " and before " › …" when cut there. */
+function drawn(texts: string[], cells: number, active = -1): string {
+  const { lead, trail, placed } = layoutBreadcrumbs(texts, cells, active)
+  return (lead ? `…${SEPARATOR}` : "") + placed.map((p) => p.text).join(SEPARATOR) + (trail ? `${SEPARATOR}…` : "")
 }
 
 describe("breadcrumbSegments", () => {
@@ -71,6 +72,26 @@ describe("layoutBreadcrumbs", () => {
     expect(width(at80)).toBeLessThanOrEqual(78)
     expect(at80.endsWith("파일.ts › ƒ 함수")).toBe(true)
     expect(at80).toContain("…")
+  })
+
+  test("the segment with the keyboard focus is always placed: the bar is laid out around it", () => {
+    const texts = ["프로젝트", "소스코드", "모듈", "サーバー", "設定ファイル", "구성요소.rs", "ƒ 初期化する関数"]
+    const first = layoutBreadcrumbs(texts, 40, 0)
+    expect(first.placed[0]).toMatchObject({ index: 0, text: "프로젝트", start: 0 })
+    expect(first.lead).toBe(false)
+    expect(first.trail).toBe(true)
+    const out = drawn(texts, 40, 0)
+    expect(width(out)).toBeLessThanOrEqual(40)
+    expect(out.startsWith("프로젝트 › 소스코드")).toBe(true)
+    expect(out.endsWith(`${SEPARATOR}…`)).toBe(true)
+    // A segment in the middle: cut on both sides, and it is there.
+    const middle = layoutBreadcrumbs(texts, 30, 3)
+    expect(middle.placed.some((p) => p.index === 3 && p.text === "サーバー")).toBe(true)
+    expect(width(drawn(texts, 30, 3))).toBeLessThanOrEqual(30)
+    // A focused segment the default layout shows changes nothing.
+    expect(layoutBreadcrumbs(texts, 40, 6)).toEqual(layoutBreadcrumbs(texts, 40))
+    // Each placed segment's cells are where the drawn text has it.
+    for (const p of first.placed) expect(width(out.slice(0, out.indexOf(p.text)))).toBe(p.start)
   })
 
   test("a last segment wider than the bar is cut from the left; a wide char is never cut in half", () => {

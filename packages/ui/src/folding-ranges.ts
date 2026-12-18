@@ -14,6 +14,8 @@ export class FoldingRangeSource {
   /** The question out now. */
   private asking: { bufferId: number; version: number; key: string } | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** The buffer, version and key the timer will ask for. */
+  private pending = ""
   private key = ""
   private disposed = false
 
@@ -27,7 +29,10 @@ export class FoldingRangeSource {
 
   /** The active editor now, after any change. `key` is what else the
    * ranges come from (running language servers, extensions, settings);
-   * `asking` is false when providers are not used. */
+   * `asking` is false when providers are not used. Ranges are asked once
+   * the text stopped changing for `delay` ms; each change waits again, as
+   * VS Code's delayer does. Meanwhile the server moves the last ranges
+   * with the edits. */
   follow(tab: BufferState | null, key: string, asking: boolean): void {
     this.key = key
     if (!tab || !asking) return
@@ -35,7 +40,10 @@ export class FoldingRangeSource {
     if (given && given.version === tab.version && given.key === key) return
     const out = this.asking
     if (out && out.bufferId === tab.bufferId && out.version === tab.version && out.key === key) return
-    if (this.timer) return
+    const target = `${tab.bufferId}:${tab.version}:${key}`
+    if (this.timer && this.pending === target) return
+    if (this.timer) clearTimeout(this.timer)
+    this.pending = target
     const wait = given ? this.delay : 0
     this.timer = setTimeout(() => {
       this.timer = null
@@ -55,9 +63,13 @@ export class FoldingRangeSource {
     // Edited meanwhile: the next question is for the new text.
     if (now?.bufferId !== tab.bufferId || now.version !== tab.version) return this.follow(now, this.key, true)
     const before = this.given.get(tab.bufferId)
-    this.given.set(tab.bufferId, { version: tab.version, key, provided: ranges !== null })
+    // No answer, as from a request that ran out of time or gave way to a
+    // newer one, while the same providers gave ranges before: those stay,
+    // and the server moves them with the edits.
+    const kept = ranges === null && before?.provided === true && before.key === key
+    this.given.set(tab.bufferId, { version: tab.version, key, provided: ranges !== null || kept })
     // Indentation folds already where no provider ever gave ranges.
-    if (ranges === null && !before?.provided) return
+    if (kept || (ranges === null && !before?.provided)) return
     await this.apply(tab, ranges)
   }
 

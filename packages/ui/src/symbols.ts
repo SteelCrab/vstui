@@ -61,11 +61,16 @@ export type SymbolNode = { item: SymbolItem; children: SymbolNode[]; parent: Sym
 export function symbolTree(items: SymbolItem[]): SymbolNode[] {
   const roots: SymbolNode[] = []
   const stack: SymbolNode[] = []
+  // By parent (null: the roots), how many children have each name so far.
+  const names = new Map<SymbolNode | null, Map<string, number>>()
   for (const item of items) {
     while (stack.length > 0 && stack[stack.length - 1]!.item.depth >= item.depth) stack.pop()
     const parent = stack[stack.length - 1] ?? null
     const siblings = parent ? parent.children : roots
-    const same = siblings.filter((s) => s.item.name === item.name).length
+    let counts = names.get(parent)
+    if (!counts) names.set(parent, (counts = new Map()))
+    const same = counts.get(item.name) ?? 0
+    counts.set(item.name, same + 1)
     const key = `${parent ? `${parent.key}/` : ""}${item.name}#${same}`
     const node: SymbolNode = { item, children: [], parent, key }
     siblings.push(node)
@@ -104,6 +109,8 @@ export class DocumentSymbols {
   /** The question out now, by buffer and version. */
   private asking: { bufferId: number; version: number; key: string; answer: Promise<SymbolItem[]> } | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** The buffer, version and key the timer will ask for. */
+  private pending = ""
   /** What else the symbols depend on, such as the running language servers. */
   private key = ""
   private disposed = false
@@ -126,9 +133,11 @@ export class DocumentSymbols {
     this.asking = { bufferId: tab.bufferId, version: tab.version, key, answer }
     const items = await answer
     if (this.asking?.answer === answer) this.asking = null
-    // A later version may have come in meanwhile; it is kept.
+    // A later version may have come in meanwhile; it is kept. An answer
+    // for a tab no longer shown is not kept either: the shown tab's stay.
     const newer = this.known && this.known.bufferId === tab.bufferId && this.known.version > tab.version
-    if (!newer && !this.disposed) {
+    const shown = this.current()?.bufferId === tab.bufferId
+    if (!newer && shown && !this.disposed) {
       this.known = { bufferId: tab.bufferId, version: tab.version, items, roots: symbolTree(items) }
       this.knownKey = key
       this.changed()
@@ -146,14 +155,22 @@ export class DocumentSymbols {
     return this.known && this.known.bufferId === bufferId ? this.known : null
   }
 
-  /** The active editor now, after any change: asks again a moment after
-   * its text or `key` (what else the symbols come from) changed. */
+  /** The active editor now, after any change: asks again once its text
+   * or `key` (what else the symbols come from) stopped changing for
+   * `delay` ms. Each change waits again, as VS Code's delayer does: no
+   * question goes out while typing goes on; the views keep the last
+   * symbols meanwhile. */
   follow(tab: BufferState | null, key: string): void {
     this.key = key
     if (!tab) return
     const known = this.known
     if (known && known.bufferId === tab.bufferId && known.version === tab.version && this.fresh()) return
-    if (this.timer) return
+    const asking = this.asking
+    if (asking && asking.bufferId === tab.bufferId && asking.version === tab.version && asking.key === key) return
+    const target = `${tab.bufferId}:${tab.version}:${key}`
+    if (this.timer && this.pending === target) return
+    if (this.timer) clearTimeout(this.timer)
+    this.pending = target
     // A tab just shown is asked at once; an edit waits for typing to pause.
     const wait = known?.bufferId === tab.bufferId ? this.delay : 0
     this.timer = setTimeout(() => {

@@ -68,38 +68,67 @@ function tail(s: string, max: number): string {
   return ELLIPSIS + out
 }
 
+/** Where the segments go: `lead` and `trail` are a "… › " before them and
+ * a " › …" after them, for segments left out. */
+export type BreadcrumbsLayout = { lead: boolean; trail: boolean; placed: PlacedSegment[] }
+
 /** Lays segments out in `cells`. When they do not fit, the first ones
  * give way to "…": the last segments, the file and the symbols at the
- * cursor, stay. A last segment wider than the bar is cut from the left. */
-export function layoutBreadcrumbs(texts: string[], cells: number): { lead: boolean; placed: PlacedSegment[] } {
-  if (texts.length === 0 || cells <= 0) return { lead: false, placed: [] }
-  const total = texts.reduce((sum, s) => sum + width(s), 0) + width(SEPARATOR) * (texts.length - 1)
+ * cursor, stay. A last segment wider than the bar is cut from the left.
+ * The segment with the keyboard focus (`active`) is always placed: when
+ * it is one of those left out, the bar starts at it, as VS Code scrolls
+ * its breadcrumbs to the focused item. */
+export function layoutBreadcrumbs(texts: string[], cells: number, active = -1): BreadcrumbsLayout {
+  if (texts.length === 0 || cells <= 0) return { lead: false, trail: false, placed: [] }
+  const sep = width(SEPARATOR)
+  const total = texts.reduce((sum, s) => sum + width(s), 0) + sep * (texts.length - 1)
+  // "… › " comes first; segments go from the left until the rest fits.
+  const prefix = width(ELLIPSIS) + sep
   let first = 0
-  let lead = false
   if (total > cells) {
-    lead = true
-    // "… › " comes first; segments go from the left until the rest fits.
-    const prefix = width(ELLIPSIS) + width(SEPARATOR)
     let used = total
     while (first < texts.length - 1 && prefix + used > cells) {
-      used -= width(texts[first]!) + width(SEPARATOR)
+      used -= width(texts[first]!) + sep
       first++
     }
   }
+  if (active >= 0 && active < first) return fromActive(texts, cells, active)
+  const lead = total > cells
   const placed: PlacedSegment[] = []
-  let x = lead ? width(ELLIPSIS) + width(SEPARATOR) : 0
+  let x = lead ? prefix : 0
   for (let i = first; i < texts.length; i++) {
-    if (i > first) x += width(SEPARATOR)
+    if (i > first) x += sep
     const text = tail(texts[i]!, cells - x)
     placed.push({ index: i, text, start: x, end: x + width(text) })
     x += width(text)
   }
   // Only the last segment is left and even it is cut: no "… › " before it.
-  if (lead && first === texts.length - 1 && width(texts[first]!) + width(ELLIPSIS) + width(SEPARATOR) > cells) {
+  if (lead && first === texts.length - 1 && width(texts[first]!) + prefix > cells) {
     const text = tail(texts[first]!, cells)
-    return { lead: false, placed: [{ index: first, text, start: 0, end: width(text) }] }
+    return { lead: false, trail: false, placed: [{ index: first, text, start: 0, end: width(text) }] }
   }
-  return { lead, placed }
+  return { lead, trail: false, placed }
+}
+
+/** The bar from the focused segment on: as many segments as fit, then
+ * " › …" when some are left out. */
+function fromActive(texts: string[], cells: number, active: number): BreadcrumbsLayout {
+  const sep = width(SEPARATOR)
+  const suffix = sep + width(ELLIPSIS)
+  const room = (i: number) => (i < texts.length - 1 ? suffix : 0)
+  // No "… › " when it leaves the focused segment no room.
+  const lead = active > 0 && width(ELLIPSIS) + sep + 2 + room(active) <= cells
+  let x = lead ? width(ELLIPSIS) + sep : 0
+  const placed: PlacedSegment[] = []
+  for (let i = active; i < texts.length; i++) {
+    const gap = i > active ? sep : 0
+    if (i > active && x + gap + width(texts[i]!) + room(i) > cells) break
+    x += gap
+    const text = i === active ? tail(texts[i]!, cells - x - room(i)) : texts[i]!
+    placed.push({ index: i, text, start: x, end: x + width(text) })
+    x += width(text)
+  }
+  return { lead, trail: placed.at(-1)!.index < texts.length - 1, placed }
 }
 
 /** The breadcrumbs bar. `active` is the segment with the keyboard focus,
@@ -125,10 +154,12 @@ export class BreadcrumbsBar extends Renderable {
     fill(buf, this.x, this.y, this.width, 1, bg)
     const texts = this.segments.map((s) => segmentText(s, this.nerd))
     // A margin on the left, as the tabs' text has.
-    const { lead, placed } = layoutBreadcrumbs(texts, this.width - 2)
+    const { lead, trail, placed } = layoutBreadcrumbs(texts, this.width - 2, this.active)
     this.placed = placed.map((p) => ({ ...p, start: p.start + 1, end: p.end + 1 }))
     const dim = color(theme.breadcrumbFg)
     if (lead) buf.drawText(ELLIPSIS + SEPARATOR, this.x + 1, this.y, dim, bg)
+    const end = this.placed.at(-1)?.end
+    if (trail && end !== undefined) buf.drawText(SEPARATOR + ELLIPSIS, this.x + end, this.y, dim, bg)
     for (const p of this.placed) {
       if (p.index > (placed[0]?.index ?? 0)) buf.drawText(SEPARATOR, this.x + p.start - width(SEPARATOR), this.y, dim, bg)
       const focused = p.index === this.active

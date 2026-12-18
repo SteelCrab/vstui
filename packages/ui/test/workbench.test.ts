@@ -9,6 +9,7 @@ import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } f
 import type { RemoteFolder } from "@vstui/protocol"
 import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
+import { width } from "../src/draw"
 import { ACTIVITY_WIDTH } from "../src/panels"
 import type { TaskTerminal, TaskTerminalSpec } from "../src/task-runner"
 import { STALL_MS, Workbench } from "../src/workbench"
@@ -3165,6 +3166,40 @@ describe("markdown preview", () => {
     await until(t, (f) => !f.includes("Preview README.md"), "the side preview closed")
   })
 
+  test("with a block folded above, the editor follows the preview to the same line", async () => {
+    const items = Array.from({ length: 40 }, (_, i) => `- Item ${i + 1}`)
+    const text = ["```sh", "a", "b", "c", "d", "```", ...items, ""].join("\n")
+    const { t } = await setup("list.md", { files: { "list.md": text }, size, kitty: true })
+    await shows(t, "- Item 1")
+    // The fence folds once Markdown's ranges came: five lines hidden.
+    let folded = false
+    for (let i = 0; i < 20 && !folded; i++) {
+      t.mockInput.pressKey("[", { ctrl: true, shift: true })
+      const deadline = Date.now() + 500
+      while (!folded && Date.now() < deadline) {
+        await t.renderOnce()
+        folded = t.captureCharFrame().includes("```sh …")
+        await Bun.sleep(10)
+      }
+    }
+    expect(folded).toBe(true)
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("v")
+    await until(t, (f) => f.includes("Preview list.md") && halves(f).right.some((r) => r.includes("Item 3")), "the side preview")
+    // The preview scrolls a page down (Ctrl+2 focuses it): the editor's top line is the preview's.
+    t.mockInput.pressKey("2", { ctrl: true })
+    t.mockInput.pressKey("END")
+    const item = (row: string | undefined) => /Item (\d+)\b/.exec(row ?? "")?.[1]
+    await until(
+      t,
+      (f) => {
+        const top = item(halves(f).right[1])
+        return top !== undefined && Number(top) > 5 && item(halves(f).left[2]) === top
+      },
+      "the editor at the preview's top item",
+    )
+  })
+
   test("Ctrl+K V in the focused side preview closes it, and Ctrl+W closes a preview's tab", async () => {
     const { t } = await setup("README.md", { files, size, kitty: true })
     await shows(t, "# Project")
@@ -3856,6 +3891,54 @@ describe("folding, outline and breadcrumbs", () => {
     t.mockInput.pressEnter()
     await shows(t, "fn util() {}")
     await shows(t, "src › util.rs")
+  })
+
+  test("while the breadcrumbs have the focus, keys no command of theirs takes leave the file alone", async () => {
+    const { t } = await setup("src/main.rs", { files: { "src/main.rs": "fn helper() {\n}\n" }, size, kitty: true })
+    await shows(t, "fn helper")
+    // No side bar: its file tree has the same names as the folder picker.
+    t.mockInput.pressKey("b", { ctrl: true })
+    t.mockInput.pressKey(";", { ctrl: true, shift: true })
+    await t.mockInput.typeText("zz")
+    // Escape gives the editor the focus back: its keys type again.
+    t.mockInput.pressEscape()
+    await t.mockInput.typeText("y")
+    await shows(t, "yfn helper() {")
+    // Escape from a segment's picker leaves the focus on the bar.
+    t.mockInput.pressKey(".", { ctrl: true, shift: true })
+    await shows(t, "  main.rs")
+    t.mockInput.pressEscape()
+    await until(t, (f) => !f.includes("  main.rs"), "the picker closed")
+    await t.mockInput.typeText("zz")
+    t.mockInput.pressEscape()
+    await t.mockInput.typeText("w")
+    const frame = await shows(t, "ywfn helper() {")
+    expect(frame).not.toContain("zz")
+  })
+
+  test("the segment with the keyboard focus is always drawn, highlighted, in a cut bar", async () => {
+    const path = "아주긴폴더이름/또다른긴폴더이름입니다/문서.md"
+    const text = "# 첫 제목\n\n## 두번째 수준의 아주 긴 한국어 제목입니다\n\n본문입니다.\n"
+    const { t } = await setup(path, { files: { [path]: text }, size: { width: 80, height: 24 }, kitty: true })
+    await shows(t, "본문입니다.")
+    t.mockInput.pressKey("b", { ctrl: true })
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("down")
+    await until(t, (f) => f.includes("Ln 5, Col 1") && f.includes("## 두번째 수준의 아주 긴 한국어 제목입니다"), "the cursor in the section")
+    const barRow = (f: string) => f.split("\n")[1] ?? ""
+    await until(t, (f) => barRow(f).includes("…") && !barRow(f).includes("아주긴폴더이름"), "a bar cut on the left")
+    t.mockInput.pressKey(";", { ctrl: true, shift: true })
+    for (let i = 0; i < 4; i++) t.mockInput.pressArrow("left")
+    // The first folder shows, in the focused segment's colors.
+    const frame = await until(t, (f) => barRow(f).includes("아주긴폴더이름"), "the focused first folder")
+    // Cells, not string indexes: the names are wide chars.
+    const row = barRow(frame)
+    const name = width(row.slice(0, row.indexOf("아주긴폴더이름")))
+    const separator = width(row.slice(0, row.indexOf("›", row.indexOf("아주긴폴더이름"))))
+    expect(separator).toBeGreaterThan(name)
+    expect(bgAt(t, name, 1)).not.toBe(bgAt(t, separator, 1))
+    // Enter lists the workspace folder: the folder in the bar is the one chosen.
+    t.mockInput.pressEnter()
+    await shows(t, "▸ 아주긴폴더이름")
   })
 
   test("an extension's folding range and symbol providers feed folding, the outline and the breadcrumbs", async () => {
