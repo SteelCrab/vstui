@@ -86,6 +86,7 @@ methods! {
     "language/rename" => LanguageRename(RenameParams) -> EditResult;
     "language/format" => LanguageFormat(BufferRef) -> BufferState;
     "language/symbols" => LanguageSymbols(BufferRef) -> SymbolsResult;
+    "language/foldingRanges" => LanguageFoldingRanges(BufferRef) -> FoldingRangesResult;
     "language/restart" => LanguageRestart(LanguageRestartParams) -> Empty;
     "terminal/create" => TerminalCreate(TerminalCreateParams) -> TerminalCreateResult;
     "terminal/input" => TerminalInput(TerminalInputParams) -> Empty;
@@ -105,6 +106,7 @@ methods! {
     "buffer/reveal" => BufferReveal(BufferRevealParams) -> BufferState;
     "buffer/openVirtual" => BufferOpenVirtual(OpenVirtualParams) -> BufferState;
     "buffer/setText" => BufferSetText(SetTextParams) -> BufferState;
+    "buffer/setFoldingRanges" => BufferSetFoldingRanges(SetFoldingRangesParams) -> BufferState;
     "fs/stat" => FsStat(FsPath) -> FsStatResult;
     "fs/readFile" => FsReadFile(FsPath) -> FsReadFileResult;
     "fs/writeFile" => FsWriteFile(FsWriteFileParams) -> Empty;
@@ -771,6 +773,39 @@ pub enum EditorCommand {
     PrevTabstop,
     /// Ends snippet mode (Escape).
     LeaveSnippet,
+    /// Folds or unfolds ranges; VS Code's `editor.fold` and the like.
+    Folding {
+        command: FoldingCommand,
+    },
+}
+
+/// VS Code's folding commands. Those without a line act at the first line
+/// of each selection.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum FoldingCommand {
+    /// `editor.fold`: the innermost unfolded range.
+    Fold,
+    /// `editor.unfold`.
+    Unfold,
+    /// `editor.toggleFold`.
+    ToggleFold,
+    FoldRecursively,
+    UnfoldRecursively,
+    FoldAll,
+    UnfoldAll,
+    /// `editor.foldLevel1` … `7`: the ranges at a nesting level that hold
+    /// no selection.
+    FoldLevel {
+        level: u32,
+    },
+    FoldAllBlockComments,
+    FoldAllMarkerRegions,
+    UnfoldAllMarkerRegions,
+    /// A click on the fold marker of a line, 1-based as `RenderLine.number`.
+    ToggleLine {
+        line: u32,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -1167,6 +1202,48 @@ pub struct RenderLine {
     #[ts(as = "Option<Vec<ProblemMark>>", optional)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ProblemMark>,
+    /// The line starts a range that can fold; left out when it does not.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<FoldMark>,
+}
+
+/// A gutter fold marker: VS Code's ⌄ (expanded) or › (collapsed).
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FoldMark {
+    Expanded,
+    Collapsed,
+}
+
+/// A range that can fold: VS Code's `FoldingRange`. Lines are 0-based;
+/// `end_line` is the last line it hides.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldingRangeItem {
+    pub start_line: u32,
+    pub end_line: u32,
+    /// `comment`, `imports` or `region`.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldingRangesResult {
+    /// `None` when no language server of the buffer gives folding ranges.
+    pub ranges: Option<Vec<FoldingRangeItem>>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SetFoldingRangesParams {
+    pub buffer_id: u32,
+    /// The text version the ranges are for; ranges for another are dropped.
+    pub version: u32,
+    /// The providers' ranges; `None` folds by indentation.
+    pub ranges: Option<Vec<FoldingRangeItem>>,
 }
 
 /// A gutter mark.

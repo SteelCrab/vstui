@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 use serde_json::Value;
-use vstui_core::buffer::Buffer;
 use vstui_core::document::{DiskChange, Document};
 use vstui_protocol::*;
 
@@ -313,9 +312,9 @@ impl Server {
                 if doc.read_only && p.cut {
                     return Err(documents::read_only_error());
                 }
-                let (text, linewise) = doc.buffer().copy_text();
+                let (text, linewise) = doc.copy_text();
                 if p.cut {
-                    doc.edit(Buffer::cut);
+                    doc.cut();
                 }
                 json(CopyResult { text, linewise, state: state(id, doc) })
             }),
@@ -333,6 +332,7 @@ impl Server {
             Request::BufferReveal(p) => self.buffer_reveal(p).and_then(json),
             Request::BufferOpenVirtual(p) => json(self.buffer_open_virtual(p)),
             Request::BufferSetText(p) => self.buffer_set_text(p).and_then(json),
+            Request::BufferSetFoldingRanges(p) => self.buffer_set_folding_ranges(p).and_then(json),
             Request::FsStat(p) => workspace_fs::stat(Path::new(&p.path)).and_then(json),
             Request::FsReadFile(p) => workspace_fs::read_file(Path::new(&p.path)).and_then(json),
             Request::FsWriteFile(p) => workspace_fs::write_file(&p).and_then(|_| json(Empty {})),
@@ -360,6 +360,7 @@ impl Server {
                 self.ask(Ask::Format { buffer: p.buffer_id, tab_size, insert_spaces })
             }
             Request::LanguageSymbols(p) => self.ask(Ask::Symbols(p)),
+            Request::LanguageFoldingRanges(p) => self.ask(Ask::FoldingRanges(p)),
             Request::LanguageRestart(p) => self.ask(Ask::Restart(p)),
             Request::TerminalCreate(p) => {
                 let settings = self.settings.effective().terminal;
@@ -640,6 +641,7 @@ impl Server {
         let mut doc = Document::open(&path).map_err(|e| io_error(&path, e))?;
         if let Some(e) = &self.applied {
             doc.set_indent(e.tab_size, e.insert_spaces);
+            configure_folding(&mut doc, e.folding);
         }
         doc.resize(params.width as usize, params.height as usize);
         doc.set_diff_base(staged_text(self.repo.as_ref(), &path).as_deref());
@@ -745,7 +747,8 @@ impl Server {
         ids.sort_unstable();
         for id in ids {
             let Some(doc) = self.docs.get_mut(&id) else { continue };
-            if doc.set_indent(effective.tab_size, effective.insert_spaces) {
+            let indent = doc.set_indent(effective.tab_size, effective.insert_spaces);
+            if configure_folding(doc, effective.folding) || indent {
                 states.push(state(id, doc));
             }
         }
@@ -1010,6 +1013,11 @@ fn staged_text(repo: Option<&git::Repo>, path: &Path) -> Option<String> {
 /// Numbers the states, in the order the server makes them.
 static STATE_SEQ: AtomicU32 = AtomicU32::new(1);
 
+/// Applies the folding settings to a document; whether they changed it.
+fn configure_folding(doc: &mut Document, folding: settings::FoldingSettings) -> bool {
+    doc.configure_folding(folding.enabled, folding.indentation_only, folding.max_regions)
+}
+
 fn state(id: u32, doc: &Document) -> BufferState {
     let buffer = doc.buffer();
     let head = buffer.primary().head;
@@ -1057,6 +1065,10 @@ fn state(id: u32, doc: &Document) -> BufferState {
                         .into_iter()
                         .map(|(start, end, severity)| ProblemMark { start: start as u32, end: end as u32, severity: severity_of(severity) })
                         .collect(),
+                    fold: l.fold.map(|mark| match mark {
+                        vstui_core::folding::FoldMark::Expanded => FoldMark::Expanded,
+                        vstui_core::folding::FoldMark::Collapsed => FoldMark::Collapsed,
+                    }),
                 })
                 .collect(),
             cursors: frame
@@ -1724,6 +1736,55 @@ mod tests {
         command(&mut server, id, EditorCommand::Scroll { lines: 5 });
         let state = command(&mut server, id, EditorCommand::Click { row: 2, col: 0, extend: false });
         assert_eq!(state.cursor_line, 8);
+    }
+
+    #[test]
+    fn folding_commands_hide_lines_and_clicks_map_past_them() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "fn a() {\n    b();\n    c();\n}\nfn d() {}\n").unwrap();
+        let id = open(&mut server, &path).buffer_id;
+        let numbers = |s: &BufferState| s.frame.lines.iter().map(|l| l.number).collect::<Vec<_>>();
+        let state = command(&mut server, id, EditorCommand::Folding { command: FoldingCommand::Fold });
+        assert_eq!(numbers(&state), [1, 4, 5, 6]);
+        assert_eq!(state.frame.lines[0].fold, Some(FoldMark::Collapsed));
+        let state = command(&mut server, id, EditorCommand::Click { row: 1, col: 0, extend: false });
+        assert_eq!(state.cursor_line, 4, "row 1 shows line 4");
+        let state = command(&mut server, id, EditorCommand::Folding { command: FoldingCommand::ToggleLine { line: 1 } });
+        assert_eq!(numbers(&state), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(state.frame.lines[0].fold, Some(FoldMark::Expanded));
+        let copy = ok(&mut server, Request::BufferCopy(CopyParams { buffer_id: id, cut: false }));
+        assert_eq!(copy["text"], "}\n");
+    }
+
+    #[test]
+    fn provided_folding_ranges_need_the_current_version() {
+        let (dir, mut server) = setup();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "a\nb\nc\nd\n").unwrap();
+        let state = open(&mut server, &path);
+        let range = FoldingRangeItem { start_line: 1, end_line: 3, kind: None };
+        let set = |server: &mut Server, version| {
+            let params = SetFoldingRangesParams { buffer_id: state.buffer_id, version, ranges: Some(vec![range.clone()]) };
+            serde_json::from_value::<BufferState>(ok(server, Request::BufferSetFoldingRanges(params))).unwrap()
+        };
+        let stale = set(&mut server, state.version + 1);
+        assert!(stale.frame.lines.iter().all(|l| l.fold.is_none()));
+        let fresh = set(&mut server, state.version);
+        assert_eq!(fresh.frame.lines[1].fold, Some(FoldMark::Expanded));
+    }
+
+    #[test]
+    fn the_folding_setting_turns_folding_off() {
+        let (root, _config, mut server) = with_settings();
+        let path = root.path().join("a.rs");
+        std::fs::write(&path, "fn a() {\n    b();\n}\n").unwrap();
+        let id = open(&mut server, &path).buffer_id;
+        command(&mut server, id, EditorCommand::Folding { command: FoldingCommand::FoldAll });
+        let result = update(&mut server, SettingsScope::User, "editor.folding", Some(SettingValue::Bool(false)));
+        let state = result.buffers.iter().find(|b| b.buffer_id == id).expect("the buffer is drawn again");
+        assert_eq!(state.frame.lines.len(), 4);
+        assert!(state.frame.lines.iter().all(|l| l.fold.is_none()));
     }
 
     #[test]

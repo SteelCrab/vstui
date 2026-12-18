@@ -61,6 +61,7 @@ pub enum Asked {
         revision: u64,
     },
     Symbols,
+    FoldingRanges,
 }
 
 impl Asked {

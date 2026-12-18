@@ -4,10 +4,11 @@
 
 use vstui_core::buffer::{Buffer, LineEnding, Selection};
 use vstui_core::document::Document;
+use vstui_core::folding::{self, FoldKind, FoldRange};
 use vstui_core::syntax::Lang;
 use vstui_protocol::{
     BufferEditParams, BufferRevealParams, BufferSelectParams, BufferState, BufferTextParams, BufferTextResult, EditorCommand, FindAction,
-    OpenVirtualParams, RpcError, SetTextParams, TextPosition, TextSelection,
+    OpenVirtualParams, RpcError, SetFoldingRangesParams, SetTextParams, TextPosition, TextSelection,
 };
 
 use crate::{Server, state};
@@ -178,9 +179,7 @@ impl Server {
 
     pub(crate) fn buffer_reveal(&mut self, params: BufferRevealParams) -> Result<BufferState, RpcError> {
         let (id, doc) = self.doc(params.buffer_id)?;
-        doc.view.reveal_line(params.line as usize);
-        let last = doc.buffer().text().len_lines() - 1;
-        doc.view.top = doc.view.top.min(last);
+        doc.reveal_line(params.line as usize);
         Ok(state(id, doc))
     }
 
@@ -194,6 +193,7 @@ impl Server {
         doc.set_language_id(params.language.clone());
         if let Some(e) = &self.applied {
             doc.set_indent(e.tab_size, e.insert_spaces);
+            crate::configure_folding(&mut doc, e.folding);
         }
         doc.resize(params.width as usize, params.height as usize);
         if doc.read_only {
@@ -219,6 +219,31 @@ impl Server {
             doc.edit(|b| b.move_cursors(vstui_core::buffer::Motion::DocEnd, false));
         }
         Ok(state(id, doc))
+    }
+
+    /// Takes folding ranges the UI gathered from providers for a version
+    /// of a buffer. They are data from servers and extensions: lines are
+    /// clamped, and nesting and counts are sorted out in the document.
+    pub(crate) fn buffer_set_folding_ranges(&mut self, params: SetFoldingRangesParams) -> Result<BufferState, RpcError> {
+        let (id, doc) = self.doc(params.buffer_id)?;
+        let ranges = params.ranges.map(|list| {
+            list.into_iter()
+                .take(folding::MAX_PROVIDED)
+                .map(|r| FoldRange { start: r.start_line as usize, end: r.end_line as usize, kind: fold_kind(r.kind.as_deref()) })
+                .collect()
+        });
+        doc.provide_folds(params.version, ranges);
+        Ok(state(id, doc))
+    }
+}
+
+/// LSP's `FoldingRangeKind`.
+fn fold_kind(kind: Option<&str>) -> Option<FoldKind> {
+    match kind? {
+        "comment" => Some(FoldKind::Comment),
+        "imports" => Some(FoldKind::Imports),
+        "region" => Some(FoldKind::Region),
+        _ => None,
     }
 }
 

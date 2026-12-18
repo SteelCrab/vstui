@@ -8,11 +8,14 @@ import type {
   CompletionEntry,
   CompletionResolveResult,
   CompletionResult,
+  FoldingRangeItem,
   HoverResult,
   LocationItem,
   LocationKind,
+  SymbolItem,
 } from "@vstui/protocol"
 import type { RpcClient } from "./rpc"
+import { cleanSymbols, MAX_FOLDING_RANGES } from "./symbols"
 
 export interface LanguageProvider {
   /** The hover at the primary cursor, or at a cell under the mouse. */
@@ -25,6 +28,14 @@ export interface LanguageProvider {
   /** `clipboard` is for `$CLIPBOARD` in a snippet. */
   applyCompletion?(bufferId: number, resultId: number, index: number, clipboard?: string): Promise<BufferState>
   resolveCompletion?(resultId: number, index: number): Promise<CompletionResolveResult>
+  /** The document's symbols in document order, nested by `depth`; `null`
+   * when the provider has none for it. */
+  documentSymbols?(tab: BufferState): Promise<SymbolItem[] | null>
+  /** The ranges that can fold; `null` when the provider has none for it. */
+  foldingRanges?(tab: BufferState): Promise<FoldingRangeItem[] | null>
+  /** Gives symbols and folding ranges only when no other provider has
+   * any, as Markdown's own, which a Markdown language server's replace. */
+  fallback?: boolean
 }
 
 /** The language servers the vstui server runs. */
@@ -37,6 +48,11 @@ export function serverProvider(rpc: RpcClient): LanguageProvider {
     applyCompletion: (bufferId, resultId, index, clipboard) =>
       rpc.call("language/completionApply", clipboard === undefined ? { bufferId, resultId, index } : { bufferId, resultId, index, clipboard }),
     resolveCompletion: (resultId, index) => rpc.call("language/completionResolve", { resultId, index }),
+    documentSymbols: async (tab) => {
+      const { symbols } = await rpc.call("language/symbols", { bufferId: tab.bufferId })
+      return symbols.length > 0 ? symbols : null
+    },
+    foldingRanges: async (tab) => (await rpc.call("language/foldingRanges", { bufferId: tab.bufferId })).ranges,
   }
 }
 
@@ -92,6 +108,30 @@ export class LanguageProviders {
     const source = set.sources[index]
     if (!source?.provider.applyCompletion) return null
     return source.provider.applyCompletion(bufferId, source.resultId, source.index, clipboard)
+  }
+
+  /** Every provider's symbols, each provider's in a list of its own, as
+   * VS Code's outline shows them in groups; `fallback` ones only when the
+   * others have none. They are data: see `cleanSymbols`. */
+  async documentSymbols(tab: BufferState): Promise<SymbolItem[]> {
+    const lists = await this.ask((p) => p.documentSymbols?.(tab))
+    return cleanSymbols(lists.flat(), tab.frame.lineCount)
+  }
+
+  /** Every provider's folding ranges; `null` when none has any, and the
+   * text folds by indentation. The server sorts out nesting and limits. */
+  async foldingRanges(tab: BufferState): Promise<FoldingRangeItem[] | null> {
+    const lists = await this.ask((p) => p.foldingRanges?.(tab))
+    return lists.length === 0 ? null : lists.flat().slice(0, MAX_FOLDING_RANGES)
+  }
+
+  /** The answers of the providers that have one; those of `fallback`
+   * providers when no other has. A provider that fails has none. */
+  private async ask<T>(question: (p: LanguageProvider) => Promise<T[] | null> | undefined): Promise<T[][]> {
+    const answers = await Promise.all(this.providers.map(async (p) => ({ p, answer: await (question(p) ?? null)?.catch(() => null) })))
+    const given = answers.filter((a): a is { p: LanguageProvider; answer: T[] } => a.answer !== null && a.answer !== undefined)
+    const main = given.filter((a) => !a.p.fallback)
+    return (main.length > 0 ? main : given).map((a) => a.answer)
   }
 
   async resolveCompletion(set: CompletionSet, index: number): Promise<CompletionResolveResult | null> {

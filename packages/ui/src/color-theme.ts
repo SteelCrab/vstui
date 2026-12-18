@@ -71,6 +71,18 @@ const FIELDS = [
   ["gutterAdded", ["editorGutter.addedBackground"], ["#487E02", "#48985D", "#487E02"]],
   ["gutterModified", ["editorGutter.modifiedBackground"], ["#1B81A8", "#2090D3", "#1B81A8"]],
   ["gutterRemoved", ["editorGutter.deletedBackground"], ["#F14C4C", "#E51400", "#F14C4C"]],
+  // Folding: the gutter's markers and the "…" after a folded line.
+  ["foldControl", ["editorGutter.foldingControlForeground"], ["#C5C5C5", "#424242", "#FFFFFF"]],
+  ["foldPlaceholder", ["editor.foldPlaceholderForeground"], ["#808080", "#808080", "#808080"]],
+  // Breadcrumbs, under the tabs.
+  ["breadcrumbBg", ["breadcrumb.background"], ["@bg", "@bg", "@bg"]],
+  ["breadcrumbFg", ["breadcrumb.foreground"], ["#CCCCCCCC", "#616161CC", "#FFFFFFCC"], "breadcrumbBg"],
+  ["breadcrumbFocusFg", ["breadcrumb.focusForeground"], ["#E0E0E0", "#4E4E4E", "#FFFFFF"], "breadcrumbBg"],
+  ["breadcrumbActiveFg", ["breadcrumb.activeSelectionForeground"], ["#E0E0E0", "#4E4E4E", "#FFFFFF"], "breadcrumbBg"],
+  // Symbol icons, in the outline, breadcrumbs and Go to Symbol.
+  ["symbolFunction", ["symbolIcon.functionForeground", "symbolIcon.methodForeground"], ["#B180D7", "#652D90", "#B180D7"], "panel"],
+  ["symbolClass", ["symbolIcon.classForeground", "symbolIcon.enumeratorForeground"], ["#EE9D28", "#D67E00", "#EE9D28"], "panel"],
+  ["symbolVariable", ["symbolIcon.variableForeground", "symbolIcon.fieldForeground"], ["#75BEFF", "#007ACC", "#75BEFF"], "panel"],
   ["activityBar", ["activityBar.background"], ["#333333", "#2C2C2C", "#000000"]],
   ["activityBarFg", ["activityBar.foreground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "activityBar"],
   ["activityBarInactiveFg", ["activityBar.inactiveForeground"], ["#FFFFFF66", "#FFFFFF66", "#FFFFFF"], "activityBar"],

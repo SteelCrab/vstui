@@ -76,6 +76,7 @@ pub enum Ask {
         insert_spaces: bool,
     },
     Symbols(BufferRef),
+    FoldingRanges(BufferRef),
     Restart(LanguageRestartParams),
     /// A save with `editor.formatOnSave`.
     Save {
@@ -91,7 +92,7 @@ impl Ask {
             Ask::Hover(p) => Some(p.buffer_id),
             Ask::Locations(p) => Some(p.buffer_id),
             Ask::Completion(p) => Some(p.buffer_id),
-            Ask::PrepareRename(p) | Ask::Symbols(p) => Some(p.buffer_id),
+            Ask::PrepareRename(p) | Ask::Symbols(p) | Ask::FoldingRanges(p) => Some(p.buffer_id),
             Ask::Rename(p) => Some(p.buffer_id),
             Ask::Format { buffer, .. } | Ask::Save { buffer, .. } => Some(*buffer),
             Ask::Resolve(_) | Ask::Apply(_) | Ask::Restart(_) => None,
@@ -622,6 +623,10 @@ impl Languages {
                 let method = ("textDocument/documentSymbol", "documentSymbolProvider");
                 self.send_ui(ui, p.buffer_id, method, 0, json!({}), Asked::Symbols)
             }
+            Ask::FoldingRanges(p) => {
+                let method = ("textDocument/foldingRange", "foldingRangeProvider");
+                self.send_ui(ui, p.buffer_id, method, 0, json!({}), Asked::FoldingRanges)
+            }
             Ask::Save { buffer, settings } => {
                 let Some(revision) = docs.get(&buffer).map(Document::revision) else { return missing(buffer) };
                 if self.format_before_save(ui, buffer, &settings, revision) {
@@ -954,6 +959,11 @@ impl Languages {
                 let Some(doc) = docs.get(&buffer) else { return Ok(empty(ask)) };
                 json_ok(SymbolsResult { symbols: convert::symbols(&result, doc.buffer().text(), encoding) })
             }
+            // `null`: the server has none, and indentation folds; `[]`: nothing folds.
+            Asked::FoldingRanges => {
+                let Some(doc) = docs.get(&buffer).filter(|_| !result.is_null()) else { return Ok(empty(ask)) };
+                json_ok(FoldingRangesResult { ranges: Some(convert::folding_ranges(&result, doc.buffer().text())) })
+            }
         }
     }
 
@@ -1249,6 +1259,7 @@ fn empty(ask: &Asked) -> Value {
         Asked::PrepareRename { .. } => serde_json::to_value(PrepareRenameResult { placeholder: None, error: Some("No result.".into()) }),
         Asked::Rename { .. } => serde_json::to_value(EditResult { buffers: Vec::new(), files: 0, errors: vec!["No result.".into()] }),
         Asked::Symbols => serde_json::to_value(SymbolsResult { symbols: Vec::new() }),
+        Asked::FoldingRanges => serde_json::to_value(FoldingRangesResult { ranges: None }),
         Asked::Format { .. } | Asked::FormatOnSave { .. } => Ok(Value::Null),
     };
     value.unwrap_or(Value::Null)
@@ -1390,7 +1401,7 @@ fn read_text(path: &Path) -> Option<Rope> {
 /// The char at a cell of the view; `None` past the end of its line.
 pub(crate) fn pos_at_cell(doc: &Document, cell: CellPosition) -> Option<usize> {
     let buffer = doc.buffer();
-    let line = doc.view.top + cell.row as usize;
+    let line = doc.line_at_row(cell.row as usize);
     if line >= buffer.text().len_lines() {
         return None;
     }
@@ -1523,6 +1534,7 @@ fn initialize_params(root: &Path, options: Option<Value>) -> Value {
                 "implementation": {"linkSupport": true},
                 "references": {},
                 "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                "foldingRange": {"lineFoldingOnly": true, "rangeLimit": 5000},
                 "formatting": {},
                 "rename": {"prepareSupport": true},
                 "publishDiagnostics": {"relatedInformation": false},

@@ -3,10 +3,10 @@
 // its heading or line; on a reference link, its definition. Links are
 // found on the cursor's line; nothing is fetched or run.
 
-import type { LocationItem, SymbolItem } from "@vstui/protocol"
+import type { FoldingRangeItem, LocationItem, SymbolItem } from "@vstui/protocol"
 import type { LanguageProvider } from "./language-providers"
 import { lineFragment, resolveLink, slugMatches } from "./markdown-links"
-import { markdownHeadings } from "./markdown-render"
+import { DEFAULT_MARKDOWN_SETTINGS, markdownHeadings, parseMarkdown } from "./markdown-render"
 import { MAX_PREVIEW_FILE_BYTES } from "./markdown-ui"
 import type { RpcClient } from "./rpc"
 
@@ -104,26 +104,81 @@ export async function readMarkdownText(rpc: RpcClient, path: string, bufferId?: 
   return Buffer.from(data, "base64").toString("utf8")
 }
 
+/** The headings with their sections, as VS Code's Markdown table of
+ * contents: a section ends before the next heading of its level or above,
+ * else at the last line. */
+function sections(text: string, lines: string[]): { text: string; level: number; line: number; end: number }[] {
+  const headings = markdownHeadings(text)
+  return headings.map((h, i) => {
+    const next = headings.slice(i + 1).find((o) => o.level <= h.level)
+    return { ...h, end: next ? next.line - 1 : lines.length - 1 }
+  })
+}
+
 /** Markdown's document symbols, as VS Code's Markdown extension gives
- * them: its headings, nested by level. Each selects the heading's text on
- * its line (a setext heading's text line). */
+ * them: its headings, nested by level, each over its section. Each
+ * selects the heading's text on its line (a setext heading's text line). */
 export function markdownSymbols(text: string): SymbolItem[] {
   const lines = text.split("\n")
   const levels: number[] = []
-  return markdownHeadings(text).map((h) => {
+  return sections(text, lines).map((h) => {
     while (levels.length > 0 && levels[levels.length - 1]! >= h.level) levels.pop()
     const depth = levels.length
     levels.push(h.level)
     const line = (lines[h.line] ?? "").trimEnd()
     const start = [...line].length - [...line.trimStart()].length
-    return { name: `${"#".repeat(h.level)} ${h.text}`, kind: 15, depth, line: h.line, start, end: [...line].length }
+    const name = `${"#".repeat(h.level)} ${h.text}`
+    return { name, kind: 15, depth, line: h.line, start, end: [...line].length, startLine: h.line, endLine: Math.max(h.line, h.end) }
   })
 }
 
-/** Go to Definition on links of Markdown files, as a language provider. */
+const REGION_START = /^\s*<!--\s*#?region\b.*-->/
+const REGION_END = /^\s*<!--\s*#?endregion\b.*-->/
+
+/** Markdown's folding ranges, as VS Code's Markdown extension gives them:
+ * `<!-- #region -->` to `<!-- #endregion -->`, each heading's section,
+ * and blocks of more than one line (lists, fences, tables, quotes, HTML).
+ * A range does not take a blank line at its end. */
+export function markdownFoldingRanges(text: string): FoldingRangeItem[] {
+  const lines = text.split("\n")
+  const blank = (line: number) => (lines[line] ?? "").trim() === ""
+  const trim = (start: number, end: number) => (blank(end) && end >= start + 1 ? end - 1 : end)
+  const out: FoldingRangeItem[] = []
+  const { tokens } = parseMarkdown(text, DEFAULT_MARKDOWN_SETTINGS)
+  const regions: number[] = []
+  for (const token of tokens) {
+    if (token.type !== "html_block" || !token.map) continue
+    if (REGION_START.test(token.content)) regions.push(token.map[0])
+    else if (REGION_END.test(token.content)) {
+      const start = regions.pop()
+      if (start !== undefined) out.push({ startLine: start, endLine: token.map[0], kind: "region" })
+    }
+  }
+  for (const h of sections(text, lines)) out.push({ startLine: h.line, endLine: trim(h.line, h.end) })
+  for (const token of tokens) {
+    const map = token.map
+    if (!map) continue
+    const html = token.type === "html_block"
+    const foldable = ["fence", "list_item_open", "table_open", "blockquote_open"].includes(token.type)
+      ? map[1] > map[0]
+      : html && !REGION_START.test(token.content) && !REGION_END.test(token.content) && map[1] > map[0] + 1
+    if (!foldable) continue
+    const comment = html && token.content.startsWith("<!--")
+    out.push({ startLine: map[0], endLine: trim(map[0], map[1] - 1), ...(comment ? { kind: "comment" } : {}) })
+  }
+  return out.filter((r) => r.endLine > r.startLine)
+}
+
+/** Go to Definition on links of Markdown files, and their symbols and
+ * folding ranges, as a language provider. A Markdown language server's
+ * symbols and ranges come in place of these. */
 export function markdownProvider(rpc: RpcClient, root: string): LanguageProvider {
   const read = (path: string) => readMarkdownText(rpc, path)
+  const text = async (bufferId: number) => (await rpc.call("buffer/text", { bufferId, includeText: true })).text ?? ""
   return {
+    fallback: true,
+    documentSymbols: async (tab) => (tab.language === "markdown" ? markdownSymbols(await text(tab.bufferId)) : null),
+    foldingRanges: async (tab) => (tab.language === "markdown" ? markdownFoldingRanges(await text(tab.bufferId)) : null),
     locations: async (tab, kind): Promise<LocationItem[]> => {
       if (kind !== "definition" || tab.language !== "markdown") return []
       const result = await rpc.call("buffer/text", { bufferId: tab.bufferId, includeText: true })

@@ -1,7 +1,10 @@
 // A small language server for the end-to-end tests, over stdin and stdout
 // with LSP's Content-Length framing. It knows words, not a language:
 // - every "bad" is an error;
-// - `fn NAME` defines NAME: F12 on NAME goes there, symbols list them;
+// - `fn NAME` defines NAME: F12 on NAME goes there, symbols list them
+//   (a symbol's range ends at the `}` that closes its `{`);
+// - folding ranges: a `{` to the line before its `}`, and runs of `//`
+//   lines (comments);
 // - completion offers `target_fn`, which adds `use lib;` at the top;
 // - rename renames every NAME in the document;
 // - formatting turns runs of spaces into one space.
@@ -57,6 +60,37 @@ function definitions(text: string): { name: string; range: Range }[] {
   return found
 }
 
+/** The line of the `}` that closes the first `{` of `line`; `line` without one. */
+function closing(all: string[], line: number): number {
+  let depth = 0
+  for (let l = line; l < all.length; l++) {
+    for (const c of all[l]!.slice(l === line ? all[l]!.indexOf("{") : 0)) {
+      if (c === "{") depth++
+      else if (c === "}" && --depth === 0) return l
+    }
+    if (l === line && depth === 0) return line
+  }
+  return all.length - 1
+}
+
+function foldingRanges(text: string): { startLine: number; endLine: number; kind?: string }[] {
+  const all = lines(text)
+  const found: { startLine: number; endLine: number; kind?: string }[] = []
+  all.forEach((l, line) => {
+    if (l.includes("{")) {
+      const end = closing(all, line) - 1
+      if (end > line) found.push({ startLine: line, endLine: end })
+    }
+    const comment = (n: number) => all[n]?.trim().startsWith("//") ?? false
+    if (comment(line) && !comment(line - 1)) {
+      let end = line
+      while (comment(end + 1)) end++
+      if (end > line) found.push({ startLine: line, endLine: end, kind: "comment" })
+    }
+  })
+  return found
+}
+
 function answer(m: Message): unknown {
   const p = m.params
   const uri: string = p?.textDocument?.uri ?? ""
@@ -73,6 +107,7 @@ function answer(m: Message): unknown {
           renameProvider: { prepareProvider: true },
           documentFormattingProvider: true,
           documentSymbolProvider: true,
+          foldingRangeProvider: true,
         },
       }
     case "textDocument/hover": {
@@ -109,7 +144,13 @@ function answer(m: Message): unknown {
       return [{ range: whole, newText: text.replace(/ {2,}/g, " ") }]
     }
     case "textDocument/documentSymbol":
-      return definitions(text).map((d) => ({ name: d.name, kind: 12, range: d.range, selectionRange: d.range }))
+      return definitions(text).map((d) => {
+        const end = closing(lines(text), d.range.start.line)
+        const whole = { start: { line: d.range.start.line, character: 0 }, end: { line: end, character: (lines(text)[end] ?? "").length } }
+        return { name: d.name, kind: 12, range: whole, selectionRange: d.range }
+      })
+    case "textDocument/foldingRange":
+      return foldingRanges(text)
     default:
       return null
   }

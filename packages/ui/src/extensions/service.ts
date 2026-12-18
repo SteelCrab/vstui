@@ -115,6 +115,8 @@ export class ExtensionsService {
   private readonly reported = new Map<string, Set<string>>()
   private readonly completions = new Map<number, CompletionData[]>()
   private nextCompletion = 1
+  /** The host's count of symbol and folding range provider changes. */
+  private providerGeneration = 0
 
   constructor(
     private readonly rpc: RpcClient,
@@ -460,7 +462,31 @@ export class ExtensionsService {
         return { resultId, items: answer.result.map(completionEntry), isIncomplete: false, prefix: answer.prefix }
       },
       applyCompletion: (bufferId, resultId, index, clipboard) => this.applyCompletion(bufferId, resultId, index, clipboard),
+      documentSymbols: async (tab) => {
+        const symbols = await this.askDocument("languages/documentSymbols", tab)
+        return symbols && symbols.length > 0 ? symbols : null
+      },
+      foldingRanges: (tab) => this.askDocument("languages/foldingRanges", tab),
     }
+  }
+
+  /** Changes when extensions register or dispose symbol and folding range
+   * providers: the window asks for them again. */
+  providersKey(): string {
+    return String(this.providerGeneration)
+  }
+
+  /** Asks the host's providers about a whole document; `null` when no
+   * host runs, or no provider takes the document. */
+  private async askDocument<M extends "languages/documentSymbols" | "languages/foldingRanges">(
+    method: M,
+    tab: BufferState,
+  ): Promise<HostMethods[M]["result"] | null> {
+    const connection = this.connection
+    if (!connection) return null
+    // The host has the text the person sees before it is asked.
+    await this.outbox
+    return connection.peer.call(method, { uri: this.uri(tab) } as HostMethods[M]["params"], this.providerMs() + PING_MS)
   }
 
   /** Asks the host's providers about a buffer at its cursor or a cell; `null`
@@ -704,6 +730,11 @@ export class ExtensionsService {
     peer.on("extensions/changed", (state) => void this.setState(state).catch((e: unknown) => port.flash(message(e), true)))
     peer.on("extensions/error", ({ message: text }) => port.flash(text, true))
     peer.on("extensions/running", (run) => this.onRunning(connection, run))
+    peer.on("languages/providers", ({ generation }) => {
+      if (this.connection !== connection) return
+      this.providerGeneration = generation
+      port.changed()
+    })
     peer.on("languages/diagnostics", ({ owner, uri, diagnostics }) => {
       if (this.connection !== connection) return
       void this.setDiagnostics(owner, uri, diagnostics).catch((e: unknown) => port.flash(message(e), true))

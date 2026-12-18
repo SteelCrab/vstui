@@ -112,8 +112,15 @@ pub fn completion_entry(item: &Value) -> CompletionEntry {
     }
 }
 
+/// The most symbols kept of a document.
+pub const MAX_SYMBOLS: usize = 10_000;
+/// The deepest symbol kept; deeper ones are left out.
+pub const MAX_SYMBOL_DEPTH: u32 = 64;
+
 /// Document symbols in document order with their depth: nested
-/// `DocumentSymbol`s, or flat `SymbolInformation`s.
+/// `DocumentSymbol`s, or flat `SymbolInformation`s. They are the server's
+/// data: lines are clamped to the text, names lose control characters,
+/// and there are at most [`MAX_SYMBOLS`].
 pub fn symbols(result: &Value, text: &Rope, encoding: Encoding) -> Vec<SymbolItem> {
     let mut out = Vec::new();
     if let Some(items) = result.as_array() {
@@ -127,25 +134,65 @@ pub fn symbols(result: &Value, text: &Rope, encoding: Encoding) -> Vec<SymbolIte
 }
 
 fn symbol(item: &Value, depth: u32, text: &Rope, encoding: Encoding, out: &mut Vec<SymbolItem>) {
+    if out.len() >= MAX_SYMBOLS || depth > MAX_SYMBOL_DEPTH {
+        return;
+    }
+    let whole = item.get("range").or_else(|| item.pointer("/location/range")).and_then(|r| range_from_lsp(text, r, encoding));
     let range = item.get("selectionRange").or_else(|| item.pointer("/location/range")).and_then(|r| range_from_lsp(text, r, encoding));
     let (Some(name), Some(range)) = (item.get("name").and_then(Value::as_str), range) else { return };
-    let (line, start, end) = on_one_line(text, range);
+    let (line, start, end) = on_one_line(text, range.clone());
+    let whole = whole.unwrap_or(range);
+    let (start_line, end_line) = (text.char_to_line(whole.start) as u32, text.char_to_line(whole.end) as u32);
     let depth = match item.get("containerName").and_then(Value::as_str) {
         Some(container) if !container.is_empty() => 1,
         _ => depth,
     };
     out.push(SymbolItem {
-        name: name.to_string(),
-        detail: item.get("detail").and_then(Value::as_str).filter(|d| !d.is_empty()).map(String::from),
+        name: plain_text(name),
+        detail: item.get("detail").and_then(Value::as_str).map(plain_text).filter(|d| !d.is_empty()),
         kind: item.get("kind").and_then(Value::as_u64).unwrap_or(0) as u32,
         depth,
         line,
         start,
         end,
+        // The name's line is inside the whole symbol, as LSP requires.
+        start_line: start_line.min(line),
+        end_line: end_line.max(line),
     });
     for child in item.get("children").and_then(Value::as_array).into_iter().flatten() {
         symbol(child, depth + 1, text, encoding, out);
     }
+}
+
+/// Text from a server for one row: control characters (escape sequences
+/// among them) become spaces, and it is at most 500 chars.
+pub fn plain_text(text: &str) -> String {
+    text.chars().take(500).map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// The most folding ranges taken from a server.
+pub const MAX_FOLDING_RANGES: usize = 100_000;
+
+/// LSP `FoldingRange`s as 0-based line ranges, clamped to the text. A
+/// range of one line or upside down is left out; nesting is sorted out
+/// where they are taken.
+pub fn folding_ranges(result: &Value, text: &Rope) -> Vec<vstui_protocol::FoldingRangeItem> {
+    let last = text.len_lines().saturating_sub(1) as u64;
+    let Some(items) = result.as_array() else { return Vec::new() };
+    items
+        .iter()
+        .take(MAX_FOLDING_RANGES)
+        .filter_map(|item| {
+            let start = item.get("startLine")?.as_u64()?.min(last);
+            let end = item.get("endLine")?.as_u64()?.min(last);
+            let kind = item.get("kind").and_then(Value::as_str).filter(|k| matches!(*k, "comment" | "imports" | "region"));
+            (end > start).then(|| vstui_protocol::FoldingRangeItem {
+                start_line: start as u32,
+                end_line: end as u32,
+                kind: kind.map(String::from),
+            })
+        })
+        .collect()
 }
 
 /// A char range as a line and chars of it; a range that goes on past the

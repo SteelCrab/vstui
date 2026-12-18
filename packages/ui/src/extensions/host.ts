@@ -18,12 +18,14 @@ import type {
   DiagnosticData,
   DocumentData,
   ExtensionInfo,
+  FoldingRangeData,
   HostInit,
   HostMethods,
   HostNotifications,
   HostState,
   LocationData,
   RunKind,
+  SymbolData,
   UiMethods,
   UiNotifications,
 } from "./protocol"
@@ -109,6 +111,8 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   readonly documents = new Map<string, HostDocument>()
   readonly editors = new Map<string, HostEditor>()
   readonly providers = new Set<Provider>()
+  /** Counts changes to the symbol and folding range providers. */
+  private providerGeneration = 0
   readonly diagnostics = new Map<string, Map<string, unknown[]>>()
   activeUri: string | null = null
   private revision = 0
@@ -176,6 +180,8 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     ui.handle("languages/hover", (p) => this.hover(p.uri, new Position(p.line, p.character)))
     ui.handle("languages/definition", (p) => this.definition(p.uri, new Position(p.line, p.character)))
     ui.handle("languages/diagnostics", () => this.allDiagnostics())
+    ui.handle("languages/documentSymbols", (p) => this.documentSymbols(p.uri))
+    ui.handle("languages/foldingRanges", (p) => this.foldingRanges(p.uri))
     ui.handle("shutdown", async () => {
       await this.deactivateAll()
       return null
@@ -789,7 +795,14 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   addProvider(kind: string, selector: unknown, provider: unknown): Disposable {
     const entry: Provider = { kind, selector, provider, owner: this.callerExtension()?.installed.manifest.key ?? null }
     this.providers.add(entry)
-    return this.track(new Disposable(() => this.providers.delete(entry)))
+    // The UI asks for symbols and folding ranges as text changes: a new provider's come at once.
+    const told = kind === "documentsymbol" || kind === "foldingrange"
+    if (told) this.ui.notify("languages/providers", { generation: ++this.providerGeneration })
+    return this.track(
+      new Disposable(() => {
+        if (this.providers.delete(entry) && told) this.ui.notify("languages/providers", { generation: ++this.providerGeneration })
+      }),
+    )
   }
 
   /** Providers of `kind` whose selector matches the document, best first. */
@@ -859,6 +872,40 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     })
   }
 
+  /** The document's symbols, nested by depth; `null` when no provider
+   * matches it. Positions become chars of their lines. */
+  private async documentSymbols(uri: string): Promise<SymbolData[] | null> {
+    type Ask = { provideDocumentSymbols: (...a: unknown[]) => unknown }
+    if (!(await this.hasProviders("documentsymbol", uri))) return null
+    // Each provider's symbols stay a tree of their own, after the ones before.
+    return this.fromProviders("documentsymbol", uri, (p: Ask, doc, token) => p.provideDocumentSymbols(doc, token), (result) => {
+      const doc = this.documents.get(uri)
+      return doc && Array.isArray(result) ? symbolData(result, doc) : []
+    })
+  }
+
+  /** The document's folding ranges; `null` when no provider matches it. */
+  private async foldingRanges(uri: string): Promise<FoldingRangeData[] | null> {
+    type Ask = { provideFoldingRanges: (...a: unknown[]) => unknown }
+    if (!(await this.hasProviders("foldingrange", uri))) return null
+    const kinds: Record<number, string> = { 1: "comment", 2: "imports", 3: "region" }
+    return this.fromProviders("foldingrange", uri, (p: Ask, doc, token) => p.provideFoldingRanges(doc, {}, token), (result) =>
+      (Array.isArray(result) ? (result as Record<string, unknown>[]) : []).slice(0, MAX_FOLDING_RANGES).flatMap((r) => {
+        const start = r?.start
+        const end = r?.end
+        if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end)) return []
+        const kind = typeof r.kind === "number" ? kinds[r.kind] : undefined
+        return [{ startLine: Math.max(0, Math.floor(start)), endLine: Math.max(0, Math.floor(end)), ...(kind ? { kind } : {}) }]
+      }),
+    )
+  }
+
+  private async hasProviders(kind: string, uri: string): Promise<boolean> {
+    await this.synced()
+    const doc = this.documents.get(uri)
+    return doc !== undefined && this.providersFor(kind, doc).length > 0
+  }
+
   /** Sends a collection's diagnostics for a document to the UI. */
   publishDiagnostics(owner: string, uri: string, list: unknown[]): void {
     this.ui.notify("languages/diagnostics", { owner, uri, diagnostics: list.map(diagnosticData) })
@@ -874,6 +921,76 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
 }
 
 const TIMED_OUT = Symbol("timed out")
+/** The most symbols and folding ranges taken from a provider. */
+const MAX_SYMBOLS = 10_000
+const MAX_SYMBOL_DEPTH = 64
+const MAX_FOLDING_RANGES = 100_000
+
+type RangeLike = { start: { line: number; character: number }; end: { line: number; character: number } }
+
+type SymbolLike = { name?: unknown; detail?: unknown; kind?: unknown; range?: RangeLike; selectionRange?: RangeLike; children?: unknown }
+
+const before = (a: RangeLike["start"], b: RangeLike["start"]) => a.line - b.line || a.character - b.character
+const holds = (outer: RangeLike, inner: RangeLike) => before(outer.start, inner.start) <= 0 && before(inner.end, outer.end) <= 0
+const isRange = (r: unknown): r is RangeLike => {
+  const p = r as RangeLike | undefined
+  return Number.isFinite(p?.start?.line) && Number.isFinite(p?.start?.character) && Number.isFinite(p?.end?.line) && Number.isFinite(p?.end?.character)
+}
+
+/** `SymbolInformation`s as a tree, as VS Code makes one: in order of their
+ * ranges, each in the last symbol whose range holds it. */
+function nestInformation(list: Record<string, unknown>[]): SymbolLike[] {
+  const items = list.flatMap((s) => {
+    const range = (s.location as { range?: unknown } | undefined)?.range
+    return isRange(range) ? [{ ...s, range, selectionRange: range, children: [] as SymbolLike[] }] : []
+  })
+  items.sort((a, b) => before(a.range.start, b.range.start))
+  const roots: SymbolLike[] = []
+  const open: (typeof items)[number][] = []
+  for (const item of items) {
+    while (open.length > 0 && !holds(open.at(-1)!.range, item.range)) open.pop()
+    ;(open.at(-1)?.children ?? roots).push(item)
+    open.push(item)
+  }
+  return roots
+}
+
+/** A provider's `DocumentSymbol`s (nested) or `SymbolInformation`s (flat)
+ * as symbol data: in document order at each level, nested by depth. Lines
+ * are clamped to the document; UTF-16 positions become chars of their lines. */
+function symbolData(list: unknown[], doc: HostDocument): SymbolData[] {
+  const out: SymbolData[] = []
+  const lineOf = (n: number) => Math.max(0, Math.min(doc.lineCount - 1, Math.floor(n)))
+  const text = (line: number) => doc.lineAt(line).text
+  const chars = (line: number, character: number) => [...text(line).slice(0, Math.max(0, character))].length
+  const visit = (level: unknown[], depth: number) => {
+    const symbols = level.filter((s): s is SymbolLike => !!s && typeof s === "object" && typeof (s as SymbolLike).name === "string" && isRange((s as SymbolLike).range))
+    symbols.sort((a, b) => before((isRange(a.selectionRange) ? a.selectionRange : a.range!).start, (isRange(b.selectionRange) ? b.selectionRange : b.range!).start))
+    for (const s of symbols) {
+      if (out.length >= MAX_SYMBOLS || depth > MAX_SYMBOL_DEPTH) return
+      const range = s.range!
+      const selection = isRange(s.selectionRange) ? s.selectionRange : range
+      const line = lineOf(selection.start.line)
+      out.push({
+        name: s.name as string,
+        ...(typeof s.detail === "string" && s.detail ? { detail: s.detail } : {}),
+        kind: (typeof s.kind === "number" ? s.kind : 0) + 1,
+        depth,
+        line,
+        start: chars(line, selection.start.character),
+        end: lineOf(selection.end.line) === line ? chars(line, selection.end.character) : [...text(line)].length,
+        startLine: Math.min(line, lineOf(range.start.line)),
+        endLine: Math.max(line, lineOf(range.end.line)),
+      })
+      if (Array.isArray(s.children)) visit(s.children, depth + 1)
+    }
+  }
+  const objects = list.filter((s): s is Record<string, unknown> => !!s && typeof s === "object")
+  // SymbolInformation has a location and no range of its own.
+  const information = objects.length > 0 && objects.every((s) => s.location !== undefined && s.range === undefined)
+  visit(information ? nestInformation(objects) : objects, 0)
+  return out
+}
 
 /** The promise's value, or `TIMED_OUT` once `ms` pass. */
 function within<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
