@@ -13,6 +13,7 @@ use vstui_core::document::{DiskChange, Document};
 use vstui_protocol::*;
 
 mod agents;
+mod command_history;
 mod commands;
 mod debug;
 mod documents;
@@ -290,6 +291,9 @@ impl Server {
                 .map_err(|message| RpcError { code: RpcError::SERVER, message })
                 .and_then(|folders| json(RemoteRecentResult { folders })),
             Request::RemoteSettings(_) => json(self.remote_settings()),
+            Request::CommandHistoryGet(_) => self.command_history(command_history::get).and_then(json),
+            Request::CommandHistoryAdd(p) => self.command_history(|dir, limit| command_history::add(dir, &p.command, limit)).and_then(json),
+            Request::CommandHistoryClear(_) => self.command_history(|dir, _| command_history::get(dir, 0)).and_then(json),
             Request::BufferOpen(p) => self.open(p).and_then(json),
             Request::BufferCommand(p) => self.doc(p.buffer_id).and_then(|(id, doc)| {
                 if doc.read_only && documents::edits_text(&p.command) {
@@ -899,6 +903,16 @@ impl Server {
         settings::remote(user.as_ref())
     }
 
+    /// Runs `change` on the command history, in the user settings folder,
+    /// with its limit: `workbench.commandPalette.history` of the user
+    /// settings, read fresh. A remote window's settings never set it.
+    fn command_history(&self, change: impl FnOnce(Option<&Path>, u32) -> Result<Vec<String>, String>) -> Result<CommandHistory, RpcError> {
+        let user = self.settings_path(SettingsScope::User).map(|p| settings::read_layer(SettingsScope::User, &p));
+        let limit = settings::command_history_limit(user.as_ref());
+        let commands = change(self.config_dir.as_deref(), limit).map_err(|message| RpcError { code: RpcError::SERVER, message })?;
+        Ok(CommandHistory { commands, limit })
+    }
+
     /// The hosts of the SSH config file that `remote.SSH.configFile` names.
     fn remote_hosts(&self) -> RemoteHostsResult {
         let home = self.home.as_deref();
@@ -948,6 +962,23 @@ fn save_document(doc: &mut Document, trim: bool, final_newline: bool) -> Result<
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
     let folder = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder).and_then(|_| std::fs::write(path, text)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Writes `text` to `path` whole or not at all: to a new file next to it,
+/// then renamed over it. A reader, such as another vstui with the same
+/// user settings folder, never sees half of it.
+fn write_file_atomic(path: &Path, text: &str) -> Result<(), String> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = folder.join(format!(".{name}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let written = std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&temp, text)).and_then(|_| std::fs::rename(&temp, path));
+    if let Err(e) = written {
+        // The rename failed or the write did: the half-made file goes.
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    Ok(())
 }
 
 /// `path` with symlinks resolved. A file that does not exist yet gets its
@@ -2689,5 +2720,49 @@ mod tests {
         assert!(config.path().join("recent-remotes.json").exists());
         let (_root, mut bare) = setup();
         assert!(bare.handle(Request::RemoteAddRecent(RemoteFolder { host: "h".into(), path: "/".into() })).0.is_err());
+    }
+
+    #[test]
+    fn the_command_history_lives_in_the_user_settings_folder() {
+        let config = tempfile::tempdir().unwrap();
+        let (root, server) = setup();
+        let mut server = server.with_config_dir(config.path().to_path_buf());
+        let mut call = |request: Request| -> CommandHistory { serde_json::from_value(ok(&mut server, request)).unwrap() };
+        let add = |command: &str| Request::CommandHistoryAdd(CommandHistoryAddParams { command: command.into() });
+        call(add("workbench.action.files.save"));
+        let added = call(add("workbench.action.quickOpen"));
+        assert_eq!(added.commands, ["workbench.action.quickOpen", "workbench.action.files.save"]);
+        assert_eq!(added.limit, 50);
+        assert_eq!(call(Request::CommandHistoryGet(Empty {})), added);
+        assert!(config.path().join("command-history.json").exists());
+        assert!(!root.path().join("command-history.json").exists());
+        assert_eq!(call(Request::CommandHistoryClear(Empty {})), CommandHistory { commands: Vec::new(), limit: 50 });
+        assert_eq!(call(Request::CommandHistoryGet(Empty {})).commands, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_command_history_limit_is_the_user_settings_read_fresh_never_the_workspace() {
+        let config = tempfile::tempdir().unwrap();
+        let (root, server) = setup();
+        let mut server = server.with_config_dir(config.path().to_path_buf());
+        let mut call = |request: Request| -> CommandHistory { serde_json::from_value(ok(&mut server, request)).unwrap() };
+        let add = |command: &str| Request::CommandHistoryAdd(CommandHistoryAddParams { command: command.into() });
+        // A workspace cannot set it: the setting is user-only.
+        write(&root.path().join(".vstui/settings.json"), r#"{"workbench.commandPalette.history": 0}"#);
+        for id in ["a", "b", "c"] {
+            call(add(id));
+        }
+        assert_eq!(call(Request::CommandHistoryGet(Empty {})).commands, ["c", "b", "a"]);
+        // Written after the server started, and never watched.
+        write(&config.path().join("settings.json"), r#"{"workbench.commandPalette.history": 2}"#);
+        assert_eq!(call(Request::CommandHistoryGet(Empty {})), CommandHistory { commands: vec!["c".into(), "b".into()], limit: 2 });
+        assert_eq!(call(add("d")).commands, ["d", "c"]);
+        // An invalid value is the default.
+        write(&config.path().join("settings.json"), r#"{"workbench.commandPalette.history": -3}"#);
+        assert_eq!(call(add("e")), CommandHistory { commands: vec!["e".into(), "d".into(), "c".into()], limit: 50 });
+        // 0: off, and the file is emptied.
+        write(&config.path().join("settings.json"), r#"{"workbench.commandPalette.history": 0}"#);
+        assert_eq!(call(add("f")), CommandHistory { commands: Vec::new(), limit: 0 });
+        assert_eq!(std::fs::read_to_string(config.path().join("command-history.json")).unwrap().trim(), "[]");
     }
 }

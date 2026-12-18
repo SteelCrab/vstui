@@ -42,6 +42,8 @@ pub fn generate() -> Vec<(String, String)> {
         BufferTextResult,
         CellRange,
         ChangeKind,
+        CommandHistory,
+        CommandHistoryAddParams,
         CompletionApplyParams,
         ContributedSnippets,
         SnippetFileTarget,

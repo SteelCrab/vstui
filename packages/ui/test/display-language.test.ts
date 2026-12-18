@@ -141,14 +141,17 @@ describe("display language", () => {
     await until(t, (f) => !f.includes(explorer), "the sidebar hidden by the English-found command")
 
     // Source Control and Settings.
+    // The palette lists the Korean titles too: each view's title is waited
+    // for once the palette has closed.
     t.mockInput.pressKey("F1")
     await type(t, "View: Show Source Control")
     t.mockInput.pressEnter()
-    await until(t, (f) => f.includes(upper(message("ko", "Source Control"))), "the Korean source control title")
+    const closed = (f: string, query: string) => !f.includes(`>${query}`)
+    await until(t, (f) => closed(f, "View: Show Source Control") && f.includes(upper(message("ko", "Source Control"))), "the Korean source control title")
     t.mockInput.pressKey("F1")
     await type(t, "Preferences: Open Settings")
     t.mockInput.pressEnter()
-    frame = await until(t, (f) => f.includes(upper(message("ko", "Settings"))), "the Korean settings title")
+    frame = await until(t, (f) => closed(f, "Preferences: Open Settings") && f.includes(upper(message("ko", "Settings"))), "the Korean settings title")
     expect(frame).toContain(message("ko", "Tab Size"))
     expect(frame).toContain(message("ko", "Editor"))
   })
@@ -183,6 +186,39 @@ describe("display language", () => {
     // Both tabs again, b.txt active.
     expect(frame).toContain("a.txt")
     expect(frame).toContain("b.txt")
+  })
+
+  test("recently used commands come first again after the restart, in the new language", async () => {
+    const { t, config } = await setup("en", { open: "a.txt" })
+    await until(t, (f) => f.includes("EXPLORER") && f.includes("alpha"), "the English window")
+    const first = (f: string) => f.split("\n")[2] ?? ""
+    t.mockInput.pressKey("F1")
+    await type(t, "File: Save All")
+    await until(t, (f) => first(f).includes("File: Save All"), "Save All first")
+    t.mockInput.pressEnter()
+    await until(t, (f) => !f.includes(">File: Save All"), "the palette closed")
+    t.mockInput.pressKey("F1")
+    await type(t, "Configure Display Language")
+    await until(t, (f) => first(f).includes("Configure Display Language"), "the command")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("한국어 (ko)"), "the languages")
+    await type(t, "ko")
+    await until(t, (f) => f.includes("한국어 (ko)") && !f.includes("English (en)"), "the Korean entry selected")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes("To change the display language, vstui needs to restart."), "the restart question")
+    t.mockInput.pressEnter()
+    await until(t, (f) => f.includes(upper(message("ko", "Explorer"))) && f.includes("alpha"), "the Korean window")
+    expect(JSON.parse(readFileSync(join(config, "command-history.json"), "utf8"))).toEqual([
+      "workbench.action.configureLocale",
+      "workbench.action.files.saveAll",
+    ])
+    t.mockInput.pressKey("F1")
+    const recent = message("ko", "recently used")
+    const frame = await until(t, (f) => first(f).includes(recent), "the recently used commands")
+    const rows = frame.split("\n")
+    expect(rows[2]).toContain(message("ko", "Configure Display Language"))
+    expect(rows[3]).toContain(`${message("ko", "File")}: ${message("ko", "Save All")}`)
+    expect(rows[4]).toContain(message("ko", "other commands"))
   })
 
   test("edits made while the new window opens are asked about, not lost", async () => {

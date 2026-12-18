@@ -4,11 +4,16 @@ import type { SettingKind, SettingSchema, SettingValue } from "@vstui/protocol"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { t } from "../l10n"
+import { parseWhen } from "../when"
 
 /** A contributed command. `english` is its "Category: Title" from
  * package.nls.json when the display language shows another: the palette
- * finds the command by it too. */
-export type CommandContribution = { command: string; title: string; category: string | undefined; english?: string }
+ * finds the command by it too. While its `enablement` clause is false the
+ * palette leaves it out and its keybindings do not run it. */
+export type CommandContribution = { command: string; title: string; category: string | undefined; english?: string; enablement?: string }
+/** An entry of `menus.commandPalette`: the command shows in the palette
+ * while any of its entries' clauses holds; `when` null always holds. */
+export type PaletteEntry = { command: string; when: string | null }
 export type KeybindingContribution = { command: string; key: string; when: string | undefined; args: unknown }
 export type LanguageContribution = { id: string; extensions: string[]; filenames: string[] }
 
@@ -29,6 +34,8 @@ export type ExtensionManifest = {
   /** Declared events, then `onCommand:` for each contributed command. */
   activationEvents: string[]
   commands: CommandContribution[]
+  /** `contributes.menus.commandPalette`. */
+  commandPalette: PaletteEntry[]
   keybindings: KeybindingContribution[]
   languages: LanguageContribution[]
   /** The default of every configuration key, whatever its type. */
@@ -40,6 +47,9 @@ export type ExtensionManifest = {
   grammars: unknown[]
   /** The whole package.json, as VS Code's `extension.packageJSON`. */
   packageJSON: Record<string, unknown>
+  /** What is wrong in the manifest but does not stop the extension, such
+   * as a `when` clause that does not parse: for the extension host's log. */
+  warnings: string[]
 }
 
 type ConfigurationSection = { title?: string; properties?: Record<string, Property> }
@@ -159,6 +169,27 @@ export function localizeManifest(json: unknown, nls: Nls, which: keyof Nls = "lo
   return out
 }
 
+/** A clause of the manifest when it parses; else null and a warning, as
+ * VS Code logs a bad clause and goes on as if it held. */
+function clause(text: string, where: string, warnings: string[]): string | null {
+  const parsed = parseWhen(text)
+  if ("when" in parsed) return text
+  const shown = text.length > 80 ? `${text.slice(0, 80)}…` : text
+  warnings.push(`${where} ${JSON.stringify(shown)}: ${parsed.error}`)
+  return null
+}
+
+/** `contributes.menus.commandPalette`: its command entries. */
+function paletteEntries(contributes: Record<string, unknown>, warnings: string[]): PaletteEntry[] {
+  const menus = isObject(contributes.menus) ? contributes.menus : {}
+  return list<unknown>(menus.commandPalette).flatMap((entry) => {
+    const command = isObject(entry) ? str(entry.command) : undefined
+    if (!command || !isObject(entry)) return []
+    const when = str(entry.when)
+    return [{ command, when: when === undefined ? null : clause(when, `menus.commandPalette: ${command}: when`, warnings) }]
+  })
+}
+
 /** A command's palette title: "Category: Title". */
 const commandTitle = (c: { title: string; category: string | undefined }) => (c.category ? `${c.category}: ${c.title}` : c.title)
 
@@ -182,12 +213,17 @@ export function parseManifest(raw: unknown, path: string, nls?: Nls): ExtensionM
   }
   if (!isVersion(version)) throw new Error(t("package.json: the version {0} is not a version such as 1.2.3", JSON.stringify(version)))
   const contributes = isObject(json.contributes) ? json.contributes : {}
-  const commands: CommandContribution[] = commandsOf(json).map((c) => {
+  const warnings: string[] = []
+  const commands: CommandContribution[] = commandsOf(json).map((raw) => {
+    const { enablement, ...rest } = raw
+    const valid = enablement === undefined ? null : clause(enablement, `contributes.commands: ${raw.command}: enablement`, warnings)
+    const c: CommandContribution = valid === null ? rest : { ...rest, enablement: valid }
     const english = englishCommands.find((e) => e.command === c.command)
     // A %key% that package.nls.json lacks is no English title to show.
     if (!english || [english.title, english.category].some((text) => text !== undefined && isNlsKey(text))) return c
     return commandTitle(english) !== commandTitle(c) ? { ...c, english: commandTitle(english) } : c
   })
+  const commandPalette = paletteEntries(contributes, warnings)
   const declared = list<unknown>(json.activationEvents).filter((e): e is string => typeof e === "string")
   const implicit = commands.map((c) => `onCommand:${c.command}`).filter((e) => !declared.includes(e))
   const configuration = list<ConfigurationSection>(contributes.configuration).filter(isObject)
@@ -208,6 +244,7 @@ export function parseManifest(raw: unknown, path: string, nls?: Nls): ExtensionM
     main: main ? join(path, main) : undefined,
     activationEvents: [...declared, ...implicit],
     commands,
+    commandPalette,
     keybindings: list<Record<string, unknown>>(contributes.keybindings).flatMap((k) => {
       const key = str(process.platform === "darwin" ? (k.mac ?? k.key) : (k.linux ?? k.key))
       const command = str(k.command)
@@ -224,6 +261,7 @@ export function parseManifest(raw: unknown, path: string, nls?: Nls): ExtensionM
     snippets: list(contributes.snippets),
     grammars: list(contributes.grammars),
     packageJSON: json,
+    warnings,
   }
 }
 
@@ -234,7 +272,9 @@ function commandsOf(json: Record<string, unknown>): CommandContribution[] {
     const command = str(c.command)
     if (!command) return []
     const title = typeof c.title === "string" ? c.title : isObject(c.title) ? (str(c.title.value) ?? command) : command
-    return [{ command, title, category: typeof c.category === "string" ? c.category : undefined }]
+    const enablement = str(c.enablement)
+    const category = typeof c.category === "string" ? c.category : undefined
+    return [enablement === undefined ? { command, title, category } : { command, title, category, enablement }]
   })
 }
 

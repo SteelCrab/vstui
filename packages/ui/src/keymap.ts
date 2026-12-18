@@ -63,6 +63,7 @@ export type GlobalAction =
   | { kind: "findPrevious" }
   | { kind: "quickOpen" }
   | { kind: "commandPalette" }
+  | { kind: "clearCommandHistory" }
   | { kind: "showView"; view: SidebarView }
   | { kind: "openSettingsFile"; scope: SettingsScope }
   | { kind: "agentsNew" }

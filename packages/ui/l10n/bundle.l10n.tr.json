@@ -670,5 +670,16 @@
 	"Env": "Env",
 	"Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.": "Terminaller için ortam değişkenleri, örneğin {\"EDITOR\": \"vim\"}. null bir değişkeni kaldırır.",
 	"Scrollback": "Geri Kaydırma",
-	"The lines a terminal keeps above its screen.": "Bir terminalin ekranının üstünde tuttuğu satırlar."
+	"The lines a terminal keeps above its screen.": "Bir terminalin ekranının üstünde tuttuğu satırlar.",
+	"recently used": "son kullanılanlar",
+	"other commands": "diğer komutlar",
+	"the clause nests too deep": "yan tümce çok derin iç içe",
+	"the clause is too long": "yan tümce çok uzun",
+	"Do you want to clear the history of recently used commands?": "Son kullanılan komutların geçmişini temizlemek istiyor musunuz?",
+	"This action is irreversible!": "Bu eylem geri alınamaz!",
+	"Clear Command History": "Komut Geçmişini Temizle",
+	"Command Palette: History": "Komut Paleti: Geçmiş",
+	"Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.": "Komut paleti geçmişinde tutulacak son kullanılan komutların sayısını denetler. Komut geçmişini devre dışı bırakmak için 0 olarak ayarlayın.",
+	"Command Palette: Preserve Input": "Komut Paleti: Girişi Koru",
+	"Controls whether the last typed input to the command palette should be restored when opening it the next time.": "Komut paletine en son yazılan girişin, palet bir sonraki açılışında geri yüklenip yüklenmeyeceğini denetler."
 }

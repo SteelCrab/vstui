@@ -20,6 +20,8 @@ import {
   type RunKind, type HostNotifications, type ExtensionInfo, type HostState, type QuickPickItemData, type StatusItemData,
 } from "./protocol"
 import { Uri } from "./vscode/types"
+import { extensionKeybindings, paletteClauses } from "./palette"
+import type { When } from "../when"
 import { openWithSystem } from "../open-external"
 import { currentLocale, t } from "../l10n"
 
@@ -287,10 +289,20 @@ export class ExtensionsService {
       )
   }
 
-  /** The keybindings of enabled extensions, in VS Code's format. */
+  /** The keybindings of enabled extensions, in VS Code's format; a
+   * command's `enablement` joins the `when` of its keys. */
   keybindings(): EntryLike[] {
-    return this.state.extensions.filter((e) => e.enabled).flatMap((e) => e.keybindings)
+    return extensionKeybindings(this.state.extensions)
   }
+
+  /** When the palette lists the commands of enabled extensions; see `paletteClauses`. */
+  paletteClauses(): Map<string, When> {
+    if (this.clauses?.state !== this.state) this.clauses = { state: this.state, clauses: paletteClauses(this.state.extensions) }
+    return this.clauses.clauses
+  }
+
+  /** `paletteClauses` of the state it was made from. */
+  private clauses: { state: HostState; clauses: Map<string, When> } | null = null
 
   /** Runs a command in the host; the answer does not hold up the workbench. */
   async execute(command: string, args: unknown[] = []): Promise<void> {

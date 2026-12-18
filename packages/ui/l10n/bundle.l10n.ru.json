@@ -670,5 +670,16 @@
 	"Env": "Env",
 	"Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.": "Переменные среды для терминалов, например {\"EDITOR\": \"vim\"}. null удаляет переменную.",
 	"Scrollback": "Буфер прокрутки",
-	"The lines a terminal keeps above its screen.": "Число строк, которое терминал хранит над своим экраном."
+	"The lines a terminal keeps above its screen.": "Число строк, которое терминал хранит над своим экраном.",
+	"recently used": "недавно использованные",
+	"other commands": "другие команды",
+	"the clause nests too deep": "слишком глубокая вложенность предложения",
+	"the clause is too long": "предложение слишком длинное",
+	"Do you want to clear the history of recently used commands?": "Очистить журнал недавно использованных команд?",
+	"This action is irreversible!": "Это действие необратимо!",
+	"Clear Command History": "Очистить журнал команд",
+	"Command Palette: History": "Палитра команд: журнал",
+	"Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.": "Определяет количество недавно использованных команд, которые сохраняются в журнале палитры команд. Установите значение 0, чтобы отключить журнал команд.",
+	"Command Palette: Preserve Input": "Палитра команд: сохранять ввод",
+	"Controls whether the last typed input to the command palette should be restored when opening it the next time.": "Определяет, следует ли восстанавливать последний ввод в палитре команд при ее следующем открытии."
 }

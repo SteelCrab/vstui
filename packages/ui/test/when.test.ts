@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { evaluate, parseWhen, type When } from "../src/when"
+import { evaluate, MAX_WHEN_DEPTH, MAX_WHEN_LENGTH, parseWhen, type When } from "../src/when"
 
 function when(text: string): When {
   const parsed = parseWhen(text)
@@ -72,5 +72,18 @@ describe("when clauses", () => {
     for (const text of ["a &&", "(a", "a b", "== a", "a =~ x", "a || || b", "a)"]) {
       expect("error" in parseWhen(text)).toBe(true)
     }
+  })
+
+  test("a huge or deeply nested clause is an error, not a hang or a stack overflow", () => {
+    expect(parseWhen(`${"(".repeat(MAX_WHEN_DEPTH)}a${")".repeat(MAX_WHEN_DEPTH)}`)).toMatchObject({ when: { type: "key", key: "a" } })
+    expect(parseWhen(`${"!".repeat(MAX_WHEN_DEPTH)}a`)).toHaveProperty("when")
+    for (const text of [`${"(".repeat(4000)}a${")".repeat(4000)}`, `${"!".repeat(9000)}a`, `${"(!".repeat(MAX_WHEN_DEPTH)}a`]) {
+      expect(parseWhen(text)).toEqual({ error: "the clause nests too deep" })
+    }
+    const long = Array.from({ length: MAX_WHEN_LENGTH }, (_, i) => `k${i}`).join(" && ")
+    const started = performance.now()
+    expect(parseWhen(long)).toEqual({ error: "the clause is too long" })
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(parseWhen("a && ".repeat(100) + "b")).toHaveProperty("when")
   })
 })

@@ -670,5 +670,16 @@
 	"Env": "環境変数",
 	"Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.": "ターミナルの環境変数 ({\"EDITOR\": \"vim\"} など)。null を指定すると変数を削除します。",
 	"Scrollback": "スクロールバック",
-	"The lines a terminal keeps above its screen.": "ターミナルが画面より上に保持する行数。"
+	"The lines a terminal keeps above its screen.": "ターミナルが画面より上に保持する行数。",
+	"recently used": "最近使用したもの",
+	"other commands": "その他のコマンド",
+	"the clause nests too deep": "句の入れ子が深すぎます",
+	"the clause is too long": "句が長すぎます",
+	"Do you want to clear the history of recently used commands?": "最近使用したコマンドの履歴をクリアしますか?",
+	"This action is irreversible!": "この操作は元に戻すことができません!",
+	"Clear Command History": "コマンド履歴のクリア",
+	"Command Palette: History": "コマンド パレット: 履歴",
+	"Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.": "コマンド パレットで最近使用したコマンドの履歴を保持する数を制御します。0 に設定するとコマンド履歴を無効にします。",
+	"Command Palette: Preserve Input": "コマンド パレット: 入力の保持",
+	"Controls whether the last typed input to the command palette should be restored when opening it the next time.": "次回コマンド パレットを開いたときに、最後に入力した内容を復元するかどうかを制御します。"
 }

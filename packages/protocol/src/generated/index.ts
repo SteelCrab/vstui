@@ -12,6 +12,8 @@ export * from "./BufferTextParams";
 export * from "./BufferTextResult";
 export * from "./CellRange";
 export * from "./ChangeKind";
+export * from "./CommandHistory";
+export * from "./CommandHistoryAddParams";
 export * from "./CompletionApplyParams";
 export * from "./ContributedSnippets";
 export * from "./SnippetFileTarget";

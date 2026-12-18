@@ -9,6 +9,8 @@ import type { BufferSelectParams } from "./BufferSelectParams";
 import type { BufferState } from "./BufferState";
 import type { BufferTextParams } from "./BufferTextParams";
 import type { BufferTextResult } from "./BufferTextResult";
+import type { CommandHistory } from "./CommandHistory";
+import type { CommandHistoryAddParams } from "./CommandHistoryAddParams";
 import type { CommandParams } from "./CommandParams";
 import type { CompletionApplyParams } from "./CompletionApplyParams";
 import type { CompletionParams } from "./CompletionParams";
@@ -156,6 +158,9 @@ export interface Methods {
   "remote/recent": { params: Empty; result: RemoteRecentResult };
   "remote/addRecent": { params: RemoteFolder; result: RemoteRecentResult };
   "remote/settings": { params: Empty; result: RemoteSshSettings };
+  "commandHistory/get": { params: Empty; result: CommandHistory };
+  "commandHistory/add": { params: CommandHistoryAddParams; result: CommandHistory };
+  "commandHistory/clear": { params: Empty; result: CommandHistory };
   "buffer/open": { params: OpenParams; result: BufferState };
   "buffer/command": { params: CommandParams; result: BufferState };
   "buffer/copy": { params: CopyParams; result: CopyResult };

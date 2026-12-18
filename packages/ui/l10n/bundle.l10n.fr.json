@@ -670,5 +670,16 @@
 	"Env": "Env",
 	"Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.": "Variables d'environnement pour les terminaux, telles que {\"EDITOR\": \"vim\"}. null supprime une variable.",
 	"Scrollback": "Scrollback",
-	"The lines a terminal keeps above its screen.": "Les lignes qu'un terminal conserve au-dessus de son écran."
+	"The lines a terminal keeps above its screen.": "Les lignes qu'un terminal conserve au-dessus de son écran.",
+	"recently used": "récemment utilisées",
+	"other commands": "autres commandes",
+	"the clause nests too deep": "la clause est trop imbriquée",
+	"the clause is too long": "la clause est trop longue",
+	"Do you want to clear the history of recently used commands?": "Voulez-vous effacer l'historique des commandes récemment utilisées ?",
+	"This action is irreversible!": "Cette action est irréversible !",
+	"Clear Command History": "Effacer l'historique des commandes",
+	"Command Palette: History": "Palette de commandes : Historique",
+	"Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.": "Contrôle le nombre de commandes récemment utilisées à conserver dans l'historique de la palette de commandes. Définissez la valeur 0 pour désactiver l'historique des commandes.",
+	"Command Palette: Preserve Input": "Palette de commandes : Conserver l'entrée",
+	"Controls whether the last typed input to the command palette should be restored when opening it the next time.": "Contrôle si la dernière entrée tapée dans la palette de commandes doit être restaurée à sa prochaine ouverture."
 }

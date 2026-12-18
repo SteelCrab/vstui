@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Použití
 
-vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a Windows, s Ctrl. Pokud váš terminál posílá klávesu Cmd (klávesnicový protokol Kitty), Cmd funguje místo Ctrl. Každý příkaz je v paletě příkazů: stiskněte F1 nebo Ctrl+Shift+P a napište část názvu.
+vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a Windows, s Ctrl. Pokud váš terminál posílá klávesu Cmd (klávesnicový protokol Kitty), Cmd funguje místo Ctrl. Každý příkaz je v paletě příkazů: stiskněte F1 nebo Ctrl+Shift+P a napište část názvu. Paleta příkazů ukazuje nejdříve naposledy použité příkazy a jen příkazy, které lze právě použít (klauzule `when` z VS Code). Clear Command History tento seznam vymaže.
 
 | Úkol | Klávesy | Příkaz v paletě |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ vstui čte formáty souborů VS Code (JSON s komentáři).
 | Uživatelské fragmenty kódu | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Důvěryhodné složky | `~/.config/vstui/trusted-folders.json` |
 | Jazyk zobrazení | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| Historie příkazů | `~/.config/vstui/command-history.json` |
 | Nastavení pracovního prostoru | `.vscode/settings.json`, `.vstui/settings.json` (ten má přednost, pokud existují oba) |
 | Úlohy | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Konfigurace spuštění | `.vscode/launch.json`, `.vstui/launch.json` |

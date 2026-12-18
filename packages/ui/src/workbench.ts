@@ -33,6 +33,7 @@ import {
   type LoadedTheme,
   type ThemeInfo,
 } from "./color-theme"
+import { CommandHistory } from "./command-history"
 import { COMMANDS, commandById, commandItems, commandSpec, type Action, type Command } from "./commands"
 import type { DebugIntent } from "./debug-commands"
 import { DebugUi } from "./debug-ui"
@@ -169,6 +170,8 @@ type Asking =
   | { kind: "locale" }
   /** Restart now to show the display language `locale`? */
   | { kind: "restart"; locale: string }
+  /** Clear Command History: clear it? */
+  | { kind: "clearHistory" }
 
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
@@ -334,6 +337,14 @@ export class Workbench {
   private keyErrors = new Set<string>()
   /** Context keys extensions set with `setContext`. */
   private readonly contexts = new Map<string, unknown>()
+  /** The palette's "recently used" commands, kept on this machine. */
+  private readonly history: CommandHistory
+  /** The context keys as they were when the picker opened: the palette
+   * lists commands by them (with the picker open, no editor has focus). */
+  private paletteContext: ((key: string) => unknown) | null = null
+  /** The palette's input when a command was last run from it, for
+   * `workbench.commandPalette.preserveInput`. */
+  private lastPaletteInput: string | null = null
   /** The `workbench.colorTheme` value the applied theme came from. */
   private themeName = ""
   /** The enabled extensions' keybindings and themes the last time they
@@ -370,6 +381,7 @@ export class Workbench {
     this.tree = new FileTree(root, async (path) => (await rpc.call("fs/list", { path })).entries)
     this.remote = options.remote ?? null
     this.local = options.local ?? rpc
+    this.history = new CommandHistory(this.local)
     this.remoteModel.current = this.remote
     this.clipboard = options.clipboard ?? { write: (text) => void renderer.copyToClipboardOSC52(text) }
 
@@ -1145,6 +1157,9 @@ export class Workbench {
       taskRunning: this.tasks.runner.running.size > 0,
       tab: this.activeTab() ?? null,
       preview: this.activePreview(),
+      editorOpen: this.main.entries.length > 0 || (this.side?.entries.length ?? 0) > 0,
+      navigate: { back: this.back.length > 0, forward: this.forward.length > 0 },
+      remote: this.remote !== null,
       settings: this.settingsModel.state?.effective ?? {},
       extra: this.contexts,
       platform: process.platform,
@@ -1710,12 +1725,15 @@ export class Workbench {
     })
   }
 
-  /** Contributed commands of enabled extensions, for the palette. */
+  /** Contributed commands of enabled extensions, for the palette, with
+   * when it lists them. */
   private extensionCommands(): Command[] {
+    const clauses = this.extensions?.paletteClauses() ?? new Map()
     return (this.extensions?.commands() ?? []).map((c) => ({
       id: c.command,
       title: c.title,
       english: c.english,
+      when: clauses.get(c.command),
       action: { kind: "extensionCommand", command: c.command },
     }))
   }
@@ -1968,6 +1986,10 @@ export class Workbench {
         return this.chooseLocale(item.id)
       case "restart":
         if (item.id === "restart") return this.restartIn(asking.locale)
+        return
+      case "clearHistory":
+        if (item.id !== "clear") return
+        await this.history.clear()
         return
       case "disconnected":
       case "remoteMenu":
@@ -2249,12 +2271,25 @@ export class Workbench {
     if (fresh) this.flash(fresh, true)
     this.applyColorTheme()
     this.markdown.settingsChanged()
+    await this.history.settingChanged(value["workbench.commandPalette.history"])
     const exclude = JSON.stringify(value["files.exclude"] ?? [])
     if (exclude !== this.exclude) {
       const first = this.exclude === ""
       this.exclude = exclude
       if (!first) await this.tree.refresh([this.root])
     }
+  }
+
+  /** Clear Command History: asks first, as VS Code; with the history off there is nothing to clear. */
+  private clearCommandHistory(): void {
+    if (this.history.limit === 0) return
+    this.ask(
+      { kind: "clearHistory" },
+      {
+        placeholder: t("Do you want to clear the history of recently used commands?"),
+        items: [choice("clear", t("Clear"), t("This action is irreversible!")), choice("cancel", t("Cancel"))],
+      },
+    )
   }
 
   /** A click on the activity bar (VS Code): the showing view's icon hides
@@ -2487,7 +2522,9 @@ export class Workbench {
       case "quickOpen":
         return this.openPicker("")
       case "commandPalette":
-        return this.openPicker(">")
+        return this.openPalette()
+      case "clearCommandHistory":
+        return this.clearCommandHistory()
       case "extensionsInstallVsix":
         return this.installVsix()
       case "extensionsShowInstalled":
@@ -2510,8 +2547,20 @@ export class Workbench {
     this.closePicker()
     this.lang.closeAll()
     this.pickList = null
+    this.paletteContext = this.contextKeys()
     this.picker.show(text)
     await this.onPicker("change")
+  }
+
+  /** Show All Commands. With `workbench.commandPalette.preserveInput` it
+   * starts with the input of the last command run from it, its filter
+   * selected, as VS Code. */
+  private async openPalette(): Promise<void> {
+    const last = this.lastPaletteInput
+    const preserve = this.settingsModel.state?.effective["workbench.commandPalette.preserveInput"] === true
+    if (!preserve || !last) return this.openPicker(">")
+    await this.openPicker(last)
+    this.picker.input.selectFrom(1)
   }
 
   /** The symbols of the active editor, asked for once per state. */
@@ -2550,7 +2599,10 @@ export class Workbench {
         return
       case "change":
         if (picker.mode === "prompt") return picker.setItems(picker.promptItems())
-        if (picker.mode === "commands") return picker.setItems(commandItems(picker.query(), this.extensionCommands(), (id) => keyLabelOf(this.bindings, id)))
+        if (picker.mode === "commands") {
+          const palette = { context: this.paletteContext ?? this.contextKeys(), recent: this.history.commands }
+          return picker.setItems(commandItems(picker.query(), this.extensionCommands(), (id) => keyLabelOf(this.bindings, id), palette))
+        }
         if (picker.mode === "list") return picker.setItems(picker.filterList())
         if (picker.mode === "symbols") return picker.setItems(filterItems(picker.query(), (await this.editorSymbols()).map(symbolItem)))
         return picker.setItems((await this.rpc.call("files/search", { query: picker.query(), limit: 50 })).items.map(fileItem))
@@ -2572,7 +2624,11 @@ export class Workbench {
           return
         }
         const command = commandById(item.id, this.extensionCommands())
-        if (command) await this.runAction(command.action, undefined, null)
+        if (!command) return
+        // As VS Code: the history first, then the command (which may clear it).
+        this.lastPaletteInput = picker.input.text
+        await this.history.add(command.id)
+        await this.runAction(command.action, undefined, null)
         return
       }
     }

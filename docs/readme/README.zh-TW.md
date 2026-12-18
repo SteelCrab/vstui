@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## 使用方式
 
-vstui 使用 VS Code 的命令名稱，以及它在 Linux 和 Windows 上的預設按鍵（使用 Ctrl）。如果你的終端機會傳送 Cmd 鍵（Kitty 鍵盤通訊協定），可以用 Cmd 取代 Ctrl。所有命令都在命令選擇區中：按 F1 或 Ctrl+Shift+P，然後輸入命令名稱的一部分。
+vstui 使用 VS Code 的命令名稱，以及它在 Linux 和 Windows 上的預設按鍵（使用 Ctrl）。如果你的終端機會傳送 Cmd 鍵（Kitty 鍵盤通訊協定），可以用 Cmd 取代 Ctrl。所有命令都在命令選擇區中：按 F1 或 Ctrl+Shift+P，然後輸入命令名稱的一部分。命令選擇區會先列出最近使用的命令，並且只列出目前可用的命令 (VS Code 的 `when` 子句)。Clear Command History 會清除此清單。
 
 | 操作 | 按鍵 | 選擇區中的命令 |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ vstui 讀取 VS Code 的檔案格式（可含註解的 JSON）。
 | 使用者程式碼片段 | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | 信任的資料夾 | `~/.config/vstui/trusted-folders.json` |
 | 顯示語言 | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| 命令歷程記錄 | `~/.config/vstui/command-history.json` |
 | 工作區設定 | `.vscode/settings.json`, `.vstui/settings.json`（兩者都存在時，以後者為準） |
 | 工作 | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | 啟動設定 | `.vscode/launch.json`, `.vstui/launch.json` |

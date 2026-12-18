@@ -11,7 +11,7 @@ import { join, sep } from "node:path"
 import { currentLocale, loadLocale, t } from "../l10n"
 import { Gallery, DEFAULT_GALLERY } from "./gallery"
 import { knownLanguages, languageIdOf } from "./languages"
-import { contributedSettings, runsUntrusted, type LanguageContribution } from "./manifest"
+import { contributedSettings, runsUntrusted, type ExtensionManifest, type LanguageContribution } from "./manifest"
 import { Peer } from "./peer"
 import type {
   CompletionData,
@@ -112,6 +112,8 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   readonly diagnostics = new Map<string, Map<string, unknown[]>>()
   activeUri: string | null = null
   private revision = 0
+  /** The manifests whose warnings are in the log, as `key@version`. */
+  private readonly warned = new Set<string>()
   private trusted = true
   /** Extensions whose activation waits for the folder's trust. */
   private readonly waitingForTrust = new Set<LoadedExtension>()
@@ -276,11 +278,20 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     if (!this.store) return
     const installed = this.store.list()
     for (const item of installed) {
+      this.logWarnings(item.manifest)
       const known = this.extensions.get(item.manifest.key)
       if (known) known.installed = item
       else this.extensions.set(item.manifest.key, { installed: item, state: "inactive", activating: null, module: null, exports: undefined, context: null, error: null, owned: new Set() })
     }
     for (const key of [...this.extensions.keys()]) if (!installed.some((i) => i.manifest.key === key)) this.extensions.delete(key)
+  }
+
+  /** Logs what is wrong in a manifest, once for each version of it. */
+  private logWarnings(manifest: ExtensionManifest): void {
+    const version = `${manifest.key}@${manifest.version}`
+    if (this.warned.has(version)) return
+    this.warned.add(version)
+    for (const warning of manifest.warnings) console.error(`Extension '${manifest.id}': ${warning}`)
   }
 
   state(): HostState {
@@ -301,6 +312,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
         activationError: e.error,
         restricted: e.installed.enabled && e.state !== "active" && this.restricted(e),
         commands: m.commands,
+        commandPalette: m.commandPalette,
         keybindings: m.keybindings,
         settings: contributedSettings(m),
         languages: m.languages,

@@ -96,7 +96,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Usage
 
-vstui uses VS Code's command names and its default keys for Linux and Windows, with Ctrl. If your terminal sends the Cmd key (Kitty keyboard protocol), Cmd works in place of Ctrl. Every command is in the Command Palette: press F1 or Ctrl+Shift+P and type part of its name.
+vstui uses VS Code's command names and its default keys for Linux and Windows, with Ctrl. If your terminal sends the Cmd key (Kitty keyboard protocol), Cmd works in place of Ctrl. Every command is in the Command Palette: press F1 or Ctrl+Shift+P and type part of its name. The palette lists recently used commands first, and only the commands that apply now (VS Code's `when` clauses). Clear Command History empties the list.
 
 | Task | Keys | Command in the palette |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ vstui reads VS Code's file formats (JSON with comments).
 | User snippets | `~/.config/vstui/snippets/<language>.json`, `~/.config/vstui/snippets/*.code-snippets` |
 | Trusted folders | `~/.config/vstui/trusted-folders.json` |
 | Display language | `~/.config/vstui/argv.json` (`"locale": "ko"`) |
+| Command history | `~/.config/vstui/command-history.json` |
 | Workspace settings | `.vscode/settings.json`, `.vstui/settings.json` (this one wins when both exist) |
 | Tasks | `.vscode/tasks.json`, `.vstui/tasks.json` |
 | Launch configurations | `.vscode/launch.json`, `.vstui/launch.json` |

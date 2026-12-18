@@ -27,6 +27,49 @@ describe("extension manifest", () => {
     ])
   })
 
+  test("menus.commandPalette and a command's enablement; a bad clause is no clause, with a warning", () => {
+    const m = parseManifest(
+      {
+        ...BASE,
+        contributes: {
+          commands: [
+            { command: "hello.say", title: "Say", enablement: "editorLangId == markdown" },
+            { command: "hello.bad", title: "Bad", enablement: "a &&" },
+          ],
+          menus: {
+            commandPalette: [
+              { command: "hello.say", when: "false" },
+              { command: "hello.say", when: "resourceExtname == .md" },
+              { command: "hello.bad", when: "(a" },
+              { command: "hello.always" },
+              { submenu: "hello.menu" },
+              "junk",
+            ],
+            "editor/context": [{ command: "hello.say", when: "editorFocus" }],
+          },
+        },
+      },
+      "/ext/x",
+    )
+    expect(m.commands.map((c) => [c.command, c.enablement])).toEqual([
+      ["hello.say", "editorLangId == markdown"],
+      ["hello.bad", undefined],
+    ])
+    expect(m.commandPalette).toEqual([
+      { command: "hello.say", when: "false" },
+      { command: "hello.say", when: "resourceExtname == .md" },
+      { command: "hello.bad", when: null },
+      { command: "hello.always", when: null },
+    ])
+    expect(m.warnings).toEqual([
+      'contributes.commands: hello.bad: enablement "a &&": the clause ends too soon',
+      'menus.commandPalette: hello.bad: when "(a": a ( is not closed',
+    ])
+    const huge = parseManifest({ ...BASE, contributes: { menus: { commandPalette: [{ command: "x", when: "(".repeat(5000) }] } } }, "/ext/x")
+    expect([huge.commandPalette, huge.warnings.length]).toEqual([[{ command: "x", when: null }], 1])
+    expect(parseManifest(BASE, "/ext/x")).toMatchObject({ commandPalette: [], warnings: [] })
+  })
+
   test("an extension without main is never activated", () => {
     const m = parseManifest({ ...BASE, contributes: { themes: [{ label: "Dark", path: "./t.json" }] } }, "/ext/x")
     expect(m.main).toBeUndefined()

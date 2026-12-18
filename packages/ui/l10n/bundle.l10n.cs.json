@@ -670,5 +670,16 @@
 	"Env": "Env",
 	"Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.": "Proměnné prostředí pro terminály, například {\"EDITOR\": \"vim\"}. null proměnnou odebere.",
 	"Scrollback": "Historie posouvání",
-	"The lines a terminal keeps above its screen.": "Počet řádků, které terminál uchovává nad obrazovkou."
+	"The lines a terminal keeps above its screen.": "Počet řádků, které terminál uchovává nad obrazovkou.",
+	"recently used": "naposledy použité",
+	"other commands": "další příkazy",
+	"the clause nests too deep": "klauzule je vnořena příliš hluboko",
+	"the clause is too long": "klauzule je příliš dlouhá",
+	"Do you want to clear the history of recently used commands?": "Chcete vymazat historii naposledy použitých příkazů?",
+	"This action is irreversible!": "Tato akce je nevratná!",
+	"Clear Command History": "Vymazat historii příkazů",
+	"Command Palette: History": "Paleta příkazů: Historie",
+	"Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.": "Určuje počet naposledy použitých příkazů, které se mají uchovávat v historii palety příkazů. Pokud chcete historii příkazů zakázat, nastavte hodnotu 0.",
+	"Command Palette: Preserve Input": "Paleta příkazů: Zachovat vstup",
+	"Controls whether the last typed input to the command palette should be restored when opening it the next time.": "Určuje, zda se má při příštím otevření palety příkazů obnovit naposledy zadaný vstup."
 }

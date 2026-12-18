@@ -2,7 +2,7 @@
 
 import type { SettingSchema, SettingsState, TextChange, TextRange, TextSelection } from "@vstui/protocol"
 import type { GalleryExtension } from "./gallery"
-import type { CommandContribution, KeybindingContribution, LanguageContribution } from "./manifest"
+import type { CommandContribution, KeybindingContribution, LanguageContribution, PaletteEntry } from "./manifest"
 import type { InstallSource } from "./store"
 
 /** An installed extension as the UI shows it. */
@@ -23,6 +23,8 @@ export type ExtensionInfo = {
   /** It does not run in Restricted Mode and waits for the folder's trust. */
   restricted: boolean
   commands: CommandContribution[]
+  /** `menus.commandPalette`: when the palette lists the commands. */
+  commandPalette: PaletteEntry[]
   keybindings: KeybindingContribution[]
   settings: SettingSchema[]
   languages: LanguageContribution[]

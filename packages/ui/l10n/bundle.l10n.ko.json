@@ -670,5 +670,16 @@
 	"Env": "Env",
 	"Environment variables for terminals, such as {\"EDITOR\": \"vim\"}. null removes a variable.": "터미널의 환경 변수입니다(예: {\"EDITOR\": \"vim\"}). null은 변수를 제거합니다.",
 	"Scrollback": "스크롤백",
-	"The lines a terminal keeps above its screen.": "터미널이 화면 위에 보관하는 줄 수입니다."
+	"The lines a terminal keeps above its screen.": "터미널이 화면 위에 보관하는 줄 수입니다.",
+	"recently used": "최근에 사용한 항목",
+	"other commands": "기타 명령",
+	"the clause nests too deep": "절의 중첩이 너무 깊습니다",
+	"the clause is too long": "절이 너무 깁니다",
+	"Do you want to clear the history of recently used commands?": "최근에 사용한 명령의 기록을 지우시겠습니까?",
+	"This action is irreversible!": "이 작업은 되돌릴 수 없습니다!",
+	"Clear Command History": "명령 기록 지우기",
+	"Command Palette: History": "명령 팔레트: 기록",
+	"Controls the number of recently used commands to keep in history for the command palette. Set to 0 to disable command history.": "명령 팔레트의 기록에 유지할 최근에 사용한 명령의 수를 제어합니다. 명령 기록을 사용하지 않으려면 0으로 설정하세요.",
+	"Command Palette: Preserve Input": "명령 팔레트: 입력 유지",
+	"Controls whether the last typed input to the command palette should be restored when opening it the next time.": "다음에 명령 팔레트를 열 때 마지막으로 입력한 내용을 복원할지 여부를 제어합니다."
 }
