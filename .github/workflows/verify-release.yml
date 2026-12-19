@@ -50,7 +50,11 @@ jobs:
           else
             grep -F "  $asset" SHA256SUMS | shasum -a 256 -c -
           fi
-          if [[ "$asset" == *.zip ]]; then unzip -q "$asset"; else tar xzf "$asset"; fi
+          if [[ "$asset" == *.zip ]]; then
+            ARCHIVE="$asset" pwsh -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath . -ErrorAction Stop'
+          else
+            tar xzf "$asset"
+          fi
           echo "ROOT=$root" >> "$GITHUB_ENV"
       - name: Exercise the packaged runtime and server
         run: |
