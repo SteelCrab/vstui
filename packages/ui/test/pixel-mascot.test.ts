@@ -5,48 +5,63 @@ import { ChatWorkspace, Conversations } from "../src/agent-workspace"
 import { appearance } from "../src/chat-appearance"
 import { loadTheme, userTheme } from "../src/color-theme"
 import { iconSet } from "../src/panels"
-import { catFps, catFrames, catMotions, catRows, catSprite, catWidth } from "../src/pixel-cat"
+import { catMotions, catSprite } from "../src/pixel-cat"
+import { mascotFps, mascotFrames, mascotPalette, mascotRows, mascotWidth } from "../src/pixel-mascot"
+import { puppyMotions, puppySprite } from "../src/pixel-puppy"
 import { applyTheme, currentTheme } from "../src/theme"
 import { themePresets } from "../src/theme-presets"
 
-test("new chats cycle through every motion once and keep their choice when revisited", () => {
+test("new chats cycle through both sets of motions independently and keep their choices", () => {
   const chats = new Conversations()
   const first = chats.active
-  const order = [chats.catMotion(first)]
+  const cats = [chats.catMotion(first)]
+  const puppies = [chats.puppyMotion(first)]
   for (let i = 1; i < 25; i++) {
     chats.start("claude", undefined, true)
-    order.push(chats.catMotion(chats.active))
-    expect(chats.catMotion(first)).toBe(order[0]!)
+    cats.push(chats.catMotion(chats.active))
+    expect(chats.catMotion(first)).toBe(cats[0]!)
   }
-  expect(new Set(order)).toEqual(new Set(catMotions))
+  expect(new Set(cats)).toEqual(new Set(catMotions))
   chats.start("claude", undefined, true)
-  expect(chats.catMotion(chats.active)).toBe(order[0]!)
+  expect(chats.catMotion(chats.active)).toBe(cats[0]!)
+  for (let i = 1; i < 25; i++) {
+    puppies.push(chats.puppyMotion(chats.active))
+    expect(chats.puppyMotion(first)).toBe(puppies[0]!)
+    chats.start("claude", undefined, true)
+  }
+  expect(new Set(puppies)).toEqual(new Set(puppyMotions))
+  expect(chats.puppyMotion(chats.active)).toBe(puppies[0]!)
 })
 
-test("all 25 transparent sprites move, have distinct cycles and repeat at the same phase", () => {
+function checkCycles<T extends string>(motions: readonly T[], sprite: (motion: T, frame: number) => string) {
   const cycles = new Set<string>()
-  for (const motion of catMotions) {
-    const frames = Array.from({ length: catFrames }, (_, i) => catSprite(motion, i))
+  for (const motion of motions) {
+    const frames = Array.from({ length: mascotFrames }, (_, i) => sprite(motion, i))
     for (const [i, pixels] of frames.entries()) {
-      expect(pixels).toHaveLength(catWidth * catRows * 2)
-      expect(pixels).toMatch(/^[ #oswcp]+$/)
+      expect(pixels).toHaveLength(mascotWidth * mascotRows * 2)
+      expect([...new Set(pixels)].every(key => key === " " || Object.hasOwn(mascotPalette, key))).toBe(true)
       expect(pixels).toContain(" ")
       expect(pixels).toContain("#")
-      expect(catSprite(motion, i + catFrames)).toBe(pixels)
+      expect(sprite(motion, i + mascotFrames)).toBe(pixels)
     }
     expect(new Set(frames).size).toBeGreaterThan(1)
     cycles.add(frames.join(""))
   }
   expect(cycles.size).toBe(25)
+}
+
+test("each mascot has 25 distinct transparent animations that repeat at the same phase", () => {
+  checkCycles(catMotions, catSprite)
+  checkCycles(puppyMotions, puppySprite)
 })
 
-for (const mode of ["light", "dark"] as const) {
-  test("the " + mode + " welcome cat loops in graphics and text mode and stops when hidden", async () => {
+for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dark"] as const) {
+  test(`the ${mode} welcome ${style} loops in graphics and text mode and stops when hidden`, async () => {
     const previous = currentTheme()
     const clock = new ManualClock()
     const t = await createTestRenderer({ width: 84, height: 26, clock })
     try {
-      const preset = themePresets(mode).find(p => p.appearance.iconStyle === "cat")!
+      const preset = themePresets(mode).find(p => p.appearance.iconStyle === style)!
       applyTheme(loadTheme(userTheme("", preset)))
       const sessions = new Conversations()
       const chat = new ChatWorkspace(t.renderer, sessions, iconSet(undefined), () => {})
@@ -63,11 +78,19 @@ for (const mode of ["light", "dark"] as const) {
       const pixels = () => Buffer.from((image()?.source as NativeImage).raw("rgba8").data)
       setRendererCapabilities(t.renderer, { kitty_graphics: true })
       await render()
-      expect(chat.animationFps).toBe(catFps)
+      expect(chat.animationFps).toBe(mascotFps)
       const start = pixels()
+      const other = style === "cat" ? "puppy" : "cat"
+      chat.appearance = appearance({ iconStyles: { mark: other } })
+      await render()
+      expect(chat.animationFps).toBe(mascotFps)
+      expect(pixels().equals(start)).toBe(false)
+      chat.appearance = appearance()
+      await render()
+      expect(pixels()).toEqual(start)
       let moved = false
-      for (let i = 1; i <= catFrames; i++) {
-        clock.setTime(i * 1000 / catFps)
+      for (let i = 1; i <= mascotFrames; i++) {
+        clock.setTime(i * 1000 / mascotFps)
         await t.renderOnce()
         if (!start.equals(pixels())) moved = true
       }
@@ -78,8 +101,8 @@ for (const mode of ["light", "dark"] as const) {
       expect(image()).toBeUndefined()
       const text = JSON.stringify(t.captureSpans().lines)
       let changed = false
-      for (let i = 1; i <= catFrames; i++) {
-        clock.setTime((i + catFrames) * 1000 / catFps)
+      for (let i = 1; i <= mascotFrames; i++) {
+        clock.setTime((i + mascotFrames) * 1000 / mascotFps)
         await t.renderOnce()
         if (JSON.stringify(t.captureSpans().lines) !== text) changed = true
       }
@@ -100,12 +123,15 @@ for (const mode of ["light", "dark"] as const) {
       expect(chat.animationFps).toBeUndefined()
       t.resize(84, 26)
       await render()
-      expect(chat.animationFps).toBe(catFps)
-      const cat = currentTheme()
-      applyTheme({ ...cat, icons: { mark: Array(16).fill("########........") } })
+      expect(chat.animationFps).toBe(mascotFps)
+      const presetTheme = currentTheme()
+      applyTheme({ ...presetTheme, type: "hc" })
+      await render()
+      expect(chat.animationFps).toBeUndefined()
+      applyTheme({ ...presetTheme, icons: { mark: Array(16).fill("########........") } })
       expect(await render()).toContain("██████      ")
       expect(chat.animationFps).toBeUndefined()
-      applyTheme(cat)
+      applyTheme(presetTheme)
       await render()
       sessions.active.begin(1, "hello", null, 0)
       expect(await render()).toContain("hello")

@@ -43,11 +43,15 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 위 명령은 저장소 최상위 폴더에서 실행합니다. 기존 파일은 유지합니다.
 테마 위치는 사용자 `settings.json` 옆의 `themes/` 폴더입니다. 기본 경로는 `~/.config/vstui/themes/`입니다. 파일은 창을 열 때, 테마 선택기를 열 때, vstui에서 테마를 저장할 때 다시 읽습니다.
 
-## 고양이 애니메이션
+## 고양이와 강아지 애니메이션
 
-첫 화면 아이콘이 `cat`이면 새 채팅마다 작은 도트 고양이가 한 동작을 4초 주기로 반복합니다. 창을 열 때 25가지 동작의 순서를 섞고, 모두 한 번씩 보여 준 뒤 같은 순서로 다시 시작합니다. 탭을 오가거나 화면을 분할해도 각 대화의 동작은 유지됩니다. 첫 메시지를 보내면 애니메이션이 멈춥니다.
+**Theme Presets**에서 **Puppy Light** 또는 **Puppy Dark**를 고르면 여우상 크림 포메라니안이, **Cat Light** 또는 **Cat Dark**를 고르면 고양이가 새 채팅에 나타납니다. 지금 쓰는 테마를 유지하려면 `appearance`의 `iconStyles.mark`만 `"puppy"` 또는 `"cat"`으로 지정하세요.
 
-![작은 고양이의 25가지 반복 동작](../images/pixel-cat.gif)
+창을 열 때 동물마다 25가지 동작의 순서를 따로 섞습니다. 새 채팅마다 한 동작을 4초 주기로 반복하고, 25가지를 모두 보여 준 뒤 같은 순서로 다시 시작합니다. 탭이나 테마를 바꿨다가 돌아오거나 화면을 분할해도 각 대화의 동작은 유지됩니다. 첫 메시지를 보내면 애니메이션이 멈춥니다.
+
+| 크림 포메라니안 | 고양이 |
+| --- | --- |
+| ![포메라니안의 25가지 반복 동작](../images/pixel-puppy.gif) | ![고양이의 25가지 반복 동작](../images/pixel-cat.gif) |
 
 테마 JSON의 `appearance`나 사용자 설정의 `workbench.chatAppearance`에 `"animateMascot": false`를 넣으면 기존 정적 아이콘이 표시됩니다. 직접 그린 `icons.mark`가 있으면 그 아이콘이 우선합니다. 고대비 테마와 그림을 표시할 공간이 부족한 창에서는 정적 아이콘을 사용합니다.
 
@@ -155,7 +159,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | `composerPadding` | 0에서 8 | 3 |
 | `composerMargin` | 0에서 6 | 1 |
 | `welcomePosition` | `center`, `bottom` | `center` |
-| `animateMascot` | `true`, `false`로 고양이 동작 켜기와 끄기 | `true` |
+| `animateMascot` | `true`, `false`로 고양이와 강아지 동작 켜기와 끄기 | `true` |
 
 세로 사이드바에서는 `iconOrder`의 마지막 동작이 아래쪽에 고정됩니다. `cat`과 `folded`는 탐색 버튼에 캐릭터를 표시합니다. 다른 동물과 커피는 첫 화면에만 표시합니다. `new`는 새 채팅, `chats`는 대화 목록, `chat`은 현재 대화, `git`은 변경 사항, `menu`는 메뉴입니다. `mark`는 빈 채팅의 첫 화면 아이콘입니다.
 

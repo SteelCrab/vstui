@@ -1,11 +1,4 @@
-import type { SKRSContext2D } from "@napi-rs/canvas"
-import type { OptimizedBuffer, RGBA } from "@opentui/core"
-import { color } from "./theme"
-
-export const catFps = 8
-export const catFrames = 32
-export const catWidth = 20
-export const catRows = 7
+import { mascotFrames, mascotWidth, spriteGrid } from "./pixel-mascot"
 
 export const catMotions = [
   "blink", "look", "ears", "meow", "yawn",
@@ -16,31 +9,6 @@ export const catMotions = [
 ] as const
 export type CatMotion = typeof catMotions[number]
 
-/** Shuffle once per window. Pick on first display so terminal tabs don't consume a turn. */
-export function catMotionPicker() {
-  const order = [...catMotions]
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    const pick = order[j]!
-    order[j] = order[i]!
-    order[i] = pick
-  }
-  const assigned = new WeakMap<object, CatMotion>()
-  let next = 0
-  return (chat: object) => {
-    let motion = assigned.get(chat)
-    if (!motion) {
-      motion = order[next]!
-      next = (next + 1) % order.length
-      assigned.set(chat, motion)
-    }
-    return motion
-  }
-}
-
-const fur: Record<string, string> = {
-  "#": "#432739", o: "#ffa454", s: "#d96236", w: "#fff5dd", c: "#f5c796", p: "#ff8a87",
-}
 const face = [
   "  #       #  ",
   "  #o#   #o#  ",
@@ -82,7 +50,7 @@ const mouths = [
 const curled = ["      ## ", " #####oo#", "#wwossoo#", " ####### "]
 
 function catPose(motion: CatMotion, frame: number) {
-  const phase = frame % catFrames
+  const phase = frame % mascotFrames
   const beat = Math.floor(phase / 2)
   const wave = Math.sin(phase * Math.PI / 16)
   const step = Math.round(Math.sin(phase * Math.PI / 4))
@@ -271,32 +239,14 @@ function catPose(motion: CatMotion, frame: number) {
   }
 }
 
-/** Pose coordinates are relative to the feet. Spaces leave a layer untouched,
- * dots clear the tip of a folded ear to reveal the workspace underneath. */
 export function catSprite(motion: CatMotion, frame: number): string {
   const {
     x, y, flip, turns, bodyX, tail, curl, left, right, stride, frontPaw,
     headX, headY, away, eyes, gaze, ears, mouth, tilt,
   } = catPose(motion, frame)
-  const pixels = Array<string>(catWidth * catRows * 2).fill(" ")
-  function stamp(dx: number, dy: number, art: string[], slope = 0) {
-    for (let row = 0; row < art.length; row++) {
-      const line = art[row]!
-      for (let col = 0; col < line.length; col++) {
-        const ink = line[col]!
-        if (ink === " ") continue
-        let u = flip ? -dx - col : dx + col
-        let v = dy + row + 6
-        if (slope) v += Math.round(slope * (u - headX) / 5)
-        for (let i = 0; i < turns; i++) [u, v] = [-v, u]
-        const px = x + u
-        const py = y + v - 6
-        if (px >= 0 && px < catWidth && py >= 0 && py < catRows * 2) pixels[py * catWidth + px] = ink === "." ? " " : ink
-      }
-    }
-  }
+  const { pixels, stamp } = spriteGrid({ x, y, flip, turns, headX })
   if (!curl && !turns && !away) {
-    const tailX = Math.min(3, (flip ? x : catWidth - 1 - x) - 6)
+    const tailX = Math.min(3, (flip ? x : mascotWidth - 1 - x) - 6)
     stamp(tailX, -6, tails[tail]!)
   }
   stamp(bodyX - (bodyX ? 5 : 4), -5, bodyX ? side : chest)
@@ -331,27 +281,4 @@ export function catSprite(motion: CatMotion, frame: number): string {
     stamp(px - 1, py - 1, raised)
   }
   return pixels.join("")
-}
-
-export function paintPixelCat(ctx: SKRSContext2D, width: number, height: number, sprite: string): void {
-  const scale = Math.floor(Math.min(width / catWidth, height / (2 * catRows)))
-  const left = Math.floor((width - catWidth * scale) / 2)
-  const top = Math.floor(height / 2) - catRows * scale
-  for (let i = 0; i < sprite.length; i++) {
-    const ink = fur[sprite[i]!]
-    if (!ink) continue
-    ctx.fillStyle = ink
-    ctx.fillRect(left + i % catWidth * scale, top + Math.floor(i / catWidth) * scale, scale, scale)
-  }
-}
-
-export function drawPixelCat(buf: OptimizedBuffer, left: number, top: number, bg: RGBA, sprite: string): void {
-  for (let row = 0; row < catRows; row++) {
-    for (let col = 0; col < catWidth; col++) {
-      const i = row * catWidth * 2 + col
-      const upper = fur[sprite[i]!]
-      const lower = fur[sprite[i + catWidth]!]
-      if (upper || lower) buf.setCell(left + col, top + row, "▀", upper ? color(upper) : bg, lower ? color(lower) : bg)
-    }
-  }
 }

@@ -11,7 +11,9 @@ import type { AgentOptions } from "@vstui/protocol"
 import { chatContext, restoreChatContext } from "./chat-context"
 import { contextLabel, contextRatio, drawContextRing } from "./context-gauge"
 import { glassWelcome } from "./glass-welcome"
-import { catFps, catFrames, catMotionPicker, catRows, catSprite, catWidth, drawPixelCat, paintPixelCat } from "./pixel-cat"
+import { catMotions, catSprite } from "./pixel-cat"
+import { puppyMotions, puppySprite } from "./pixel-puppy"
+import { mascotFps, mascotFrames, mascotRows, mascotWidth, motionPicker, drawPixelMascot, paintPixelMascot } from "./pixel-mascot"
 import { messageIcons, TranscriptSelection } from "./transcript-selection"
 import { paintChatMarkdown } from "./chat-markdown"
 import type { SavedLayout } from "./saved-layouts"
@@ -134,7 +136,8 @@ export class Chat extends AgentsModel {
 
 export class Conversations {
   onboarding?: Onboarding
-  readonly catMotion = catMotionPicker()
+  readonly catMotion = motionPicker(catMotions)
+  readonly puppyMotion = motionPicker(puppyMotions)
   private nextId = 1
   messageOrder = 0
   private custom: string[] = []
@@ -814,7 +817,7 @@ export class ChatWorkspace extends WorkspaceSurface {
   private readonly attachment: WorkspaceGraphic
   private readonly headline: WorkspaceGraphic
   private readonly welcomeArt: WorkspaceGraphic
-  private catFrame = 0
+  private mascotFrame = 0
   private readonly messageTools: WorkspaceGraphic
   private readonly timeline: WorkspaceGraphic
   private readonly speakerLabels: WorkspaceGraphic[] = []
@@ -892,7 +895,7 @@ export class ChatWorkspace extends WorkspaceSurface {
   }
 
   protected override onAnimationTick(_deltaTime: number, ticks: number): void {
-    this.catFrame = (this.catFrame + ticks) % catFrames
+    this.mascotFrame = (this.mascotFrame + ticks) % mascotFrames
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
@@ -972,17 +975,19 @@ export class ChatWorkspace extends WorkspaceSurface {
     const markInk = palette["chat.mark"] ?? this.accent
     const visibleMark = welcome && this.unobstructed(markX, markY, 12, 5)
     const glassTile = glass && !currentTheme().icons.mark && !a.iconStyles?.mark && style === "line"
-    const catX = x + Math.floor((w - catWidth) / 2)
-    const catY = Math.max(this.y, markY - 1)
-    const animate = visibleMark && a.animateMascot && style === "cat" && !currentTheme().icons.mark
-      && currentTheme().type !== "hc" && w >= catWidth && this.unobstructed(catX, catY, catWidth, catRows)
-    this.animationFps = animate ? catFps : undefined
+    const mascotX = x + Math.floor((w - mascotWidth) / 2)
+    const mascotY = Math.max(this.y, markY - 1)
+    const animate = visibleMark && a.animateMascot && (style === "cat" || style === "puppy") && !currentTheme().icons.mark
+      && currentTheme().type !== "hc" && w >= mascotWidth && this.unobstructed(mascotX, mascotY, mascotWidth, mascotRows)
+    this.animationFps = animate ? mascotFps : undefined
     if (animate) {
-      const sprite = catSprite(this.sessions.catMotion(chat), this.catFrame)
+      const sprite = style === "puppy"
+        ? puppySprite(this.sessions.puppyMotion(chat), this.mascotFrame)
+        : catSprite(this.sessions.catMotion(chat), this.mascotFrame)
       const painted = this.welcomeArt.draw(markX, markY, 12, 5, sprite, (ctx, width, height) => {
-        paintPixelCat(ctx, width, height, sprite)
+        paintPixelMascot(ctx, width, height, sprite)
       }, background)
-      if (!painted) drawPixelCat(buf, catX, catY, bg, sprite)
+      if (!painted) drawPixelMascot(buf, mascotX, mascotY, bg, sprite)
       this.mark.hide()
     } else {
       const glassIcon = visibleMark && glassTile
