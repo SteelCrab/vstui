@@ -878,6 +878,8 @@
 	"Previous Tab": "Poprzednia karta",
 	"Left": "Lewa",
 	"Right": "Prawa",
+	"Up": "Góra",
+	"Down": "Dół",
 	"Show Sidebar": "Pokaż pasek boczny",
 	"Hide Sidebar": "Ukryj pasek boczny",
 	"Resets {0}": "Resetowanie {0}",

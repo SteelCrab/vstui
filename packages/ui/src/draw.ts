@@ -142,6 +142,18 @@ export function fill(buf: OptimizedBuffer, x: number, y: number, w: number, h: n
   if (w > 0 && h > 0) buf.fillRect(x, y, w, h, bg)
 }
 
+/** A one-cell outline, with the caller's existing panel background inside. */
+export function outline(buf: OptimizedBuffer, x: number, y: number, w: number, h: number, ink: RGBA, bg: RGBA): void {
+  if (w < 2 || h < 2) return
+  const line = "─".repeat(w - 2)
+  buf.drawText("╭" + line + "╮", x, y, ink, bg)
+  buf.drawText("╰" + line + "╯", x, y + h - 1, ink, bg)
+  for (let row = 1; row < h - 1; row++) {
+    buf.drawText("│", x, y + row, ink, bg)
+    buf.drawText("│", x + w - 1, y + row, ink, bg)
+  }
+}
+
 /** Draws text cut to `max` cells. Returns the cells used. */
 export function text(buf: OptimizedBuffer, x: number, y: number, s: string, max: number, fg: RGBA, bg: RGBA, bold = false): number {
   const cut = fit(s, max)

@@ -629,7 +629,7 @@ fn validate_chat_option(field: &str, value: &Value) -> Result<(), String> {
         "chatAlign" => choice(&["left", "center", "right"]),
         "userAlign" => choice(&["left", "right"]),
         "welcomePosition" => choice(&["center", "bottom"]),
-        "showBadge" | "showBranch" | "showProject" | "showMascot" | "showAgentName" | "showPlaceholder" | "showProvider"
+        "showBadge" | "showBranch" | "showProject" | "showMascot" | "showQuickActions" | "showAgentName" | "showPlaceholder" | "showProvider"
         | "showContext" | "showSendButton" | "userBubble" => match value {
             Value::Bool(_) => Ok(()),
             _ => Err("expected true or false".into()),
@@ -1377,7 +1377,7 @@ mod tests {
             "iconStyles": {"git": "solid", "mark": "puppy", "new": "folded"},
             "iconOrder": ["menu", "new", "git", "chats", "chat"],
             "chatAlign": "left", "userAlign": "right", "welcomePosition": "bottom",
-            "showProject": false, "showBadge": true, "showBranch": false, "showMascot": false,
+            "showProject": false, "showBadge": true, "showBranch": false, "showMascot": false, "showQuickActions": true,
             "showAgentName": true, "showPlaceholder": false, "showProvider": true,
             "showContext": true, "showSendButton": false, "userBubble": false
         });

@@ -878,6 +878,8 @@
 	"Previous Tab": "Předchozí karta",
 	"Left": "Vlevo",
 	"Right": "Vpravo",
+	"Up": "Nahoru",
+	"Down": "Dolů",
 	"Show Sidebar": "Zobrazit boční panel",
 	"Hide Sidebar": "Skrýt boční panel",
 	"Resets {0}": "Obnovení {0}",

@@ -878,6 +878,8 @@
 	"Previous Tab": "Pestaña anterior",
 	"Left": "Izquierda",
 	"Right": "Derecha",
+	"Up": "Arriba",
+	"Down": "Abajo",
 	"Show Sidebar": "Mostrar barra lateral",
 	"Hide Sidebar": "Ocultar barra lateral",
 	"Resets {0}": "Se restablece el {0}",

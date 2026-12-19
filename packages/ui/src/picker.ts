@@ -9,7 +9,7 @@ import { fuzzyMatch } from "./fuzzy"
 import { t } from "./l10n"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
-import { color, theme } from "./theme"
+import { color, currentTheme, theme } from "./theme"
 
 export type PickerItem = {
   /** What accepting the item means: a relative path, a command title, or
@@ -56,7 +56,7 @@ export class PickerModel {
   items: PickerItem[] = []
   selected = 0
   /** A list given to pick from, which the picker filters itself. */
-  private list: { placeholder: string; items: PickerItem[] } | null = null
+  private list: { placeholder: string; items: PickerItem[]; header: boolean } | null = null
   /** Set while an extension's picker shows. */
   custom: CustomPick | null = null
   /** The question the picker asks; null for quick open and the palette. */
@@ -73,10 +73,14 @@ export class PickerModel {
   }
 
   /** Shows `items` to pick from, such as the references of a symbol. */
-  showList(placeholder: string, items: PickerItem[]): void {
+  showList(placeholder: string, items: PickerItem[], header = false): void {
     this.show("")
-    this.list = { placeholder, items }
+    this.list = { placeholder, items, header }
     this.setItems(items)
+  }
+
+  get headerMenu(): boolean {
+    return this.list?.header === true
   }
 
   /** The given list, filtered by the query. */
@@ -360,6 +364,27 @@ export const PICKER_WIDTH = 80
 
 export class PickerView extends Renderable {
   private scrollTop = 0
+  private workspace = false
+  private pad = 0
+  private step = 1
+  private hover = -1
+
+  private get palette() {
+    return this.workspace ? currentTheme().workspace : {}
+  }
+
+  /** The editor keeps its original compact quick picker. */
+  layoutFor(workspace: boolean, height: number): void {
+    this.workspace = workspace
+    this.pad = workspace && height >= 22 ? 1 : 0
+    this.step = workspace && height >= 31 ? 2 : 1
+    if (!this.visible) this.hover = -1
+  }
+
+  private firstRow(): number {
+    return this.titleRows() + 1 + 2 * this.pad
+  }
+
   /** Presses before this time (of `performance.now()`) pick nothing: the
    * second press of a double click whose first press opened the picker. */
   ignorePressesUntil = 0
@@ -372,14 +397,27 @@ export class PickerView extends Renderable {
     super(ctx, { position: "absolute", top: 1, left: 0, width: PICKER_WIDTH, height: 2, zIndex: 20, visible: false })
     this.onMouseDown = (e) => {
       if (this.model.custom?.kind === "input" || performance.now() < this.ignorePressesUntil) return
-      const row = e.y - this.y - 1 - this.titleRows()
-      if (row >= 0 && this.scrollTop + row < this.model.items.length) events.accept(this.scrollTop + row)
+      const row = Math.floor((e.y - this.y - this.firstRow()) / this.step)
+      if (row >= 0 && row < PICKER_ROWS && this.scrollTop + row < this.model.items.length) events.accept(this.scrollTop + row)
+    }
+    this.onMouseMove = e => {
+      if (!this.workspace) return
+      const row = Math.floor((e.y - this.y - this.firstRow()) / this.step)
+      if (row === this.hover) return
+      this.hover = row
+      this.requestRender()
+    }
+    this.onMouseOut = () => {
+      if (this.hover < 0) return
+      this.hover = -1
+      this.requestRender()
     }
   }
 
   /** Rows the picker needs: a title, the query line and at least one list row. */
   rows(): number {
-    return this.titleRows() + 1 + Math.max(1, Math.min(PICKER_ROWS, this.model.items.length))
+    const count = Math.max(1, Math.min(PICKER_ROWS, this.model.items.length))
+    return this.firstRow() + (count - 1) * this.step + 1 + this.pad
   }
 
   private titleRows(): number {
@@ -387,20 +425,20 @@ export class PickerView extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.widget)
+    const palette = this.palette
+    const bg = color(palette["composer.background"] ?? theme.widget)
     fill(buf, this.x, this.y, this.width, this.height, bg)
     const title = this.model.custom?.title
-    if (title) text(buf, this.x + 2, this.y, title, this.width - 3, color(theme.bright), bg)
-    const top = this.titleRows()
-    this.drawQuery(buf, this.y + top)
-
+    if (title) text(buf, this.x + 2, this.y + this.pad, title, this.width - 3, color(palette["composer.foreground"] ?? theme.bright), bg)
+    this.drawQuery(buf, this.y + this.pad + this.titleRows())
+    const first = this.firstRow()
     const { items, selected } = this.model
-    const visible = this.height - 1 - top
+    const visible = Math.max(1, Math.ceil((this.height - this.pad - first) / this.step))
     if (selected < this.scrollTop) this.scrollTop = selected
     if (selected >= this.scrollTop + visible) this.scrollTop = selected - visible + 1
     if (items.length === 0) {
       const empty = this.model.query() ? t("No results") : ""
-      text(buf, this.x + 2, this.y + 1, empty, this.width - 3, color(theme.faint), bg)
+      text(buf, this.x + 2, this.y + first, empty, this.width - 3, color(theme.faint), bg)
       return
     }
     const note = this.model.custom?.kind === "input"
@@ -408,21 +446,22 @@ export class PickerView extends Renderable {
       const index = this.scrollTop + row
       const item = items[index]
       if (!item) break
-      if (note) text(buf, this.x + 2, this.y + 1 + top + row, item.label, this.width - 3, color(this.model.custom?.kind === "input" && this.model.custom.message ? theme.error : theme.dim), bg)
-      else this.drawItem(buf, this.y + 1 + top + row, item, index === selected)
+      const y = this.y + first + row * this.step
+      if (note) text(buf, this.x + 2, y, item.label, this.width - 3, color(this.model.custom?.kind === "input" && this.model.custom.message ? theme.error : theme.dim), bg)
+      else this.drawItem(buf, y, item, index === selected, this.hover === row)
     }
   }
 
   private drawQuery(buf: OptimizedBuffer, y: number): void {
-    const fieldBg = color(theme.inputFocused)
+    const fieldBg = color(this.palette["chat.background"] ?? theme.inputFocused)
     const w = this.width - 2
     fill(buf, this.x + 1, y, w, 1, fieldBg)
     const custom = this.model.custom
     const view = this.model.input.view(w - 2)
     const shown = custom?.kind === "input" && custom.password ? "•".repeat([...view.text].length) : view.text
     const placeholder = custom ? (custom.placeholder ?? "") : this.model.placeholder()
-    if (shown) buf.drawText(shown, this.x + 2, y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 2, y, placeholder, w - 2, color(theme.faint), fieldBg)
+    if (shown) buf.drawText(shown, this.x + 2, y, color(this.palette["chat.foreground"] ?? theme.bright), fieldBg)
+    else text(buf, this.x + 2, y, placeholder, w - 2, color(this.palette["composer.placeholder"] ?? theme.faint), fieldBg)
     // The selected text, such as the palette's last input (preserveInput).
     const sel = view.selection
     if (shown && sel) {
@@ -435,32 +474,37 @@ export class PickerView extends Renderable {
     this._ctx.setCursorPosition(this.x + 2 + view.cursor + 1, y + 1, true)
   }
 
-  private drawItem(buf: OptimizedBuffer, y: number, item: PickerItem, selected: boolean): void {
-    const bg = color(selected ? theme.treeSelectedFocused : theme.widget)
-    fill(buf, this.x, y, this.width, 1, bg)
-    // At the end of the row: the keys, then the group's label.
-    const keys = item.keys ?? ""
-    const group = item.group ?? ""
+  private drawItem(buf: OptimizedBuffer, y: number, item: PickerItem, selected: boolean, hovered: boolean): void {
+    const p = this.palette
+    const bg = color(selected ? p["chat.userBackground"] ?? theme.treeSelectedFocused
+      : hovered ? p["sidebar.hoverBackground"] ?? theme.treeSelected : p["composer.background"] ?? theme.widget)
+    const fg = color(selected ? p["chat.userForeground"] ?? theme.listSelectionFg : p["composer.foreground"] ?? theme.bright)
+    const dim = color(p["composer.placeholder"] ?? theme.dim)
+    const accent = color(p.accent ?? theme.accent)
+    fill(buf, this.x + this.pad, y, this.width - 2 * this.pad, 1, bg)
+    // Hide trailing metadata before it could overwrite the label.
+    const group = item.group && width(item.group) + 8 <= this.width ? item.group : ""
+    const keys = item.keys && width(item.keys) + width(group) + 10 <= this.width ? item.keys : ""
     const groupWidth = group ? width(group) + 2 : 0
     const keysWidth = keys ? width(keys) + 2 : 0
     const room = this.width - 3 - keysWidth - groupWidth
     let x = this.x + 2
-    x += matched(buf, x, y, item.label, item.labelMatches, room, color(selected ? theme.listSelectionFg : theme.bright), bg)
-    if (item.detail) matched(buf, x + 1, y, item.detail, item.detailMatches ?? [], this.x + 2 + room - x - 1, color(theme.dim), bg)
-    if (keys) buf.drawText(keys, this.x + this.width - groupWidth - keysWidth, y, color(theme.dim), bg)
-    if (group) buf.drawText(group, this.x + this.width - groupWidth, y, color(selected ? theme.listSelectionFg : theme.accent), bg)
+    x += matched(buf, x, y, item.label, item.labelMatches, room, fg, bg, accent)
+    if (item.detail) matched(buf, x + 1, y, item.detail, item.detailMatches ?? [], this.x + 2 + room - x - 1, dim, bg, accent)
+    if (keys) buf.drawText(keys, this.x + this.width - groupWidth - keysWidth, y, dim, bg)
+    if (group) buf.drawText(group, this.x + this.width - groupWidth, y, selected ? fg : accent, bg)
   }
 }
 
 /** Draws text with the matched chars in the accent color. Returns the cells used. */
-function matched(buf: OptimizedBuffer, x: number, y: number, s: string, matches: number[], max: number, fg: RGBA, bg: RGBA): number {
+function matched(buf: OptimizedBuffer, x: number, y: number, s: string, matches: number[], max: number, fg: RGBA, bg: RGBA, accent: RGBA): number {
   const hit = new Set(matches)
   let used = 0
   let i = 0
   for (const ch of s) {
     const w = width(ch)
     if (used + w > max) break
-    buf.drawText(ch, x + used, y, hit.has(i) ? color(theme.accent) : fg, bg, hit.has(i) ? 1 : 0)
+    buf.drawText(ch, x + used, y, hit.has(i) ? accent : fg, bg, hit.has(i) ? 1 : 0)
     used += w
     i++
   }

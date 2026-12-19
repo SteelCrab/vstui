@@ -878,6 +878,8 @@
 	"Previous Tab": "Önceki Sekme",
 	"Left": "Sol",
 	"Right": "Sağ",
+	"Up": "Yukarı",
+	"Down": "Aşağı",
 	"Show Sidebar": "Kenar Çubuğunu Göster",
 	"Hide Sidebar": "Kenar Çubuğunu Gizle",
 	"Resets {0}": "Sıfırlama: {0}",

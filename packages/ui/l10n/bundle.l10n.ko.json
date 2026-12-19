@@ -878,6 +878,8 @@
 	"Previous Tab": "이전 탭",
 	"Left": "왼쪽",
 	"Right": "오른쪽",
+	"Up": "위쪽",
+	"Down": "아래쪽",
 	"Show Sidebar": "사이드바 표시",
 	"Hide Sidebar": "사이드바 숨기기",
 	"Resets {0}": "{0} 초기화",
