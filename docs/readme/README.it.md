@@ -4,7 +4,7 @@ Un editor di codice per il terminale che funziona come VS Code: gli stessi coman
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · **Italiano** · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![vstui con Esplora risorse, un file Rust nell'editor e la barra di stato](../images/editor.svg)
+![vstui · Chat · Git](../images/workspace.svg)
 
 ## Funzionalità
 
@@ -102,6 +102,11 @@ vstui usa i nomi dei comandi di VS Code e i suoi tasti predefiniti per Linux e W
 
 | Azione | Tasti | Comando nel riquadro |
 | --- | --- | --- |
+| Chat | Ctrl+L | Agents: Workspace |
+| Agenti | Ctrl+U | Agents: Provider |
+| Nuova chat | Ctrl+N | Agents: New Chat |
+| Chat recenti | Ctrl+R | Agents: Chats |
+| Modifiche | Ctrl+G | Git: Changes |
 | Aprire un file per nome | Ctrl+P | Go to File |
 | Eseguire un comando qualsiasi | Ctrl+Shift+P, F1 | Show All Commands |
 | Salvare | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui usa i nomi dei comandi di VS Code e i suoi tasti predefiniti per Linux e W
 | Confronta file attivo con la versione salvata | Ctrl+K D | File: Compare Active File with Saved |
 | Seleziona per il confronto |  | File: Select for Compare |
 | Confronta con la selezione |  | File: Compare with Selected |
-| Vai alla modifica successiva | F7 | Go to Next Change |
-| Vai alla modifica precedente | Shift+F7 | Go to Previous Change |
+| Vai alla modifica successiva | N | Go to Next Change |
+| Vai alla modifica precedente | P | Go to Previous Change |
 | Attiva o disattiva visualizzazione in linea | Tab | Diff Editor: Toggle Inline View |
 | Apri file | Enter | Git: Open File |
 | Aggiungere un cursore sopra o sotto | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ Variabili d'ambiente:
 | `VSTUI_EXTENSIONS_DIR` | La cartella delle estensioni installate (predefinita `~/.vstui/extensions`). |
 
 ## Schermate
+
+![vstui con Esplora risorse, un file Rust nell'editor e la barra di stato](../images/editor.svg)
 
 Il riquadro comandi (Ctrl+Shift+P):
 

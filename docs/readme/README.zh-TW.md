@@ -4,7 +4,7 @@
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · **繁體中文** · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![顯示檔案總管、編輯器中的 Rust 檔案和狀態列的 vstui](../images/editor.svg)
+![vstui · 對話 · Git](../images/workspace.svg)
 
 ## 功能
 
@@ -102,6 +102,11 @@ vstui 使用 VS Code 的命令名稱，以及它在 Linux 和 Windows 上的預�
 
 | 操作 | 按鍵 | 選擇區中的命令 |
 | --- | --- | --- |
+| 對話 | Ctrl+L | Agents: Workspace |
+| 代理程式 | Ctrl+U | Agents: Provider |
+| 新增聊天 | Ctrl+N | Agents: New Chat |
+| 對話清單 | Ctrl+R | Agents: Chats |
+| 變更 | Ctrl+G | Git: Changes |
 | 依名稱開啟檔案 | Ctrl+P | Go to File |
 | 執行任意命令 | Ctrl+Shift+P, F1 | Show All Commands |
 | 儲存 | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui 使用 VS Code 的命令名稱，以及它在 Linux 和 Windows 上的預�
 | 將使用中檔案與已儲存的檔案比較 | Ctrl+K D | File: Compare Active File with Saved |
 | 選取以進行比較 |  | File: Select for Compare |
 | 與選取的項目比較 |  | File: Compare with Selected |
-| 移至下一個變更 | F7 | Go to Next Change |
-| 移至上一個變更 | Shift+F7 | Go to Previous Change |
+| 移至下一個變更 | N | Go to Next Change |
+| 移至上一個變更 | P | Go to Previous Change |
 | 切換行內檢視 | Tab | Diff Editor: Toggle Inline View |
 | 開啟檔案 | Enter | Git: Open File |
 | 在上方或下方新增游標 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ vstui 讀取 VS Code 的檔案格式（可含註解的 JSON）。
 | `VSTUI_EXTENSIONS_DIR` | 已安裝延伸模組所在的資料夾（預設為 `~/.vstui/extensions`）。 |
 
 ## 螢幕擷圖
+
+![顯示檔案總管、編輯器中的 Rust 檔案和狀態列的 vstui](../images/editor.svg)
 
 命令選擇區 (Ctrl+Shift+P)：
 
