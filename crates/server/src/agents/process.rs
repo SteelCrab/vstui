@@ -173,11 +173,51 @@ pub(crate) fn find_program(program: &str) -> Option<PathBuf> {
     Some(PathBuf::from(program))
 }
 
+/// A selected account must use the CLI's own saved login. Inherited API
+/// keys, authentication headers or backend overrides can take precedence.
+fn select_account(command: &mut Command, format: &Format, home: &Path) {
+    let variable = match format {
+        Format::Claude => "CLAUDE_CONFIG_DIR",
+        Format::Codex => "CODEX_HOME",
+        Format::Plain => return,
+    };
+    for key in [
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+        "CLAUDE_CODE_OAUTH_SCOPES",
+        "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+        "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_USE_MANTLE",
+        "CLAUDE_CODE_USE_VERTEX",
+    ] {
+        command.env_remove(key);
+    }
+    command.env(variable, home);
+}
+
 /// Starts `launch` in `root` and sends its output as `Event::Agent` for
 /// `turn`, ending with `done`. A program that cannot start sends an error
 /// and `done` at once. With a `launcher` (the server binary), the agent
 /// runs in a new session; without one (tests), in a new process group.
-pub fn start(launch: Launch, root: &Path, prompt: String, turn: u32, tx: Sender<Event>, launcher: Option<&Path>) -> Option<Handle> {
+pub fn start(
+    launch: Launch,
+    root: &Path,
+    prompt: String,
+    turn: u32,
+    tx: Sender<Event>,
+    launcher: Option<&Path>,
+    account_home: Option<&Path>,
+) -> Option<Handle> {
     let send = {
         let tx = tx.clone();
         move |parsed: Parsed| {
@@ -205,6 +245,9 @@ pub fn start(launch: Launch, root: &Path, prompt: String, turn: u32, tx: Sender<
             command
         }
     };
+    if let Some(home) = account_home {
+        select_account(&mut command, &launch.format, home);
+    }
     command.args(&launch.args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -343,4 +386,37 @@ fn exit_message(name: &str, status: ExitStatus, tail: &[String]) -> String {
         None => format!("{name} was ended by a signal."),
     };
     std::iter::once(how).chain(tail.iter().cloned()).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_profiles_override_inherited_authentication_only_in_the_child() {
+        for (format, variable) in [(Format::Claude, "CLAUDE_CONFIG_DIR"), (Format::Codex, "CODEX_HOME")] {
+            let mut command = Command::new("fake-agent");
+            let overrides = [
+                "OPENAI_API_KEY",
+                "CODEX_API_KEY",
+                "CODEX_ACCESS_TOKEN",
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_USE_VERTEX",
+            ];
+            for key in overrides {
+                command.env(key, "inherited");
+            }
+            command.env(variable, "default").env("LANG", "C");
+            let home = Path::new("/provider/account");
+            select_account(&mut command, &format, home);
+            let env = command.get_envs().collect::<std::collections::BTreeMap<_, _>>();
+            for key in overrides {
+                assert_eq!(env[std::ffi::OsStr::new(key)], None);
+            }
+            assert_eq!(env[std::ffi::OsStr::new(variable)], Some(home.as_os_str()));
+            assert_eq!(env[std::ffi::OsStr::new("LANG")], Some(std::ffi::OsStr::new("C")));
+        }
+    }
 }

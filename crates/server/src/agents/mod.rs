@@ -1,11 +1,12 @@
 //! The AGENTS view's chat: runs an agent CLI in the workspace, one turn
 //! at a time, and turns its output into `agents/event` notifications.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use vstui_core::document::Document;
-use vstui_protocol::{AgentEvent, AgentsEventParams, AgentsSendResult};
+use vstui_protocol::{AgentEvent, AgentsEventParams, AgentsSendParams, AgentsSendResult};
 
 use crate::Event;
 use crate::settings::AgentSettings;
@@ -32,19 +33,30 @@ pub struct Output {
 /// The chat: the turn that runs, and the session that continues it.
 pub struct Agents {
     next_turn: u32,
-    /// The first turn of the current chat: a session id from an earlier
-    /// turn belongs to a chat that was cleared.
-    chat_start: u32,
-    session: Option<String>,
-    running: Option<(u32, Handle)>,
+    /// Window-local chat number to (provider profile, CLI session id).
+    sessions: BTreeMap<u32, (Profile, String)>,
+    running: Option<Running>,
     /// The server binary, which starts agents in a new session; see
     /// `process::exec_in_new_session`.
     pub launcher: Option<PathBuf>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct Profile {
+    provider: String,
+    home: Option<PathBuf>,
+}
+
+struct Running {
+    turn: u32,
+    chat: u32,
+    profile: Profile,
+    handle: Handle,
+}
+
 impl Default for Agents {
     fn default() -> Self {
-        Self { next_turn: 1, chat_start: 1, session: None, running: None, launcher: None }
+        Self { next_turn: 1, sessions: BTreeMap::new(), running: None, launcher: None }
     }
 }
 
@@ -54,24 +66,35 @@ impl Agents {
     pub fn send(
         &mut self,
         root: &Path,
-        settings: &AgentSettings,
-        prompt: &str,
+        mut settings: AgentSettings,
+        config_dir: Option<&Path>,
+        params: AgentsSendParams,
         file: Option<&ActiveFile>,
         tx: Sender<Event>,
     ) -> Result<AgentsSendResult, String> {
         if self.running.is_some() {
             return Err("The agent is still working. Stop it first with Escape or Agents: Stop.".into());
         }
+        if let Some(provider) = params.provider {
+            if !matches!(provider.as_str(), "claude" | "codex" | "custom") {
+                return Err("Unknown agent provider.".into());
+            }
+            settings.provider = provider;
+        }
+        let home = params.account_id.as_deref().map(|id| account_home(config_dir, &settings.provider, id)).transpose()?;
+        let profile = Profile { provider: settings.provider.clone(), home };
+        let chat = params.chat_id.unwrap_or_default();
         let turn = self.next_turn;
         self.next_turn += 1;
         let text = match file {
-            Some(file) => format!("{}\n\n{prompt}", file.preamble()),
-            None => prompt.to_string(),
+            Some(file) => format!("{}\n\n{}", file.preamble(), params.prompt),
+            None => params.prompt,
         };
-        match launch(settings, self.session.as_deref()) {
+        let session = self.sessions.get(&chat).filter(|(previous, _)| previous == &profile);
+        match launch(&settings, session.map(|(_, id)| id.as_str())) {
             Ok(launch) => {
-                if let Some(handle) = process::start(launch, root, text, turn, tx, self.launcher.as_deref()) {
-                    self.running = Some((turn, handle));
+                if let Some(handle) = process::start(launch, root, text, turn, tx, self.launcher.as_deref(), profile.home.as_deref()) {
+                    self.running = Some(Running { turn, chat, profile, handle });
                 }
             }
             Err(message) => {
@@ -85,16 +108,15 @@ impl Agents {
 
     /// Stops the running turn; a new one can start at once.
     pub fn stop(&mut self) {
-        if let Some((_, handle)) = self.running.take() {
-            handle.stop();
+        if let Some(running) = self.running.take() {
+            running.handle.stop();
         }
     }
 
     /// Stops the running turn and forgets the session.
     pub fn new_chat(&mut self) {
         self.stop();
-        self.session = None;
-        self.chat_start = self.next_turn;
+        self.sessions.clear();
     }
 
     /// Keeps a session id; returns an event to send to the UI.
@@ -102,13 +124,17 @@ impl Agents {
         let Output { turn, parsed } = output;
         match parsed {
             Parsed::Session(id) => {
-                if turn >= self.chat_start {
-                    self.session = Some(id);
+                if let Some(run) = self.running.as_ref().filter(|run| run.turn == turn) {
+                    self.sessions.insert(run.chat, (run.profile.clone(), id));
+                    // The UI numbers chats in creation order and keeps the most recent 32.
+                    if self.sessions.len() > 32 {
+                        self.sessions.pop_first();
+                    }
                 }
                 None
             }
             Parsed::Event(event) => {
-                if matches!(event, AgentEvent::Done { .. }) && self.running.as_ref().is_some_and(|(t, _)| *t == turn) {
+                if matches!(event, AgentEvent::Done { .. }) && self.running.as_ref().is_some_and(|run| run.turn == turn) {
                     self.running = None;
                 }
                 Some(AgentsEventParams { turn, event })
@@ -121,6 +147,49 @@ impl Drop for Agents {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Only an existing account created under user settings can be selected.
+/// Never accept a path or follow an accounts/ or profile symlink from RPC.
+fn account_home(config_dir: Option<&Path>, provider: &str, id: &str) -> Result<PathBuf, String> {
+    if !matches!(provider, "codex" | "claude") {
+        return Err("Accounts are only supported by Codex and Claude.".into());
+    }
+    let uuid_v4 = id.len() == 36
+        && id.bytes().enumerate().all(|(i, byte)| match i {
+            8 | 13 | 18 | 23 => byte == b'-',
+            14 => byte == b'4',
+            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        });
+    if !uuid_v4 {
+        return Err("Invalid account ID. Expected a lowercase UUID v4.".into());
+    }
+    let config = config_dir.ok_or("Account storage is not configured.")?;
+    let accounts = config.join("accounts");
+    let home = accounts.join(id);
+    for path in [&accounts, &home] {
+        if !path.symlink_metadata().is_ok_and(|info| private_directory(&info)) {
+            return Err("The account directory is missing or unsafe.".into());
+        }
+    }
+    Ok(home)
+}
+
+fn private_directory(info: &std::fs::Metadata) -> bool {
+    if !info.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid takes no arguments and always returns the real user ID.
+        let uid = unsafe { libc::getuid() };
+        if info.uid() != uid || info.mode() & 0o077 != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// The program for the provider in the settings, or why there is none.

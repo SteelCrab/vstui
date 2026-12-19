@@ -9,4 +9,4 @@ export type AgentsSendParams = { prompt: string,
  * The active editor. With `agents.includeActiveFile` on, its file,
  * cursor line and selected text go with the prompt.
  */
-bufferId: number | null, };
+bufferId: number | null, chatId?: number, provider?: string, accountId?: string, };

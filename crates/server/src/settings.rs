@@ -240,6 +240,14 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::String,
             SettingValue::Text("Dark Modern".into()),
         ),
+        user_only(def(
+            "workbench.chatAppearance",
+            "Customize Chat",
+            "Workbench",
+            "Icon size, toolbar position, accent color and chat width.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
+        )),
         // User-only: the history is the user's own, in the user settings
         // folder, and a cloned repository must not erase it with a 0.
         user_only(def(
@@ -595,9 +603,71 @@ fn server_config(value: &Value) -> Option<Option<ServerConfig>> {
     Some(Some(ServerConfig { command, initialization_options, root_markers }))
 }
 
+const CHAT_ACTIONS: [&str; 5] = ["new", "chats", "chat", "git", "menu"];
+
+/// Checks one optional field. Omitted fields are inherited from the selected theme.
+fn validate_chat_option(field: &str, value: &Value) -> Result<(), String> {
+    let integer = |min: u64, max: u64| match value.as_u64() {
+        Some(n) if (min..=max).contains(&n) => Ok(()),
+        _ => Err(format!("expected an integer from {min} to {max}")),
+    };
+    let choice = |options: &[&str]| match value.as_str() {
+        Some(name) if options.contains(&name) => Ok(()),
+        _ => Err(format!("expected {}", one_of(options))),
+    };
+    match field {
+        "iconSize" => integer(2, 4),
+        "sidebarWidth" => integer(5, 32),
+        "iconGap" => integer(0, 5),
+        "headerHeight" => integer(1, 5),
+        "chatWidth" => integer(40, 160),
+        "chatPadding" => integer(0, 12),
+        "messagePadding" | "composerPadding" => integer(0, 8),
+        "composerMargin" => integer(0, 6),
+        "iconStyle" => choice(&["line", "solid", "duo", "puppy", "cat", "folded"]),
+        "toolbar" => choice(&["top", "center", "bottom"]),
+        "chatAlign" => choice(&["left", "center", "right"]),
+        "userAlign" => choice(&["left", "right"]),
+        "welcomePosition" => choice(&["center", "bottom"]),
+        "showBadge" | "showBranch" | "showProject" | "showMascot" | "showAgentName" | "showPlaceholder" | "showProvider"
+        | "showContext" | "showSendButton" | "userBubble" => match value {
+            Value::Bool(_) => Ok(()),
+            _ => Err("expected true or false".into()),
+        },
+        "accent" => match value.as_str() {
+            Some("coral" | "blue" | "green" | "violet" | "gold") => Ok(()),
+            Some(color) if color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit()) => Ok(()),
+            _ => Err("expected coral, blue, green, violet, gold or #RRGGBB".into()),
+        },
+        "iconOrder" => {
+            let complete = value.as_array().is_some_and(|items| {
+                items.len() == CHAT_ACTIONS.len() && CHAT_ACTIONS.into_iter().all(|action| items.iter().any(|item| item == action))
+            });
+            if complete { Ok(()) } else { Err("expected new, chats, chat, git and menu exactly once each".into()) }
+        }
+        _ => Err("unknown chat appearance option".into()),
+    }
+}
+
 /// Checks the members of an object setting.
 fn validate_object(key: &str, map: &serde_json::Map<String, Value>) -> Result<(), String> {
     match key {
+        "workbench.chatAppearance" => {
+            for (field, value) in map {
+                if field == "iconStyles" {
+                    let icons = value.as_object().ok_or_else(|| format!("{key}.{field}: expected an object"))?;
+                    for (icon, style) in icons {
+                        if icon != "mark" && !CHAT_ACTIONS.contains(&icon.as_str()) {
+                            return Err(format!("{key}.{field}.{icon}: unknown icon"));
+                        }
+                        validate_chat_option("iconStyle", style).map_err(|reason| format!("{key}.{field}.{icon}: {reason}"))?;
+                    }
+                } else {
+                    validate_chat_option(field, value).map_err(|reason| format!("{key}.{field}: {reason}"))?;
+                }
+            }
+            Ok(())
+        }
         "files.associations" => match map.values().all(Value::is_string) {
             true => Ok(()),
             false => Err(format!("{key}: expected an object of glob patterns and language ids")),
@@ -699,7 +769,7 @@ pub fn allowed_in(setting: &SettingSchema, scope: SettingsScope) -> Result<(), S
 }
 
 /// `"a"`, `"a" or "b"`, `"a", "b" or "c"`.
-fn one_of(options: &[String]) -> String {
+fn one_of(options: &[impl std::fmt::Display]) -> String {
     let quoted: Vec<String> = options.iter().map(|o| format!("\"{o}\"")).collect();
     match quoted.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
@@ -1106,7 +1176,8 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 63);
+        assert_eq!(state.schema.len(), 64);
+        assert_eq!(state.effective.get("workbench.chatAppearance"), Some(&SettingValue::Object(serde_json::Map::new())));
         assert_eq!(state.effective.get("workbench.commandPalette.history"), Some(&SettingValue::Int(50)));
         assert_eq!(state.effective.get("workbench.commandPalette.preserveInput"), Some(&SettingValue::Bool(false)));
         let on_errors = state.schema.iter().find(|d| d.key == "debug.onTaskErrors").expect("debug.onTaskErrors");
@@ -1205,6 +1276,7 @@ mod tests {
                 "scm.diffDecorations",
                 "workbench.sideBar.width",
                 "workbench.colorTheme",
+                "workbench.chatAppearance",
                 "workbench.commandPalette.history",
                 "workbench.commandPalette.preserveInput",
                 "breadcrumbs.enabled",
@@ -1271,6 +1343,116 @@ mod tests {
     }
 
     #[test]
+    fn chat_appearance_accepts_partial_settings_and_checks_numeric_limits() -> Result<(), String> {
+        let setting = find("workbench.chatAppearance").ok_or("missing chat appearance")?;
+        validate(&setting, &serde_json::json!({}))?;
+        for (field, min, max) in [
+            ("iconSize", 2, 4),
+            ("sidebarWidth", 5, 32),
+            ("iconGap", 0, 5),
+            ("headerHeight", 1, 5),
+            ("chatWidth", 40, 160),
+            ("chatPadding", 0, 12),
+            ("messagePadding", 0, 8),
+            ("composerPadding", 0, 8),
+            ("composerMargin", 0, 6),
+        ] {
+            for number in [min, max] {
+                validate(&setting, &serde_json::json!({(field): number}))?;
+            }
+            let error = format!("workbench.chatAppearance.{field}: expected an integer from {min} to {max}");
+            for invalid in [Value::from(min - 1), Value::from(max + 1), Value::from(2.5), Value::from("3")] {
+                assert_eq!(validate(&setting, &serde_json::json!({(field): invalid})), Err(error.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chat_appearance_preserves_user_options_and_reports_invalid_choices() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.json");
+        let layout = serde_json::json!({
+            "iconStyle": "cat", "toolbar": "center", "accent": "#3F91ef",
+            "iconStyles": {"git": "solid", "mark": "puppy", "new": "folded"},
+            "iconOrder": ["menu", "new", "git", "chats", "chat"],
+            "chatAlign": "left", "userAlign": "right", "welcomePosition": "bottom",
+            "showProject": false, "showBadge": true, "showBranch": false, "showMascot": false,
+            "showAgentName": true, "showPlaceholder": false, "showProvider": true,
+            "showContext": true, "showSendButton": false, "userBubble": false
+        });
+        std::fs::write(&path, serde_json::json!({"workbench.chatAppearance": layout}).to_string())?;
+        let user = read_layer(SettingsScope::User, &path);
+        assert!(user.errors.is_empty(), "{:?}", user.errors);
+        let stored = user.values.get("workbench.chatAppearance").ok_or("missing chat appearance")?;
+        assert_eq!(serde_json::to_value(stored)?, layout);
+        let workspace = read_layer(SettingsScope::Workspace, &path);
+        assert!(workspace.values.is_empty());
+        assert_eq!(workspace.errors, ["workbench.chatAppearance: can only be set in user settings"]);
+
+        let setting = find("workbench.chatAppearance").ok_or("missing chat appearance")?;
+        for style in ["line", "solid", "duo", "puppy", "cat", "folded"] {
+            validate(&setting, &serde_json::json!({"iconStyle": style, "accent": "coral"}))?;
+        }
+        for (field, invalid, message) in [
+            ("toolbar", "left", r#"expected "top", "center" or "bottom""#),
+            ("iconStyle", "cartoon", r#"expected "line", "solid", "duo", "puppy", "cat" or "folded""#),
+            ("chatAlign", "bottom", r#"expected "left", "center" or "right""#),
+            ("userAlign", "center", r#"expected "left" or "right""#),
+            ("welcomePosition", "right", r#"expected "center" or "bottom""#),
+            ("showProject", "false", "expected true or false"),
+            ("userBubble", "on", "expected true or false"),
+            ("typo", "", "unknown chat appearance option"),
+        ] {
+            let result = validate(&setting, &serde_json::json!({(field): invalid}));
+            assert_eq!(result, Err(format!("workbench.chatAppearance.{field}: {message}")));
+        }
+        for color in ["#ffee", "f00000", "#1234zz", "#112233ff", "purple"] {
+            let result = validate(&setting, &serde_json::json!({"accent": color}));
+            assert_eq!(result, Err("workbench.chatAppearance.accent: expected coral, blue, green, violet, gold or #RRGGBB".into()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chat_icon_overrides_check_names_and_styles_independently() -> Result<(), String> {
+        let setting = find("workbench.chatAppearance").ok_or("missing chat appearance")?;
+        validate(&setting, &serde_json::json!({"iconStyles": {}}))?;
+        for icon in ["new", "chats", "chat", "git", "menu", "mark"] {
+            validate(&setting, &serde_json::json!({"iconStyles": {(icon): "cat"}}))?;
+        }
+        let choices = r#"expected "line", "solid", "duo", "puppy", "cat" or "folded""#;
+        for invalid in [Value::from("unknown"), Value::from(true), Value::Null] {
+            let overrides = serde_json::json!({"iconStyles": {"new": "line", "git": invalid}});
+            assert_eq!(validate(&setting, &overrides), Err(format!("workbench.chatAppearance.iconStyles.git: {choices}")));
+        }
+        for value in [serde_json::json!(["cat"]), Value::from("cat"), Value::Null] {
+            let result = validate(&setting, &serde_json::json!({"iconStyles": value}));
+            assert_eq!(result, Err("workbench.chatAppearance.iconStyles: expected an object".into()));
+        }
+        let unknown = serde_json::json!({"iconStyles": {"send": "cat"}});
+        assert_eq!(validate(&setting, &unknown), Err("workbench.chatAppearance.iconStyles.send: unknown icon".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn chat_icon_order_requires_each_action_exactly_once() -> Result<(), String> {
+        let setting = find("workbench.chatAppearance").ok_or("missing chat appearance")?;
+        for order in [
+            serde_json::json!("new,chats,chat,git,menu"),
+            serde_json::json!(["new", "chats", "git", "menu"]),
+            serde_json::json!(["new", "chats", "chat", "chat", "menu"]),
+            serde_json::json!(["new", "chats", "chat", "files", "menu"]),
+            serde_json::json!(["new", "chats", "chat", "git", "menu", "git"]),
+            serde_json::json!(["new", "chats", "chat", true, "menu"]),
+        ] {
+            let result = validate(&setting, &serde_json::json!({"iconOrder": order}));
+            assert_eq!(result, Err("workbench.chatAppearance.iconOrder: expected new, chats, chat, git and menu exactly once each".into()));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn user_only_settings_are_ignored_in_workspace_settings() {
         let dir = tempfile::tempdir().unwrap();
         let text = r#"{"agents.customCommand": ["sh"], "agents.provider": "custom", "agents.claude.path": "/x", "agents.codex.path": "/y",
@@ -1284,6 +1466,7 @@ mod tests {
         assert_eq!((layer.values.len(), layer.errors.len()), (7, 0));
         let user_only: Vec<String> = schema().into_iter().filter(|s| s.user_only).map(|s| s.key).collect();
         let expected = [
+            "workbench.chatAppearance",
             "workbench.commandPalette.history",
             "agents.provider",
             "agents.claude.path",

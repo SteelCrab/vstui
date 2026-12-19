@@ -274,6 +274,15 @@ pub struct AgentsSendParams {
     /// The active editor. With `agents.includeActiveFile` on, its file,
     /// cursor line and selected text go with the prompt.
     pub buffer_id: Option<u32>,
+    // A conversation in this window. Older clients use the default chat.
+    #[ts(optional)]
+    pub chat_id: Option<u32>,
+    // Select a configured provider for this chat, never a program or arguments.
+    #[ts(optional)]
+    pub provider: Option<String>,
+    // A local account UUID. Omit to keep the CLI's default configuration.
+    #[ts(optional)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -1362,7 +1371,22 @@ mod tests {
         assert_eq!(done, serde_json::json!({"type":"done","ok":false,"stopped":true}));
         let line = r#"{"jsonrpc":"2.0","id":3,"method":"agents/send","params":{"prompt":"hi","bufferId":null}}"#;
         let msg: Incoming = serde_json::from_str(line).unwrap();
-        assert!(matches!(msg.request, Request::AgentsSend(AgentsSendParams { ref prompt, buffer_id: None }) if prompt == "hi"));
+        assert!(matches!(
+            msg.request,
+            Request::AgentsSend(AgentsSendParams { ref prompt, buffer_id: None, chat_id: None, provider: None, account_id: None }) if prompt == "hi"
+        ));
+    }
+
+    #[test]
+    fn agent_account_is_an_optional_string() -> Result<(), serde_json::Error> {
+        let params = serde_json::json!({
+            "prompt": "hi", "bufferId": null, "chatId": 1, "provider": "codex", "accountId": "ae1e2112-3634-4712-8235-95e1175a52b3",
+        });
+        let send: AgentsSendParams = serde_json::from_value(params.clone())?;
+        assert_eq!(send.account_id.as_deref(), Some("ae1e2112-3634-4712-8235-95e1175a52b3"));
+        assert_eq!(serde_json::to_value(send)?, params);
+        assert!(serde_json::from_value::<AgentsSendParams>(serde_json::json!({"prompt": "hi", "accountId": 123})).is_err());
+        Ok(())
     }
 
     #[test]
