@@ -1,26 +1,69 @@
 # vstui
 
-[한국어](REMADE.md) · [Watch the 32-second tour](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-orange-en.mp4)
+[한국어](REMADE.md) · [Install](#install) · [Run](#run) · [40-second tour](docs/images/tour/tour-en.gif) · [Video](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-orange-en.mp4)
 
-[![vstui feature tour](docs/images/vstui-en.jpg)](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-orange-en.mp4)
+Chat with Codex or Claude Code, run commands and review changes in one terminal. Open a local project or connect over SSH.
+
+## Projects, chats and terminals
+
+![Open a second chat, inspect a worker, switch between two shells and return to the first chat with its draft intact](docs/images/tour/workspace-en.gif)
+
+- **Left** · Click **+** beside **Projects** to add a folder. Expand a project to see its chats. Pick a worker to inspect its result inside the parent chat. Click the parent to return.
+- **Top** · Use **+** to start a chat. Click a tab to restore its draft and terminals.
+- **Bottom** · Click **+** beside **Terminal** to start a shell for this chat. Click it again for another shell. Switch between them without stopping either one.
+
+Press **Ctrl+B** to toggle the sidebar. If you prefer separate lists, turn off **Settings > Group Chats by Project**.
+
+## Plan a change
+
+![Ask why shipping is charged twice, then pick a review skill and the file total.ts](docs/images/tour/plan-en.gif)
+
+Try `/plan Why is shipping charged twice?` and inspect the plan. Use `/plan off` to resume editing. Type `$` to pick an installed skill and `@` to reference a file.
+
+## Run checks in parallel
+
+![Two workers check the calculation and the tests, then a Mermaid diagram shows the expected total](docs/images/tour/parallel-en.gif)
+
+`/parallel Check the total | Review the tests` starts two read-only tasks. Use `/orchestrate` if you want the parent chat to verify the findings and act on them. Ask for a Mermaid diagram to see how the calculation works.
+
+## Test and review
+
+![Run bun test in a split terminal and compare the old and new totals in Git](docs/images/tour/review-en.gif)
+
+Open a terminal and run your project's tests. Press **Ctrl+G** to see changed files. Select a file and press **Enter** for a side-by-side diff.
+
+## Connect over SSH
+
+![Choose devbox in the host menu and open the remote folder /srv/basket](docs/images/tour/ssh-en.gif)
+
+Type `/host`, select **Remote-SSH**, choose a host and enter its folder. You can also click a host under **Machines** or connect directly from your shell.
+
+```sh
+./vstui --remote ssh-remote+devbox /srv/basket
+```
+
+Replace `devbox` and the folder with your SSH alias and remote path. Set up key or agent login first. If the remote OS or CPU differs from yours, [prepare a matching server](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.en.md#a-folder-on-another-machine-remote-ssh).
 
 ## Install
 
-Download the archive for your system from [Releases](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0) and extract the whole folder. Linux and Windows support x86_64 and ARM64. On Linux, choose glibc for Ubuntu or musl for Alpine. Minimal Alpine installations need `apk add libstdc++ libgcc`. On macOS, use Apple Silicon.
+Download and extract the whole [v0.1.0 archive](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0) for your system. Bun and the server are included. For chat, install and sign in to Codex or Claude Code.
 
-For chat, install and sign in to Codex or Claude Code. The archive includes Bun and the vstui server.
+| Platform | CPU | Build |
+| --- | --- | --- |
+| Linux | x86_64, ARM64 | glibc for Ubuntu, musl for Alpine |
+| Windows | x86_64, ARM64 | ZIP |
+| macOS | Apple Silicon | ARM64 |
+
+On minimal Alpine, run `apk add libstdc++ libgcc`.
 
 ## Run
 
-From the extracted folder, run `./vstui /path/to/project` on macOS or Linux, or `.\vstui.exe C:\path\to\project` in PowerShell. Use `--text` if your terminal lacks Kitty graphics.
+In the extracted folder, run `./vstui /path/to/project` on macOS or Linux, or `.\vstui.exe C:\projects\demo` in PowerShell. Add `--text` if your terminal lacks Kitty graphics.
 
-## Usage
+The sidebar and tab updates shown above came after v0.1.0. To run them from a source checkout with Bun and Rust installed, run `bun install --frozen-lockfile` followed by `bun run dev` in the repository root.
 
-To match the video, save [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json) in `~/.config/vstui/themes/`. Press Ctrl+K then Ctrl+T and choose **Orange Cat Light**.
+**Enter** sends a message. **Shift+Enter** adds a line. Type `/` for commands, `/tree` to browse files or `/search` to search the project. **Ctrl+Q** quits.
 
-- Click **+** in Projects to add a folder. Chat tabs are above the conversation and terminal tabs are below it.
-- Press Enter to send, Shift+Enter for a new line and Tab for the menu.
-- Type `/` for actions, `$` for skills or `@` for files. Use `/plan` to toggle planning.
-- Open files with `/tree`, search with `/search` and quit with Ctrl+Q.
+To use the theme in the GIFs, save [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json) in `~/.config/vstui/themes/`. Press **Ctrl+K** then **Ctrl+T** and select **Orange Cat Light**.
 
-[Full guide](https://github.com/SteelCrab/vstui/blob/v0.1.0/docs/readme/README.en.md)
+[Full guide](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.en.md)

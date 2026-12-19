@@ -114,9 +114,7 @@ def package(target, out, cache):
         ui_files(temp, root, os_name, arch, libc)
         for doc in ("README.md", "REMADE.md"):
             shutil.copy2(ROOT / doc, root)
-        (root / "docs/images").mkdir(parents=True)
-        for language in ("en", "ko"):
-            shutil.copy2(ROOT / f"docs/images/vstui-{language}.jpg", root / "docs/images")
+        shutil.copytree(ROOT / "docs/images/tour", root / "docs/images/tour")
         if suffix:
             archive = temp / (name + ".zip")
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:

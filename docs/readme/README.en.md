@@ -107,7 +107,7 @@ Opening a folder puts the cursor in chat. Pass a file path to open the editor or
 - **Navigate** with Tab in chat, then the arrow keys and Enter. The left sidebar stays visible in chat, Git and the change viewer. Click an icon or hover to see its name.
 - **Review Git changes** with Enter on a file. N and P move between changes and Esc takes you back. In the file list, Space toggles staging and Tab focuses the commit message.
 
-Click **+** to start a chat, open a shell or read Markdown. In chat, Ctrl+N starts a conversation, Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W asks before discarding messages or a draft.
+Click **+** beside the chat tabs to start a chat. The **…** menu offers New Chat, Terminal and Markdown. In chat, Ctrl+N starts a conversation, Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W asks before discarding messages or a draft.
 
 - Enter sends the message. Shift+Enter, Alt+Enter and Ctrl+J insert a line break. Use Ctrl+J if the terminal sends Shift+Enter as Enter.
 - If the agent ends a reply with a question and 2–8 numbered options, click an answer or press Enter in an empty input and use the arrows and Enter. With a draft, open **Choose an answer** from the Tab menu. You can also type your own reply. Selecting an option sends just that choice as the next message and preserves your draft and attachments. The usual approval rules still apply.
@@ -149,16 +149,18 @@ Click the monitor icon beside Git on the sidebar or Dock, choose **Host** from t
 
 **Each chat tab has its own terminals.** Click `>_` to open or hide a shell below the current conversation. Switch tabs by clicking a title or pressing Ctrl+PageUp or Ctrl+PageDown. Each tab remembers its draft, running shells, selected shell and whether the panel is open.
 
-- Click the composer or shell to move keyboard focus. Choose **+ > Terminal**, click **+** on the shell strip or press Ctrl+Shift+\` to add another shell. Click a numbered name, scroll over the strip or open **▾** to switch. With shell focus, Ctrl+Tab and Ctrl+Shift+Tab cycle through this tab’s shells.
+- Click the composer or shell to move keyboard focus. Choose **… > Terminal**, click **+** on the shell strip or press Ctrl+Shift+\` to add another shell. Click a numbered name, scroll over the strip or open **▾** to switch. With shell focus, Ctrl+Tab and Ctrl+Shift+Tab cycle through this tab’s shells.
 - The top strip shows chat tabs. Shell tabs stay below the conversation. Click **✎** to rename the active shell or **×** on a shell to close it after confirmation. In narrow windows, **⊗** closes the selected shell. **−** folds the panel to one row. Select a shell or press **▴** to reopen it. Closing the chat asks before stopping its shells. Shell processes end when you leave the project or quit.
 
-Choose **Add Pane** from the split button next to **+** for automatic placement. Drag a tab onto another tab title to reorder it. Drop it at a pane edge to split there or in the middle to swap two visible panes. Choose **Terminal** to put a shell beside a chat. In a running terminal, choosing a direction keeps that shell alive and adds another. Click a pane to focus it. Drag a horizontal or vertical divider to resize adjacent panes. Use **Add Pane**, **Split Ratio** and **Single View** to arrange up to eight panes. Smaller windows temporarily fit fewer panes.
+Choose **Add Pane** from the split button in the top right for automatic placement. Drag a tab onto another tab title to reorder it. Drop it at a pane edge to split there or in the middle to swap two visible panes. Choose **Terminal** to put a shell beside a chat. In a running terminal, choosing a direction keeps that shell alive and adds another. Click a pane to focus it. Drag a horizontal or vertical divider to resize adjacent panes. Use **Add Pane**, **Split Ratio** and **Single View** to arrange up to eight panes. Smaller windows temporarily fit fewer panes.
 
 **Settings > Layouts** saves, restores, replaces and removes named arrangements. The last layout reopens automatically for each local project. It includes tab order, split positions, ratios, selected tab and sidebar state. Restored terminal panes wait for a click or Enter to start a fresh shell.
 
 Click the **project name** or choose **Projects** from the Tab menu. The panel icon or Ctrl+B shows conversations under each project. Turn off **Settings > Group Chats by Project** to show the lists separately. Select a project to rename it, choose from 32 icons and 12 colors, or enter a custom symbol and hex color. These choices live in `projects.json` beside your settings.
 
 Click **+** beside **Projects** or choose **Projects > Open Folder**. Select a child folder to enter it or **..** to go up. Type to filter, paste a path directly, or select **Open this folder**. Esc cancels without switching projects. Switching asks before stopping running terminals.
+
+On a wide screen, the project tree opens automatically unless a saved layout overrides it. Expand a chat to see workers from its different turns. Select a worker to inspect it inside that conversation. Click the parent to return. Local history keeps worker names and statuses. Reopening a project does not restart workers.
 
 Expand a project with its arrow to see tabs in order, including empty chats and terminal panes. The check mark identifies the last active tab of another project. Choose a tab to open it directly, or click **✎** on a project row to add a chat there. With the sidebar focused, Left and Right collapse and expand projects, and **+** opens the folder picker.
 
