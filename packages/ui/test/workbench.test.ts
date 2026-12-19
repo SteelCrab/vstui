@@ -2255,10 +2255,13 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const { t, config, root, wb } = await setup(undefined, { home: true, size: wide, userSettings })
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAALSURBVAiZY2BABwAAEgABb/pjtwAAAABJRU5ErkJggg=="
     writeFileSync(join(root, "photo.png"), Buffer.from(png, "base64"))
-    await shows(t, "What would you like")
-    await t.mockInput.pasteBracketedText(join(root, "photo.png"))
+    const before = await shows(t, "What would you like")
+    const imagePath = join(root, "photo.png")
+    await t.mockInput.pasteBracketedText(imagePath)
     const attached = await shows(t, "photo.png")
-    expect(attached).not.toContain(root)
+    // The project path may already fit in the sidebar on Linux.
+    expect(attached).not.toContain(imagePath)
+    expect(attached.split(root)).toHaveLength(before.split(root).length)
     t.mockInput.pressEnter()
     await shows(t, "image confirmed")
     wb.destroy()
