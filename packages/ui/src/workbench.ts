@@ -3193,6 +3193,10 @@ export class Workbench {
     if (this.remote || !this.trust.trusted || !query || !search) return this.closeComposerMenu()
     const { revision, cursor } = chat.input
     const current = () => !this.destroyed && this.agentsModel === chat && chat.input.revision === revision && chat.input.cursor === cursor
+    // The previous results have a different replacement range. Keep the search
+    // active, but retire those click targets before waiting for the next list.
+    this.composerOverlay.visible = false
+    this.composerMenu.close()
     const matches = await search.matches(query).catch(error => {
       this.closeComposerMenu()
       throw error

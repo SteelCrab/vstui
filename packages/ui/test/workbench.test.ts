@@ -1941,7 +1941,10 @@ describe("agents", () => {
     await until(t, () => chat.files.count === 1, "accept skill")
     expect(chat.input.text).toBe("Review $check-code ")
     await input.typeText("@topic")
-    const at = locate(await shows(t, "@topic.ts"), "@topic.ts")
+    // The unfiltered list already contains this file at a different row.
+    const results = await until(t, frame => frame.includes("Review $check-code @topic") &&
+      frame.includes("@topic.ts"), "the filtered file list for @topic")
+    const at = locate(results, "@topic.ts")
     await t.mockMouse.click(at.x, at.y)
     await until(t, () => chat.files.count === 2, "accept reference")
     expect(chat.input.text).toBe("Review $check-code @src/topic.ts ")
@@ -1966,6 +1969,34 @@ describe("agents", () => {
     expect(history).toContain("$check-code @src/topic.ts")
     expect(history).not.toContain("Explicitly selected instructions")
     expect(history).not.toContain("Reference body only")
+  })
+
+  test("a pending file search retires the previous click targets before displaying the new results", async () => {
+    const { t, server } = await setup(undefined, { home: true, size: wide })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("@")
+    await shows(t, "@a.rs")
+    const pending = Promise.withResolvers<void>()
+    const call = server.client.call.bind(server.client)
+    let searching = false
+    server.client.call = (async (method: string, params: never) => {
+      if (method === "files/search") {
+        searching = true
+        await pending.promise
+      }
+      return call(method as never, params)
+    }) as typeof server.client.call
+    try {
+      await t.mockInput.typeText("a")
+      await until(t, () => searching, "search for @a started")
+      await t.renderOnce()
+      expect(t.captureCharFrame()).not.toContain("@a.rs")
+    } finally {
+      pending.resolve()
+    }
+    const target = locate(await shows(t, "@a.rs"), "@a.rs")
+    await t.mockMouse.click(target.x, target.y)
+    await shows(t, "1 @a.rs")
   })
 
   test("cancelled references, email, shell variables and pasted tokens remain literal", async () => {
