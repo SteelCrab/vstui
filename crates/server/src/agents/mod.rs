@@ -17,9 +17,11 @@ mod codex;
 mod images;
 mod options;
 mod process;
+mod rollout;
+mod subagents;
 mod usage;
 
-pub(crate) use process::find_program;
+pub(crate) use process::{child_command, find_program};
 #[cfg(unix)]
 pub use process::{NEW_SESSION_FLAG, exec_in_new_session};
 // The fakes are `sh` scripts.
@@ -115,16 +117,25 @@ impl Agents {
             Some(file) => format!("{}\n\n{}", file.preamble(), params.prompt),
             None => params.prompt,
         };
+        let planning = options.approval == Some(AgentApproval::Plan);
+        let text = if planning {
+            format!(
+                "Plan mode. Inspect relevant files as needed. Do not implement changes, write files, delegate, or take external actions. \
+                 Respond in the user's language with a concise plan, assumptions and verification steps. \
+                 If a decision is needed, end with one question ending in ? followed immediately by 2 to 8 numbered choices, \
+                 one per line (1. ... then 2. ...). Wait for the user's decision.\n\n{text}"
+            )
+        } else {
+            text
+        };
         let session = self.sessions.get(&chat).filter(|(previous, _)| !worker && previous == &profile);
         match launch(&settings, session.map(|(_, id)| id.as_str()), &options) {
             Ok(mut launch) => {
-                if worker {
-                    if settings.provider == "claude" {
-                        launch.args.extend(["--strict-mcp-config".into(), "--tools".into(), "Read,Glob,Grep".into()]);
-                    } else {
-                        let stdin = launch.args.len() - 1;
-                        launch.args.splice(stdin..stdin, ["-c".into(), "approval_policy=\"never\"".into()]);
-                    }
+                if (worker || planning) && settings.provider == "claude" {
+                    launch.args.extend(["--strict-mcp-config".into(), "--tools".into(), "Read,Glob,Grep".into()]);
+                } else if worker {
+                    let stdin = launch.args.len() - 1;
+                    launch.args.splice(stdin..stdin, ["-c".into(), "approval_policy=\"never\"".into()]);
                 }
                 let (text, files) = images::attach(&mut launch, text, params.images.unwrap_or_default())?;
                 if let Some(handle) = process::start(launch, root, text, turn, tx, self.launcher.as_deref(), profile.home.as_deref()) {

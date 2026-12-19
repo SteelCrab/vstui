@@ -1,5 +1,5 @@
 // Opening a web or mail link with the system's opener: `open` on macOS,
-// `xdg-open` elsewhere. The link is one argument word (no shell), and the
+// `explorer` on Windows, `xdg-open` on Linux. The link is one argument word (no shell), and the
 // opener runs in a session of its own without this program's terminal.
 
 import { spawn } from "node:child_process"
@@ -20,7 +20,8 @@ export type OpenOptions = {
  * opener, or the opener failed to start. */
 export function openWithSystem(uri: string, options: OpenOptions = {}): boolean {
   if (!isExternalLink(uri)) return false
-  const opener = Bun.which(process.platform === "darwin" ? "open" : "xdg-open", { PATH: options.path ?? process.env.PATH ?? "" })
+  const program = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer.exe" : "xdg-open"
+  const opener = Bun.which(program, { PATH: options.path ?? process.env.PATH ?? "" })
   if (!opener) return false
   try {
     const child = spawn(opener, [uri], { detached: true, stdio: "ignore" })

@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -194,19 +194,7 @@ impl Spawner for Processes {
 
 impl Processes {
     fn spawn(&self, program: &Path, args: &[String], cwd: &Path, stdio: bool) -> io::Result<Child> {
-        let mut command = match &self.launcher {
-            Some(launcher) => {
-                let mut command = Command::new(launcher);
-                command.arg(crate::agents::NEW_SESSION_FLAG).arg(program);
-                command
-            }
-            None => {
-                let mut command = Command::new(program);
-                #[cfg(unix)]
-                std::os::unix::process::CommandExt::process_group(&mut command, 0);
-                command
-            }
-        };
+        let mut command = crate::agents::child_command(program, self.launcher.as_deref());
         let stdin = if stdio { Stdio::piped() } else { Stdio::null() };
         command.args(args).current_dir(cwd).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         command.spawn()

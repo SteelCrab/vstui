@@ -1,7 +1,6 @@
 import type { Canvas, SKRSContext2D } from "@napi-rs/canvas"
 import { ImageRenderable, NativeImage, type OptimizedBuffer, type RenderContext, type Renderable } from "@opentui/core"
 import { bake, canvasSize, loadIconMasks, type Mask } from "./activity-icons"
-import { animalPortrait, portraits } from "./animal-portrait"
 import { iconMask, iconText } from "./agent-icons"
 import { text } from "./draw"
 import { hasMascotFrame, mascotMask, mascotText } from "./mascot-icons"
@@ -60,10 +59,6 @@ const pets = {
 
 function textIcon(name: IconName, rows: number, style: IconStyle): string[] {
   if (name === "send" || name === "stop" || isUsageIcon(name)) return sprites[name]
-  if (style === "bear" || style === "sheep") {
-    if (name === "mark") return portraits[style]
-    style = "line"
-  }
   if (hasMascotFrame(style)) return mascotText(style, name, rows)
   const pet = style === "cat" || style === "puppy" || style === "folded" ? pets[style] : undefined
   if (name === "mark") return pet?.mark ?? sprites.mark
@@ -137,18 +132,10 @@ export class WorkspaceIcon {
       text(buf, x, y, this.sprite[0]!, this.cols, color(ink), color(bg))
       return
     }
-    const custom = name === "send" || name === "stop" ? undefined : currentTheme().icons[name]
-    if (custom !== this.custom) {
-      this.custom = custom
-      this.sprite = custom ? iconText(custom, this.cols, this.rows) : textIcon(this.name, this.rows, this.variant)
-      this.mask = undefined
-      this.key = ""
-    }
+    this.syncCustom()
     const graphic = !textOnly && view && view.effectiveProtocol !== "blocks"
-    const portrait = graphic ? this.portrait() : undefined
-    const mask = graphic && !portrait ? this.shape() : null
-    const shape = portrait ?? mask
-    if (!view || !shape) {
+    const mask = graphic ? this.shape() : null
+    if (!view || !mask) {
       this.hide()
       this.sprite.forEach((line, i) => text(buf, x, y + i, line, this.cols, color(ink), color(bg)))
       return
@@ -157,28 +144,26 @@ export class WorkspaceIcon {
     const top = y - this.parent.y
     if (view.left !== left) view.left = left
     if (view.top !== top) view.top = top
-    const { width, height } = canvasSize(shape, this.cols / (this.rows * view.cellAspectRatio))
+    const { width, height } = canvasSize(mask, this.cols / (this.rows * view.cellAspectRatio))
     const key = [ink, bg, width, height].join(" ")
     if (key !== this.key) {
       const previous = this.image
-      if (portrait) {
-        const layer = graphics()!.createCanvas(width, height)
-        const ctx = layer.getContext("2d")
-        ctx.fillStyle = bg
-        ctx.fillRect(0, 0, width, height)
-        ctx.drawImage(portrait, (width - portrait.width) / 2, (height - portrait.height) / 2)
-        this.image = NativeImage.fromRgba(layer.data(), width, height)
-      } else if (mask) {
-        this.image = NativeImage.fromRgba(bake(mask, ink, bg, width, height), width, height)
-      }
+      this.image = NativeImage.fromRgba(bake(mask, ink, bg, width, height), width, height)
       this.key = key
       previous?.dispose()
     }
     if (view.source !== this.image) view.source = this.image
   }
 
-  private portrait(): Canvas | undefined {
-    if (!this.custom && (this.name === "mark" || this.name === "chat")) return animalPortrait(this.variant)
+  private syncCustom(): void {
+    const name = this.name
+    if (name === "send" || name === "stop" || isUsageIcon(name)) return
+    const custom = currentTheme().icons[name]
+    if (custom === this.custom) return
+    this.custom = custom
+    this.sprite = custom ? iconText(custom, this.cols, this.rows) : textIcon(name, this.rows, this.variant)
+    this.mask = undefined
+    this.key = ""
   }
 
   private shape(): Mask | null {
@@ -199,11 +184,7 @@ export class WorkspaceIcon {
   /** A transparent cutout lets a grouped control paint a continuous surface
    * behind the same icon used by the vertical sidebar. */
   paint(ctx: SKRSContext2D, x: number, y: number, size: number, ink: string): void {
-    const portrait = this.portrait()
-    if (portrait) {
-      ctx.drawImage(portrait, x - size / 2, y - size / 2, size, size)
-      return
-    }
+    this.syncCustom()
     const mask = this.shape()
     const mod = graphics()
     if (!mask || !mod) return

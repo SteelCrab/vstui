@@ -335,7 +335,7 @@ fn environment_drops_the_outer_terminals_variables() {
     let base = base.iter().map(|(k, v)| (k.into(), v.into()));
     let settings = [("A".to_string(), Some("1".to_string())), ("PATH".to_string(), None)];
     let extra = [("B".to_string(), Some("2".to_string())), ("TERM_PROGRAM_VERSION".to_string(), None)].into();
-    let env: Vec<(String, String)> = pty::environment(base, &settings, Some(&extra))
+    let env: Vec<(String, String)> = environment::environment(base, &settings, Some(&extra))
         .into_iter()
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .collect();

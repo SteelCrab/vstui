@@ -632,14 +632,14 @@ fn validate_chat_option(field: &str, value: &Value) -> Result<(), String> {
         "chatPadding" => integer(0, 12),
         "messagePadding" | "composerPadding" => integer(0, 8),
         "composerMargin" => integer(0, 6),
-        "iconStyle" => choice(&["line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear", "sheep"]),
+        "iconStyle" => choice(&["line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey"]),
         "toolbar" => choice(&["top", "center", "bottom", "dock"]),
         "sidebarPosition" => choice(&["top", "center", "bottom"]),
         "chatAlign" | "dockAlign" => choice(&["left", "center", "right"]),
         "userAlign" => choice(&["left", "right"]),
         "welcomePosition" => choice(&["center", "bottom"]),
         "showBadge" | "showBranch" | "showProject" | "showMascot" | "showQuickActions" | "showAgentName" | "showPlaceholder" | "showProvider"
-        | "showContext" | "showSendButton" | "userBubble" | "groupChatsByProject" => match value {
+        | "showContext" | "showSendButton" | "userBubble" | "groupChatsByProject" | "showMachines" => match value {
             Value::Bool(_) => Ok(()),
             _ => Err("expected true or false".into()),
         },
@@ -1395,7 +1395,7 @@ mod tests {
             "iconOrder": ["menu", "new", "git", "chats", "chat"],
             "chatAlign": "left", "userAlign": "right", "welcomePosition": "bottom",
             "showProject": false, "groupChatsByProject": false, "showBadge": true, "showBranch": false, "showMascot": false, "showQuickActions": true,
-            "showAgentName": true, "showPlaceholder": false, "showProvider": true,
+            "showAgentName": true, "showPlaceholder": false, "showProvider": true, "showMachines": false,
             "showContext": true, "showSendButton": false, "userBubble": false
         });
         std::fs::write(&path, serde_json::json!({"workbench.chatAppearance": layout}).to_string())?;
@@ -1416,12 +1416,12 @@ mod tests {
         for position in ["top", "center", "bottom", "dock"] {
             validate(&setting, &serde_json::json!({"toolbar": position}))?;
         }
-        for style in ["line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear", "sheep"] {
+        for style in ["line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey"] {
             validate(&setting, &serde_json::json!({"iconStyle": style, "accent": "coral"}))?;
         }
         for (field, invalid, message) in [
             ("toolbar", "left", r#"expected "top", "center", "bottom" or "dock""#),
-            ("iconStyle", "cartoon", r#"expected "line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear" or "sheep""#),
+            ("iconStyle", "cartoon", r#"expected "line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab" or "monkey""#),
             ("sidebarPosition", "dock", r#"expected "top", "center" or "bottom""#),
             ("dockAlign", "bottom", r#"expected "left", "center" or "right""#),
             ("chatAlign", "bottom", r#"expected "left", "center" or "right""#),
@@ -1429,6 +1429,7 @@ mod tests {
             ("welcomePosition", "right", r#"expected "center" or "bottom""#),
             ("showProject", "false", "expected true or false"),
             ("groupChatsByProject", "false", "expected true or false"),
+            ("showMachines", "on", "expected true or false"),
             ("userBubble", "on", "expected true or false"),
             ("typo", "", "unknown chat appearance option"),
         ] {
@@ -1449,7 +1450,7 @@ mod tests {
         for icon in ["new", "chats", "chat", "git", "host", "menu", "mark"] {
             validate(&setting, &serde_json::json!({"iconStyles": {(icon): "cat"}}))?;
         }
-        let choices = r#"expected "line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear" or "sheep""#;
+        let choices = r#"expected "line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab" or "monkey""#;
         for invalid in [Value::from("unknown"), Value::from(true), Value::Null] {
             let overrides = serde_json::json!({"iconStyles": {"new": "line", "git": invalid}});
             assert_eq!(validate(&setting, &overrides), Err(format!("workbench.chatAppearance.iconStyles.git: {choices}")));

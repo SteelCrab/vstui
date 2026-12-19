@@ -9,6 +9,7 @@ import { fill } from "./draw"
 import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
 import { slugMatches } from "./markdown-links"
+import { MERMAID } from "./mermaid"
 import {
   blockAtLine,
   cutToCells,
@@ -31,6 +32,7 @@ import { color, currentTheme, styleAttributes, styleColor, theme } from "./theme
 export type PreviewSources = {
   settings: () => MarkdownSettings
   highlight?: (language: string, code: string) => StyleSpan[][] | undefined
+  textDiagrams?: () => boolean
   /** The size in pixels of an image that can draw inline. */
   imageSize?: (src: string) => { width: number; height: number } | undefined
   /** The decoded image to draw for a `src`. */
@@ -109,6 +111,7 @@ export class MarkdownPreview {
       ? layoutMarkdown(this.parsed, {
           width: Math.max(1, this.width),
           highlight: this.sources.highlight,
+          textDiagrams: this.sources.textDiagrams?.(),
           imageSize: this.sources.imageSize,
           cellAspect: this.sources.cellAspect?.(),
         })
@@ -239,8 +242,8 @@ export class MarkdownPreview {
 }
 
 export type PreviewEvents = {
-  /** Optional workspace styling using the same row and link coordinates. */
-  drawDocument?: (buf: OptimizedBuffer, preview: MarkdownPreview, columns: number) => void
+  /** Return false to hide inline images while the outline replaces the document. */
+  drawDocument?: (buf: OptimizedBuffer, preview: MarkdownPreview, columns: number) => boolean | void
   /** A click at a cell of the text (row from the top of the view). */
   click: (row: number, col: number, ctrl: boolean) => void
   /** A second click on a row soon after the first, at a column of the text. */
@@ -325,6 +328,7 @@ export class PreviewView extends Renderable {
   private lastClick: { at: number; row: number; preview: MarkdownPreview; resource: string; text: string | null; scroll: number; onLink: boolean } | null = null
   /** Image views by their place in the document's image list. */
   private readonly placed: Placed[] = []
+  private enlarged?: { preview: number; src: string }
   /** An image view that never shows: it tells whether the terminal draws images. */
   private readonly probe: ImageRenderable
 
@@ -338,8 +342,17 @@ export class PreviewView extends Renderable {
     this.onMouseDown = (e) => {
       const p = this.preview
       if (e.button !== 0 || !p) return
+      if (this.closeZoom()) return
       const row = e.y - this.y
       const col = e.x - this.x - 1
+      const diagram = p.doc.images.find((img, i) => img.src.startsWith(MERMAID) && this.placed[i]?.view.source &&
+        row + p.scroll >= img.row && row + p.scroll < img.row + img.rows && col >= img.col && col < img.col + img.cols)
+      if (diagram) {
+        this.forgetPress()
+        this.enlarged = { preview: p.id, src: diagram.src }
+        this.requestRender()
+        return
+      }
       const now = Date.now()
       const first = this.lastClick
       this.lastClick = null
@@ -355,9 +368,19 @@ export class PreviewView extends Renderable {
       this.events.click(row, col, e.modifiers.ctrl)
     }
     this.onMouseScroll = (e) => {
+      if (this.enlarged) return
       const dir = e.scroll?.direction
       if (dir === "up" || dir === "down") this.events.scroll(dir === "up" ? -3 : 3)
     }
+  }
+
+  get zoomed(): boolean { return !!this.enlarged }
+
+  closeZoom(): boolean {
+    if (!this.enlarged) return false
+    this.enlarged = undefined
+    this.requestRender()
+    return true
   }
 
   /** The next press starts no double click with the last one. */
@@ -387,13 +410,15 @@ export class PreviewView extends Renderable {
       queueMicrotask(() => this.events.resize(area.width, area.height))
     }
     const p = this.preview
+    if (this.enlarged && (p?.id !== this.enlarged.preview || !this.imagesEnabled() ||
+      !p.doc.images.some(img => img.src === this.enlarged?.src))) this.closeZoom()
     if (p && !p.error && this.events.drawDocument) {
-      this.events.drawDocument(buf, p, area.width)
-      return this.placeImages(p)
+      const drawImages = this.events.drawDocument(buf, p, area.width)
+      return this.placeImages(drawImages === false ? null : p)
     }
     const bg = color(theme.bg)
     fill(buf, this.x, this.y, this.width, this.height, bg)
-    if (!p) return this.placeImages(null)
+    if (!p || this.enlarged) return this.placeImages(p)
     if (p.error) {
       // Wrapped, so the cause at its end shows too.
       const rows = wrapRuns([{ text: p.error, role: "text", attrs: 0 }], area.width).slice(0, this.height)
@@ -430,9 +455,25 @@ export class PreviewView extends Renderable {
     this.placeImages(p)
   }
 
+  clearImages(): void {
+    this.closeZoom()
+    this.placeImages(null)
+  }
+
   /** Shows the images of the visible rows, cut where the view cuts them. */
   private placeImages(p: MarkdownPreview | null): void {
-    const images = p && this.imagesEnabled() ? p.doc.images : []
+    let images = p && this.imagesEnabled() ? p.doc.images : []
+    if (p && this.enlarged) {
+      const src = this.enlarged.src
+      const image = p.sources.image?.(src)
+      if (image) {
+        const { width, height } = this.textArea()
+        const ratio = image.width * this.cellAspect() / image.height
+        const cols = Math.max(1, Math.min(width, Math.round(height * ratio)))
+        const rows = Math.max(1, Math.min(height, Math.round(cols / ratio)))
+        images = [{ src, alt: "Mermaid", row: p.scroll + ((height - rows) >> 1), col: (width - cols) >> 1, cols, rows }]
+      } else this.closeZoom()
+    }
     let changed = false
     images.forEach((img, i) => {
       const placed = this.placed[i] ?? this.addImage()

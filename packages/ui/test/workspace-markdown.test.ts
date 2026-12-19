@@ -7,6 +7,7 @@ import { t } from "../src/l10n"
 import { applyTheme, color, currentTheme } from "../src/theme"
 import { spawnServer, type RpcClient, type ServerProcess } from "../src/rpc"
 import { filePreview } from "../src/workspace-file-preview"
+import { PreviewView } from "../src/markdown-preview"
 import { WorkspaceMarkdown } from "../src/workspace-markdown"
 import { tempDir } from "./temp"
 
@@ -499,4 +500,166 @@ test("the image viewer gives transparent artwork a neutral backing and preserves
   } finally {
     image.dispose()
   }
+})
+
+function inlinePictures(modal: WorkspaceMarkdown) {
+  const reader = modal.getChildren().find((child): child is PreviewView => child instanceof PreviewView)!
+  return reader.getChildren().filter((node): node is ImageRenderable => node instanceof ImageRenderable && !!node.source && !!node.image)
+}
+
+async function waitForPicture(modal: WorkspaceMarkdown, render: () => Promise<string>, width: number) {
+  for (let i = 0; i < 100; i++) {
+    await render()
+    const picture = inlinePictures(modal).find(node => node.image?.width === width)
+    if (picture) return picture
+    await Bun.sleep(5)
+  }
+  throw new Error("No inline picture of width " + width)
+}
+
+test("the README screenshot SVG appears inline on Kitty, including late capability detection and clipping", async () => {
+  const { modal, render, screen, root, file, key } = await setup()
+  const hero = "docs/images/workspace.svg"
+  mkdirSync(join(root, "docs/images"))
+  writeFileSync(join(root, hero), readFileSync(join(import.meta.dir, "../../..", hero)))
+  writeFileSync(file, "# Product\n\n![screenshot](" + hero + ")\n\nEnd")
+  await modal.open("README.md")
+  expect(await render()).toContain("screenshot")
+  setRendererCapabilities(screen.renderer, { kitty_graphics: true })
+  const picture = await waitForPicture(modal, render, 1024)
+  expect(picture.crop).not.toBeNull()
+  expect(picture.y).toBeGreaterThan(modal.y + 3)
+  expect(picture.y + picture.height).toBeLessThanOrEqual(modal.y + modal.height)
+  await key("o", true)
+  await render()
+  expect(picture.source).toBeUndefined()
+  await key("escape")
+  expect(await waitForPicture(modal, render, 1024)).toBe(picture)
+  await key("escape")
+  expect(picture.source).toBeUndefined()
+})
+
+test("Markdown and HTML images resolve beside the document and under the workspace", async () => {
+  const { modal, render, screen, root } = await setup()
+  setRendererCapabilities(screen.renderer, { kitty_graphics: true })
+  writeFileSync(join(root, "one dot.gif"), Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"))
+  writeFileSync(join(root, "docs/logo.svg"), '<svg width="40" height="20"><rect width="40" height="20" fill="red"/></svg>')
+  writeFileSync(join(root, "docs/Guide.MD"), '![dot](../one%20dot.gif)\n\n<p align="center"><img src="logo.svg" alt="icon"></p>')
+  await modal.open("docs/Guide.MD")
+  await waitForPicture(modal, render, 1)
+  await waitForPicture(modal, render, 40)
+  expect(await render()).not.toContain("[image:")
+  await modal.open("README.md")
+  await render()
+  expect(inlinePictures(modal).some(node => node.image?.width === 40 || node.image?.width === 1)).toBe(false)
+})
+
+test("the workspace image loader never requests remote, escaped or symlinked images", async () => {
+  const screen = ui = await createTestRenderer({ width: 88, height: 18 })
+  setRendererCapabilities(screen.renderer, { kitty_graphics: true })
+  const calls: string[] = []
+  const source = "![remote](https://example.org/a.png)\n\n![remote](//example.org/b.svg)\n\n![outside](../c.png)\n\n![link](linked/d.png)"
+  const rpc = { call: async (method: string, { path }: { path: string }) => {
+    calls.push(method + " " + path)
+    if (method === "fs/stat") return { isFile: path.endsWith("README.md"), isSymlink: path.endsWith("linked"), size: source.length }
+    if (method === "fs/readFile") return { data: Buffer.from(source).toString("base64") }
+    throw new Error(method)
+  } } as Pick<RpcClient, "call">
+  const modal = new WorkspaceMarkdown(screen.renderer, rpc, "/ws", () => {})
+  screen.renderer.root.add(modal)
+  modal.place(2, 1, 84, 16)
+  await modal.open("README.md")
+  await screen.renderOnce()
+  await screen.renderOnce()
+  expect(calls).toEqual(["fs/stat /ws/README.md", "fs/readFile /ws/README.md", "fs/stat /ws/linked"])
+  expect(screen.captureCharFrame()).toContain("remote")
+})
+
+test("Side by Side edits the draft live, returns to the originating view and writes only on save", async () => {
+  const { modal, file, render, click, key } = await setup()
+  await modal.open(file)
+  await click(t("Side by Side"))
+  const split = (await render()).split("\n")
+  expect(split[5]).toContain("# Title")
+  expect(split[5]!.slice(44)).toContain("Title")
+  await key("a", true)
+  modal.paste("# Updated\n\n**본문**")
+  expect(await render()).toContain("**본문**")
+  for (let i = 0; i < 60 && !(await render()).split("\n").some(row => row.slice(44).includes("본문")); i++) await Bun.sleep(10)
+  const rows = (await render()).split("\n")
+  expect(rows.some(row => row.slice(44).includes("본문"))).toBe(true)
+  expect(rows.some(row => row.slice(44).includes("**"))).toBe(false)
+  expect(readFileSync(file, "utf8")).toContain("Title")
+  await key("\\", true)
+  expect(await render()).not.toContain("**본문**")
+  await key("e")
+  expect(await render()).toContain("**본문**")
+  await key("\\", true)
+  expect((await render()).split("\n")[5]!.slice(44)).toContain("Updated")
+  await key("\\", true)
+  expect((await render()).split("Updated")).toHaveLength(2)
+  await key("s", true)
+  expect(readFileSync(file, "utf8")).toBe("\uFEFF# Updated\r\n\r\n**본문**")
+})
+
+test("a split draft keeps inline Kitty images when stacked and drops stale images after edits", async () => {
+  const { modal, file, root, render, key, screen } = await setup()
+  setRendererCapabilities(screen.renderer, { kitty_graphics: true })
+  writeFileSync(join(root, "logo.svg"), '<svg width="40" height="20"><rect width="40" height="20" fill="red"/></svg>')
+  writeFileSync(file, "![logo](logo.svg)")
+  await modal.open(file)
+  const picture = await waitForPicture(modal, render, 40)
+  const image = picture.source
+  await key("\\", true)
+  expect(await render()).toContain("![logo](logo.svg)")
+  expect(picture.x).toBeGreaterThan(44)
+  expect(picture.source).toBe(image)
+  screen.resize(42, 20)
+  modal.place(0, 0, 42, 20)
+  expect((await render()).split("\n")[4]).toContain("![logo](logo.svg)")
+  expect(picture.y).toBeGreaterThanOrEqual(11)
+  expect(picture.source).toBe(image)
+  await key("a", true)
+  modal.paste("**Text**")
+  for (let i = 0; i < 60 && picture.source; i++) {
+    await Bun.sleep(10)
+    await render()
+  }
+  expect(picture.source).toBeUndefined()
+  expect(await render()).toContain("**Text**")
+  await key("p", true)
+  expect(await render()).not.toContain("**Text**")
+  expect(readFileSync(file, "utf8")).toBe("![logo](logo.svg)")
+})
+
+test("Mermaid uses text before graphics are available and a Kitty click expands the diagram in place", async () => {
+  const { modal, render, screen, file, key } = await setup()
+  writeFileSync(file, "Intro\n\n```mermaid\ngraph LR\n A --> B\n```\n\nEnd")
+  await modal.open("README.md")
+  expect(await render()).toContain("►")
+  setRendererCapabilities(screen.renderer, { kitty_graphics: true })
+  const view = modal.getChildren().find((child): child is PreviewView => child instanceof PreviewView)!
+  for (let i = 0; i < 100 && !inlinePictures(modal).length; i++) {
+    await render()
+    await Bun.sleep(5)
+  }
+  expect(await render()).not.toContain("A --> B")
+  const picture = inlinePictures(modal)[0]!
+  const initial = picture.width
+  const source = picture.source
+  expect(initial).toBeGreaterThan(1)
+  await screen.mockMouse.click(picture.x + 1, picture.y + 1)
+  expect(await render()).not.toContain("Intro")
+  expect(view.zoomed).toBe(true)
+  expect(picture.width).toBeGreaterThan(initial)
+  expect(picture.source).toBe(source)
+  await key("escape")
+  expect(await render()).toContain("Intro")
+  expect(picture.width).toBe(initial)
+  expect(view.zoomed).toBe(false)
+  await screen.mockMouse.click(picture.x + 1, picture.y + 1)
+  await render()
+  await screen.mockMouse.click(picture.x + 1, picture.y + 1)
+  expect(await render()).toContain("Intro")
+  expect(modal.dirty).toBe(false)
 })

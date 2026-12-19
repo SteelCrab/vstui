@@ -1,0 +1,64 @@
+name: Verify release archives
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux-x86_64-glibc }
+          - { runner: ubuntu-24.04-arm, platform: linux-aarch64-glibc }
+          - { runner: ubuntu-24.04, platform: linux-x86_64-musl }
+          - { runner: ubuntu-24.04-arm, platform: linux-aarch64-musl }
+          - { runner: windows-2025, platform: windows-x86_64 }
+          - { runner: windows-11-arm, platform: windows-aarch64 }
+          - { runner: macos-15, platform: macos-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    name: ${{ matrix.platform }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download and check the archive
+        env:
+          TAG: ${{ inputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          root="vstui-${TAG#v}-$PLATFORM"
+          asset="$root.tar.gz"
+          if [[ "$PLATFORM" == windows-* ]]; then asset="$root.zip"; fi
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$asset" -p SHA256SUMS
+          if command -v sha256sum >/dev/null; then
+            grep -F "  $asset" SHA256SUMS | sha256sum -c -
+          else
+            grep -F "  $asset" SHA256SUMS | shasum -a 256 -c -
+          fi
+          if [[ "$asset" == *.zip ]]; then unzip -q "$asset"; else tar xzf "$asset"; fi
+          echo "ROOT=$root" >> "$GITHUB_ENV"
+      - name: Exercise the packaged runtime and server
+        run: |
+          cp scripts/smoke-release.ts "$ROOT/"
+          cd "$ROOT"
+          if [[ "$ROOT" == *-musl ]]; then
+            docker run --rm -v "$PWD:/release:ro" -w /release -e OPENTUI_LIBC=musl alpine:3.23 \
+              sh -ec 'apk add --no-cache libstdc++ libgcc && bin/bun --no-install smoke-release.ts'
+          else
+            ./bin/bun --no-install smoke-release.ts
+          fi

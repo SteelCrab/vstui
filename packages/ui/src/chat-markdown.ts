@@ -11,12 +11,12 @@ const settings = { ...DEFAULT_MARKDOWN_SETTINGS, breaks: true, frontMatter: "sho
 const markup = /[*_`]|~~|https?:\/\/|mailto:|<file:\/\/|\][(\[]|\|[ \t]*:?-|^ {0,3}(?:#{1,6}\s|>|[-+]\s|\d{1,9}[.)]\s|[-=]{2,})/im
 
 /** Render locally only. No link following, image fetches or language service requests. */
-export function chatMarkdown(entry: Extract<AgentEntry, { kind: "agent" }>, columns: number): TranscriptLine[] | undefined {
+export function chatMarkdown(entry: Extract<AgentEntry, { kind: "agent" }>, columns: number, textDiagrams: boolean): TranscriptLine[] | undefined {
   if (!markup.test(entry.text)) return
   const wraps = new Map<number, boolean>()
   let doc
   try {
-    doc = renderMarkdown(entry.text, settings, { width: columns, inlineCodeLink: chatCodeLink, onWrap: (row, space) => wraps.set(row, !!space) })
+    doc = renderMarkdown(entry.text, settings, { width: columns, textDiagrams, inlineCodeLink: chatCodeLink, onWrap: (row, space) => wraps.set(row, !!space) })
   } catch {
     // A malformed or incomplete streaming reply can still be shown verbatim.
     return

@@ -52,6 +52,28 @@ test("viewBox-only icons retain their proportions, transparency and local gradie
   }
 })
 
+test("static SVG admits self-contained PNGs with a total pixel and count limit", async () => {
+  const canvas = createCanvas(16, 10)
+  const ctx = canvas.getContext("2d")
+  ctx.fillStyle = "red"
+  ctx.fillRect(0, 0, 16, 10)
+  const png = canvas.encodeSync("png").toString("base64")
+  const element = (data: string) => '<image width="16" height="10" href="data:image/png;base64,' + data + '"/>'
+  const render = (content: string) => previewImage(Buffer.from('<svg width="16" height="10" xml:space="preserve">' + content + '</svg>'), ".svg")
+  const image = await render(element(png))
+  try {
+    expect(image?.width).toBe(16)
+    expect(Array.from(image!.raw("rgba8").data.subarray(0, 4))).toEqual([255, 0, 0, 255])
+  } finally {
+    image?.dispose()
+  }
+  expect(await render(element(Buffer.from(red).toString("base64")))).toBeUndefined()
+  expect(await render(element(png + "#"))).toBeUndefined()
+  expect(await render(element(png).repeat(33))).toBeUndefined()
+  const large = createCanvas(512, 512).encodeSync("png").toString("base64")
+  expect(await render(element(large).repeat(17))).toBeUndefined()
+})
+
 test("unsafe or unbounded SVG never renders", async () => {
   for (const content of [
     '<image href="file:///tmp/picture.png"/>', '<image href="https://example.invalid/p.png"/>',

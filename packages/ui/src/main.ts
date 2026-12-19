@@ -6,6 +6,7 @@ import { createCliRenderer } from "@opentui/core"
 import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { version } from "../package.json"
 import { App } from "./app"
 import { localeArg, parseArgs, usage } from "./cli"
 import { exitCode, RENDERER_EXIT_SIGNALS, watchHangup, type Hangup } from "./hangup"
@@ -16,11 +17,12 @@ import { startLocale } from "./locale"
 import { iconSet } from "./panels"
 
 function serverBinary(): string {
+  const name = process.platform === "win32" ? "vstui-server.exe" : "vstui-server"
   const candidates = [
     process.env.VSTUI_SERVER,
-    join(dirname(process.execPath), "vstui-server"),
-    join(import.meta.dir, "../../../target/debug/vstui-server"),
-    join(import.meta.dir, "../../../target/release/vstui-server"),
+    join(dirname(process.execPath), name),
+    join(import.meta.dir, "../../../target/debug", name),
+    join(import.meta.dir, "../../../target/release", name),
   ]
   const found = candidates.find((p): p is string => !!p && existsSync(p))
   if (!found) throw new Error(t("vstui-server not found. Run `cargo build -p vstui-server` or set VSTUI_SERVER."))
@@ -36,13 +38,18 @@ async function main(): Promise<void> {
   // The display language first: the other messages come in it.
   const { notice } = startLocale({ flag: localeArg(argv), env: process.env })
   const args = parseArgs(argv)
+  if (args.kind === "version") {
+    console.log("vstui " + version)
+    return
+  }
   if (args.kind === "help") {
     console.log(usage())
     return
   }
   if (args.kind === "error") throw new Error(args.message)
-  if (!await supportsKittyGraphics()) {
-    throw new Error(t("vstui requires a terminal with the Kitty graphics protocol. Open vstui in a compatible terminal."))
+  const graphics = !args.textOnly && await supportsKittyGraphics()
+  if (!graphics && (!process.stdin.isTTY || !process.stdout.isTTY || (!args.textOnly && process.platform !== "win32"))) {
+    throw new Error(t("Use a terminal with the Kitty graphics protocol or run vstui --text."))
   }
   const target = args.target
   const bin = serverBinary()
@@ -62,7 +69,7 @@ async function main(): Promise<void> {
     serverBinary: bin,
     localFolder,
     logDir: tmpdir(),
-    icons: iconSet(process.env.VSTUI_ICONS),
+    icons: iconSet(graphics ? process.env.VSTUI_ICONS : "unicode"),
     notice,
     onQuit: () => {
       renderer.destroy()

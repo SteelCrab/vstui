@@ -6,9 +6,9 @@ import { t } from "./l10n"
 import { color, currentTheme, theme } from "./theme"
 import { fitGraphicText, popupFont, surfaceBox, WorkspaceGraphic } from "./workspace-graphic"
 
-export type DocumentAction = "source" | "edit" | "preview" | "outline" | "save" | "close" | "cancel" | "discard"
+export type DocumentAction = "source" | "edit" | "preview" | "chat" | "split" | "outline" | "save" | "close" | "cancel" | "discard"
 type Button = { from: number; to: number; action: DocumentAction; label: string; selected: boolean }
-const symbols = { source: "<>", edit: "✎", preview: "◉", outline: "☰", save: "↓", close: "×", cancel: "↶", discard: "×" }
+const symbols = { source: "<>", edit: "✎", preview: "◉", chat: "◧", split: "◫", outline: "☰", save: "↓", close: "×", cancel: "↶", discard: "×" }
 
 function icon(ctx: SKRSContext2D, action: DocumentAction, x: number, y: number, ink: string): void {
   ctx.save()
@@ -22,6 +22,16 @@ function icon(ctx: SKRSContext2D, action: DocumentAction, x: number, y: number, 
     ctx.lineTo(u, v)
   }
   switch (action) {
+    case "chat":
+      ctx.roundRect(1, 2, 18, 16, 3)
+      line(10, 2, 10, 18)
+      ctx.fillStyle = ink
+      ctx.fillRect(3, 5, 5, 10)
+      break
+    case "split":
+      ctx.roundRect(1, 3, 18, 14, 2.5)
+      line(10, 3, 10, 17)
+      break
     case "outline":
       for (const row of [4, 10, 16]) {
         line(2, row, 3, row)
@@ -98,7 +108,7 @@ export class DocumentToolbar {
 
   draw(buf: OptimizedBuffer, actions: DocumentAction[], file: string, dirty: boolean, selected: number, note: string): void {
     const labels = {
-      source: t("Show Source"), edit: t("Edit"), preview: t("Open Preview"), outline: t("Outline"), save: t("Save"),
+      source: t("Show Source"), edit: t("Edit"), preview: t("Open Preview"), chat: t("Chat"), split: t("Side by Side"), outline: t("Outline"), save: t("Save"),
       close: "", cancel: t("Cancel"), discard: t("Don't Save"),
     }
     const { x, y, width: cols, height } = this.view
@@ -114,10 +124,10 @@ export class DocumentToolbar {
     let edge = cols
     this.buttons = []
     const compact = cols < 12 + actions.reduce((n, a) => n + width(labels[a]) + 6, 0)
-    const span = Math.floor(cols / actions.length)
+    const span = compact ? Math.floor(cols / actions.length) : cols
     for (let i = actions.length - 1; i >= 0; i--) {
       const action = actions[i]!
-      const label = compact && selected < 0 ? "" : labels[action]
+      const label = compact && !actions.includes("cancel") ? "" : labels[action]
       const cells = Math.min(span, label ? width(label) + 6 : 5)
       this.buttons.push({ action, label, from: edge - cells, to: edge, selected: i === selected || (selected < 0 && dirty && action === "save") })
       edge -= cells

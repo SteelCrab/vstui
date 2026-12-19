@@ -4,10 +4,10 @@
 
 | 메뉴 | 사용 방법 |
 | --- | --- |
-| Theme Presets | 아래의 26개 조합 중 하나를 고르면 편집 가능한 사용자 JSON을 만들고 적용합니다. |
+| Theme Presets | 아래의 22개 조합 중 하나를 고르면 편집 가능한 사용자 JSON을 만들고 적용합니다. |
 | Theme JSON | 사용자 테마를 열거나 밝은 기본 테마와 어두운 기본 테마 중 하나로 새 파일을 만듭니다. |
 | Color Theme | 기본 테마 또는 만든 테마를 선택합니다. `Ctrl+K` 다음 `Ctrl+T`로도 열 수 있습니다. |
-| Theme Colors | 테마 모양을 유지하면서 14가지 색 조합 중 하나를 미리 보고 복사본을 저장합니다. |
+| Theme Colors | 테마 모양을 유지하면서 12가지 색 조합 중 하나를 미리 보고 복사본을 저장합니다. |
 | Dock | 설정에서 하단 Dock의 크기, 아이콘 간격, 정렬을 조절합니다. |
 | Create Theme with Agent | 설명을 입력하고 생성된 테마를 미리 본 뒤 선택한 경우에만 저장합니다. |
 | Create Icon with Agent | 아이콘을 설명하고 결과를 미리 봅니다. 적용을 선택하면 새 테마 파일에 아이콘을 저장합니다. |
@@ -30,8 +30,6 @@
 | Penguin | 빙하색과 주황색, 위쪽 도구 모음과 100칸 채팅 |
 | Crab | 산호색과 청록색, 아래쪽 도구 모음과 82칸 채팅 |
 | Monkey | 초록색과 바나나색, 가운데 도구 모음과 78칸 채팅 |
-| Bear | 동그란 귀와 볼터치가 있는 곰, 꿀색과 장밋빛 포인트, 하단 Dock |
-| Sheep | 크림색 양털과 검은 얼굴의 양, 초록색과 연보라색 포인트, 하단 Dock |
 | Liquid Glass | 옅은 푸른색과 유리 표면을 표현한 테두리와 반사광 |
 
 직접 파일을 만들 때는 [밝은 예제 Daylight](daylight.json)나 [어두운 예제 Midnight](midnight.json)를 복사해도 됩니다. 두 파일 모두 색마다 별도 항목이 있습니다.
@@ -125,7 +123,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | --- | --- | --- |
 | `fontFamily` | 설치된 글꼴 이름 하나, 최대 96자 | 시스템 글꼴 |
 | `fontScale` | 85에서 120 사이의 정수, 퍼센트 단위 | 100 |
-| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `coffee`, `penguin`, `crab`, `monkey`, `bear`, `sheep` | `cat` |
+| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `coffee`, `penguin`, `crab`, `monkey` | `cat` |
 | `iconStyles` | `new`, `chats`, `chat`, `git`, `menu`, `mark` 중 원하는 항목을 위 스타일에 연결한 객체 | 공통 스타일 |
 | `iconOrder` | 다음 다섯 동작을 한 번씩 넣은 배열 | `["new","chats","chat","git","menu"]` |
 | `iconSize` | 2에서 4 | 160칸 40줄 이상이면 3, 그 외에는 2 |

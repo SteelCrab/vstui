@@ -104,6 +104,35 @@ fn done(ok: bool, stopped: bool) -> AgentEvent {
     AgentEvent::Done { ok, stopped }
 }
 
+#[test]
+fn native_subagents_report_only_progress_and_leave_the_parent_answer_intact() {
+    // Reduced JSONL from the installed CLIs running against a local fake model.
+    let codex = r#"{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","receiver_thread_ids":[],"prompt":"private","agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","receiver_thread_ids":["child"],"prompt":"private","agents_states":{"child":{"status":"pending_init","message":null}},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","receiver_thread_ids":["child"],"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","receiver_thread_ids":["child"],"agents_states":{"child":{"status":"completed","message":"private reply"}},"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"parent answer"}}"#;
+    let claude = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"child","name":"Agent","input":{"description":"Review","prompt":"private"}}]}}
+{"type":"system","subtype":"task_started","task_id":"task","tool_use_id":"child","task_type":"local_agent","description":"Review","is_backgrounded":true,"prompt":"private"}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"child","content":"internal metadata"}]},"tool_use_result":{"isAsync":true,"agentId":"task","status":"async_launched","prompt":"private"}}
+{"type":"stream_event","event":{"type":"message_start","message":{"id":"parent"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"parent answer"}}}
+{"type":"stream_event","parent_tool_use_id":"child","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"private reply"}}}
+{"type":"assistant","parent_tool_use_id":"child","message":{"id":"child_msg","usage":{"input_tokens":7},"content":[{"type":"text","text":"private reply"},{"type":"tool_use","name":"Bash","input":{"command":"private"}}]}}
+{"type":"system","subtype":"task_updated","task_id":"task","patch":{"status":"completed"}}
+{"type":"system","subtype":"task_notification","task_id":"task","tool_use_id":"child","status":"completed","summary":"private reply"}
+{"type":"assistant","message":{"id":"parent","content":[{"type":"text","text":"parent answer"}]}}"#;
+    for (provider, lines, label) in [("claude", claude, "Review"), ("codex", codex, "")] {
+        let mut f = fixture(&format!(r#"{{"agents.provider":"{provider}","agents.{provider}.path":"{{bin}}/agent"}}"#));
+        script(f.bin.path(), "agent", &format!("cat >/dev/null\ncat <<'JSON'\n{lines}\nJSON\n"));
+        let result = send(&mut f, "hello", None);
+        let child = |status| AgentEvent::Subagent { id: "child".into(), label: label.into(), status };
+        let mut expected = vec![child(SubagentStatus::Running), child(SubagentStatus::Completed), done(true, false)];
+        expected.insert(if provider == "claude" { 1 } else { 2 }, AgentEvent::Text { text: "parent answer".into() });
+        assert_eq!(turn(&mut f, result.turn), expected, "{provider}");
+    }
+}
+
 fn custom(command: &[&str]) -> String {
     format!(r#"{{"agents.provider": "custom", "agents.customCommand": {}}}"#, serde_json::to_string(command).unwrap())
 }
@@ -382,6 +411,43 @@ fn workers_are_bounded_stop_together_and_cannot_overlap_normal_turns() -> Result
         assert!(stopped.insert(last["params"]["turn"].as_u64().ok_or("missing worker turn")?));
     }
     assert_eq!(stopped, [1, 2, 3, 4].into());
+    Ok(())
+}
+
+#[test]
+fn plan_mode_limits_tools_and_isolates_writable_sessions() -> Result<(), String> {
+    let mut f = fixture(r#"{"agents.claude.path":"{bin}/claude"}"#);
+    fake_claude(&f);
+    let options = AgentOptions { approval: Some(AgentApproval::Plan), ..Default::default() };
+    for (index, planning) in [false, true, true, false].into_iter().enumerate() {
+        let mut request = account_request("claude", None);
+        if let Request::AgentsSend(params) = &mut request {
+            params.options = planning.then(|| options.clone());
+        }
+        ok(&mut f.server, request);
+        let events = turn(&mut f, index as u32 + 1);
+        assert!(matches!(events.last(), Some(AgentEvent::Done { ok: true, .. })));
+        let sent = std::fs::read_to_string(f.bin.path().join("stdin.txt")).map_err(|err| err.to_string())?;
+        assert_eq!(sent.starts_with("Plan mode."), planning);
+        assert!(sent.ends_with("hello"));
+    }
+    let args = recorded_args(&f);
+    assert_eq!(args.len(), 4);
+    for (index, argv) in args.iter().enumerate() {
+        let plan = index == 1 || index == 2;
+        assert_eq!(argv.iter().any(|s| s == "--resume"), index == 2);
+        assert_eq!(argv.iter().any(|s| s == "Read,Glob,Grep"), plan);
+        assert_eq!(argv.iter().any(|s| s == "plan"), plan);
+    }
+    let mut codex = agent_settings("codex");
+    codex.codex_sandbox = "danger-full-access".into();
+    for session in [None, Some("id-2")] {
+        let argv = super::launch(&codex, session, &options)?.args;
+        assert!(argv.iter().any(|arg| arg.contains("read-only")));
+        assert!(argv.iter().any(|arg| arg == "approval_policy=\"never\""));
+        assert!(!argv.iter().any(|arg| arg.contains("workspace-write") || arg.contains("bypass")));
+    }
+    assert!(super::options::validate("custom", &options).is_err());
     Ok(())
 }
 
@@ -864,4 +930,38 @@ fn bad_image_requests_are_rejected_before_starting_a_process() {
             "{err:?}"
         );
     }
+}
+
+#[test]
+fn codex_context_uses_only_the_selected_accounts_current_rollout_after_exit() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.codex.path":"{bin}/agent"}"#);
+    let accounts = f.config.path().canonicalize()?.join("accounts");
+    let mut directory = std::fs::DirBuilder::new();
+    directory.recursive(true).mode(0o700);
+    directory.create(accounts.join(ACCOUNT_A))?;
+    directory.create(accounts.join(ACCOUNT_B))?;
+    script(
+        f.bin.path(),
+        "agent",
+        r#"
+set -eu
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}'
+echo '{"type":"turn.completed","usage":{"input_tokens":190,"cached_input_tokens":10,"output_tokens":5}}'
+exec >&-
+dir="$CODEX_HOME/sessions/2025/10/02"
+if [ ! -e "${0%/*}/once" ]; then
+    touch "${0%/*}/once"
+    mkdir -p "$dir"
+    echo '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":910},"last_token_usage":{"total_tokens":77},"model_context_window":256}}}' > "$dir/rollout-2025-10-02T08-20-11-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl"
+fi
+"#,
+    );
+    let actual = AgentEvent::Usage { used: 77, limit: Some(256), turn_only: false };
+    let sum = AgentEvent::Usage { used: 195, limit: None, turn_only: true };
+    for (account, expected) in [(ACCOUNT_A, actual), (ACCOUNT_A, sum.clone()), (ACCOUNT_B, sum)] {
+        let result: AgentsSendResult = serde_json::from_value(ok(&mut f.server, account_request("codex", Some(account))))?;
+        assert_eq!(turn(&mut f, result.turn), [expected, done(true, false)]);
+    }
+    Ok(())
 }

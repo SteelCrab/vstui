@@ -9,6 +9,7 @@ import type { BufferState, SettingValue, StyleSpan } from "@vstui/protocol"
 import { previewImage } from "./chat-artwork"
 import { t } from "./l10n"
 import { imagePath } from "./markdown-links"
+import { MERMAID, mermaidPicture } from "./mermaid"
 import { MarkdownPreview } from "./markdown-preview"
 import { MAX_INLINE_IMAGES, type MarkdownSettings } from "./markdown-render"
 import type { RpcClient } from "./rpc"
@@ -34,7 +35,9 @@ const MAX_HIGHLIGHTS_IN_FLIGHT = 32
 const MAX_IMAGES_IN_FLIGHT = 2
 
 export type MarkdownHost = {
-  rpc: RpcClient
+  rpc: Pick<RpcClient, "call">
+  /** Optional workspace-specific path checks and base64 image reader. */
+  readImage?: (path: string) => Promise<string | null>
   root: string
   /** Runs a task in the window's queue. */
   run: (task: () => Promise<void>) => void
@@ -94,10 +97,11 @@ export class MarkdownUi {
     return this.host.settings()["markdown.preview.openMarkdownLinks"] !== "inEditor"
   }
 
-  create(resource: string, locked: boolean): MarkdownPreview {
+  create(resource: string, locked: boolean, highlight = true): MarkdownPreview {
     const p: MarkdownPreview = new MarkdownPreview(resource, locked, {
       settings: () => this.settings(),
-      highlight: (language, code) => this.highlight(language, code),
+      highlight: highlight ? (language, code) => this.highlight(language, code) : undefined,
+      textDiagrams: () => !this.host.images().enabled,
       imageSize: (src) => this.imageSize(p, src),
       image: (src) => this.image(p, src),
       cellAspect: () => this.host.images().cellAspect,
@@ -272,7 +276,7 @@ export class MarkdownUi {
 
   /** The cache key of an image of a preview. */
   private imageKey(p: MarkdownPreview, src: string): string | null {
-    const path = imagePath(src, p.resource, this.host.root)
+    const path = src.startsWith(MERMAID) ? src : imagePath(src, p.resource, this.host.root)
     return path === null ? null : `${p.resource}\u0000${path}`
   }
 
@@ -280,7 +284,10 @@ export class MarkdownUi {
     if (!this.host.images().enabled) return undefined
     const key = this.imageKey(p, src)
     const cached = key ? this.images.get(key) : undefined
-    return cached?.kind === "ready" ? { width: cached.width, height: cached.height } : undefined
+    if (cached?.kind !== "ready") return
+    // Reserve a compact inline preview, retaining extra pixels for zoom.
+    const scale = src.startsWith(MERMAID) ? 0.5 : 1
+    return { width: cached.width * scale, height: cached.height * scale }
   }
 
   private image(p: MarkdownPreview, src: string): NativeImage | undefined {
@@ -306,8 +313,8 @@ export class MarkdownUi {
 
   /** Reads the local images the previews name and do not have, when the
    * terminal draws images: those nearest a view first, a few at a time. */
-  private pumpImages(): void {
-    if (!this.host.images().enabled) return
+  pumpImages(): void {
+    if (!this.previews.size || !this.host.images().enabled) return
     while (this.imagesInFlight < MAX_IMAGES_IN_FLIGHT) {
       let next: { key: string; document: string; distance: number } | null = null
       for (const p of this.previews) {
@@ -327,14 +334,23 @@ export class MarkdownUi {
     const entry: CachedImage = { kind: "loading" }
     this.images.set(key, entry)
     this.imagesInFlight++
-    void this.host.rpc
-      .call("markdown/image", { path: pathOfKey(key), document })
+    const path = pathOfKey(key)
+    const diagram = path.startsWith(MERMAID)
+    const data = diagram ? mermaidPicture(path.slice(MERMAID.length)).then(picture => picture?.bytes)
+      : this.host.readImage
+      ? this.host.readImage(path)
+      : this.host.rpc.call("markdown/image", { path, document }).then(result => result.data)
+    void data
       .then(
-        async ({ data }) => {
+        async (encoded) => {
           if (this.images.get(key) !== entry) return
-          const bytes = Buffer.from(data, "base64")
+          if (!encoded) {
+            this.images.set(key, { kind: "failed" })
+            return
+          }
+          const bytes = typeof encoded === "string" ? Buffer.from(encoded, "base64") : encoded
           let cached: CachedImage
-          if (/\.svg$/i.test(pathOfKey(key))) {
+          if (!diagram && /\.svg$/i.test(path)) {
             const image = await previewImage(bytes, ".svg", MAX_DRAWN_SIZE)
             cached = image ? { kind: "ready", image, width: image.width, height: image.height } : { kind: "failed" }
           } else cached = decodeImage(bytes)

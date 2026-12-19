@@ -60,6 +60,7 @@ class ChatContext {
   private enabled = false
   private compacted = false
   private liveStart = 0
+  private planning = false
   private prepared?: Prepared
 
   constructor(restored?: readonly AgentEntry[]) {
@@ -91,12 +92,17 @@ class ChatContext {
     return { enabled: this.enabled, count, first: count ? last - count + 1 : 0, last, chars: this.enabled ? this.prepared?.chars ?? 0 : 0 }
   }
 
-  prompt(request: string): string {
+  prompt(request: string, entries?: readonly AgentEntry[], planning = false): string {
+    // The backend separates sessions by permission. Only carry turns already shared with this profile.
+    if (!this.prepared && entries && planning !== this.planning) {
+      return (prepare(entries.slice(this.liveStart))?.prefix ?? "") + request
+    }
     return this.enabled && this.prepared ? this.prepared.prefix + request : request
   }
 
   /** Consume the one-time choice only after the request was accepted. */
-  sent(): void {
+  sent(planning = false): void {
+    this.planning = planning
     if (this.enabled) this.liveStart = 0
     this.enabled = false
     this.prepared = undefined

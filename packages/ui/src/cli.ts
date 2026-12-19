@@ -7,9 +7,10 @@ import { width, wrap } from "./draw"
 import { t } from "./l10n"
 
 /** What a window shows. A remote `path` is empty for the remote home folder. */
-export type LaunchTarget = { kind: "local"; path?: string; original?: string; chatId?: string } | { kind: "remote"; host: string; path: string }
+export type LaunchTarget = { kind: "local"; path?: string; original?: string; chatId?: string; projectTab?: "active" | "new" }
+  | { kind: "remote"; host: string; path: string }
 
-export type CliResult = { kind: "help" } | { kind: "error"; message: string } | { kind: "open"; target: LaunchTarget }
+export type CliResult = { kind: "help" } | { kind: "version" } | { kind: "error"; message: string } | { kind: "open"; target: LaunchTarget; textOnly?: true }
 
 const SSH_PREFIX = "ssh-remote+"
 
@@ -96,9 +97,11 @@ export function parseArgs(args: string[]): CliResult {
   let result: CliResult | null = null
   let help = false
   let diff = false
+  let textOnly = false
   for (let i = 0; i < args.length; ) {
     const arg = args[i]!
     if (arg === "-h" || arg === "--help") help = true
+    if (arg === "-V" || arg === "--version") return { kind: "version" }
     const localeOption = option(args, i, "--locale")
     if (localeOption) {
       if (!localeOption.value) return { kind: "error", message: t("--locale needs a locale such as ko or zh-tw.") }
@@ -106,6 +109,11 @@ export function parseArgs(args: string[]): CliResult {
       continue
     }
     if (help) {
+      i++
+      continue
+    }
+    if (arg === "--text") {
+      textOnly = true
       i++
       continue
     }
@@ -137,10 +145,11 @@ export function parseArgs(args: string[]): CliResult {
   if (help) return { kind: "help" }
   if (diff) {
     if (result || positional.length !== 2 || !positional[0] || !positional[1]) return { kind: "error", message: t("--diff needs two local files.") }
-    return { kind: "open", target: { kind: "local", original: positional[0], path: positional[1] } }
+    result = { kind: "open", target: { kind: "local", original: positional[0], path: positional[1] } }
   }
-  if (result) return result
-  return { kind: "open", target: positional[0] === undefined ? { kind: "local" } : { kind: "local", path: positional[0] } }
+  result ??= { kind: "open", target: positional[0] === undefined ? { kind: "local" } : { kind: "local", path: positional[0] } }
+  if (textOnly && result.kind === "open") result.textOnly = true
+  return result
 }
 
 /** The width of `vstui --help`. */
@@ -167,7 +176,7 @@ export function usage(): string {
     `${indent}vstui --remote ssh-remote+${host} [${remoteFolder}]`,
     `${indent}vstui --folder-uri vscode-remote://ssh-remote+${host}/<${remoteFolder}>`,
     "",
-    ...paragraph(t("vstui requires a terminal with the Kitty graphics protocol. Open vstui in a compatible terminal.")),
+    ...paragraph(t("Use a terminal with the Kitty graphics protocol or run vstui --text.")),
     "",
     ...paragraph(t("Opens the folder, or the file and its folder. A file that does not exist yet is created when you save it.")),
     "",
@@ -181,6 +190,8 @@ export function usage(): string {
     t("Options:"),
     ...entry(`--locale <${t("locale")}>`, t("The display language of this run, such as ko or zh-tw. Configure Display Language sets it for every run.")),
     ...entry("-d, --diff A B", t("Compare two files.")),
+    ...entry("--text", t("Plain Text")),
+    ...entry("-V, --version", t("Show the version.")),
     ...entry("-h, --help", t("Shows this help.")),
     "",
     t("Environment:"),

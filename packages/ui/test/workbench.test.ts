@@ -4,9 +4,9 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
-import { ImageRenderable, NativeImage, type Renderable } from "@opentui/core"
+import { imageInfo, ImageRenderable, NativeImage, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
-import type { RemoteFolder } from "@vstui/protocol"
+import type { AgentsSendParams, RemoteFolder } from "@vstui/protocol"
 import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { color, currentTheme } from "../src/theme"
@@ -148,6 +148,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
     taskTerminal: options.taskTerminal,
     switchInputSource: options.switchInputSource,
+    skillEnv: { HOME: home },
     projectChats: options.projectChats,
     openExternal: options.openExternal,
   })
@@ -1106,7 +1107,7 @@ describe("agents", () => {
   }
 
   test("agent workspace restores nested panes, ratios and drafts by project with private text outside layouts", async () => {
-    const e = await setup(undefined, { home: true, size: { width: 182, height: 50 } })
+    const e = await setup(undefined, { home: true, size: { width: 166, height: 50 } })
     const { t, config, root } = e
     const input = t.mockInput
     const pick = async (label: string) => {
@@ -1127,7 +1128,6 @@ describe("agents", () => {
     await input.typeText("private beta")
     await splitMenu()
     await pick("Add Pane")
-    await pick("Down")
     await until(t, f => !f.includes("Add Pane") && f.includes("What would you like"), "third pane")
     await input.typeText("private gamma")
     const all = await shows(t, "private gamma")
@@ -1149,7 +1149,7 @@ describe("agents", () => {
     await shows(t, "Saved Review")
     const store = new SavedLayouts(join(config, "settings.json"), root)
     const saved = store.list()[0]!.layout
-    expect(saved.tree).toMatchObject({ axis: "auto", second: { axis: "column", ratio: 30 } })
+    expect(saved.tree).toMatchObject({ axis: "auto", second: { axis: "auto", ratio: 30 } })
     expect(saved.tabs).toHaveLength(3)
     expect(JSON.stringify(saved)).not.toContain("private")
     await menu(t, "Single View")
@@ -1432,6 +1432,7 @@ describe("agents", () => {
     expect(chat.accountId).toBe(account.id)
     expect(chat.input.text).toBe("visible draft")
     expect(chat.entries[1]).toMatchObject({ text: "private response" })
+    await shows(t, "Claude → gpt-first")
     expect(await send()).toBe("visible draft")
     await menu(t, "Context")
     const limit = await shows(t, "272,000 tokens")
@@ -1443,6 +1444,7 @@ describe("agents", () => {
     await input.typeText("second request")
     await shows(t, "second request")
     await change("gpt-first", "gpt-second")
+    await shows(t, "gpt-first → gpt-second")
     expect(chat.sessionId).toBe(codex)
     expect(chat.accountId).toBe(account.id)
     expect(await send()).toBe("second request")
@@ -1459,7 +1461,8 @@ describe("agents", () => {
     expect(sessions.active).toBe(chat)
     expect(chat.sessionId).not.toBe(codex)
     expect(chat.sessionId).not.toBe(original)
-    expect(chat.entries).toHaveLength(6)
+    await shows(t, "gpt-second → Claude")
+    expect(chat.entries).toHaveLength(9)
     expect(await send()).toBe("back again")
     expect(readFileSync(join(root, "last-options"), "utf8")).not.toContain("--resume")
   })
@@ -1513,6 +1516,381 @@ describe("agents", () => {
     await shows(t, "Approve this turn")
   })
 
+  test("message history opens beside the clicked split, filters user questions, and jumps without changing either draft", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, projectChats })
+    await shows(t, "What would you like")
+    const input = t.mockInput
+    const sessions = projectChats.get(root)!
+    const left = sessions.active
+    left.input.set("draft on left")
+    for (let i = 1; i <= 18; i++) {
+      left.begin(i, "left question " + i + (i === 2 ? "\n" + "test ".repeat(65) + "needle" : ""), null, Date.now())
+      left.apply(i, { type: "text", text: "reply " + i + "\n".repeat(2) + "details" })
+      left.apply(i, { type: "done", ok: true, stopped: false })
+    }
+    await menu(t, "Split Chat")
+    await until(t, f => f.includes("draft on left") && f.includes("What would you like"), "split chats")
+    const right = sessions.active
+    right.begin(19, "right question", null, 0)
+    right.apply(19, { type: "done", ok: true, stopped: false })
+    await input.typeText("draft on right")
+    const frame = await shows(t, "draft on right")
+    const ticks = frame.split("\n").flatMap((row, y) => {
+      const x = row.indexOf("━━")
+      return x > wide.width / 3 && x < wide.width * 2 / 3 ? [{ x, y }] : []
+    })
+    expect(ticks).toHaveLength(1)
+    await t.mockMouse.click(ticks[0]!.x, ticks[0]!.y)
+    const menuFrame = await shows(t, "Filter messages")
+    expect(sessions.active).toBe(left)
+    expect(locate(menuFrame, "Filter messages").x).toBeLessThan(wide.width / 2)
+    expect(menuFrame).toContain("18  left question 18")
+    await input.typeText("NEEDLE")
+    await shows(t, "2  left question 2")
+    input.pressEnter()
+    await until(t, f => !f.includes("Filter messages") && f.includes("left question 2") && left.currentQuestion === 1, "filtered question")
+    expect(left.input.text).toBe("draft on left")
+    expect(right.input.text).toBe("draft on right")
+    expect(right.firstVisibleRow).toBe(0)
+    left.input.set("")
+    await input.typeText("/history")
+    input.pressEnter()
+    await shows(t, "Filter messages")
+    await input.typeText("left question 8")
+    input.pressEnter()
+    await until(t, f => f.includes("left question 8") && left.currentQuestion === 7, "keyboard question jump")
+    expect(left.entries.filter(e => e.kind === "user")).toHaveLength(18)
+  })
+
+  test("answer choices hold the queue and send only a clicked label before queued work, preserving the draft", async () => {
+    const userSettings = fakeAgent([
+      'prompt=$(cat); echo "$prompt" >> sent',
+      'if [ "$prompt" = "start" ]; then',
+      '  while [ ! -f release ]; do sleep 0.03; done',
+      "  printf 'Which color?\\n1. Blue\\n2. Green\\n'",
+      "else echo complete; fi",
+    ].join("\n"))
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    await input.typeText("start")
+    input.pressEnter()
+    await until(t, () => !!chat.running, "start")
+    await input.typeText("later")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    await input.typeText("unsent draft")
+    writeFileSync(join(root, "private.txt"), "kept local")
+    expect(await chat.files.paste(join(root, "private.txt"), root)).toBe(true)
+    writeFileSync(join(root, "release"), "")
+    const frame = await shows(t, "Choose an answer")
+    expect(chat.queue.count).toBe(1)
+    expect(chat.question?.options).toEqual(["1. Blue", "2. Green"])
+    expect(readFileSync(join(root, "sent"), "utf8")).toBe("start\n")
+    const y = locate(frame, "Choose an answer").y
+    const x = frame.split("\n")[y]!.indexOf("2. Green")
+    expect(x).toBeGreaterThan(0)
+    await t.mockMouse.pressDown(x, y)
+    await t.mockMouse.release(frame.split("\n")[y]!.indexOf("1. Blue"), y)
+    await t.renderOnce()
+    expect(chat.question?.options).toHaveLength(2)
+    expect(readFileSync(join(root, "sent"), "utf8")).toBe("start\n")
+    await t.mockMouse.click(x, y)
+    await until(t, () => !chat.running && !chat.queue.count, "queued work after the reply")
+    expect(readFileSync(join(root, "sent"), "utf8")).toBe("start\n2. Green\nlater\n")
+    expect(chat.input.text).toBe("unsent draft")
+    expect(chat.files.names).toEqual(["private.txt"])
+    expect(chat.question).toBeUndefined()
+  })
+
+  test("answer choices use keyboard selection, preserve plan and approval, and ignore unfinished or failed turns", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root, server } = await setup(undefined, { home: true, size: wide, projectChats })
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    const calls: AgentsSendParams[] = []
+    const call = server.client.call.bind(server.client)
+    server.client.call = (async (method: string, params: never) => {
+      if (method !== "agents/send") return call(method as never, params)
+      return { turn: calls.push(structuredClone(params)), context: null }
+    }) as typeof server.client.call
+    const emit = (turn: number, event: object) => {
+      server.client.receive(JSON.stringify({ method: "agents/event", params: { turn, event } }) + "\n")
+    }
+    const done = { type: "done", ok: true, stopped: false }
+    const tool = { type: "tool", name: "AskUserQuestion", detail: JSON.stringify({ question: "Which size?", options: ["Small", "Large"] }) }
+    await shows(t, "What would you like")
+    chat.planning = true
+    await input.typeText("plan chat")
+    input.pressEnter()
+    await until(t, () => chat.running?.turn === 1, "planning")
+    emit(1, tool)
+    await until(t, () => chat.entries.at(-1)?.kind === "tool", "CLI question tool")
+    expect(chat.question).toBeUndefined()
+    emit(1, done)
+    await shows(t, "Choose an answer")
+    input.pressEnter()
+    await shows(t, "Dismiss question")
+    input.pressEscape()
+    await until(t, f => !f.includes("Dismiss question"), "close without sending")
+    expect(calls).toHaveLength(1)
+    chat.options = { approval: "ask", model: "chosen" }
+    input.pressEnter()
+    await shows(t, "Dismiss question")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Approve this turn?")
+    input.pressEnter()
+    await until(t, f => !f.includes("Approve this turn?"), "denied choice")
+    expect(calls).toHaveLength(1)
+    expect(chat.question?.question).toBe("Which size?")
+    input.pressEnter()
+    await shows(t, "Dismiss question")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Approve this turn?")
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, () => chat.running?.turn === 2, "selected answer")
+    expect(calls[1]).toMatchObject({ prompt: "2. Large", bufferId: null, chatId: chat.sessionId, options: { approval: "plan", model: "chosen" } })
+    emit(2, tool)
+    emit(2, { ...done, ok: false })
+    await until(t, () => !chat.running, "failed turn")
+    expect(chat.question).toBeUndefined()
+    expect(calls).toHaveLength(2)
+  })
+
+  test("answer choices support explicit dismissal without sending a queued message", async () => {
+    const userSettings = fakeAgent("cat >> sent; while [ ! -f release ]; do sleep 0.03; done; printf 'Proceed?\\n1. Yes\\n2. No\\n'")
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    await input.typeText("start")
+    input.pressEnter()
+    await input.typeText("held")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    writeFileSync(join(root, "release"), "")
+    await shows(t, "Choose an answer")
+    input.pressEnter()
+    await shows(t, "Dismiss question")
+    input.pressArrow("down")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Queue paused 1")
+    expect(chat.question).toBeUndefined()
+    expect(readFileSync(join(root, "sent"), "utf8").trim()).toBe("start")
+  })
+
+  test("message queue holds a menu selection, edits in place, removes one turn and preserves a separate draft", async () => {
+    const userSettings = fakeAgent("cat >> sent; echo >> sent; while [ ! -f release ]; do sleep 0.03; done; echo answer")
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    await shows(t, "What would you like")
+    const input = t.mockInput
+    const chat = projectChats.get(root)!.active
+    for (const prompt of ["first", "second", "remove-me", "fourth"]) {
+      await input.typeText(prompt)
+      if (prompt === "second") {
+        const add = locate(await shows(t, "+ Queue"), "+ Queue")
+        await t.mockMouse.click(add.x, add.y)
+      } else input.pressEnter()
+    }
+    await shows(t, "Queue 3")
+    expect(chat.entries).toHaveLength(1)
+    await input.typeText("separate draft")
+    const point = locate(await shows(t, "Queue 3"), "Queue 3")
+    await t.mockMouse.click(point.x + 1, point.y)
+    await shows(t, "Message Queue")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Remove")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Queue 2")
+    await t.mockMouse.click(point.x + 1, point.y)
+    await shows(t, "Message Queue")
+    writeFileSync(join(root, "release"), "")
+    await until(t, () => !chat.running, "the first turn to finish while reviewing the queue")
+    expect(chat.queue.count).toBe(2)
+    input.pressEnter()
+    await shows(t, "Remove")
+    input.pressEnter()
+    await shows(t, "Edit 1/2")
+    expect(chat.input.text).toBe("second")
+    await input.pasteBracketedText("\nupdated")
+    input.pressEnter()
+    await until(t, () => !chat.running && !chat.queue.count, "the queue to drain")
+    expect(chat.entries.filter(e => e.kind === "user").map(e => e.text)).toEqual(["first", "second\nupdated", "fourth"])
+    expect(chat.input.text).toBe("separate draft")
+    expect(readFileSync(join(root, "sent"), "utf8").trim().replace(/\n+/g, "\n")).toBe("first\nsecond\nupdated\nfourth")
+  })
+
+  test("message queue dispatches to the original chat after a tab switch and pauses if an attachment changes", async () => {
+    const userSettings = fakeAgent("cat >> sent; while [ ! -f release ]; do sleep 0.03; done; echo answer")
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    await shows(t, "What would you like")
+    const input = t.mockInput
+    const sessions = projectChats.get(root)!
+    const first = sessions.active
+    await input.typeText("one")
+    input.pressEnter()
+    await input.typeText("two")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    await input.typeText("/new")
+    input.pressEnter()
+    await until(t, () => sessions.active !== first, "second chat")
+    const second = sessions.active
+    await input.pasteBracketedText(join(root, "notes.txt"))
+    await shows(t, "notes.txt")
+    await input.typeText("three")
+    input.pressEnter()
+    await shows(t, "Send file contents")
+    expect(second.queue.count).toBe(0)
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    expect(second.files.count).toBe(0)
+    writeFileSync(join(root, "notes.txt"), "must not be sent")
+    await input.typeText("four")
+    input.pressEnter()
+    await shows(t, "Queue 2")
+    writeFileSync(join(root, "release"), "")
+    await shows(t, "Queue paused")
+    expect(first.entries.filter(e => e.kind === "user").map(e => e.text)).toEqual(["one", "two"])
+    expect(second.entries).toHaveLength(0)
+    expect(second.queue.count).toBe(2)
+    expect(second.queue.items[0]!.files.names).toEqual(["notes.txt"])
+    expect(readFileSync(join(root, "sent"), "utf8").replace(/\s/g, "")).toBe("onetwo")
+    await input.typeText("/queue")
+    input.pressEnter()
+    await shows(t, "Resume Queue")
+    input.pressEnter()
+    await shows(t, "Remove")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Queue paused 1")
+    await input.typeText("/queue")
+    input.pressEnter()
+    await shows(t, "Resume Queue")
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, () => second.entries.length === 2 && !second.running, "remaining turn after explicit resume")
+    expect(second.entries[0]).toMatchObject({ kind: "user", text: "four" })
+    expect(second.queue.count).toBe(0)
+  })
+
+  test("message queue waits for the coordinator, binds each approval to one prompt and retains rejected requests", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root, server } = await setup(undefined, { home: true, size: wide, projectChats })
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    const calls: AgentsSendParams[] = []
+    const call = server.client.call.bind(server.client)
+    server.client.call = (async (method: string, params: never) => {
+      if (method !== "agents/send") return call(method as never, params)
+      const turn = calls.push(structuredClone(params))
+      if (turn === 5) throw new Error("agent refused this request")
+      return { turn, context: null }
+    }) as typeof server.client.call
+    const finish = (turn: number) => {
+      for (const event of [{ type: "text", text: "result" }, { type: "done", stopped: false, ok: true }]) {
+        server.client.receive(JSON.stringify({ method: "agents/event", params: { turn, event } }) + "\n")
+      }
+    }
+    await shows(t, "What would you like")
+    await input.typeText("initial")
+    input.pressEnter()
+    await until(t, () => chat.running?.turn === 1, "first request")
+    chat.options = { model: "worker-model", approval: "ask" }
+    await input.typeText("/orchestrate inspect | verify")
+    input.pressEnter()
+    await shows(t, "Approve this turn?")
+    expect(chat.queue.count).toBe(0)
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    chat.options = { model: "final-model", approval: "full" }
+    await input.typeText("last")
+    input.pressEnter()
+    await shows(t, "Allow unrestricted actions")
+    input.pressEnter()
+    await until(t, f => !f.includes("Allow unrestricted actions"), "denied approval")
+    expect(chat.queue.count).toBe(1)
+    expect(chat.input.text).toBe("last")
+    input.pressEnter()
+    await shows(t, "Allow unrestricted actions")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Queue 2")
+    chat.options = {}
+    await input.typeText("independent draft")
+    finish(1)
+    await until(t, () => calls.length === 3, "both workers")
+    expect(calls[1]?.options).toMatchObject({ model: "worker-model", worker: true })
+    expect(calls[2]?.options?.confirmed).toBeUndefined()
+    finish(3)
+    finish(2)
+    await until(t, () => chat.running?.turn === 4, "coordinator")
+    expect(calls).toHaveLength(4)
+    expect(calls[3]?.options).toEqual({ model: "worker-model", approval: "ask", confirmed: true })
+    finish(4)
+    await shows(t, "Queue paused 1")
+    expect(calls[4]).toMatchObject({ prompt: "last", options: { model: "final-model", approval: "full", confirmed: true } })
+    expect(chat.queue.items[0]?.options.confirmed).toBeUndefined()
+    expect(chat.input.text).toBe("independent draft")
+    const at = locate(t.captureCharFrame(), "Queue paused 1")
+    await t.mockMouse.click(at.x, at.y)
+    await shows(t, "Resume Queue")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Allow unrestricted actions")
+    expect(calls).toHaveLength(5)
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, () => chat.running?.turn === 6, "confirmed retry")
+    expect(calls[5]).toEqual(calls[4]!)
+    finish(6)
+    await until(t, () => !chat.running, "last reply")
+    expect(chat.queue.count).toBe(0)
+    expect(chat.entries.filter(e => e.kind === "user").map(e => e.text)).toEqual(["initial", "/orchestrate inspect | verify", "last"])
+  })
+
+  test("message queue does not follow a failed reply with an automatic request", async () => {
+    const userSettings = fakeAgent("cat >> sent; while [ ! -f release ]; do sleep 0.03; done; exit 1")
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    await shows(t, "What would you like")
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    await input.typeText("fail")
+    input.pressEnter()
+    await input.typeText("later")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    await input.typeText("/queue")
+    input.pressEnter()
+    await shows(t, "Message Queue")
+    input.pressArrow("down")
+    writeFileSync(join(root, "release"), "")
+    await until(t, f => f.includes("Pause") && !chat.running, "the failure while Pause is selected")
+    input.pressEnter()
+    await shows(t, "Queue paused 1")
+    await input.typeText("another")
+    input.pressEnter()
+    await shows(t, "Queue paused 2")
+    expect(chat.running).toBeNull()
+    expect(chat.queue.items.map(item => item.prompt)).toEqual(["later", "another"])
+    expect(readFileSync(join(root, "sent"), "utf8").trim()).toBe("fail")
+  })
+
   test("a rejected request retains the full multiline draft and the next accepted turn sends it just once with attachments", async () => {
     const userSettings = fakeAgent("cat > quoted-input; echo quoted-response")
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
@@ -1547,6 +1925,88 @@ describe("agents", () => {
     expect(payload).toContain("hello")
     expect(payload).toContain(message)
     expect(chat.describe("next question")).toBe("next question")
+  })
+
+  test("selecting dollar skills and at-files expands only the confirmed turn and keeps private text out of history", async () => {
+    const userSettings = fakeAgent("cat > received-reference; echo reference-ok")
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root, wb, config } = await setup(undefined, { home: true, size: wide, userSettings, projectChats,
+      files: { ".agents/skills/check-code/SKILL.md": "Explicitly selected instructions", "src/topic.ts": "Reference body only" } })
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    await input.typeText("Review $chec")
+    await shows(t, "$check-code")
+    input.pressTab()
+    await until(t, () => chat.files.count === 1, "accept skill")
+    expect(chat.input.text).toBe("Review $check-code ")
+    await input.typeText("@topic")
+    const at = locate(await shows(t, "@topic.ts"), "@topic.ts")
+    await t.mockMouse.click(at.x, at.y)
+    await until(t, () => chat.files.count === 2, "accept reference")
+    expect(chat.input.text).toBe("Review $check-code @src/topic.ts ")
+    input.pressEnter()
+    await shows(t, "Send the selected skill")
+    input.pressEnter()
+    await until(t, f => !f.includes("Send the selected skill"), "cancel skill send")
+    expect(existsSync(join(root, "received-reference"))).toBe(false)
+    input.pressEnter()
+    await shows(t, "Send the selected skill")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "reference-ok")
+    const request = readFileSync(join(root, "received-reference"), "utf8")
+    expect(request).toContain("Explicitly selected instructions")
+    expect(request).toContain("Reference body only")
+    expect(request).toEndWith("Review $check-code @src/topic.ts")
+    expect(request).not.toContain(root)
+    wb.destroy()
+    const dir = join(config, "history")
+    const history = readFileSync(join(dir, readdirSync(dir)[0]!), "utf8")
+    expect(history).toContain("$check-code @src/topic.ts")
+    expect(history).not.toContain("Explicitly selected instructions")
+    expect(history).not.toContain("Reference body only")
+  })
+
+  test("cancelled references, email, shell variables and pasted tokens remain literal", async () => {
+    const userSettings = fakeAgent("cat > literal-reference; echo plain-ok")
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings,
+      files: { ".agents/skills/check-code/SKILL.md": "Unused instructions", "notes.md": "not attached" } })
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    await input.typeText("email@example.org $HOME @notes")
+    await shows(t, "@notes.md")
+    input.pressEscape()
+    await input.pasteBracketedText(" $check-code")
+    await shows(t, "email@example.org $HOME @notes $check-code")
+    input.pressEnter()
+    await shows(t, "plain-ok")
+    expect(readFileSync(join(root, "literal-reference"), "utf8")).toBe("email@example.org $HOME @notes $check-code")
+  })
+
+  test("SSH chats keep skill and file markers literal without probing the client machine", async () => {
+    const remote = { host: "example", path: "" }
+    const { t, server } = await setup(undefined, { home: true, size: wide, remote, files: { "private.txt": "not read" } })
+    const call = server.client.call.bind(server.client)
+    let searches = 0
+    server.client.call = ((method: string, params: never) => {
+      if (method === "files/search") searches++
+      return call(method as never, params)
+    }) as typeof server.client.call
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("$pri @pri")
+    expect(await shows(t, "$pri @pri")).not.toContain("private.txt")
+    expect(searches).toBe(0)
+  })
+
+  test("restricted workspaces do not list or attach project skills or references", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, trusted: false, projectChats,
+      files: { ".agents/skills/private/SKILL.md": "not read", "private.txt": "not read" } })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("$pri @pri")
+    expect(await shows(t, "$pri @pri")).not.toContain("private")
+    expect(projectChats.get(root)!.active.files.count).toBe(0)
   })
 
   test("text file attachments require confirmation and only display file names in chat history", async () => {
@@ -1590,6 +2050,49 @@ describe("agents", () => {
     expect(locate(reader, "⚙")).toEqual(gear)
     t.mockInput.pressEscape()
     expect(locate(await shows(t, "What would you like"), "⚙")).toEqual(gear)
+  })
+
+  test("chat and Markdown share a workspace without sending keystrokes to both editors", async () => {
+    const e = await setup(undefined, { home: true, size: wide, files: { "doc.md": "# Team plan\n" } })
+    const { t } = e
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("chat draft")
+    const frame = await shows(t, "chat draft")
+    const y = locate(frame, "◫").y
+    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("+"), y)
+    const picker = locate(await shows(t, "Markdown"), "Markdown")
+    await t.mockMouse.click(picker.x, picker.y)
+    const file = locate(await shows(t, "doc.md"), "doc.md")
+    await t.mockMouse.click(file.x, file.y)
+    const preview = await shows(t, "Team plan")
+    expect(preview).not.toContain("chat draft")
+    const chat = locate(preview, "Chat")
+    await t.mockMouse.click(chat.x, chat.y)
+    await shows(t, "chat draft")
+    await t.mockInput.typeText(" here")
+    const both = await shows(t, "chat draft here")
+    expect(locate(both, "Team plan").x).toBeGreaterThan(locate(both, "chat draft").x)
+    t.resize(71, 36)
+    const stack = await shows(t, "Team plan")
+    expect(locate(stack, "Team plan").y).toBeGreaterThan(locate(stack, "chat draft").y)
+    t.resize(wide.width, wide.height)
+    t.mockInput.pressKey("l", { ctrl: true })
+    await until(t, f => f.includes("Team plan") && !f.includes("chat draft"), "document focus")
+    t.mockInput.pressEnter()
+    await t.mockInput.typeText("unsaved")
+    await shows(t, "unsaved")
+    t.mockInput.pressKey("l", { ctrl: true })
+    await shows(t, "chat draft here")
+    const pending = e.wb.confirmLeave()
+    await shows(t, "Don't Save")
+    t.mockInput.pressEscape()
+    expect(await pending).toBe(false)
+    await shows(t, "unsaved")
+    t.mockInput.pressKey("s", { ctrl: true })
+    await shows(t, "Saved doc.md")
+    t.mockInput.pressEscape()
+    await shows(t, "chat draft here")
+    expect(readFileSync(join(e.root, "doc.md"), "utf8")).toContain("unsaved")
   })
 
   test("workspace Markdown opens from +, edits, saves and protects a modified file on quit", async () => {
@@ -1648,6 +2151,55 @@ describe("agents", () => {
     expect(readFileSync(join(root, "spec.md"), "utf8")).toContain("new")
   })
 
+  test("/plan is per chat, enforces read-only turns and hands off the plan without auto-executing it", async () => {
+    const cli = join(tempDir("vstui-plan-"), "codex")
+    writeFileSync(cli, `#!/bin/sh
+printf '%s\\n' "$*" >> args
+cat > latest
+echo '{"type":"thread.started","thread_id":"plan-session"}'
+case "$*" in
+  *read-only*) text='Review step';;
+  *) text='Regular reply';;
+esac
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\\n' "$text"
+`, { mode: 0o755 })
+    const userSettings = JSON.stringify({ "agents.provider": "codex", "agents.codex.path": cli })
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings })
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    await input.typeText("/plan")
+    await shows(t, "Toggle Plan Mode")
+    input.pressEnter()
+    await shows(t, "Plan Mode")
+    expect(existsSync(join(root, "args"))).toBe(false)
+    await input.typeText("outline cache")
+    input.pressEnter()
+    await shows(t, "Review step")
+    expect(readFileSync(join(root, "latest"), "utf8")).toContain("Do not implement")
+    const argv = () => readFileSync(join(root, "args"), "utf8").trim().split("\n")
+    expect(argv()[0]).toContain("--sandbox read-only")
+    input.pressKey("n", { ctrl: true })
+    const empty = await shows(t, "What would you like")
+    expect(empty).not.toContain("Plan Mode")
+    const previous = locate(empty, "outline cache")
+    await t.mockMouse.click(previous.x, previous.y)
+    await shows(t, "Review step")
+    await input.typeText("/plan off")
+    input.pressEnter()
+    await shows(t, "Plan mode off")
+    expect(argv()).toHaveLength(1)
+    await input.typeText("implement")
+    input.pressEnter()
+    await shows(t, "Regular reply")
+    expect(argv()[1]).not.toContain("resume")
+    expect(argv()[1]).toContain("workspace-write")
+    expect(readFileSync(join(root, "latest"), "utf8")).toContain("Review step")
+    await input.typeText("/plan review tests")
+    input.pressEnter()
+    await until(t, () => argv().length === 3 && readFileSync(join(root, "latest"), "utf8").endsWith("review tests"), "plan with goal")
+    expect(argv()[2]).toContain("--sandbox read-only")
+  })
+
   test("parallel workers overlap in isolated sessions, then the coordinator receives their ordered results", async () => {
     const cli = join(tempDir("vstui-team-"), "codex")
     writeFileSync(cli, `#!/bin/sh
@@ -1682,6 +2234,13 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await t.mockInput.typeText("/orchestrate first task | other task")
     t.mockInput.pressEnter()
     await shows(t, "result-combined")
+    t.mockInput.pressKey("b", { ctrl: true })
+    const grouped = await shows(t, "Projects")
+    const worker = locate(grouped, "✓  other task")
+    await t.mockMouse.click(worker.x + 3, worker.y)
+    const inspected = await shows(t, "▾ Subagents")
+    expect(inspected.match(/result-two/g)).toHaveLength(2)
+    expect(inspected).toContain("result-combined")
     const report = readFileSync(join(root, "report.txt"), "utf8")
     expect(report).toContain("result-one")
     expect(report.indexOf("result-two")).toBeGreaterThan(report.indexOf("result-one"))
@@ -1773,19 +2332,14 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     expect(await shows(t, "left draft typed")).not.toContain("right draft")
   })
 
-  test("agent workspace lays out a second chat in all four directions and restores the chosen axis after resize", async () => {
+  test("dragging a tab moves panes, swaps the center and preserves drafts and the axis after resize", async () => {
     const { t } = await setup(undefined, { home: true, size: wide })
     await shows(t, "What would you like")
     await t.mockInput.typeText("original draft")
     const first = locate(await shows(t, "original draft"), "◫")
     await t.mockMouse.click(first.x, first.y)
-    const options = await shows(t, "←  Left")
-    for (const item of ["→  Right", "↑  Up", "↓  Down"]) expect(options).toContain(item)
-    t.mockInput.pressEscape()
-    await until(t, frame => frame.includes("original draft") && !frame.includes("←  Left"), "canceling the direction picker")
-    await t.mockMouse.click(first.x, first.y)
-    await shows(t, "←  Left")
-    await t.mockInput.typeText("Left")
+    const options = await shows(t, "Add Pane")
+    for (const item of ["←  Left", "→  Right", "↑  Up", "↓  Down"]) expect(options).not.toContain(item)
     t.mockInput.pressEnter()
     await shows(t, "What would you like")
     await t.mockInput.typeText("second draft")
@@ -1801,8 +2355,17 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
       await t.mockInput.typeText(label)
       t.mockInput.pressEnter()
     }
+    const drag = async (x: number, y: number) => {
+      const f = await shows(t, "second draft")
+      const row = locate(f, "▣").y
+      const from = f.split("\n")[row]!.indexOf("New Chat")
+      expect(from).toBeGreaterThan(0)
+      await t.mockMouse.drag(from + 2, row, x, y)
+    }
+    await order("x", "original draft", "second draft")
+    await drag(36, 15)
     await order("x", "second draft", "original draft")
-    await change("Up")
+    await drag(110, 27)
     await order("y", "original draft", "second draft")
     await t.mockInput.typeText(" typed")
     await shows(t, "second draft typed")
@@ -1810,7 +2373,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await order("x", "original draft", "second draft typed")
     t.resize(wide.width, wide.height)
     await order("y", "original draft", "second draft typed")
-    await change("Right")
+    await drag(10, 9)
     await order("x", "second draft typed", "original draft")
     t.resize(52, wide.height)
     await order("y", "second draft typed", "original draft")
@@ -1818,7 +2381,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await until(t, frame => frame.includes("second draft typed") && !frame.includes("original draft"), "only the focused pane fits")
     t.resize(wide.width, wide.height)
     await order("x", "second draft typed", "original draft")
-    await change("Down")
+    await drag(109, 4)
     const stacked = await order("y", "second draft typed", "original draft")
     const bottom = locate(stacked, "original draft")
     await t.mockMouse.click(bottom.x, bottom.y)
@@ -1830,7 +2393,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await order("x", "original draft active", "second draft typed")
   })
 
-  test("agent workspace opens the direction picker and focuses stacked panes from the Tabs menu", async () => {
+  test("Tabs offers automatic placement and tab switching without direction labels", async () => {
     const { t } = await setup(undefined, { home: true, size: wide })
     await shows(t, "What would you like")
     await t.mockInput.typeText("bottom")
@@ -1838,16 +2401,14 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await shows(t, "Next Tab")
     await t.mockInput.typeText("Split Chat")
     t.mockInput.pressEnter()
-    await shows(t, "↑  Up")
-    await t.mockInput.typeText("Up")
+    await shows(t, "Add Pane")
     t.mockInput.pressEnter()
     await shows(t, "What would you like")
     await t.mockInput.typeText("top draft")
-    const stacked = await shows(t, "top draft")
-    expect(locate(stacked, "top draft").y).toBeLessThan(locate(stacked, "bottom").y)
     await menu(t, "Tabs")
-    await shows(t, "↓  Down")
-    await t.mockInput.typeText("Down")
+    const choices = await shows(t, "Previous Tab")
+    expect(choices).not.toContain("←  Left")
+    await t.mockInput.typeText("Previous Tab")
     t.mockInput.pressEnter()
     await t.mockInput.typeText(" draft")
     expect(await shows(t, "bottom draft")).toContain("top draft")
@@ -2053,13 +2614,67 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await shows(t, "Commit")
   })
 
+  test("Claude live quotas and explicit refresh populate the footer independently of chat context", async () => {
+    const dir = tempDir("vstui-claude-quota-")
+    const cli = join(dir, "claude")
+    const log = join(dir, "refresh")
+    const reply = (value: unknown) => "echo '" + JSON.stringify(value) + "'"
+    const report = { limits: [
+      { kind: "session", group: "session", percent: 24, resets_at: "2100-01-01T00:00:00Z" },
+      { kind: "weekly_all", group: "weekly", percent: 91, resets_at: "2100-01-02T00:00:00Z" },
+      { kind: "weekly_scoped", group: "weekly", percent: 8, scope: { model: { display_name: "Fable" } } },
+    ] }
+    writeFileSync(cli, [
+      "#!/bin/sh", "IFS= read -r line || true", 'case "$line" in *control_request*)',
+      'echo "$line" > "' + log + '"',
+      reply({ type: "control_response", response: { subtype: "success", request_id: "quota", response: { rate_limits: report } } }),
+      "exit 0 ;; esac",
+      reply({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
+        five_hour: { utilization: 0.21, resetsAt: 4102444800 }, seven_day: { utilization: 0.89, resetsAt: 4102531200 },
+      } } }),
+      reply({ type: "assistant", message: { model: "claude-sonnet", content: [{ type: "text", text: "Offline response" }],
+        usage: { input_tokens: 2000, cache_creation_input_tokens: 5500, cache_read_input_tokens: 12000, output_tokens: 500 } } }),
+      reply({ type: "result", modelUsage: { "claude-sonnet": { contextWindow: 200000 } }, usage: { input_tokens: 45000, output_tokens: 5500 } }),
+    ].join("\n"), { mode: 0o700 })
+    const userSettings = JSON.stringify({ "agents.provider": "claude", "agents.claude.path": cli, "agents.codex.path": join(dir, "absent") })
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const chat = projectChats.get(root)!.active
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("offline task")
+    t.mockInput.pressEnter()
+    const frame = await until(t, f => f.includes("Offline response") && !chat.running && f.includes("89%"), "Claude weekly quota")
+    expect(chat.contextUsage).toEqual({ used: 20000, limit: 200000, turnOnly: false })
+    expect(existsSync(log)).toBeFalse()
+    const footer = locate(frame, "89%")
+    await t.mockMouse.click(footer.x, footer.y)
+    const detail = await shows(t, "89% Used")
+    expect(detail).toContain("21% Used")
+    expect(detail).toContain("Weekly")
+    expect(detail).toContain("5h")
+    const refresh = locate(detail, "↻")
+    await t.mockMouse.click(refresh.x, refresh.y)
+    const updated = locate(await shows(t, "91%"), "91%")
+    expect(JSON.parse(readFileSync(log, "utf8"))).toMatchObject({ type: "control_request", request: { subtype: "get_usage" } })
+    await t.mockMouse.click(updated.x, updated.y)
+    expect(await shows(t, "24% Used")).toContain("Fable")
+    t.mockInput.pressEscape()
+    await until(t, f => !f.includes("Remaining"), "close usage")
+    await t.mockInput.typeText("/context")
+    t.mockInput.pressEnter()
+    expect(await shows(t, "20,000 of 200,000 tokens")).toContain("10%")
+    expect(chat.entries.filter(entry => entry.kind === "user")).toHaveLength(1)
+  })
+
   test("agent workspace loads local quotas and refreshes from the user-selected CLI", async () => {
     const cli = join(tempDir("vstui-quota-"), "codex")
     writeFileSync(cli, [
       "#!/bin/sh", "read init", 'echo \'{"id":1,"result":{}}\'', "read initialized", "read request",
       'echo \'{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":37}}}}\'',
     ].join("\n"), { mode: 0o755 })
-    const userSettings = JSON.stringify({ "agents.codex.path": cli })
+    const noClaude = join(dirname(cli), "claude")
+    writeFileSync(noClaude, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    const userSettings = JSON.stringify({ "agents.codex.path": cli, "agents.claude.path": noClaude })
     const { t } = await setup(undefined, { home: true, size: wide, userSettings,
       usage: { providers: [{ name: "Claude", used: 56, limit: 100 }, { name: "OpenAI", usedPercent: 0 }] } })
     const frame = await shows(t, "56%")
@@ -2287,6 +2902,46 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     expect(chat.input.empty).toBe(true)
   })
 
+  test("Ctrl+D and the chat menu delete one draft line without sending or changing provider shortcuts", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, projectChats })
+    await shows(t, "What would you like")
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    await input.pasteBracketedText("first\n지울 줄\nlast")
+    await shows(t, "지울 줄")
+    input.pressArrow("up")
+    input.pressKey("d", { ctrl: true })
+    await until(t, () => chat.input.text === "first\nlast", "middle line deleted")
+    expect(chat.input.cursor).toBe(6)
+    input.pressKey("u", { ctrl: true })
+    await shows(t, "Provider Accounts")
+    input.pressEscape()
+    await until(t, f => f.includes("last") && !f.includes("Provider Accounts"), "return from providers")
+    await menu(t, "Delete Current Line")
+    await until(t, () => chat.input.text === "first", "last line deleted")
+    expect(chat.input.cursor).toBe(5)
+    expect(chat.entries).toHaveLength(0)
+  })
+
+  test("Kitty Ctrl+Shift+K deletes one chat line and user mappings take precedence", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const keybindings = JSON.stringify([{ key: "ctrl+d", command: "vstui.provider" }])
+    const { t, root } = await setup(undefined, { home: true, size: wide, projectChats, kitty: true, keybindings })
+    await shows(t, "What would you like")
+    const chat = projectChats.get(root)!.active
+    await t.mockInput.pasteBracketedText("keep\nremove")
+    await shows(t, "remove")
+    t.mockInput.pressKey("d", { ctrl: true })
+    await shows(t, "Provider Accounts")
+    expect(chat.input.text).toBe("keep\nremove")
+    t.mockInput.pressEscape()
+    await until(t, f => f.includes("remove") && !f.includes("Provider Accounts"), "dismiss agent picker")
+    t.mockInput.pressKey("k", { ctrl: true, shift: true })
+    await until(t, () => chat.input.text === "keep", "Kitty line deletion")
+    expect(chat.entries).toHaveLength(0)
+  })
+
   test("multiline chat closes slash completion without invoking a command and survives a small split", async () => {
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { home: true, size: wide, kitty: true, projectChats })
@@ -2443,6 +3098,30 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const icon = findChatImage(t.renderer.root, 2, 2)!
     await t.mockMouse.click(icon.x, icon.y)
     await shows(t, "2 × 2")
+  })
+
+  test("a chat Mermaid diagram opens at full size and returns to its original reply", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, projectChats })
+    await shows(t, "What would you like")
+    const { mermaidPicture } = await import("../src/mermaid")
+    const code = "graph LR\n A --> B\n"
+    const picture = await mermaidPicture(code)
+    const { width, height } = imageInfo(picture!.bytes)
+    const message = { kind: "agent" as const, text: "Diagram below\n\n```mermaid\n" + code + "```" }
+    projectChats.get(root)!.active.entries.push(message)
+    t.renderer.requestRender()
+    await shows(t, "│A├──►│B│")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    t.renderer.requestRender()
+    await until(t, f => !f.includes("│A├──►│B│") && !!findChatImage(t.renderer.root, width, height), "chat diagram")
+    await t.renderOnce()
+    const icon = findChatImage(t.renderer.root, width, height)!
+    await t.mockMouse.click(icon.x + 1, icon.y + 1)
+    await shows(t, width + " × " + height)
+    t.mockInput.pressEscape()
+    await shows(t, "Diagram below")
+    expect(message.text).toContain("A --> B")
   })
 
   test("a chat SVG thumbnail opens the project image and source and survives a trip back to chat", async () => {
@@ -2939,7 +3618,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     expect(frame).not.toContain("Enter sends")
   })
 
-  test("Escape stops a slow agent; Enter while it works is refused", async () => {
+  test("Escape stops a slow agent and pauses the message queue in the editor sidebar", async () => {
     const { t } = await setup(undefined, { size: tall, userSettings: fakeAgent("echo started\nsleep 30\n") })
     await openAgents(t)
     await t.mockInput.typeText("go")
@@ -2947,9 +3626,9 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await shows(t, "started")
     await t.mockInput.typeText("again")
     t.mockInput.pressEnter()
-    await shows(t, "The agent is still working")
+    await shows(t, "Queue 1")
     t.mockInput.pressEscape()
-    await until(t, (f) => f.includes("Stopped.") && !f.includes("Working…"), "the turn stopped")
+    await until(t, (f) => f.includes("Stopped.") && f.includes("Queue paused 1") && !f.includes("Working…"), "the turn stopped")
   })
 
   test("Agents: New Chat clears the transcript", async () => {
@@ -3757,6 +4436,97 @@ describe("remote", () => {
     t.mockInput.pressEnter()
   }
 
+  test("sidebar machines list local destinations on demand and ask for the folder before connecting", async () => {
+    const recentRemotes = [{ host: "alpha", path: "/srv/app" }]
+    const { t, server, switches } = await setup(undefined, { home: true, size: { width: 138, height: 36 },
+      userSettings: sshConfig("alpha", "beta", "gamma", "delta"), recentRemotes })
+    await shows(t, "What would you like")
+    const calls: string[] = []
+    const call = server.client.call.bind(server.client)
+    server.client.call = (async (method: string, params: never) => {
+      if (method.startsWith("remote/")) calls.push(method)
+      return call(method as never, params)
+    }) as typeof server.client.call
+    t.mockInput.pressKey("b", { ctrl: true })
+    const frame = await shows(t, "beta")
+    expect(frame).toContain("Local Machine")
+    expect(frame).toContain("Machines  5")
+    expect(frame).not.toContain("Disconnected")
+    expect(frame).not.toContain("delta")
+    await t.renderOnce()
+    expect(calls).toEqual(["remote/hosts", "remote/recent"])
+    expect(switches).toHaveLength(0)
+    const all = locate(frame, "Machines")
+    await t.mockMouse.click(all.x, all.y)
+    await shows(t, "delta")
+    t.mockInput.pressEscape()
+    await until(t, f => !f.includes("delta"), "closed machine list")
+    const host = locate(t.captureCharFrame(), "alpha")
+    await t.mockMouse.click(host.x, host.y)
+    const prompt = await shows(t, "Folder on alpha")
+    expect(prompt).toContain("/srv/app")
+    expect(switches).toHaveLength(0)
+    await t.mockInput.typeText("/project")
+    t.mockInput.pressEnter()
+    await until(t, () => !!switches.length, "explicit remote folder selection")
+    expect(switches).toEqual([{ kind: "remote", host: "alpha", path: "/project" }])
+  })
+
+  test("sidebar machines switch persists immediately and suppresses SSH listing while disabled", async () => {
+    const previous = { showMachines: false, fontScale: 105, groupChatsByProject: false }
+    const { t, config, server } = await setup(undefined, { home: true, size: { width: 138, height: 36 },
+      userSettings: JSON.stringify({ ...JSON.parse(sshConfig("devbox")), "workbench.chatAppearance": previous }) })
+    const click = async (label: string) => {
+      const at = locate(await shows(t, label), label)
+      await t.mockMouse.click(at.x, at.y)
+    }
+    await shows(t, "What would you like")
+    let reads = 0
+    const call = server.client.call.bind(server.client)
+    server.client.call = (async (method: string, params: never) => {
+      if (method === "remote/hosts") reads++
+      return call(method as never, params)
+    }) as typeof server.client.call
+    t.mockInput.pressKey("b", { ctrl: true })
+    expect(await shows(t, "Projects")).not.toContain("Machines")
+    expect(reads).toBe(0)
+    for (const enabled of [true, false]) {
+      await click("⚙")
+      await click("Show Machines")
+      await until(t, f => f.split("\n").some(row => row.includes("Show Machines") &&
+        row.includes(enabled ? "Enabled" : "Disabled")), "machine setting updated")
+      t.mockInput.pressEscape()
+      await until(t, f => f.includes("Projects") && !f.includes("Show Machines") && f.includes("devbox") === enabled, "live machine visibility")
+      expect(JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))["workbench.chatAppearance"]).toEqual({
+        ...previous, showMachines: enabled,
+      })
+    }
+    expect(reads).toBe(1)
+  })
+
+  test("sidebar machines distinguish the current SSH session from an idle host and reconnect after a drop", async () => {
+    const { t, wb, root, switches } = await setup(undefined, { home: true, size: { width: 138, height: 36 },
+      remote: { host: "box", path: "" }, userSettings: sshConfig("box", "idle") })
+    await shows(t, "SSH: box")
+    t.mockInput.pressKey("b", { ctrl: true })
+    const frame = await shows(t, "idle")
+    expect(frame).toContain("Connected")
+    expect(frame).toContain("Local Machine")
+    const active = locate(frame, "Connected")
+    await t.mockMouse.click(active.x, active.y)
+    await shows(t, "Close Remote Connection")
+    t.mockInput.pressEscape()
+    await until(t, f => !f.includes("Close Remote Connection"), "closed remote menu")
+    wb.disconnected()
+    await shows(t, "Disconnected from box")
+    t.mockInput.pressEscape()
+    await until(t, f => !f.includes("Enter reconnects"), "dismissed reconnect prompt")
+    expect(switches).toHaveLength(0)
+    await t.mockMouse.click(active.x, active.y)
+    await until(t, () => switches.length === 1, "explicit reconnect")
+    expect(switches).toEqual([{ kind: "remote", host: "box", path: root }])
+  })
+
   test("a test server's default SSH config is in the temp HOME", async () => {
     const { server } = await setup()
     const hosts = await server.client.call("remote/hosts", {})
@@ -4419,7 +5189,7 @@ describe("terminal", () => {
     await t.mockInput.typeText("draft before split")
     const split = locate(await shows(t, "draft before split"), "◫")
     await t.mockMouse.click(split.x, split.y)
-    await shows(t, "→  Right")
+    await shows(t, "Add Pane")
     await t.mockInput.typeText("Terminal")
     t.mockInput.pressEnter()
     await shows(t, "↓  Down")
@@ -4581,10 +5351,53 @@ describe("terminal", () => {
     await workspaceRow(t, "42")
     const chat = locate(again, "New Chat")
     await t.mockMouse.click(chat.x, chat.y)
-    await until(t, f => !f.includes("TERMINAL") && f.includes("chat draft kept"), "chat tab returns to the draft")
+    await t.mockInput.typeText(" here")
+    expect(await shows(t, "chat draft kept here")).toContain("TERMINAL")
   })
 
-  test("one workspace terminal tab manages independent shells and reaches hidden sessions after resizing", async () => {
+  test("the bottom tab strip can close a background shell, fold and restore without changing chat tabs", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { userSettings, home: true, size, kitty: true, projectChats })
+    await shows(t, "What would you like")
+    const chats = projectChats.get(root)!
+    const current = chats.active
+    await t.mockInput.typeText("my draft")
+    const open = locate(await shows(t, "my draft"), ">_")
+    await t.mockMouse.click(open.x, open.y)
+    const click = async (label: string, row = "1: sh") => {
+      const frame = await shows(t, row)
+      const { y } = locate(frame, row)
+      const x = frame.split("\n")[y]!.indexOf(label)
+      expect(x).toBeGreaterThan(0)
+      await t.mockMouse.click(x, y)
+    }
+    await workspaceRow(t, "$")
+    await click("+")
+    await shows(t, "2: sh")
+    await t.mockInput.typeText("V=32; echo $V")
+    t.mockInput.pressEnter()
+    await workspaceRow(t, "32")
+    const active = current.shells.current()
+    await click("−")
+    const collapsed = await shows(t, "▴")
+    expect(collapsed).toContain("2: sh")
+    expect(collapsed).not.toContain("TERMINAL")
+    await click("×")
+    await shows(t, "Close tab")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, f => f.includes("▴") && !f.includes("2: sh") && !f.includes("Cancel"), "background shell closed")
+    expect(current.shells.current()).toBe(active)
+    expect(current.shellsVisible).toBe(false)
+    await click("1: sh")
+    await workspaceRow(t, "32")
+    await t.mockInput.typeText("echo $((V+1))")
+    t.mockInput.pressEnter()
+    expect(await workspaceRow(t, "33")).toContain("my draft")
+    expect(chats.chats).toEqual([current])
+  })
+
+  test("one chat tab manages independent shells and reaches hidden sessions after resizing", async () => {
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { userSettings, home: true, size, kitty: true, projectChats })
     const input = t.mockInput
@@ -4648,6 +5461,126 @@ describe("terminal", () => {
     expect(sessions.chats).toHaveLength(1)
   })
 
+  test("each chat keeps its draft, active shell and panel visibility when switching and closing tabs", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { userSettings, home: true, size, kitty: true, projectChats })
+    const input = t.mockInput
+    const click = async (label: string) => {
+      const { x, y } = locate(await shows(t, label), label)
+      await t.mockMouse.click(x, y)
+    }
+    const command = async (text: string, expected: string) => {
+      await input.typeText(text)
+      input.pressEnter()
+      return workspaceRow(t, expected)
+    }
+    await shows(t, "What would you like")
+    const sessions = projectChats.get(root)!
+    const first = sessions.active
+    first.customTitle = "Build"
+    await input.typeText("first draft")
+    input.pressKey("n", { ctrl: true })
+    await until(t, () => sessions.active !== first, "another chat")
+    const second = sessions.active
+    second.customTitle = "Test"
+    await input.typeText("second draft")
+    await click("Build")
+    await shows(t, "first draft")
+    await click(">_")
+    await workspaceRow(t, "$")
+    const frame = await command("V=11; echo $V", "11")
+    expect(frame).toContain("first draft")
+    const { y } = locate(frame, "TERMINAL")
+    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("+"), y)
+    await shows(t, "2: sh")
+    await command("V=12; echo $V", "12")
+    await click("1: sh")
+    await workspaceRow(t, "11")
+    await click("Test")
+    expect(await shows(t, "second draft")).not.toContain("TERMINAL")
+    await click(">_")
+    await workspaceRow(t, "$")
+    expect(await command("V=22; echo $V", "22")).not.toContain("2: sh")
+    await click(">_")
+    await until(t, f => !f.includes("TERMINAL"), "only the second group hidden")
+    await click("Build")
+    const restored = await workspaceRow(t, "11")
+    expect(restored).toContain("2: sh")
+    expect(restored).toContain("first draft")
+    await input.typeText(" kept")
+    await shows(t, "first draft kept")
+    await click("1: sh")
+    await command("echo $((V+4))", "15")
+    input.pressKey("\x1b[6;5~") // Ctrl+PageDown while a shell has focus.
+    expect(await shows(t, "second draft")).not.toContain("TERMINAL")
+    await click(">_")
+    await workspaceRow(t, "22")
+    await click("Build")
+    await workspaceRow(t, "15")
+    const close = async () => {
+      const frame = await shows(t, "Build")
+      const { x, y } = locate(frame, "Build")
+      await t.mockMouse.click(frame.split("\n")[y]!.indexOf("×", x), y)
+      await shows(t, "Close this tab and its terminals?")
+    }
+    await close()
+    input.pressEnter()
+    await until(t, f => f.includes("2: sh") && !f.includes("Cancel"), "cancel keeps both shells")
+    await close()
+    input.pressArrow("down")
+    input.pressEnter()
+    await workspaceRow(t, "22")
+    expect(first.shells.list).toHaveLength(0)
+    expect(sessions.active).toBe(second)
+    expect(sessions.chats).toHaveLength(1)
+    await click("1: sh")
+    await command("echo $((V+1))", "23")
+    await input.typeText("exit")
+    input.pressEnter()
+    await until(t, f => f.includes("second draft") && !f.includes("TERMINAL"), "second shell exited")
+    expect(second.shells.list).toHaveLength(0)
+  })
+
+  test("a background terminal exit leaves the selected chat's shell and composer interactive", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { userSettings, home: true, size, kitty: true, projectChats })
+    const input = t.mockInput
+    const click = async (text: string) => {
+      const { x, y } = locate(await shows(t, text), text)
+      await t.mockMouse.click(x, y)
+    }
+    await shows(t, "What would you like")
+    const sessions = projectChats.get(root)!
+    const first = sessions.active
+    first.customTitle = "Build"
+    input.pressKey("n", { ctrl: true })
+    await until(t, () => sessions.active !== first, "another chat")
+    const second = sessions.active
+    second.customTitle = "Watch"
+    await input.typeText("typing here")
+    await click("Build")
+    await click(">_")
+    await workspaceRow(t, "$")
+    await input.typeText("while [ ! -f end ]; do sleep 0.05; done; exit")
+    input.pressEnter()
+    await click("Watch")
+    await click(">_")
+    await workspaceRow(t, "$")
+    const id = second.shells.current()!.id
+    writeFileSync(join(root, "end"), "")
+    await until(t, () => !first.shells.current(), "background shell exited")
+    expect(first.shellsVisible).toBe(false)
+    expect(sessions.active).toBe(second)
+    expect(second.shells.current()!.id).toBe(id)
+    await input.typeText("echo $((16+4))")
+    input.pressEnter()
+    await workspaceRow(t, "20")
+    await click("typing here")
+    await input.typeText("x")
+    await until(t, () => second.input.text.includes("x"), "composer takes focus")
+    expect(await workspaceRow(t, "20")).toContain("1: sh")
+  })
+
   test("ordinary plus keeps an explicit terminal split intact and closing the grouped shell never closes the underlying tab", async () => {
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { userSettings, home: true, size: { width: 150, height: 40 }, kitty: true, projectChats })
@@ -4656,7 +5589,7 @@ describe("terminal", () => {
     await input.typeText("split draft")
     const split = locate(await shows(t, "split draft"), "◫")
     await t.mockMouse.click(split.x, split.y)
-    await shows(t, "→  Right")
+    await shows(t, "Add Pane")
     await input.typeText("Terminal")
     input.pressEnter()
     await shows(t, "↓  Down")
@@ -4674,12 +5607,13 @@ describe("terminal", () => {
     input.pressEnter()
     const group = await workspaceRow(t, "$")
     expect(group).toContain("1: sh")
-    expect(group).not.toMatch(/2: sh|split draft|V=127/)
+    expect(group).not.toContain("2: sh")
+    expect(group).toContain("split draft")
+    expect(group).toContain("V=127")
     expect(tabs).toHaveLength(2)
-    await t.mockMouse.click(group.split("\n")[titleRow]!.lastIndexOf("▾"), titleRow)
-    await shows(t, "Focus Next Terminal")
-    await input.typeText("Kill")
-    input.pressEnter()
+    const { y } = locate(group, "TERMINAL")
+    expect(group.split("\n")[titleRow]).not.toContain("Terminal")
+    await t.mockMouse.click(group.split("\n")[y]!.indexOf("×"), y)
     await shows(t, "Close tab")
     input.pressArrow("down")
     input.pressEnter()

@@ -49,14 +49,17 @@ function quotaWindow(data: unknown, secondary: boolean): Quota | undefined {
 
 /** Resolve the default only in known installation locations. Never search
  * the project, inherit its PATH or run a shell command from a theme. */
-async function codexUsage(setting: string, codexHome?: string): Promise<Quota[] | undefined> {
-  if (codexHome && (!isAbsolute(codexHome) || !accountIdPattern.test(basename(codexHome)))) return
+export async function usageProgram(setting: string, provider: "claude" | "codex") {
   const home = homedir()
-  const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", join(home, ".local", "bin")]
+  const windows = process.platform === "win32"
+  const system = windows && process.env.SystemRoot && isAbsolute(process.env.SystemRoot) ? process.env.SystemRoot : undefined
+  const dirs = windows ? [join(home, ".local", "bin"), ...(system ? [join(system, "System32")] : [])]
+    : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", join(home, ".local", "bin")]
+  const binary = windows ? provider + ".exe" : provider
   let program = setting
-  if (setting === "codex") {
+  if (setting === provider || setting === binary) {
     for (const dir of dirs) {
-      const path = join(dir, "codex")
+      const path = join(dir, binary)
       if (await access(path, constants.X_OK).then(() => true, () => false)) {
         program = path
         break
@@ -64,9 +67,19 @@ async function codexUsage(setting: string, codexHome?: string): Promise<Quota[] 
     }
   }
   if (!isAbsolute(program)) return
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: dirs.join(delimiter) }
+  if (windows) env.USERPROFILE = home
+  if (system) env.SystemRoot = system
+  return { program, home, env }
+}
+
+async function codexUsage(setting: string, codexHome?: string): Promise<Quota[] | undefined> {
+  if (codexHome && (!isAbsolute(codexHome) || !accountIdPattern.test(basename(codexHome)))) return
+  const cli = await usageProgram(setting, "codex")
+  if (!cli) return
   return new Promise<Quota[] | undefined>((resolve) => {
-    const child = spawn(program, ["app-server", "--listen", "stdio://"], {
-      cwd: home, env: { HOME: home, PATH: dirs.join(delimiter), ...(codexHome ? { CODEX_HOME: codexHome } : {}) },
+    const child = spawn(cli.program, ["app-server", "--listen", "stdio://"], {
+      cwd: cli.home, env: { ...cli.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) },
       stdio: ["pipe", "pipe", "ignore"],
     })
     const timer = setTimeout(() => finish(), 4000)

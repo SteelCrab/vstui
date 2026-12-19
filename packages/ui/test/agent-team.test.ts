@@ -52,6 +52,53 @@ test("only worker text goes into synthesis while screenshots stay visible in the
   expect(calls[2]?.prompt).not.toContain(data)
 })
 
+test("a worker can be inspected in the parent without inserting private reports into the conversation", async () => {
+  const { team, chat, finish } = setup()
+  await team.start("/orchestrate a | b")
+  const group = chat.latestGroup!
+  expect(group.jobs.map(job => job.title)).toEqual(["a", "b"])
+  expect(chat.sidebarTitle()).toBe("a | b")
+  await team.event({ turn: 2, event: { type: "text", text: "second report" } })
+  await finish(2)
+  expect(group.title).toContain("1/2")
+  chat.showWorkers(group, group.jobs[1])
+  const lines = () => chat.lines(60, 0, true, { ...defaults, workspace: true })
+  expect(lines().some(line => line.text === "second report")).toBe(true)
+  await team.event({ turn: 1, event: { type: "text", text: "first report" } })
+  await finish(1)
+  expect(group.title).toContain("2/2")
+  expect(chat.entries.some(entry => entry.kind === "agent")).toBe(false)
+  chat.showWorkers(group)
+  expect(lines().some(line => line.text === "second report")).toBe(false)
+  chat.clear()
+  expect(chat.latestGroup).toBeUndefined()
+})
+
+test("native subagent updates stay with their parent turn and never leak identifiers into its replies", () => {
+  const chat = new Chat(1, "codex")
+  chat.begin(5, "Investigate", null, 0)
+  const spawn = { type: "subagent", id: "secret-id", label: "Inspect tabs", status: "running" } as const
+  chat.apply(4, spawn)
+  expect(chat.latestGroup).toBeUndefined()
+  chat.apply(5, spawn)
+  chat.apply(5, { ...spawn, id: "b", label: "" })
+  chat.apply(5, { ...spawn, label: "", status: "completed" })
+  chat.apply(5, { ...spawn, label: "", status: "completed" })
+  const group = chat.latestGroup!
+  expect(group.jobs.map(j => [j.title, j.state])).toEqual([["Inspect tabs", "completed"], ["Worker 2", "running"]])
+  chat.showWorkers(group)
+  expect(chat.lines(100, 0).map(l => l.text).join("\n")).not.toContain("secret-id")
+  chat.apply(5, { type: "done", ok: false, stopped: true })
+  expect(group.jobs.map(j => j.state)).toEqual(["completed", "stopped"])
+  chat.begin(6, "Follow up", null, 0)
+  chat.apply(6, spawn)
+  expect(chat.latestGroup).not.toBe(group)
+  expect(chat.latestGroup?.jobs).toHaveLength(1)
+  chat.apply(6, { type: "done", ok: true, stopped: false })
+  expect(chat.latestGroup?.jobs[0]?.state).toBe("unknown")
+  expect(chat.entries.filter(entry => entry.kind === "note" && entry.group)).toHaveLength(2)
+})
+
 test("partial launch failure cancels siblings and preserves the draft", async () => {
   const { team, chat, stops } = setup(true)
   await expect(team.start("request")).rejects.toThrow("unable to start")

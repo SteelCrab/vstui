@@ -79,9 +79,11 @@ export class PanelView extends Renderable {
     fill(buf, this.x, this.y, this.width, this.height, bg)
     const active = this.active()
     this.hits = []
-    if (this.sessionStrip) this.drawSessions(buf, active?.title ?? "", this.sessionStrip())
+    if (this.sessionStrip) this.drawSessions(buf, this.height === 1 ? ">_" : active?.title ?? "", this.sessionStrip())
     else this.drawTabs(buf, active)
-    if (this.width >= 4) buf.drawText("×", this.x + this.width - 2, this.y, color(theme.panelTitleInactive), bg)
+    const toggle = this.sessionStrip ? this.height === 1 ? "▴" : "−" : "×"
+    if (this.width >= 4) buf.drawText(toggle, this.x + this.width - 2, this.y, color(theme.panelTitleInactive), bg)
+    if (this.height <= 1) return
     const cursor = active?.draw(buf, this.x, this.y + 1, this.width, this.height - 1, this.hasFocus) ?? null
     if (!this.hasFocus) return
     if (cursor) this._ctx.setCursorPosition(cursor.x + 1, cursor.y + 1, true)
@@ -111,7 +113,7 @@ export class PanelView extends Renderable {
     const available = this.width >= 4 ? this.width - 3 : this.width
     const cell = available >= 20 ? 3 : available >= 10 ? 2 : 1
     const tools = [["new", "+"], ["list", "▾"], ["rename", "✎"], ["kill", "⊗"]] as const
-    const buttons = available === 1 ? [tools[1]] : tools.slice(0, Math.floor(available / cell))
+    const buttons = available === 1 ? [tools[1]] : tools.slice(0, this.width >= 60 ? 3 : Math.floor(available / cell))
     const right = available - buttons.length * cell
     buttons.forEach(([id, glyph], i) => {
       const start = right + i * cell
@@ -132,12 +134,18 @@ export class PanelView extends Renderable {
     const first = Math.max(0, Math.min(active - Math.floor(count / 2), sessions.length - count))
     const slot = Math.floor((right - x) / count)
     for (const item of sessions.slice(first, first + count)) {
-      const size = Math.min(width(item.label) + 3, slot)
+      const close = this.width >= 60 && slot >= 10 ? 2 : 0
+      const size = Math.min(width(item.label) + 3 + close, slot)
       const pad = size >= 3 ? 1 : 0
       const back = item.active ? color(theme.treeSelected) : bg
       if (item.active) fill(buf, this.x + x, this.y, size, 1, back)
-      text(buf, this.x + x + pad, this.y, item.label, size - pad * 2, item.active ? ink : muted, back, item.active)
-      action(item.id, x, size)
+      text(buf, this.x + x + pad, this.y, item.label, size - pad * 2 - close, item.active ? ink : muted, back, item.active)
+      action(item.id, x, size - close)
+      if (close) {
+        const at = x + size - close
+        text(buf, this.x + at, this.y, "×", 1, item.active ? ink : muted, back)
+        action("close:" + item.id, at, close)
+      }
       x += size
     }
   }

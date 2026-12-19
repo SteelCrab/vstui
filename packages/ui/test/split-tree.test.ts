@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import {
-  MAX_PANES, dragSplit, moveSibling, parseSplitTree, placeSplits, removeLeaf, replaceLeaf,
+  MAX_PANES, dragSplit, dropTab, moveSibling, paneDrop, parseSplitTree, placeSplits, removeLeaf, replaceLeaf,
   resizeSplit, splitLeaf, splitTabs, type SplitTree,
 } from "../src/split-tree"
 
@@ -83,6 +83,34 @@ test("two chats keep the original automatic, explicit and stacked terminal thres
   expect(placeSplits(vertical, "b", 90, 14, 20).dividers[0]?.width).toBe(1)
   expect(placeSplits(vertical, "b", 90, 15, 20).dividers[0]?.width).toBe(90)
   expect(placeSplits(vertical, "b", 26, 23).panes).toHaveLength(1)
+})
+
+test("drop previews track the closest edge, excluding dividers and outer margins", () => {
+  const pane = { tab: "a", x: 10, y: 5, width: 41, height: 15 }
+  const panes = [pane, { ...pane, x: 52, tab: "b" }]
+  expect(paneDrop(panes, 30, 12)).toEqual({ tab: "a", rect: pane, direction: undefined })
+  expect(paneDrop(panes, 10, 12)).toMatchObject({ direction: "left", rect: { x: 10, width: 20 } })
+  expect(paneDrop(panes, 50, 12)).toMatchObject({ direction: "right", rect: { x: 31, width: 20 } })
+  expect(paneDrop(panes, 70, 5)).toMatchObject({ tab: "b", direction: "up", rect: { y: 5, height: 7 } })
+  expect(paneDrop(panes, 70, 19)).toMatchObject({ direction: "down", rect: { y: 13, height: 7 } })
+  expect(paneDrop(panes, 51, 6)).toBeUndefined()
+  expect(paneDrop(panes, 10, 20)).toBeUndefined()
+})
+
+test("dropping moves visible tabs and inserts hidden tabs without duplicating panes", () => {
+  const sized = resizeSplit(nested, "b", 35)
+  expect(dropTab(sized, "a", "b")).toEqual({
+    ...pair, first: b, second: { axis: "column", ratio: 35, first: { tab: "c" }, second: a },
+  })
+  expect(dropTab(nested, "c", "a", "left")).toEqual({ ...pair, first: splitLeaf(a, "a", "c", "left") })
+  expect(dropTab(pair, "c", "b", "up")).toEqual(nested)
+  expect(dropTab(pair, "c", "a")).toEqual({ ...pair, first: { tab: "c" } })
+  expect(dropTab(nested, "b", "b", "down")).toBe(nested)
+  expect(dropTab(nested, "b", "missing")).toBe(nested)
+  let full = nested
+  for (let i = 3; i < MAX_PANES; i++) full = splitLeaf(full, "a", String(i), "down")
+  expect(dropTab(full, "new", "a", "left")).toBe(full)
+  expect(new Set(splitTabs(dropTab(full, "b", "a", "left")))).toEqual(new Set(splitTabs(full)))
 })
 
 test("divider placement honors the requested percentage, reserving room for nested panes", () => {

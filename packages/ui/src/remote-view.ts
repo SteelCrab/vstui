@@ -28,6 +28,14 @@ export type RemoteIntent =
 
 const PAGE = 10
 
+export type Machine = { host: string | null; state: "connected" | "disconnected" | "idle" }
+
+export function machineStatus(machine: Machine): string {
+  if (machine.state === "disconnected") return t("Disconnected")
+  if (machine.state === "idle") return machine.host ? t("Connect") : "↩"
+  return machine.host ? t("Connected") : t("Active")
+}
+
 function selectable(row: RemoteRow | undefined): boolean {
   return row !== undefined && row.kind !== "header" && row.kind !== "note"
 }
@@ -50,6 +58,18 @@ export class RemoteModel {
 
   setRecent(folders: RemoteFolder[]): void {
     this.recent = folders
+  }
+
+  /** An SSH alias or recent folder records a destination, never its reachability. */
+  machines(): Machine[] {
+    const rows: Machine[] = []
+    const current = this.current?.host
+    if (current) rows.push({ host: current, state: this.disconnected ? "disconnected" : "connected" })
+    rows.push({ host: null, state: current ? "idle" : "connected" })
+    const hosts = new Set(this.recent.map(folder => folder.host))
+    for (const host of this.hosts) hosts.add(host)
+    for (const host of hosts) if (host && host !== current) rows.push({ host, state: "idle" })
+    return rows
   }
 
   rows(): RemoteRow[] {

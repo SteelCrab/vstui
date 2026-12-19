@@ -1,10 +1,12 @@
 import { ImageRenderable, type NativeImage, type Renderable, type RenderContext } from "@opentui/core"
-import { loadChatArtwork, type ArtworkSource } from "./chat-artwork"
+import { loadChatArtwork, type ArtworkSource, type InlinePicture } from "./chat-artwork"
+import { mermaidPicture } from "./mermaid"
+import type { ChatRemoteImages } from "./chat-remote-images"
 import { THUMBNAIL_ROWS } from "./chat-resources"
 import type { RpcClient } from "./rpc"
 
-export type ChatProject = { rpc: RpcClient; root: string }
-type Slot = { view: ImageRenderable; pending?: boolean; source?: ArtworkSource; image?: NativeImage; key?: string }
+export type ChatProject = { rpc: RpcClient; root: string; remoteImages?: ChatRemoteImages }
+type Slot = { view: ImageRenderable; pending?: boolean; source?: ArtworkSource; image?: NativeImage; picture?: InlinePicture; key?: string }
 
 export class ChatThumbnails {
   private slots: Slot[] = []
@@ -13,10 +15,12 @@ export class ChatThumbnails {
 
   constructor(private ctx: RenderContext, private parent: Renderable, private project: ChatProject) {}
 
-  readonly available = (source: ArtworkSource): boolean => !this.failed.has(source)
+  readonly available = (source: ArtworkSource): boolean =>
+    !this.failed.has(source) && (!("url" in source) || !!this.project.remoteImages?.allowed())
 
   private release(slot: Slot): void {
     slot.source = undefined
+    slot.picture = undefined
     if (!slot.view.isDestroyed) slot.view.source = undefined
     slot.image?.dispose()
     slot.image = undefined
@@ -37,13 +41,20 @@ export class ChatThumbnails {
     try {
       while (slot.source && !this.parent.isDestroyed) {
         const source = slot.source
-        const image = await loadChatArtwork(this.project.rpc, this.project.root, source).catch(() => undefined)
+        const local = "url" in source ? await this.project.remoteImages?.read(source.url)
+          : "mermaid" in source ? await mermaidPicture(source.mermaid) : source
+        if (this.parent.isDestroyed || slot.source !== source) continue
+        if (!this.available(source)) return
+        const image = local && await loadChatArtwork(this.project.rpc, this.project.root, local).catch(() => undefined)
         if (this.parent.isDestroyed || slot.source !== source) {
           image?.dispose()
           continue
         }
         if (!image) this.failed.add(source)
-        else slot.image = image
+        else {
+          slot.image = image
+          if (local && "bytes" in local) slot.picture = local
+        }
         this.parent.requestRender()
         return
       }
@@ -52,13 +63,15 @@ export class ChatThumbnails {
     }
   }
 
-  show(source: ArtworkSource, x: number, y: number, room: number, skip: number, count: number): { cols: number; rows: number } | undefined {
+  show(source: ArtworkSource, x: number, y: number, room: number, skip: number, count: number): { cols: number; rows: number; picture?: InlinePicture } | undefined {
     const slot = this.slots[this.used] ??= this.create()
     this.used++
     const previous = slot.source
     const sameImage = previous && ("path" in source
       ? "path" in previous && previous.path === source.path
-      : "svg" in source ? "svg" in previous && previous.svg === source.svg : previous === source)
+      : "mermaid" in source ? "mermaid" in previous && previous.mermaid === source.mermaid
+      : "svg" in source ? "svg" in previous && previous.svg === source.svg
+      : "url" in source ? "url" in previous && previous.url === source.url : previous === source)
     if (!sameImage || !slot.image && previous !== source) {
       this.release(slot)
       slot.source = source
@@ -70,7 +83,7 @@ export class ChatThumbnails {
     const rows = Math.min(THUMBNAIL_ROWS, Math.max(1, Math.round(cols * image.height / image.width / 2)))
     const clipped = Math.min(count, rows - skip)
     const key = [x, y, cols, rows, skip, clipped].join()
-    if (key === slot.key) return clipped > 0 ? { cols, rows: clipped } : undefined
+    if (key === slot.key) return clipped > 0 ? { cols, rows: clipped, picture: slot.picture } : undefined
     slot.key = key
     const view = slot.view
     if (clipped <= 0) {
@@ -87,7 +100,7 @@ export class ChatThumbnails {
       left: 0, top, width: image.width, height: Math.max(1, Math.floor((skip + clipped) * image.height / rows) - top),
     }
     this.parent.requestRender()
-    return { cols, rows: clipped }
+    return { cols, rows: clipped, picture: slot.picture }
   }
 
   finish(): void {

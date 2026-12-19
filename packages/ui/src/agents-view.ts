@@ -12,22 +12,25 @@ import { toolPicture, type ArtworkSource, type InlinePicture } from "./chat-artw
 import { chatResources, THUMBNAIL_ROWS, type FileRange } from "./chat-resources"
 import type { PreviewLine } from "./markdown-render"
 import { color, theme } from "./theme"
+import { type ChatWorker, WorkerGroup } from "./worker-group"
 
 export type AgentEntry =
-  | { kind: "user"; text: string; context: string | null; attachments?: { name: string; path?: string }[] }
+  | { kind: "user"; text: string; context: string | null; sentAt?: number; attachments?: { name: string; path?: string }[] }
   | { kind: "agent"; text: string; summary?: true }
   | { kind: "image"; source: InlinePicture }
   | { kind: "tool"; name: string; detail: string }
   | { kind: "error"; text: string }
-  | { kind: "note"; text: string }
+  | { kind: "note"; text: string; group?: WorkerGroup }
 
 export type LineStyle = "user" | "context" | "agent" | "tool" | "error" | "note" | "working" | "hint"
-export type TranscriptLine = { text: string; entry?: AgentEntry; continued?: boolean; spaceBefore?: boolean; style: LineStyle; markdown?: PreviewLine
+export type TranscriptLine = { text: string; entry?: AgentEntry; replyStart?: true; continued?: boolean; spaceBefore?: boolean; style: LineStyle; markdown?: PreviewLine
+  group?: WorkerGroup; worker?: ChatWorker
+  diagram?: { source: ArtworkSource; rows: number }
   files?: FileRange[]; previews?: ArtworkSource[]; thumbnail?: { source: ArtworkSource; offset: number }
 }
 
 /** What a key in the agents view asks the workbench to do. */
-export type AgentsIntent = { kind: "send"; prompt: string } | { kind: "stop" } | { kind: "close" }
+export type AgentsIntent = { kind: "send"; prompt: string } | { kind: "answer" } | { kind: "stop" } | { kind: "close" }
 
 const TAB = "    "
 /** Terminal escape sequences (colors, cursor moves) in an agent's output. */
@@ -121,20 +124,47 @@ export class AgentsModel {
   provider = "Claude Code"
   /** The first transcript line shown; null follows the bottom. */
   private top: number | null = null
+  private readonly questionRows: number[] = []
+  private target?: AgentEntry
+  latestGroup?: WorkerGroup
+  currentQuestion = 0
+
+  get questionCount(): number { return this.questionRows.length }
+
+  /** Recompute the target from the next frame's wrapping and thumbnail heights. */
+  jumpToQuestion(entry: AgentEntry): void {
+    if (entry.kind === "user" && this.entries.includes(entry)) this.target = entry
+  }
+
+  addGroup(group: WorkerGroup): void {
+    this.latestGroup = group
+    this.entries.push({ kind: "note", text: "", group })
+  }
+
+  showWorkers(group: WorkerGroup, worker?: ChatWorker): void {
+    const entry = this.entries.find(e => e.kind === "note" && e.group === group)
+    if (!entry || (worker && !group.jobs.includes(worker))) return
+    group.expanded = !!worker || !group.expanded
+    group.selected = worker
+    this.target = worker && this.entries.includes(worker.report) ? worker.report : entry
+    this.top = null
+  }
+
   /** The size last shown, for scrolling by keys. */
   private size: { width: number; height: number; spacious: boolean; options?: TranscriptOptions } = { width: 1, height: 1, spacious: false }
   /** Each entry's lines at the width last drawn, so a redraw wraps only
    * the entry that grew. */
   private wrapped = new WeakMap<AgentEntry, { text: string; width: number; lines: string[] }>()
-  private messages = new WeakMap<AgentEntry, { text: string; width: number; lines: TranscriptLine[] }>()
+  private messages = new WeakMap<AgentEntry, { text: string; width: number; textDiagrams: boolean; lines: TranscriptLine[] }>()
   /** How many times an entry was wrapped, for tests. */
   wraps = 0
 
   /** Starts showing a turn: the person's message and its context. */
   begin(turn: number, prompt: string, context: string | null, now: number): void {
-    this.entries.push({ kind: "user", text: prompt, context })
+    this.entries.push({ kind: "user", text: prompt, context, sentAt: now > 0 ? now : undefined })
+    this.target = undefined
+    // Keep the last measurement while the CLI computes the next one.
     this.running = { turn, since: now }
-    this.contextUsage = undefined
     this.top = null
   }
 
@@ -151,6 +181,13 @@ export class AgentsModel {
         } else if (text.trim()) this.entries.push({ kind: "agent", text: browserStatus(text.replace(/^\n+/, "")) })
         return
       }
+      case "subagent": {
+        const group = this.latestGroup?.nativeTurn === turn ? this.latestGroup : new WorkerGroup(turn)
+        const title = clean(event.label.slice(0, 180)).replace(/\s+/g, " ").trim()
+        group.updateNative(event.id, title, event.status)
+        if (group !== this.latestGroup && group.jobs.length) this.addGroup(group)
+        return
+      }
       case "image":
         return this.addPicture(event)
       case "usage":
@@ -163,6 +200,11 @@ export class AgentsModel {
         this.entries.push({ kind: "error", text: clean(event.message) })
         return
       case "done":
+        if (this.latestGroup?.nativeTurn === turn) {
+          for (const job of this.latestGroup.jobs) {
+            if (!job.done) job.state = event.stopped ? "stopped" : event.ok ? "unknown" : "failed"
+          }
+        }
         if (event.stopped) this.entries.push({ kind: "note", text: t("Stopped.") })
         this.running = null
         return
@@ -187,13 +229,17 @@ export class AgentsModel {
   /** Forgets the chat. */
   clear(): void {
     this.entries = []
+    this.latestGroup = undefined
+    this.questionRows.length = 0
+    this.target = undefined
+    this.currentQuestion = 0
     this.contextUsage = undefined
     this.running = null
     this.top = null
   }
 
   /** Every line of the transcript at `width` cells. */
-  lines(width: number, now: number, spacious = false, options?: TranscriptOptions): TranscriptLine[] {
+  lines(width: number, now: number, spacious = false, options?: TranscriptOptions, questions?: number[]): TranscriptLine[] {
     const w = Math.max(1, width)
     if (this.entries.length === 0) return this.hint(w)
     const out: TranscriptLine[] = []
@@ -205,8 +251,24 @@ export class AgentsModel {
       }
       return true
     }
+    let needsMark = true
     const message = (entry: Extract<AgentEntry, { kind: "agent" | "user" }>) => {
-      for (const line of this.workspaceMessage(entry, w)) {
+      const lines = this.workspaceMessage(entry, w, !options?.preview)
+      for (let index = 0; index < lines.length; index++) {
+        const line = lines[index]!
+        const start = out.length
+        if (line.diagram && preview(line.diagram.source)) {
+          for (let i = start; i < out.length; i++) out[i]!.entry = entry
+          if (needsMark) out[start]!.replyStart = true
+          needsMark = false
+          index += line.diagram.rows - 1
+          for (const source of lines[index]!.previews ?? []) preview(source)
+          continue
+        }
+        if (needsMark && entry.kind === "agent" && (line.text.trim() || line.previews?.length)) {
+          line.replyStart = true
+          needsMark = false
+        } else if (line.replyStart) delete line.replyStart
         out.push(line)
         if (line.previews) for (const source of line.previews) preview(source)
       }
@@ -214,8 +276,13 @@ export class AgentsModel {
     this.entries.forEach((entry, i) => {
       switch (entry.kind) {
         case "user":
+          needsMark = true
           if (i > 0) add("", "agent")
           if (spacious && i > 0) add("", "agent")
+          if (questions) {
+            if (entry === this.target) this.currentQuestion = questions.length
+            questions.push(out.length)
+          }
           if (options?.workspace) {
             message(entry)
           } else {
@@ -235,6 +302,10 @@ export class AgentsModel {
           return
         case "image":
           if (!preview(entry.source)) add(fit(t("Image preview unavailable."), w), "note")
+          else if (needsMark && options?.workspace) {
+            out[out.length - THUMBNAIL_ROWS]!.replyStart = true
+            needsMark = false
+          }
           return
         case "tool":
           if (spacious && this.entries[i - 1]?.kind === "agent") add("", "agent")
@@ -250,9 +321,32 @@ export class AgentsModel {
         case "error":
           for (const line of this.wrap(entry, w)) add(line, "error")
           return
-        case "note":
-          add(entry.text, "note")
+        case "note": {
+          const group = entry.group
+          if (!group) {
+            add(entry.text, "note")
+            return
+          }
+          const label = (group.expanded ? "▾ " : "▸ ") + group.title
+          out.push({ text: fit(label, w), style: "tool", group })
+          if (!group.expanded) return
+          for (const job of group.jobs) {
+            const status = "  " + job.symbol + " " + job.title + " · " + job.status
+            out.push({ text: fit(status, w), style: job.state === "failed" ? "error" : "note", group, worker: job })
+          }
+          const selected = group.selected
+          if (selected && !this.entries.includes(selected.report)) {
+            if (selected.error) add(fit(selected.error, w), "error")
+            if (selected.report.text) {
+              if (options?.workspace) {
+                const markParent = needsMark
+                message(selected.report)
+                needsMark = markParent
+              } else for (const line of this.wrap(selected.report, w)) add(line, "agent")
+            }
+          }
           return
+        }
       }
     })
     if (this.running) add(t("Working… {0}s", Math.max(0, Math.floor((now - this.running.since) / 1000))), "working")
@@ -272,11 +366,11 @@ export class AgentsModel {
   }
 
   /** Retain only the last layout. Streaming invalidates the growing reply, never earlier messages. */
-  private workspaceMessage(entry: Extract<AgentEntry, { kind: "agent" | "user" }>, w: number): TranscriptLine[] {
+  private workspaceMessage(entry: Extract<AgentEntry, { kind: "agent" | "user" }>, w: number, textDiagrams: boolean): TranscriptLine[] {
     const cached = this.messages.get(entry)
-    if (cached && cached.text === entry.text && cached.width === w) return cached.lines
+    if (cached && cached.text === entry.text && cached.width === w && cached.textDiagrams === textDiagrams) return cached.lines
     this.wraps++
-    let lines = entry.kind === "agent" ? chatMarkdown(entry, w) : undefined
+    let lines = entry.kind === "agent" ? chatMarkdown(entry, w, textDiagrams) : undefined
     if (!lines) {
       const source = entry.kind === "agent" ? entry.text.replace(/\n+$/, "") : entry.text
       const wraps = new Map<number, boolean>()
@@ -285,7 +379,7 @@ export class AgentsModel {
       }))
       chatResources(entry, lines)
     }
-    this.messages.set(entry, { text: entry.text, width: w, lines })
+    this.messages.set(entry, { text: entry.text, width: w, textDiagrams, lines })
     return lines
   }
 
@@ -305,15 +399,28 @@ export class AgentsModel {
   /** The lines that fit in `height` rows: the last ones, unless scrolled up. */
   visible(width: number, height: number, now: number, spacious = false, options?: TranscriptOptions): TranscriptLine[] {
     this.size = { width, height, spacious, options }
-    const lines = this.lines(width, now, spacious, options)
+    const questions = this.questionRows
+    questions.length = 0
+    const lines = this.lines(width, now, spacious, options, questions)
     const bottom = Math.max(0, lines.length - height)
+    if (this.target?.kind === "user") this.top = questions[this.currentQuestion] ?? null
+    else if (this.target) {
+      const target = this.target
+      const row = lines.findIndex(line => line.entry === target || (target.kind === "note" && line.group === target.group))
+      this.top = row >= 0 ? row : null
+    }
     if (this.top !== null && this.top >= bottom) this.top = null
     this.firstVisibleRow = this.top ?? bottom
+    if (!this.target) {
+      this.currentQuestion = this.top === null ? Math.max(0, questions.length - 1)
+        : Math.max(0, questions.findLastIndex(row => row <= this.firstVisibleRow))
+    }
     return lines.slice(this.firstVisibleRow, this.firstVisibleRow + height)
   }
 
   /** Scrolls by `delta` lines; reaching the bottom follows it again. */
   scroll(delta: number): void {
+    this.target = undefined
     const { height } = this.size
     const bottom = Math.max(0, this.transcript().length - height)
     const top = Math.max(0, Math.min(bottom, (this.top ?? bottom) + delta))
@@ -353,6 +460,8 @@ export const STYLE_COLORS: Record<LineStyle, keyof typeof theme> = {
 export type AgentsEvents = {
   /** A click in the view: the input takes the keys. */
   focus: () => void
+  queue?: () => void
+  answer?: () => void
 }
 
 export class AgentsView extends Renderable {
@@ -360,12 +469,16 @@ export class AgentsView extends Renderable {
 
   constructor(
     ctx: RenderContext,
-    public model: AgentsModel,
+    public model: AgentsModel & { queue?: { label: string }; question?: { question: string } },
     events: AgentsEvents,
   ) {
     super(ctx, { width: 28, height: "100%", visible: false })
     this.onMouseDown = (e) => {
-      if (e.button === 0) events.focus()
+      if (e.button !== 0) return
+      events.focus()
+      if (e.y !== this.y + this.height - 2 || this.height < 3) return
+      if (this.model.question) events.answer?.()
+      else if (this.model.queue?.label) events.queue?.()
     }
     this.onMouseScroll = (e) => {
       const direction = e.scroll?.direction
@@ -381,10 +494,12 @@ export class AgentsView extends Renderable {
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
     text(buf, this.x + 1, this.y, upper(t("Agents")), w - 1, color(theme.fg), bg, true)
-    const rows = Math.max(0, this.height - 2)
+    const action = this.height < 3 ? "" : this.model.question ? t("Choose an answer") + " ▾" : this.model.queue?.label
+    const rows = Math.max(0, this.height - 2 - (action ? 1 : 0))
     this.model.visible(w - 2, rows, Date.now()).forEach((line, i) => {
       text(buf, this.x + 1, this.y + 1 + i, line.text, w - 2, color(theme[STYLE_COLORS[line.style]]), bg)
     })
+    if (action) text(buf, this.x + 1, this.y + this.height - 2, action, w - 2, color(theme.accent), bg, true)
     this.drawInput(buf, w)
   }
 

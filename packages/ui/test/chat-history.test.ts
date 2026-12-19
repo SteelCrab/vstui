@@ -41,6 +41,32 @@ test("tool screenshots stay in the live chat and are not saved with the transcri
   expect(restored.some(entry => entry.kind === "agent" && entry.text.includes("Checked weather") && !entry.text.includes("::browser"))).toBe(true)
 })
 
+test("question times survive reopening without assigning dates to older history", () => {
+  const { sessions, save, reopen } = fixture()
+  const chat = sessions.active
+  chat.entries.push({ kind: "user", text: "legacy", context: null })
+  const now = Date.now()
+  chat.begin(1, "recent", null, now)
+  save()
+  const questions = reopen().active.entries.filter(entry => entry.kind === "user")
+  expect(questions.map(question => question.sentAt)).toEqual([undefined, now])
+})
+
+test("a queue edit never replaces a different draft on disk and pending turns never auto-restore", () => {
+  const { sessions, save, file, reopen } = fixture()
+  const chat = sessions.active
+  chat.queue.submit(chat, { prompt: "queued text", files: chat.files.copy(), images: chat.images.copy(),
+    provider: chat.providerId, bufferId: null, options: { approval: "full", confirmed: true } }, 1)
+  chat.input.set("unrelated draft")
+  chat.queue.beginEdit(chat, chat.queue.items[0]!)
+  chat.input.insert("edit")
+  save()
+  expect(readFileSync(file(), "utf8")).not.toContain("queued text")
+  const restored = reopen().active
+  expect(restored.input.text).toBe("unrelated draft")
+  expect(restored.queue.count).toBe(0)
+})
+
 test("saved sidebar entries include provider and title without drafts or account details", () => {
   const { sessions, save, history } = fixture()
   expect(history.summaries()).toEqual([])
@@ -54,8 +80,8 @@ test("saved sidebar entries include provider and title without drafts or account
   second.apply(1, { type: "done", ok: true, stopped: false })
   save()
   expect(history.summaries()).toEqual([
-    { layoutId: second.layoutId, providerId: "codex", title: "Review this" },
-    { layoutId: first.layoutId, providerId: first.providerId, title: "New Chat" },
+    { layoutId: second.layoutId, providerId: "codex", title: "Review this", active: true },
+    { layoutId: first.layoutId, providerId: first.providerId, title: "New Chat", active: false },
   ])
   second.customTitle = "Custom"
   save()

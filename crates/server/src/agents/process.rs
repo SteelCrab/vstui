@@ -9,14 +9,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
 use std::thread;
+#[cfg(unix)]
 use std::time::Duration;
 
 use vstui_protocol::AgentEvent;
 
 use super::claude::ClaudeParser;
 use super::codex::CodexParser;
+use super::rollout::SessionLog;
 use super::{Output, Parsed};
 use crate::Event;
 
@@ -26,6 +30,7 @@ const STDERR_LINE_BYTES: usize = 16 * 1024;
 // Allow a turn's 10 MiB of base64-encoded raster results plus JSON metadata.
 const EVENT_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// How long a stopped agent gets to exit before it is killed.
+#[cfg(unix)]
 const GRACE: Duration = Duration::from_millis(1000);
 
 /// How the agent's stdout reads.
@@ -52,29 +57,47 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Stops the agent and every process it started: they all share its
-    /// process group. They get SIGTERM, then SIGKILL after a grace time.
+    /// Stop the entire Unix process group or Windows job.
     pub fn stop(&self) {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.group.signal(Signal::Term);
-        let group = Arc::clone(&self.group);
-        thread::spawn(move || {
-            thread::sleep(GRACE);
-            group.signal(Signal::Kill);
-        });
+        #[cfg(windows)]
+        self.group.job.terminate();
+        #[cfg(unix)]
+        {
+            self.group.signal(Signal::Term);
+            let group = Arc::clone(&self.group);
+            thread::spawn(move || {
+                thread::sleep(GRACE);
+                group.signal(Signal::Kill);
+            });
+        }
     }
 }
 
-/// The agent's process group, whose id is the agent's pid.
+/// A process tree owned by a single agent turn.
 struct Group {
+    #[cfg(windows)]
+    job: crate::windows::Job,
+    #[cfg(unix)]
     pid: u32,
     /// The agent was reaped: its pid, and so the group id, may now belong
     /// to another process, which must not get the signals.
+    #[cfg(unix)]
     reaped: Mutex<bool>,
 }
 
+#[cfg(windows)]
+impl Group {
+    fn wait(&self, child: &mut Child) -> io::Result<ExitStatus> {
+        let status = child.wait();
+        self.job.terminate();
+        status
+    }
+}
+
+#[cfg(unix)]
 impl Group {
     fn signal(&self, signal: Signal) {
         let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
@@ -91,6 +114,7 @@ impl Group {
     }
 }
 
+#[cfg(unix)]
 enum Signal {
     Term,
     Kill,
@@ -112,11 +136,6 @@ fn signal_group(pid: u32, signal: Signal) {
     }
 }
 
-#[cfg(not(unix))]
-fn signal_group(pid: u32, _signal: Signal) {
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
-}
-
 /// Returns once the process exited, leaving it a zombie, so its pid is
 /// not reused yet.
 #[cfg(unix)]
@@ -131,12 +150,10 @@ fn wait_without_reaping(pid: u32) {
     }
 }
 
-#[cfg(not(unix))]
-fn wait_without_reaping(_pid: u32) {}
-
 /// The first argument that makes the server binary a launcher: it starts
 /// a new session, then runs the rest of its arguments; see
 /// `exec_in_new_session`.
+#[cfg(unix)]
 pub const NEW_SESSION_FLAG: &str = "--exec-in-new-session";
 
 /// Runs `args` (a program and its arguments) in a new session of its own,
@@ -170,10 +187,29 @@ pub(crate) fn find_program(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
 }
 
-/// Left to the start: Windows also tries the PATHEXT extensions.
-#[cfg(not(unix))]
+#[cfg(windows)]
 pub(crate) fn find_program(program: &str) -> Option<PathBuf> {
-    Some(PathBuf::from(program))
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    crate::windows::program(program, &std::env::current_dir().ok()?, &path, true)
+}
+
+pub(crate) fn child_command(program: &Path, launcher: Option<&Path>) -> Command {
+    #[cfg(unix)]
+    if let Some(launcher) = launcher {
+        let mut command = Command::new(launcher);
+        command.arg(NEW_SESSION_FLAG).arg(program);
+        return command;
+    }
+    let mut command = Command::new(program);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = launcher;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    command
 }
 
 /// A selected account must use the CLI's own saved login. Inherited API
@@ -235,23 +271,20 @@ pub fn start(
         fail(launch.missing);
         return None;
     };
-    let mut command = match launcher {
-        Some(launcher) => {
-            let mut command = Command::new(launcher);
-            command.arg(NEW_SESSION_FLAG).arg(&program);
-            command
-        }
-        None => {
-            let mut command = Command::new(&program);
-            #[cfg(unix)]
-            std::os::unix::process::CommandExt::process_group(&mut command, 0);
-            command
-        }
-    };
+    let mut command = child_command(&program, launcher);
     if let Some(home) = account_home {
         select_account(&mut command, &launch.format, home);
     }
     command.args(&launch.args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let log = if matches!(launch.format, Format::Codex) { SessionLog::new(account_home) } else { None };
+    #[cfg(windows)]
+    let job = match crate::windows::Job::new() {
+        Ok(job) => job,
+        Err(error) => {
+            fail(format!("{}: {error}", launch.program));
+            return None;
+        }
+    };
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -264,6 +297,18 @@ pub fn start(
         }
     };
     let stopped = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    let group = {
+        use std::os::windows::io::AsHandle;
+        if let Err(error) = job.attach(child.as_handle()) && !matches!(child.try_wait(), Ok(Some(_))) {
+            let _ = child.kill();
+            let _ = child.wait();
+            fail(format!("{}: {error}", launch.program));
+            return None;
+        }
+        Arc::new(Group { job })
+    };
+    #[cfg(unix)]
     let group = Arc::new(Group { pid: child.id(), reaped: Mutex::new(false) });
     let handle = Handle { group: Arc::clone(&group), stopped: Arc::clone(&stopped) };
     if let Some(mut stdin) = child.stdin.take() {
@@ -272,15 +317,16 @@ pub fn start(
             let _ = stdin.write_all(prompt.as_bytes());
         });
     }
-    let name = Path::new(&launch.program).file_name().map_or(launch.program.clone(), |n| n.to_string_lossy().into_owned());
     let root = root.to_path_buf();
-    thread::spawn(move || read_turn(child, &group, launch.format, &root, &name, &stopped, send));
+    thread::spawn(move || read_turn(child, &group, launch, &root, log, &stopped, send));
     Some(handle)
 }
 
 /// Reads the agent's output until it exits, then sends what the exit says
 /// and `done`. Once stopped, its output is no longer shown.
-fn read_turn(mut child: Child, group: &Group, format: Format, root: &Path, name: &str, stopped: &AtomicBool, send: impl Fn(Parsed)) {
+fn read_turn(mut child: Child, group: &Group, launch: Launch, root: &Path, log: Option<SessionLog>, stopped: &AtomicBool, send: impl Fn(Parsed)) {
+    let name = Path::new(&launch.program).file_name().and_then(|n| n.to_str()).unwrap_or(&launch.program);
+    let mut codex = None;
     let stderr = child.stderr.take().map(|e| thread::spawn(move || tail(e)));
     let failed = Cell::new(false);
     let mut forward = |parsed: Parsed| {
@@ -294,7 +340,7 @@ fn read_turn(mut child: Child, group: &Group, format: Format, root: &Path, name:
     };
     if let Some(stdout) = child.stdout.take() {
         let mut reader = BufReader::new(stdout);
-        match format {
+        match launch.format {
             Format::Plain => read_plain(&mut reader, &mut forward),
             Format::Claude => {
                 let mut parser = ClaudeParser::new(root.to_path_buf());
@@ -303,6 +349,7 @@ fn read_turn(mut child: Child, group: &Group, format: Format, root: &Path, name:
             Format::Codex => {
                 let mut parser = CodexParser::new(root.to_path_buf());
                 read_lines(&mut reader, EVENT_LINE_BYTES, |line| parser.line(line).into_iter().for_each(&mut forward));
+                codex = Some(parser);
             }
         }
     }
@@ -325,6 +372,9 @@ fn read_turn(mut child: Child, group: &Group, format: Format, root: &Path, name:
             false
         }
     };
+    if let Some(usage) = codex.and_then(|parser| parser.finish(log.as_ref().filter(|_| ok))) {
+        forward(usage);
+    }
     send(Parsed::Event(AgentEvent::Done { ok, stopped: false }));
 }
 

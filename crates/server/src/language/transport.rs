@@ -3,7 +3,7 @@
 
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -86,19 +86,7 @@ impl Spawner for Processes {
     }
 
     fn spawn(&self, program: &Path, args: &[String], root: &Path, conn: u32, events: Sender<Event>) -> io::Result<Box<dyn Transport>> {
-        let mut command = match &self.launcher {
-            Some(launcher) => {
-                let mut command = Command::new(launcher);
-                command.arg(crate::agents::NEW_SESSION_FLAG).arg(program);
-                command
-            }
-            None => {
-                let mut command = Command::new(program);
-                #[cfg(unix)]
-                std::os::unix::process::CommandExt::process_group(&mut command, 0);
-                command
-            }
-        };
+        let mut command = crate::agents::child_command(program, self.launcher.as_deref());
         command.args(args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn()?;
         let name = program.file_name().map_or_else(|| program.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -197,7 +185,7 @@ pub fn kill_group_only(_pid: u32) {}
 
 #[cfg(not(unix))]
 pub fn kill_group(pid: u32) {
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
+    let _ = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
 }
 
 /// Share one timer across requests. Typing in a call can generate a

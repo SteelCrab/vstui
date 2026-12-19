@@ -287,6 +287,8 @@ pub enum AgentSpeed {
 #[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentApproval {
+    /// Plan without granting write access or reusing a session with edit rights.
+    Plan,
     Ask,
     Auto,
     Full,
@@ -354,6 +356,15 @@ pub struct AgentsSendResult {
     pub context: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentStatus {
+    Running,
+    Completed,
+    Failed,
+    Stopped,
+}
+
 /// Something the agent did in a turn.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -366,6 +377,12 @@ pub enum AgentEvent {
     Tool {
         name: String,
         detail: String,
+    },
+    /// A native child of the current turn. Never includes child prompts or replies.
+    Subagent {
+        id: String,
+        label: String,
+        status: SubagentStatus,
     },
     /// A raster image from a tool result. The data is base64 without a URL prefix.
     Image {
@@ -382,6 +399,14 @@ pub enum AgentEvent {
         limit: Option<u32>,
         #[serde(rename = "turnOnly")]
         turn_only: bool,
+    },
+    /// Account quota for one rate-limit window, distinct from chat context.
+    Quota {
+        window: String,
+        #[serde(rename = "basisPoints")]
+        basis_points: u32,
+        #[serde(rename = "resetsAt")]
+        resets_at: Option<u32>,
     },
     /// The turn ended. `stopped`: by `agents/stop` or `agents/new`.
     Done {
@@ -1521,6 +1546,15 @@ mod tests {
         assert_eq!(serde_json::to_string(&value).unwrap(), r#"{"*.h":"cpp"}"#);
         let list: SettingValue = serde_json::from_str(r#"["a"]"#).unwrap();
         assert_eq!(list, SettingValue::List(vec!["a".into()]));
+    }
+
+    #[test]
+    fn native_subagent_reports_identity_and_state_only() -> Result<(), serde_json::Error> {
+        let event = AgentEvent::Subagent { id: "worker".into(), label: "Review".into(), status: SubagentStatus::Running };
+        let json = serde_json::to_value(&event)?;
+        assert_eq!(json, serde_json::json!({"type": "subagent", "id": "worker", "label": "Review", "status": "running"}));
+        assert_eq!(serde_json::from_value::<AgentEvent>(json)?, event);
+        Ok(())
     }
 
     #[test]

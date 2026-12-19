@@ -2,15 +2,18 @@
 //! server's machine, their screens sent as `terminal/screen`.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::fs::File;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::{
+    ffi::OsString,
+    fs::File,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    sync::mpsc::channel,
+    thread,
+    time::{Duration, Instant},
+};
 
 use vstui_protocol::{
     Notification, TerminalCreateParams, TerminalCreateResult, TerminalExitParams, TerminalInputParams, TerminalOutputParams,
@@ -20,15 +23,21 @@ use vstui_protocol::{
 use crate::Event;
 use crate::settings::TerminalSettings;
 use emulator::Emulator;
+#[cfg(unix)]
 use pty::Process;
 use reader::lock;
 
 mod emulator;
+mod environment;
+#[cfg(windows)]
+mod conpty;
+#[cfg(unix)]
 mod pty;
 mod reader;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
+#[cfg(unix)]
 pub use pty::{TERMINAL_FLAG, exec_in_terminal};
 
 /// What a terminal's reading thread tells the main loop.
@@ -42,15 +51,19 @@ pub enum Output {
     Data { id: u32, data: String },
 }
 
-/// A running terminal. Dropping it closes it: its program gets SIGHUP and
-/// its threads end.
+/// Dropping a terminal hangs up the Unix PTY or terminates the Windows job.
 struct Terminal {
     emulator: Arc<Mutex<Emulator>>,
     input: Sender<Vec<u8>>,
     /// For resizing.
+    #[cfg(unix)]
     master: File,
+    #[cfg(unix)]
     process: Arc<Process>,
+    #[cfg(windows)]
+    console: conpty::Console,
     /// Its other end wakes the reading thread when this one drops.
+    #[cfg(unix)]
     _waker: UnixStream,
     /// Runs a command, not a shell: it stays after the command ends.
     command: bool,
@@ -58,6 +71,7 @@ struct Terminal {
     exit_sent: bool,
 }
 
+#[cfg(unix)]
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.process.hang_up();
@@ -95,42 +109,53 @@ impl Terminals {
                 (program.clone(), args.to_vec(), format!("{program} was not found."))
             }
             None => {
-                let shell = shell(settings);
+                let shell = crate::tasks::shell(&settings.shell);
                 let missing = format!("{shell} was not found. Change terminal.integrated.shell.");
                 (shell, settings.shell_args.clone(), missing)
             }
         };
         let cwd = working_folder(params.cwd.as_deref().unwrap_or(&settings.cwd), root)?;
-        let env = pty::environment(std::env::vars_os(), &settings.env, params.env.as_ref());
+        let env = environment::environment(std::env::vars_os(), &settings.env, params.env.as_ref());
+        #[cfg(windows)]
+        let path = crate::windows::terminal_program(&program, &cwd, &env).ok_or(missing)?;
+        #[cfg(unix)]
         let path = find_program(&program, &cwd, &env).ok_or(missing)?;
         let name = params.name.clone().unwrap_or_else(|| file_name(&program));
         let (rows, cols) = (cells(params.rows), cells(params.cols));
-        let spawn = pty::Spawn { program: &path, args: &args, cwd: &cwd, env, rows, cols, launcher: self.launcher.as_deref() };
-        let pty = pty::spawn(spawn).map_err(|e| format!("{program}: {e}"))?;
-        let io = |e: std::io::Error| format!("{program}: {e}");
-        let (waker, wakee) = UnixStream::pair().map_err(io)?;
-        let (writer, resizer) = (pty.master.try_clone().map_err(io)?, pty.master.try_clone().map_err(io)?);
         let id = self.next_id + 1;
-        self.next_id = id;
         let emulator = Arc::new(Mutex::new(Emulator::new(rows, cols, settings.scrollback)));
-        let process = Arc::new(Process::new(pty.child.id()));
-        let (input, input_rx) = channel();
         let command = params.command.as_ref().map(|c| c.join(" "));
-        let reader = reader::Reader {
-            id,
-            master: pty.master,
-            waker: wakee,
-            emulator: Arc::clone(&emulator),
-            input: input.clone(),
-            events,
-            child: pty.child,
-            process: Arc::clone(&process),
-            command,
-            tap: params.tap.unwrap_or(false),
+        #[cfg(windows)]
+        let terminal = {
+            let spawn = conpty::Spawn { program: &path, args: &args, cwd: &cwd, env, rows, cols };
+            conpty::start(spawn, id, emulator, events, command, params.tap.unwrap_or(false)).map_err(|e| format!("{program}: {e}"))?
         };
-        thread::spawn(move || reader::read(reader));
-        thread::spawn(move || reader::write(writer, input_rx));
-        let terminal = Terminal { emulator, input, master: resizer, process, _waker: waker, command: params.command.is_some(), exit_sent: false };
+        #[cfg(unix)]
+        let terminal = {
+            let spawn = pty::Spawn { program: &path, args: &args, cwd: &cwd, env, rows, cols, launcher: self.launcher.as_deref() };
+            let pty = pty::spawn(spawn).map_err(|e| format!("{program}: {e}"))?;
+            let io = |e: std::io::Error| format!("{program}: {e}");
+            let (waker, wakee) = UnixStream::pair().map_err(io)?;
+            let (writer, resizer) = (pty.master.try_clone().map_err(io)?, pty.master.try_clone().map_err(io)?);
+            let process = Arc::new(Process::new(pty.child.id()));
+            let (input, input_rx) = channel();
+            let reader = reader::Reader {
+                id,
+                master: pty.master,
+                waker: wakee,
+                emulator: Arc::clone(&emulator),
+                input: input.clone(),
+                events,
+                child: pty.child,
+                process: Arc::clone(&process),
+                command,
+                tap: params.tap.unwrap_or(false),
+            };
+            thread::spawn(move || reader::read(reader));
+            thread::spawn(move || reader::write(writer, input_rx));
+            Terminal { emulator, input, master: resizer, process, _waker: waker, command: params.command.is_some(), exit_sent: false }
+        };
+        self.next_id = id;
         self.terminals.insert(id, terminal);
         self.send_screen(id);
         Ok(TerminalCreateResult { id, name })
@@ -148,8 +173,11 @@ impl Terminals {
     pub fn resize(&mut self, params: TerminalResizeParams) -> Result<(), String> {
         let terminal = self.get(params.id)?;
         let (rows, cols) = (cells(params.rows), cells(params.cols));
+        #[cfg(windows)]
+        terminal.console.resize(rows, cols)?;
         lock(&terminal.emulator).resize(rows, cols);
         // A program that ended has no terminal size to change.
+        #[cfg(unix)]
         let _ = pty::set_size(&terminal.master, rows, cols);
         self.send_screen(params.id);
         Ok(())
@@ -181,6 +209,7 @@ impl Terminals {
     /// Closes every terminal, as quitting does: their programs are hung up,
     /// and those still running after the grace time are killed, before the
     /// server (and the threads that would kill them later) ends.
+    #[cfg(unix)]
     pub fn shutdown(&mut self) {
         // Dropping each terminal hangs its program up.
         let processes: Vec<Arc<Process>> = self.terminals.drain().map(|(_, t)| Arc::clone(&t.process)).collect();
@@ -191,6 +220,11 @@ impl Terminals {
         for process in &processes {
             process.signal(libc::SIGKILL);
         }
+    }
+
+    #[cfg(windows)]
+    pub fn shutdown(&mut self) {
+        self.terminals.clear();
     }
 
     /// Handles what a reading thread sent.
@@ -219,7 +253,7 @@ impl Terminals {
         std::mem::take(&mut self.notes)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn pid(&self, id: u32) -> Option<u32> {
         self.terminals.get(&id).map(|t| t.process.pid)
     }
@@ -241,12 +275,6 @@ fn unknown(id: u32) -> String {
     format!("There is no terminal {id}.")
 }
 
-/// `terminal.integrated.shell`, else `$SHELL`, else `/bin/sh`.
-fn shell(settings: &TerminalSettings) -> String {
-    let env = std::env::var("SHELL").unwrap_or_default();
-    [settings.shell.trim(), env.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("/bin/sh").to_string()
-}
-
 /// The folder a terminal starts in: `cwd` against the workspace, or the
 /// workspace when empty.
 fn working_folder(cwd: &str, root: &Path) -> Result<PathBuf, String> {
@@ -260,6 +288,7 @@ fn working_folder(cwd: &str, root: &Path) -> Result<PathBuf, String> {
 /// The program the terminal runs, as its shell would find it (VS Code
 /// does the same): a path with a slash from the terminal's folder, a bare
 /// name on the terminal's own PATH.
+#[cfg(unix)]
 fn find_program(program: &str, cwd: &Path, env: &[(OsString, OsString)]) -> Option<PathBuf> {
     let runnable = |path: PathBuf| {
         let mode = std::fs::metadata(&path).ok().filter(|m| m.is_file())?.permissions().mode();

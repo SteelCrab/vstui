@@ -9,8 +9,9 @@ import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
 import { printable } from "./markdown-html"
 import { isMarkdownPath } from "./markdown-links"
-import { MarkdownPreview, PreviewView } from "./markdown-preview"
-import { DEFAULT_MARKDOWN_SETTINGS, lineForRow } from "./markdown-render"
+import { type MarkdownPreview, PreviewView } from "./markdown-preview"
+import { lineForRow } from "./markdown-render"
+import { MarkdownUi, PREVIEW_DELAY_MS } from "./markdown-ui"
 import { pickMenu, type MenuHost } from "./menu-host"
 import type { RpcClient } from "./rpc"
 import { color, currentTheme, theme } from "./theme"
@@ -36,6 +37,10 @@ class Draft extends TextareaRenderable {
 
 export class WorkspaceMarkdown extends BoxRenderable {
   private readonly reader: PreviewView
+  private readonly markdown: MarkdownUi
+  private imageSupport = false
+  private splitOrigin?: "edit" | "preview"
+  private previewTimer?: ReturnType<typeof setTimeout>
   private readonly editor: Draft
   private file?: WorkspaceFilePreview
   private loading = 0
@@ -46,13 +51,36 @@ export class WorkspaceMarkdown extends BoxRenderable {
   private ending = "\n"
   private modified: boolean | undefined = false
   private saving = false
-  private confirmation?: { selected: number; done?: () => void }
+  private confirmation?: { selected: number; done?: () => void; cancel?: () => void }
   private previewScroll = 0
   private status = ""
   private readonly toolbar: DocumentToolbar
   private readonly titles: WorkspaceGraphic[] = []
   private outline?: { top: number; selected: number }
   private columns = 76
+  besideChat = false
+  private chatFocused = false
+
+  get ownsInput(): boolean {
+    return this.visible && (!this.besideChat || !this.chatFocused || !!this.confirmation)
+  }
+
+  focusSide(chat: boolean): void {
+    if (!this.besideChat || this.confirmation || this.chatFocused === chat) return
+    this.chatFocused = chat
+    if (chat) this.editor.blur()
+    else if (this.editor.visible) this.editor.focus()
+    this.changed()
+  }
+
+  toggleChat(): void {
+    if (this.confirmation || this.saving) return
+    this.besideChat = !this.besideChat
+    this.chatFocused = this.besideChat
+    if (this.chatFocused) this.editor.blur()
+    else if (this.editor.visible) this.editor.focus()
+    this.changed()
+  }
 
   constructor(
     ctx: RenderContext,
@@ -91,14 +119,28 @@ export class WorkspaceMarkdown extends BoxRenderable {
         if (p && !this.confirmation) this.edit(lineForRow(p.doc, p.scroll + row))
       },
     })
-    this.editor = new Draft(ctx, {
-      visible: false, flexGrow: 1, marginLeft: 1, marginRight: 1, wrapMode: "word",
+    this.markdown = new MarkdownUi({
+      rpc, root,
+      settings: () => ({}),
+      buffer: () => undefined,
+      images: () => ({ enabled: this.images && this.reader.imagesEnabled(), cellAspect: this.reader.cellAspect() }),
+      readImage: path => isArtworkPath(path) ? this.read(path) : Promise.resolve(null),
+      run: async task => {
+        await task()
+        if (!this.isDestroyed) this.reader.requestRender()
+      },
     })
-    this.add(this.reader)
+    this.editor = new Draft(ctx, {
+      visible: false, flexGrow: 1, flexBasis: 0, marginLeft: 1, marginRight: 1, wrapMode: "word",
+    })
+    this.reader.width = "auto"
+    this.reader.flexBasis = 0
     this.add(this.editor)
+    this.add(this.reader)
     this.onMouseDown = e => {
       if (e.button !== 0) return
       const action = this.toolbar.hit(e.x, e.y)
+      if (action !== "chat") this.focusSide(false)
       if (action) void this.act(action)
     }
     this.onMouseMove = e => this.toolbar.highlight(this.toolbar.hit(e.x, e.y))
@@ -106,6 +148,8 @@ export class WorkspaceMarkdown extends BoxRenderable {
   }
 
   protected override destroySelf(): void {
+    clearTimeout(this.previewTimer)
+    this.markdown.dispose()
     this.toolbar.dispose()
     for (const title of this.titles) title.dispose()
     super.destroySelf()
@@ -122,6 +166,12 @@ export class WorkspaceMarkdown extends BoxRenderable {
   private edited(): void {
     this.modified = undefined
     this.status = ""
+    if (this.splitOrigin && !this.previewTimer) {
+      this.previewTimer = setTimeout(() => {
+        this.previewTimer = undefined
+        if (this.splitOrigin && !this.isDestroyed) this.refreshPreview()
+      }, PREVIEW_DELAY_MS)
+    }
     this.requestRender()
   }
 
@@ -133,11 +183,20 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.top = top
     this.width = Math.max(1, width)
     this.height = Math.max(1, height)
-    const limit = this.file ? width : READING_WIDTH
+    this.arrange(width, height)
+  }
+
+  private arrange(width: number, height: number): void {
+    const wide = !!this.splitOrigin && width >= 68
+    this.flexDirection = wide ? "row" : "column"
+    this.reader.marginLeft = wide ? 1 : 0
+    this.reader.marginTop = this.splitOrigin && !wide ? 1 : 0
+    const limit = this.file ? width : wide ? 2 * READING_WIDTH + 3 : READING_WIDTH
     const padding = Math.max(1, Math.floor((width - limit - 2) / 2))
     this.paddingLeft = padding
     this.paddingRight = Math.max(padding, width - limit - 2 - padding)
-    this.columns = Math.max(1, Math.min(limit, width - 4))
+    const columns = Math.min(limit, width - 4)
+    this.columns = Math.max(1, wide ? Math.floor((columns - 3) / 2) : columns)
     this.paddingTop = height >= 16 ? 4 : 3
   }
 
@@ -220,6 +279,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (this.stale(request)) return preview.image?.dispose()
     this.file?.destroyRecursively()
     this.inlineType = extension.slice(1).toUpperCase()
+    this.chatFocused = false
     this.file = new WorkspaceFilePreview(this._ctx, preview, line)
     this.add(this.file)
     this.path = path
@@ -228,8 +288,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.editor.blur()
     this.editor.setText("")
     this.editor.visible = this.reader.visible = false
-    this.reader.preview = null
-    this.reader.forgetPress()
+    this.clearPreview()
     this.outline = this.confirmation = undefined
     this.modified = false
     this.backgroundColor = color(currentTheme().workspace["chat.background"] ?? theme.bg)
@@ -257,7 +316,8 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.baseline = raw.slice(this.bom.length).replace(/\r\n?/g, "\n")
     this.editor.setText(this.baseline)
     this.editor.setCursor(Number.isSafeInteger(line) ? Math.max(0, Math.min(this.editor.lineCount - 1, line - 1)) : 0, 0)
-    this.reader.preview = new MarkdownPreview(path, true, { settings: () => DEFAULT_MARKDOWN_SETTINGS })
+    this.clearPreview()
+    this.reader.preview = this.markdown.create(path, true, false)
     this.backgroundColor = color(currentTheme().workspace["chat.background"] ?? theme.bg)
     this.outline = undefined
     this.previewScroll = 0
@@ -265,9 +325,18 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.modified = create
     this.confirmation = undefined
     this.visible = true
+    this.chatFocused = false
     if (create) this.edit(0)
     else this.preview()
     this.changed()
+  }
+
+  private clearPreview(): void {
+    this.endSplit()
+    this.reader.clearImages()
+    this.reader.preview = null
+    this.reader.forgetPress()
+    this.markdown.dispose()
   }
 
   private follow(p: MarkdownPreview, link: number): void {
@@ -275,7 +344,27 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (href?.startsWith("#") && p.revealFragment(href.slice(1))) this.reader.requestRender()
   }
 
+  private endSplit(): void {
+    if (!this.splitOrigin) return
+    clearTimeout(this.previewTimer)
+    this.previewTimer = undefined
+    this.splitOrigin = undefined
+    this.arrange(this.width, this.height)
+  }
+
+  private toggleSplit(): void {
+    if (this.splitOrigin) return this.splitOrigin === "edit" ? this.edit() : this.preview()
+    const editing = this.editor.visible
+    if (!editing) this.edit()
+    this.splitOrigin = editing ? "edit" : "preview"
+    this.reader.visible = true
+    this.arrange(this.width, this.height)
+    this.refreshPreview(true)
+  }
+
   private edit(line?: number): void {
+    const wasEditing = this.editor.visible
+    this.endSplit()
     this.outline = undefined
     this.reader.forgetPress()
     const palette = currentTheme().workspace
@@ -287,22 +376,39 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.editor.focusedBackgroundColor = this.editor.backgroundColor = color(palette["chat.background"] ?? theme.bg)
     const p = this.reader.preview
     if (line !== undefined) this.editor.setCursor(line, 0)
-    else if (p && p.scroll !== this.previewScroll) this.editor.setCursor(p.topLine(), 0)
+    else if (!wasEditing && p && p.scroll !== this.previewScroll) this.editor.setCursor(p.topLine(), 0)
     this.editor.focus()
     this.requestRender()
   }
 
   private preview(): void {
-    const p = this.reader.preview
-    if (!p) return
+    this.endSplit()
     this.editor.blur()
     this.editor.visible = false
     this.reader.visible = true
-    p.resize(this.columns, Math.max(1, this.height - (this.height >= 16 ? 4 : 3)))
+    this.refreshPreview(true)
+  }
+
+  private refreshPreview(opening = false): void {
+    const p = this.reader.preview
+    if (!p) return
+    if (opening) {
+      const available = this.height - (this.height >= 16 ? 4 : 3)
+      const stacked = this.splitOrigin && this.width < 68
+      p.resize(this.columns, stacked ? Math.floor((available - 1) / 2) : available)
+    }
     const draft = this.editor.plainText
-    if (p.text !== draft) p.setText(draft, p.version + 1)
-    p.revealLine(this.editor.logicalCursor.row)
+    const changed = p.text !== draft
+    if (changed) p.setText(draft, p.version + 1)
+    p.cursorLine = this.editor.logicalCursor.row
+    if (opening) p.revealLine(p.cursorLine)
+    else {
+      const block = p.markedRows()
+      if (block && (block.from < p.scroll || block.from >= p.scroll + p.height)) p.scrollTo(block.from)
+    }
     this.previewScroll = p.scroll
+    if (opening || changed) this.markdown.pumpImages()
+    this.reader.requestRender()
     this.requestRender()
   }
 
@@ -341,11 +447,11 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (this.saving) return
     this.loading++
     this.visible = false
+    this.besideChat = this.chatFocused = false
     this.file?.destroyRecursively()
     this.file = undefined
     this.editor.blur()
-    this.reader.preview = null
-    this.reader.forgetPress()
+    this.clearPreview()
     this.outline = undefined
     this.toolbar.highlight()
     this.path = this.baseline = ""
@@ -356,14 +462,16 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.changed()
   }
 
-  close(onClosed?: () => void): void {
-    if (this.saving) return
+  close(onClosed?: () => void, onCancel?: () => void): void {
+    if (this.saving) return onCancel?.()
     if (!this.dirty) {
       this.discard()
       return onClosed?.()
     }
+    this.focusSide(false)
     this.outline = undefined
-    this.confirmation = this.confirmation && !onClosed ? undefined : { selected: 0, done: onClosed }
+    this.confirmation?.cancel?.()
+    this.confirmation = this.confirmation && !onClosed ? undefined : { selected: 0, done: onClosed, cancel: onCancel }
     this.requestRender()
   }
 
@@ -375,17 +483,20 @@ export class WorkspaceMarkdown extends BoxRenderable {
   }
 
   private actions(): Action[] {
-    if (this.file) return this.file.actions()
+    if (this.file) return ["chat", ...this.file.actions()]
     if (this.confirmation) return ["save", "discard", "cancel"]
-    if (this.editor.visible) return ["preview", "save", "close"]
-    return this.reader.preview?.doc.headings.length ? ["outline", "edit", "save", "close"] : ["edit", "save", "close"]
+    if (this.editor.visible) return ["chat", "split", "preview", "save", "close"]
+    return this.reader.preview?.doc.headings.length ? ["outline", "chat", "split", "edit", "save", "close"] : ["chat", "split", "edit", "save", "close"]
   }
 
   private async act(action: Action): Promise<void> {
     if (this.saving || !this.visible) return
+    this.reader.closeZoom()
+    if (action === "chat") return this.toggleChat()
     if (this.file) return action === "close" ? this.close() : this.file.toggle()
     switch (action) {
       case "outline": return this.toggleOutline()
+      case "split": return this.toggleSplit()
       case "edit": return this.edit()
       case "preview": return this.preview()
       case "cancel":
@@ -393,7 +504,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
       case "discard":
       case "save": {
         const confirmation = this.confirmation
-        if (action === "save" && !await this.save()) return
+        if (action === "save" && !await this.save()) return confirmation?.cancel?.()
         if (confirmation && !this.isDestroyed) {
           this.discard()
           confirmation.done?.()
@@ -404,7 +515,9 @@ export class WorkspaceMarkdown extends BoxRenderable {
 
   async key(k: KeyInput): Promise<void> {
     if (!this.visible) return
+    if (this.reader.closeZoom() && k.name === "escape") return
     if (k.name === "escape") return this.outline ? this.toggleOutline() : this.close()
+    if (k.ctrl && k.name === "l") return this.toggleChat()
     if (this.file) return this.file.key(k)
     if ((k.ctrl || k.super) && k.name === "s") return this.act("save")
     if (this.confirmation) {
@@ -415,6 +528,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
       }
       return
     }
+    if ((k.ctrl || k.super) && k.name === "\\") return this.act("split")
     if ((k.ctrl || k.super) && k.name === "p") return this.act(this.editor.visible ? "preview" : "edit")
     if (this.editor.visible) {
       this.editor.apply(k)
@@ -471,7 +585,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.toggleOutline()
   }
 
-  private drawDocument(buf: OptimizedBuffer, p: MarkdownPreview, cols: number): void {
+  private drawDocument(buf: OptimizedBuffer, p: MarkdownPreview, cols: number): boolean {
     const { x, y, width: cells, height } = this.reader
     const palette = currentTheme().workspace
     const background = palette["chat.background"] ?? theme.bg
@@ -493,7 +607,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
         if (active) fill(buf, x, row, cells, 1, surface)
         text(buf, x + 1 + indent, row, (active ? "› " : "  ") + h.text, cols - indent, active ? color(accent) : fg, surface, active || h.level === 1)
       }
-    } else {
+    } else if (!this.reader.zoomed) {
       for (let r = 0; r < height; r++) {
         const row = p.scroll + r
         const line = p.doc.lines[row]
@@ -530,12 +644,25 @@ export class WorkspaceMarkdown extends BoxRenderable {
       }
     }
     for (let i = used; i < this.titles.length; i++) this.titles[i]!.hide()
+    return !this.outline
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     super.renderSelf(buf)
+    const enabled = this.images && this.reader.imagesEnabled()
+    if (this.reader.visible && this.reader.preview && this.imageSupport !== enabled) {
+      this.imageSupport = enabled
+      this.markdown.relayoutAll()
+    }
     const note = this.confirmation ? t("Save changes to {0} file before leaving this window?", 1) : this.file?.note ?? this.status
-    const selected = this.confirmation?.selected ?? (this.outline ? 0 : -1)
-    this.toolbar.draw(buf, this.actions(), this.fileName, this.dirty, selected, printable(note))
+    if (this.splitOrigin) {
+      const divider = color(currentTheme().workspace["composer.background"] ?? theme.panel)
+      const { x, y, width, height } = this.reader
+      if (this.width >= 68) fill(buf, x - 1, y, 1, height, divider)
+      else fill(buf, x, y - 1, width, 1, divider)
+    }
+    const actions = this.actions()
+    const selected = this.confirmation?.selected ?? (this.outline ? actions.indexOf("outline") : this.splitOrigin ? actions.indexOf("split") : this.besideChat ? actions.indexOf("chat") : -1)
+    this.toolbar.draw(buf, actions, this.fileName, this.dirty, selected, printable(note))
   }
 }

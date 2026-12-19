@@ -9,6 +9,7 @@ import { App, type AppOptions } from "../src/app"
 import { Conversations } from "../src/agent-workspace"
 import { ChatHistory } from "../src/chat-history"
 import { Projects } from "../src/projects"
+import { SavedLayouts } from "../src/saved-layouts"
 import { killGroup } from "../src/rpc"
 import { processLauncher, type HostConnection } from "../src/extensions/client"
 import { currentLocale, setMessages } from "../src/l10n"
@@ -166,6 +167,150 @@ describe("app", () => {
     await until(t, f => app.current?.root === other && f.includes("newer saved draft"), "selected retained chat")
   })
 
+  test("project rows keep ordered tab slots, restore the selected tab and add to the destination only", async () => {
+    const { app, t, config, local } = await setup()
+    t.resize(152, 36)
+    const other = realpathSync(tempDir("vstui-tabs-"))
+    const settings = join(config, "settings.json")
+    const projects = new Projects(settings)
+    projects.visit(other)
+    projects.rename(other, "Rover")
+    projects.visit(local)
+    projects.rename(local, "Home")
+    const store = new SavedLayouts(settings, other)
+    const topic = crypto.randomUUID()
+    const terminal = crypto.randomUUID()
+    const blank = crypto.randomUUID()
+    store.saveCurrent({
+      tabs: [{ id: blank, provider: "codex" }, { id: terminal, terminal: true, terminalTitle: "Console", provider: "claude" },
+        { id: topic, provider: "claude" }],
+      active: terminal, tree: { tab: terminal }, details: false, view: "chat",
+    })
+    const chat = new Conversations()
+    chat.restore([{ id: topic, provider: "claude" }], topic, () => undefined)
+    chat.active.customTitle = "Topic"
+    chat.active.input.set("saved draft")
+    const history = new ChatHistory(settings, other)
+    history.track(chat)
+    history.flush()
+    const click = async (title: string, target = title) => {
+      const rows = (await shows(t, title)).split("\n")
+      const y = rows.findIndex(line => line.includes(title))
+      const x = rows[y]!.indexOf(target)
+      expect(x).toBeGreaterThanOrEqual(0)
+      await t.mockMouse.click(x, y)
+    }
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("home draft")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await click("Rover", "▸")
+    const frame = await shows(t, "Console")
+    const consoleRow = frame.split("\n").find(line => line.includes("Console"))!
+    expect(consoleRow).toContain("✓")
+    expect(frame.indexOf("Console")).toBeLessThan(frame.indexOf("Topic"))
+    expect(frame).not.toContain("saved draft")
+    expect(frame.split("\n").some(line => line.includes("Console") && line.includes("◫"))).toBe(false)
+    await click("Topic")
+    await until(t, f => app.current?.root === other && f.includes("saved draft"), "selected topic")
+    await click("Home")
+    await until(t, f => app.current?.root === local && f.includes("home draft"), "home draft")
+    expect(store.current()?.active).toBe(topic)
+    await click("Rover")
+    const restored = await until(t, f => app.current?.root === other && f.includes("saved draft"), "restored topic")
+    expect(restored).toContain("Console")
+    expect(restored).not.toContain("home draft")
+    await click("Home", "✎")
+    await until(t, f => app.current?.root === local && f.includes("What would you like"), "new home chat")
+    await t.mockInput.typeText("second home draft")
+    await shows(t, "second home draft")
+    await click("Rover", "✎")
+    await until(t, f => app.current?.root === other && f.includes("What would you like"), "new rover chat")
+    await t.mockInput.typeText("second rover draft")
+    await shows(t, "second rover draft")
+    await click("Home")
+    await until(t, f => app.current?.root === local && f.includes("second home draft"), "new home chat restored")
+    const saved = store.current()!
+    expect(saved.tabs.slice(1).map(tab => tab.id)).toEqual([blank, terminal, topic])
+    expect(saved.active).toBe(saved.tabs[0]!.id)
+    expect(new SavedLayouts(settings, local).current()?.tabs).toHaveLength(2)
+  })
+
+  test("project switching asks before stopping a running shell and cancellation leaves it interactive", async () => {
+    const { app, t, config, local } = await setup(undefined, {}, false, {
+      "terminal.integrated.shell": "/bin/sh", "terminal.integrated.env": { PS1: "$ ", ENV: null },
+    })
+    t.resize(126, 36)
+    const other = realpathSync(tempDir("vstui-protected-"))
+    const projects = new Projects(join(config, "settings.json"))
+    projects.visit(other)
+    projects.rename(other, "Rover")
+    projects.visit(local)
+    const click = async (title: string) => {
+      const rows = (await shows(t, title)).split("\n")
+      const y = rows.findIndex(line => line.includes(title))
+      await t.mockMouse.click(rows[y]!.indexOf(title), y)
+    }
+    await shows(t, "What would you like")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await shows(t, "Rover")
+    await click(">_")
+    await shows(t, "1: sh")
+    await t.mockInput.typeText("V=72")
+    t.mockInput.pressEnter()
+    await shows(t, "V=72")
+    await click("Rover")
+    await shows(t, "Switch projects and stop running terminals?")
+    t.mockInput.pressEnter()
+    await until(t, f => f.includes("1: sh") && !f.includes("Cancel"), "project switch canceled")
+    expect(app.current?.root).toBe(local)
+    await t.mockInput.typeText("echo $((V+3))")
+    t.mockInput.pressEnter()
+    await shows(t, "75")
+    await click("Rover")
+    await shows(t, "Switch projects and stop running terminals?")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, f => app.current?.root === other && f.includes("What would you like") && !f.includes("TERMINAL"), "Rover opens")
+  })
+
+  test("the Projects plus opens a filterable folder list and confirms a nested folder without adding a chat", async () => {
+    const { app, t, config, local } = await setup()
+    const child = join(local, "sample child")
+    mkdirSync(join(child, "nested"), { recursive: true })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("unchanged")
+    t.mockInput.pressKey("b", { ctrl: true })
+    const click = async (label: string, target = label) => {
+      const rows = (await shows(t, label)).split("\n")
+      const y = rows.findIndex(row => row.includes(label))
+      const x = rows[y]!.indexOf(target)
+      expect(x).toBeGreaterThan(0)
+      await t.mockMouse.click(x, y)
+    }
+    await click("Projects", "+")
+    const list = await shows(t, "sample child/")
+    expect(list).toContain("Open this folder")
+    expect(list).not.toContain("local.txt")
+    t.mockInput.pressEscape()
+    await until(t, f => f.includes("unchanged") && !f.includes("Open this folder"), "folder picker dismissed")
+    await t.mockMouse.moveTo(70, 10)
+    await click("Projects", "+")
+    await shows(t, "sample child/")
+    await t.mockInput.typeText("sample")
+    t.mockInput.pressEnter()
+    await shows(t, "nested/")
+    await click("..")
+    await click("sample child/")
+    await shows(t, "nested/")
+    expect(app.current?.root).toBe(local)
+    t.mockInput.pressEnter()
+    await until(t, f => app.current?.root === child && f.includes("What would you like") && f.includes("Projects"), "selected directory")
+    expect(new Projects(join(config, "settings.json")).list()[0]?.path).toBe(child)
+    await app.switchTo({ kind: "local", path: local })
+    await shows(t, "unchanged")
+    expect(new SavedLayouts(join(config, "settings.json"), local).current()?.tabs).toHaveLength(1)
+  })
+
   test("project picker switches folders, restores independent drafts and persists its icon", async () => {
     const { t, app, local, config } = await setup()
     const other = realpathSync(tempDir("vstui-secondary-"))
@@ -191,7 +336,7 @@ describe("app", () => {
     expect(JSON.parse(readFileSync(join(config, "projects.json"), "utf8"))[0].icon).toBe("CAT")
     await t.mockInput.typeText("Open Folder")
     t.mockInput.pressEnter()
-    await shows(t, "Enter to confirm")
+    await shows(t, "Open this folder")
     await t.mockInput.typeText(other)
     t.mockInput.pressEnter()
     const next = await until(t, f => app.current?.root === other && f.includes("What would you like"), "other project")
@@ -327,9 +472,13 @@ describe("app", () => {
     await renamed("Release")
 
     input.pressKey("r", { ctrl: true })
-    await shows(t, "✎")
     await input.typeText("Rel")
-    await click(await shows(t, "✎"), "✎")
+    const isMatch = (row: string) => row.includes("Release") && row.lastIndexOf("✎") > row.indexOf("Release")
+    const list = await until(t, f => f.split("\n").some(isMatch), "the rename action in the chat list")
+    const rows = list.split("\n")
+    const y = rows.findIndex(isMatch)
+    const row = rows[y]!
+    await t.mockMouse.click(Bun.stringWidth(row.slice(0, row.lastIndexOf("✎"))), y)
     await editing()
     await input.typeText("Planning")
     input.pressEnter()

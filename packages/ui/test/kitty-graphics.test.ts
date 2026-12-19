@@ -59,6 +59,10 @@ for (const mode of ["error", "unrelated", "timeout", "interrupt"] as const) {
 
 test("redirected UI output fails before probing while help and argument errors stay usable", () => {
   const launch = (...args: string[]) => Bun.spawnSync([process.execPath, main, "--locale", "en", ...args], { stdin: "ignore" })
+  const version = launch("--version")
+  expect(version.exitCode).toBe(0)
+  expect(version.stdout.toString().trim()).toBe("vstui " + require("../package.json").version)
+  expect(launch("--text").exitCode).toBe(1)
   const redirected = launch()
   expect(redirected.exitCode).toBe(1)
   expect(redirected.stdout.byteLength).toBe(0)

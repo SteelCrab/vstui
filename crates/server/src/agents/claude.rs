@@ -18,11 +18,12 @@ pub struct ClaudeParser {
     text: Paragraphs,
     usage: super::usage::ClaudeUsage,
     images: super::images::ToolImages,
+    subagents: super::subagents::Subagents,
 }
 
 impl ClaudeParser {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, streamed: false, message_id: None, text: Paragraphs::default(), usage: Default::default(), images: Default::default() }
+        Self { root, streamed: false, message_id: None, text: Paragraphs::default(), usage: Default::default(), images: Default::default(), subagents: Default::default() }
     }
 
     /// What one line says. Lines that are not JSON, or of kinds the view
@@ -31,32 +32,42 @@ impl ClaudeParser {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
+        // Nested replies, tools and deltas share stdout with the parent.
+        // They must not affect its transcript, streaming cursor or token count.
+        if !v["parent_tool_use_id"].is_null() {
+            return Vec::new();
+        }
         let str_of = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(String::from);
         match v.get("type").and_then(Value::as_str) {
             Some("system") if str_of(&v, "subtype").as_deref() == Some("init") => {
                 str_of(&v, "session_id").map(Parsed::Session).into_iter().collect()
             }
+            Some("system") => self.subagents.claude_task(&v).into_iter().collect(),
+            Some("rate_limit_event") => super::usage::claude_quotas(&v["rate_limit_info"]),
             Some("stream_event") => self.stream_event(&v["event"]),
             Some("user") => {
                 // Claude reports tool results as user turns. Do not echo attached images.
                 let mut out = Vec::new();
+                let mut child_result = false;
                 if let Some(blocks) = v["message"]["content"].as_array() {
                     for block in blocks {
                         if block["type"] == "tool_result" {
-                            self.images.collect(&block["content"], &mut out);
+                            if self.subagents.claude_result(block, &v["tool_use_result"], &mut out) {
+                                child_result = true;
+                            } else {
+                                self.images.collect(&block["content"], &mut out);
+                            }
                         }
                     }
                 }
-                if out.is_empty() {
+                if !child_result && out.is_empty() {
                     self.images.collect(&v["tool_use_result"]["content"], &mut out);
                 }
                 out
             }
             Some("assistant") => {
                 let mut out = self.assistant(&v["message"]);
-                if v["parent_tool_use_id"].is_null() {
-                    out.extend(self.usage.message(&v["message"]));
-                }
+                out.extend(self.usage.message(&v["message"]));
                 out
             }
             Some("result") => {
@@ -77,11 +88,13 @@ impl ClaudeParser {
     fn stream_event(&mut self, event: &Value) -> Vec<Parsed> {
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => {
+                self.usage.start(&event["message"]);
                 self.streamed = false;
                 self.message_id = event["message"]["id"].as_str().map(String::from);
                 self.text.new_message();
                 Vec::new()
             }
+            Some("message_delta") => self.usage.delta(&event["usage"]).into_iter().collect(),
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                 self.streamed = true;
                 let delta = event["delta"]["text"].as_str().unwrap_or_default();
@@ -107,10 +120,17 @@ impl ClaudeParser {
         for block in blocks {
             match block.get("type").and_then(Value::as_str) {
                 Some("text") if !self.streamed => out.extend(self.text.add(block["text"].as_str().unwrap_or_default())),
+                Some("tool_use") if matches!(block["name"].as_str(), Some("Agent" | "Task")) => {
+                    out.extend(self.subagents.claude_start(block));
+                }
                 Some("tool_use") => {
                     self.text.tool();
                     let name = block["name"].as_str().unwrap_or("Tool").to_string();
-                    let detail = tool_detail(&self.root, &block["input"]);
+                    let detail = if name == "AskUserQuestion" {
+                        question_detail(&block["input"]).unwrap_or_default()
+                    } else {
+                        tool_detail(&self.root, &block["input"])
+                    };
                     out.push(Parsed::Event(AgentEvent::Tool { name, detail }));
                 }
                 _ => {}
@@ -118,6 +138,27 @@ impl ClaudeParser {
         }
         out
     }
+}
+
+/// The CLI runs headless. A single choice can be answered in a follow-up
+/// turn. Keep only its visible labels, never arbitrary tool arguments.
+fn question_detail(input: &Value) -> Option<String> {
+    let [item] = input["questions"].as_array()?.as_slice() else {
+        return None;
+    };
+    if !item["multiSelect"].is_null() && item["multiSelect"] != false {
+        return None;
+    }
+    let question = item["question"].as_str()?;
+    let choices = item["options"].as_array()?;
+    if question.len() > 2048 || !(2..=8).contains(&choices.len()) {
+        return None;
+    }
+    let options: Vec<&str> = choices
+        .iter()
+        .map(|option| option["label"].as_str().filter(|label| label.len() <= 1024))
+        .collect::<Option<_>>()?;
+    Some(serde_json::json!({ "question": question, "options": options }).to_string())
 }
 
 /// The input field a tool line shows: the file, command or pattern.
@@ -174,6 +215,30 @@ mod tests {
     }
 
     #[test]
+    fn synchronous_tasks_finish_only_once_and_shell_tasks_are_not_subagents() {
+        use vstui_protocol::SubagentStatus::*;
+        let events = parse(&[
+            r#"{"type":"system","subtype":"task_started","task_id":"sh","task_type":"local_bash","description":"private command"}"#,
+            r#"{"type":"system","subtype":"task_updated","task_id":"sh","patch":{"status":"completed"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"one","name":"Task","input":{"description":"Review\nprivate","prompt":"private"}},{"type":"tool_use","id":"two","name":"Agent","input":{"subagent_type":"test"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"one","content":"private reply"},{"type":"tool_result","tool_use_id":"two","is_error":true,"content":"private error"}]}}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"not-an-agent","tool_use_id":"two","status":"completed"}"#,
+        ]);
+        let child = |id: &str, label: &str, status| Parsed::Event(AgentEvent::Subagent { id: id.into(), label: label.into(), status });
+        assert_eq!(events, [child("one", "Review", Running), child("two", "test", Running), child("one", "Review", Completed), child("two", "test", Failed)]);
+    }
+
+    #[test]
+    fn asynchronous_launch_is_not_completion_and_stopped_tasks_preserve_their_label() {
+        use vstui_protocol::SubagentStatus::*;
+        let child = |status| Parsed::Event(AgentEvent::Subagent { id: "tool".into(), label: "Inspect".into(), status });
+        let mut parser = ClaudeParser::new(PathBuf::new());
+        assert_eq!(parser.line(r#"{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"task","tool_use_id":"tool","description":"Inspect"}"#), [child(Running)]);
+        assert!(parser.line(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool"}]},"tool_use_result":{"isAsync":true,"status":"async_launched"}}"#).is_empty());
+        assert_eq!(parser.line(r#"{"type":"system","subtype":"task_notification","task_id":"task","status":"stopped"}"#), [child(Stopped)]);
+    }
+
+    #[test]
     fn text_deltas_stream_and_the_full_message_is_not_repeated() {
         let lines = [
             r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}},"session_id":"3f2a-11"}"#,
@@ -217,6 +282,28 @@ mod tests {
         let whole =
             |id: &str, t: &str| format!(r#"{{"type":"assistant","message":{{"id":"{id}","content":[{{"type":"text","text":"{t}"}}]}}}}"#);
         assert_eq!(parse(&[&whole("m1", "One."), &whole("m2", "Two.")]), [text("One."), text("\n\nTwo.")]);
+    }
+
+    #[test]
+    fn questions_keep_only_one_prompt_and_its_single_choice_labels() -> Result<(), serde_json::Error> {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Which?","options":[{"label":"A","description":"private"},{"label":"B"}]}],"command":"private"}}]}}"#;
+        let parsed = parse(&[line]);
+        let [Parsed::Event(AgentEvent::Tool { name, detail })] = parsed.as_slice() else {
+            panic!("expected one question tool event, got {parsed:?}");
+        };
+        assert_eq!(name, "AskUserQuestion");
+        assert_eq!(
+            serde_json::from_str::<Value>(detail)?,
+            serde_json::json!({"question":"Which?","options":["A","B"]})
+        );
+        let mut input =
+            serde_json::from_str::<Value>(line)?["message"]["content"][0]["input"].take();
+        input["questions"][0]["multiSelect"] = true.into();
+        assert_eq!(question_detail(&input), None);
+        input["questions"][0]["multiSelect"] = false.into();
+        input["questions"][0]["options"][1]["label"] = Value::Null;
+        assert_eq!(question_detail(&input), None);
+        Ok(())
     }
 
     #[test]

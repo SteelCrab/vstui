@@ -263,6 +263,18 @@ describe("the palette's when clauses", () => {
   const editorActions = ["editor.action.formatDocument", "editor.action.rename", "actions.find", "editor.action.revealDefinition", "editor.debug.action.toggleBreakpoint"]
   const debugging = ["workbench.action.debug.continue", "workbench.action.debug.stepOver", "workbench.action.debug.pause", "workbench.action.debug.stop"]
 
+  test("chat editing and onboarding commands respect the active view and host", () => {
+    const chat = { focus: "chat", chatInputFocus: true } as const
+    expect(listed(chat)).toContain("vstui.chat.welcome")
+    expect(listed(chat)).toContain("vstui.chat.deleteLine")
+    expect(listed({ ...chat, remote: true })).not.toContain("vstui.chat.welcome")
+    expect(listed({ ...chat, remote: true })).toContain("vstui.chat.deleteLine")
+    for (const id of ["vstui.chat.welcome", "vstui.chat.deleteLine"]) {
+      expect(listed()).not.toContain(id)
+      expect(listed({ ...chat, chatInputFocus: false })).not.toContain(id)
+    }
+  })
+
   test("nothing open: no editor, Markdown, debugging, terminal or running task commands", () => {
     const ids = listed()
     for (const id of [...markdownPreview, ...markdownEditor, "markdown.preview.refresh", ...editorActions, ...debugging]) expect(ids, id).not.toContain(id)

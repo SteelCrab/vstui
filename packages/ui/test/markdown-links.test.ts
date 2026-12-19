@@ -78,7 +78,7 @@ describe("imagePath", () => {
     expect(imagePath("/assets/logo.png", "/ws/docs/x.md", "/ws")).toBe("/ws/assets/logo.png")
     expect(imagePath("a%20b.png", "/ws/x.md", "/ws")).toBe("/ws/a b.png")
     expect(imagePath("file:///tmp/a.png", "/ws/x.md", "/ws")).toBe("/tmp/a.png")
-    for (const src of ["https://img.shields.io/x.svg", "http://x/a.png", "data:image/png;base64,AAAA", "", "  "]) {
+    for (const src of ["//img.shields.io/x.svg", "https://img.shields.io/x.svg", "http://x/a.png", "data:image/png;base64,AAAA", "", "  "]) {
       expect(imagePath(src, "/ws/x.md", "/ws")).toBeNull()
     }
   })

@@ -5,28 +5,36 @@
 //! which the output alone does not tell when a background job keeps the
 //! terminal open.
 
-use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
-use std::process::Child;
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::io::Write;
+use std::sync::mpsc::Receiver;
+use std::sync::Mutex;
+use std::time::Duration;
+#[cfg(unix)]
+use std::{
+    fs::File,
+    io::{self, Read},
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    process::Child,
+    sync::{Arc, mpsc::Sender},
+    thread,
+    time::Instant,
+};
 
-use super::Output;
 use super::emulator::Emulator;
-use super::pty::Process;
+#[cfg(unix)]
+use super::{Output, pty::Process};
+#[cfg(unix)]
 use crate::Event;
 
 /// The shortest time between two screens of a terminal.
 pub const FRAME: Duration = Duration::from_millis(16);
 /// How long output is still read after the program exited while something
 /// else keeps the terminal open (node-pty waits about as long).
+#[cfg(unix)]
 const DRAIN: Duration = Duration::from_millis(150);
 
 /// What the reading thread works with.
+#[cfg(unix)]
 pub struct Reader {
     pub id: u32,
     pub master: File,
@@ -45,6 +53,7 @@ pub struct Reader {
 }
 
 /// What `poll` saw.
+#[cfg(unix)]
 struct Ready {
     output: bool,
     closed: bool,
@@ -53,6 +62,7 @@ struct Ready {
 
 /// Waits until the master, the waker or the exit watcher has something, or
 /// `timeout`. A watcher of `None` is not watched.
+#[cfg(unix)]
 fn wait(master: &File, waker: &UnixStream, exit: Option<&UnixStream>, timeout: Option<Duration>) -> io::Result<Ready> {
     let pollfd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     // poll skips an entry whose fd is negative.
@@ -66,6 +76,7 @@ fn wait(master: &File, waker: &UnixStream, exit: Option<&UnixStream>, timeout: O
 }
 
 /// The earlier of two optional times.
+#[cfg(unix)]
 fn earliest(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -76,6 +87,7 @@ fn earliest(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
 /// Reads until the program closes the terminal, the program exits (and
 /// what it left is read), or the terminal is closed; then reaps the program
 /// and reports its exit, unless closed.
+#[cfg(unix)]
 pub fn read(mut r: Reader) {
     let send = |output: Output| {
         let _ = r.events.send(Event::Terminal(output));
@@ -184,6 +196,7 @@ pub fn read(mut r: Reader) {
 
 /// Reads and drops output until the terminal is closed or nothing has it
 /// open.
+#[cfg(unix)]
 fn read_on(master: &File, waker: &UnixStream, buf: &mut [u8]) {
     loop {
         let ready = match wait(master, waker, None, None) {
@@ -207,7 +220,7 @@ fn read_on(master: &File, waker: &UnixStream, buf: &mut [u8]) {
 
 /// Takes the bytes as text; a char cut at the end waits for the rest,
 /// unless `all`. Bytes that are not UTF-8 become U+FFFD.
-fn take_text(bytes: &mut Vec<u8>, all: bool) -> String {
+pub(super) fn take_text(bytes: &mut Vec<u8>, all: bool) -> String {
     let cut = if all { bytes.len() } else { whole_chars(bytes) };
     let text = String::from_utf8_lossy(&bytes[..cut]).into_owned();
     bytes.drain(..cut);
@@ -234,7 +247,7 @@ fn whole_chars(bytes: &[u8]) -> usize {
 }
 
 /// The lines VS Code shows after a task's command ends.
-fn closing_message(command: &str, code: Option<i32>) -> String {
+pub(super) fn closing_message(command: &str, code: Option<i32>) -> String {
     let star = "\x1b[0m\x1b[7m * \x1b[0m ";
     let ended = match code {
         Some(0) => String::new(),
@@ -245,9 +258,9 @@ fn closing_message(command: &str, code: Option<i32>) -> String {
 }
 
 /// Writes input to the program until the terminal is closed.
-pub fn write(master: File, input: Receiver<Vec<u8>>) {
+pub fn write(mut master: impl Write, input: Receiver<Vec<u8>>) {
     for bytes in input {
-        if (&master).write_all(&bytes).is_err() {
+        if master.write_all(&bytes).is_err() {
             return;
         }
     }
@@ -259,7 +272,9 @@ pub fn lock(emulator: &Mutex<Emulator>) -> std::sync::MutexGuard<'_, Emulator> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::process::{Command, Stdio};
+    #[cfg(unix)]
     use std::sync::mpsc::channel;
 
     use super::*;
@@ -278,6 +293,7 @@ mod tests {
         assert_eq!(take_text(&mut bad, true), "x\u{FFFD}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_exit_is_noticed_while_the_terminal_stays_open() {
         let (master, slave) = super::super::pty::open(24, 80).unwrap();

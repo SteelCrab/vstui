@@ -251,6 +251,30 @@ describe("the terminal in the panel", () => {
     expect(events.actions.at(-1)).toBe("list")
   })
 
+  test("each wide shell tab closes by id and minimizing leaves a selectable strip without resizing its PTY", async () => {
+    const m = withScreen(["$ working"])
+    m.add(2, "test", false)
+    const { t, events, view } = await panel(m, false)
+    view.sessionStrip = () => m.actions()
+    t.resize(90, 8)
+    await t.renderOnce()
+    const header = t.captureCharFrame().split("\n")[0]!
+    expect(header).toContain("−")
+    expect(header.split("×")).toHaveLength(3)
+    await t.mockMouse.click(header.indexOf("×"), 0)
+    await t.mockMouse.click(header.lastIndexOf("×"), 0)
+    expect(events.actions).toEqual(["close:1", "close:2"])
+    await Bun.sleep(0)
+    events.resized.length = 0
+    view.height = 1
+    await t.renderOnce()
+    const collapsed = t.captureCharFrame().split("\n")[0]!
+    expect(collapsed).toContain("▴")
+    await t.mockMouse.click(collapsed.indexOf("2: test"), 0)
+    expect(events.actions.at(-1)).toBe("2")
+    expect(events.resized).toEqual([])
+  })
+
   test("the tabs switch between PROBLEMS and TERMINAL", async () => {
     const problems: PanelContent = {
       id: "problems",

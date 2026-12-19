@@ -10,7 +10,7 @@ import { isPrivate, readPrivateJson, writePrivateJson } from "./private-config"
 import { projectPath } from "./projects"
 import { accountIdPattern } from "./provider-accounts"
 
-type Message = { kind: "user" | "agent"; text: string; summary?: true }
+type Message = { kind: "user" | "agent"; text: string; summary?: true; sentAt?: number }
 type SavedChat = { id: string; provider: string; accountId?: string; title?: string; draft: string; messages: Message[] }
 type History = { version: 1; active: string | null; chats: SavedChat[] }
 type Observed = {
@@ -45,7 +45,10 @@ function parseHistory(value: unknown, file: string): History {
     for (const entry of row.messages) {
       if (!record(entry) || (entry.kind !== "user" && entry.kind !== "agent") || !validText(entry.text)) invalid(file)
       if (entry.summary !== undefined && (entry.kind !== "agent" || entry.summary !== true)) invalid(file)
-      messages.push({ kind: entry.kind, text: entry.kind === "agent" ? browserStatus(entry.text) : entry.text, summary: entry.summary })
+      const sentAt = entry.sentAt
+      if (sentAt !== undefined && (entry.kind !== "user" || typeof sentAt !== "number" ||
+          !Number.isSafeInteger(sentAt) || sentAt <= 0 || sentAt > 8_640_000_000_000_000)) invalid(file)
+      messages.push({ kind: entry.kind, text: entry.kind === "agent" ? browserStatus(entry.text) : entry.text, summary: entry.summary, sentAt })
     }
     seen.add(id)
     // A previous version kept an unsent quote outside the composer. Restore
@@ -81,7 +84,7 @@ function transcript(entries: AgentEntry[], budget: number): { messages: Message[
       text = text.slice(0, Math.floor((limit - 6) / 3)).replace(/[\ud800-\udbff]$/, "") + "…"
       length = bytes(text)
     }
-    messages.push({ kind: entry.kind, text, summary: entry.summary })
+    messages.push({ kind: entry.kind, text, summary: entry.summary, sentAt: entry.sentAt })
     budget -= length + 100
   }
   for (let i = entries.length - 1; i >= 0 && budget > reserved + 120; i--) {
@@ -117,10 +120,11 @@ export class ChatHistory {
   }
 
   summaries() {
-    return this.read()?.chats.map(row => {
+    const history = this.read()
+    return history?.chats.map(row => {
       const first = row.messages[0]
       const prompt = first?.kind === "user" ? first.text.slice(0, 256).replace(/\s+/g, " ").trim() : ""
-      return { layoutId: row.id, providerId: row.provider, title: row.title || prompt || t("New Chat") }
+      return { layoutId: row.id, providerId: row.provider, title: row.title || prompt || t("New Chat"), active: row.id === history.active }
     }) ?? []
   }
 
@@ -152,7 +156,7 @@ export class ChatHistory {
     for (const chat of sessions.chats) {
       if (chat.terminal) continue
       const last = chat.entries.findLast(isMessage)
-      if (!last && chat.input.empty && !chat.customTitle) continue
+      if (!last && !(chat.queue.savedDraft ?? chat.input.text) && !chat.customTitle) continue
       if (chat === sessions.active) active = chat.layoutId
       const old = this.observed[count]
       const revision = chat.input.revision
@@ -199,7 +203,7 @@ export class ChatHistory {
     // Leave room under private-config's 1 MiB limit for IDs and indentation.
     let budget = 1024 * 1024 - 512
     for (const { chat } of this.observed) {
-      const draft = clean(chat.input.text)
+      const draft = clean(chat.queue.savedDraft ?? chat.input.text)
       budget -= bytes(draft) + (chat.customTitle ? bytes(chat.customTitle) : 0) + 512
       chats.push({ id: chat.layoutId, provider: chat.providerId, accountId: chat.accountId, title: chat.customTitle, draft, messages: [] })
     }

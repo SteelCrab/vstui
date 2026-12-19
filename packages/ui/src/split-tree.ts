@@ -125,7 +125,41 @@ export function resizeSplit(tree: SplitTree, target: string | Branch, ratio: num
 }
 
 type Rect = { x: number; y: number; width: number; height: number }
-type Pane = Rect & { tab: string }
+export type Pane = Rect & { tab: string }
+
+/** The middle swaps visible panes. The closest outer quarter splits along that edge. */
+export function paneDrop(panes: Pane[], x: number, y: number) {
+  const p = panes.find(p => x >= p.x && y >= p.y && x < p.x + p.width && y < p.y + p.height)
+  if (!p) return
+  const dx = (x + 0.5 - p.x) / p.width - 0.5
+  const dy = (y + 0.5 - p.y) / p.height - 0.5
+  const rect: Rect = { ...p }
+  let direction: SplitDirection | undefined
+  if (Math.max(Math.abs(dx), Math.abs(dy)) >= 0.25) {
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      direction = dx < 0 ? "left" : "right"
+      rect.width = Math.floor(p.width / 2)
+      if (dx > 0) rect.x += p.width - rect.width
+    } else {
+      direction = dy < 0 ? "up" : "down"
+      rect.height = Math.floor(p.height / 2)
+      if (dy > 0) rect.y += p.height - rect.height
+    }
+  }
+  return { tab: p.tab, rect, direction }
+}
+
+export function dropTab(tree: SplitTree, tab: string, target: string, direction?: SplitDirection): SplitTree {
+  if (!tab || tab === target || !contains(tree, target)) return tree
+  if (direction) return splitLeaf(removeLeaf(tree, tab) ?? tree, target, tab, direction)
+  if (!contains(tree, tab)) return replaceLeaf(tree, target, tab)
+  function swap(node: SplitTree): SplitTree {
+    if ("tab" in node) return node.tab === target ? { tab } : node.tab === tab ? { tab: target } : node
+    return { ...node, first: swap(node.first), second: swap(node.second) }
+  }
+  return swap(tree)
+}
+
 export type Divider = Rect & { branch: Branch; origin: number; available: number; low: number; high: number }
 
 /** Convert a pointer inside the pane area to the first child's share of its own branch. */

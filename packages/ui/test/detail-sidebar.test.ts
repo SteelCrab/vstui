@@ -2,10 +2,12 @@ import { ImageRenderable, type NativeImage } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { afterEach, expect, test } from "bun:test"
 import { Conversations, type Chat, type WorkspaceAction } from "../src/agent-workspace"
+import { WorkerGroup, ChatWorker } from "../src/worker-group"
 import { DetailSidebar } from "../src/detail-sidebar"
 import { width } from "../src/draw"
 import type { KeyInput } from "../src/keymap"
 import { projectColor } from "../src/project-icons"
+import { RemoteModel } from "../src/remote-view"
 import { applyTheme, color, currentTheme, theme } from "../src/theme"
 import { usageInk } from "../src/usage-icons"
 
@@ -67,6 +69,53 @@ async function setup(cols = 31, rows = 18, images = false, grouped = false) {
   return { t, sessions, actions, panel, render, add, reads }
 }
 
+test("subagents fold under a single chat and can be reached by mouse or keyboard", async () => {
+  const { add, panel, render, actions, sessions, t } = await setup(31, 18, false, true)
+  const chat = add("Main conversation")
+  const group = new WorkerGroup()
+  const first = new ChatWorker(1, "Parse sources")
+  const second = new ChatWorker(2, "Inspect sidebar")
+  second.state = "completed"
+  group.jobs.push(first, second)
+  chat.addGroup(group)
+  const rows = await render()
+  const parent = rows.findIndex(row => row.includes("Main conversation"))
+  expect(parent).toBeGreaterThan(0)
+  expect(rows[parent + 1]).toContain("●  Parse sources")
+  expect(rows[parent + 2]).toContain("✓  Inspect sidebar")
+  expect(sessions.chats).toHaveLength(1)
+  await t.mockMouse.click(12, parent + 2)
+  expect(actions.pop()).toEqual({ chat, group, worker: second })
+  await t.mockMouse.click(1, parent)
+  expect(actions.pop()).toEqual({ chat, group, fold: true })
+  group.folded = true
+  expect((await render()).join("\n")).not.toContain("Parse sources")
+  panel.key(key("right"))
+  expect(actions.pop()).toEqual({ chat, group, fold: true })
+  group.folded = false
+  await render()
+  panel.key(key("right"))
+  panel.key(key("enter"))
+  expect(actions.pop()).toEqual({ chat, group, worker: first })
+})
+
+test("a question marks its chat and the folded project until answered", async () => {
+  const { add, panel, render } = await setup(31, 18, false, true)
+  const waiting = add("Decide")
+  add("Other")
+  waiting.question = { question: "Which?", options: ["1. Blue", "2. Red"] }
+  const initial = (await render()).filter(line => line.includes("Choosing"))
+  expect(initial).toHaveLength(2)
+  expect(initial[0]).toContain("Current")
+  expect(initial[1]).toContain("Decide")
+  panel.toggleProject("/work/project")
+  const folded = (await render()).filter(line => line.includes("Choosing"))
+  expect(folded).toHaveLength(1)
+  expect(folded[0]).toContain("Current")
+  waiting.question = undefined
+  expect((await render()).join("")).not.toContain("Choosing")
+})
+
 test("default tree groups chats under their projects and reads history only on expansion", async () => {
   const { t, render, actions, add, panel, reads, sessions } = await setup(31, 18, false, true)
   const first = add("Active topic")
@@ -85,7 +134,7 @@ test("default tree groups chats under their projects and reads history only on e
   await t.mockMouse.click(initial[header]!.indexOf("+"), header)
   await t.mockMouse.click(10, header + 3)
   await t.mockMouse.click(initial[header + 4]!.indexOf("▸"), header + 4)
-  expect(actions).toEqual(["new", first, { projectPath: "/work/other", toggle: true }])
+  expect(actions).toEqual(["addProject", first, { projectPath: "/work/other", toggle: true }])
   panel.toggleProject("/work/other")
   const expanded = await render()
   expect(expanded[header + 5]).toContain("Saved discussion")
@@ -101,6 +150,22 @@ test("default tree groups chats under their projects and reads history only on e
   expect(separate).toContain("Chats")
   expect(separate).toContain("Active topic")
   expect(separate).not.toContain("Saved discussion")
+})
+
+test("the project plus adds a folder and compose creates a chat under its own project", async () => {
+  const { t, render, actions, panel } = await setup(31, 20, false, true)
+  const lines = await render()
+  for (const name of ["Current", "Orchard"]) {
+    const y = lines.findIndex(line => line.includes(name))
+    expect(lines[y]).not.toContain("+")
+    const x = lines[y]!.lastIndexOf("✎")
+    expect(x).toBeGreaterThan(0)
+    await t.mockMouse.click(x, y)
+  }
+  expect(actions).toEqual(["new", { projectPath: "/work/other", newChat: true }])
+  panel.key(key("end"))
+  panel.key(key("+"))
+  expect(actions.pop()).toBe("addProject")
 })
 
 test("Kitty tree arrows and indented provider logos have separate two-line hit areas", async () => {
@@ -122,6 +187,40 @@ test("Kitty tree arrows and indented provider logos have separate two-line hit a
   expect(actions.at(-1)).toEqual({ projectPath: "/work/other", chatId: "123" })
 })
 
+test("tree child logos are centered at about 70% of the project badge with the same click area", async () => {
+  const { panel, sessions, render, add, t, actions } = await setup(31, 28, true, true)
+  add("Claude")
+  sessions.start("codex")
+  add("Codex")
+  sessions.start()
+  sessions.active.terminal = {}
+  await render()
+  const bounds = (y: number) => {
+    const view = panel.getChildren().find(node => node instanceof ImageRenderable && node.source && node.width === 4 && node.y === y)
+    if (!(view instanceof ImageRenderable)) throw new Error("Missing tree icon at " + y)
+    const { data, width, height } = (view.source as NativeImage).raw("rgba8")
+    let left = width
+    let right = 0
+    for (let i = 0; i < width * height; i++) {
+      if ([0, 1, 2].some(c => Math.abs(data[i * 4 + c]! - data[c]!) > 8)) {
+        left = Math.min(left, i % width)
+        right = Math.max(right, i % width)
+      }
+    }
+    return { x: view.x, size: right - left + 1, center: (left + right + 1) / 2 }
+  }
+  const project = bounds(3)
+  for (const [i, chat] of sessions.chats.entries()) {
+    const y = 5 + 2 * i
+    const mark = bounds(y)
+    expect(mark.size / project.size).toBeGreaterThanOrEqual(0.59)
+    expect(mark.size / project.size).toBeLessThanOrEqual(0.78)
+    expect(Math.abs(mark.center - project.center)).toBeLessThanOrEqual(2)
+    await t.mockMouse.click(mark.x, y + 1)
+    expect(actions.at(-1)).toBe(chat)
+  }
+})
+
 test("the grouped tree scrolls through all projects and supports keyboard traversal", async () => {
   const { panel, actions, render } = await setup(31, 5, false, true)
   await render()
@@ -140,6 +239,53 @@ test("the grouped tree scrolls through all projects and supports keyboard traver
   expect(actions.pop()).toEqual({ projectPath: "/work/old", toggle: true })
   panel.key(key("home"))
   expect((await render()).join("")).toContain("Current")
+})
+
+test("machine rows stay pinned, deduplicate SSH aliases, and distinguish idle hosts from dropped connections", async () => {
+  const { t, panel, actions, add, render } = await setup(34, 28, false, true)
+  for (let i = 0; i < 24; i++) add("topic-" + i)
+  const remote = new RemoteModel()
+  remote.current = { host: "online", path: "/home" }
+  remote.setRecent([{ host: "build", path: "/a" }, { host: "build", path: "/b" }])
+  remote.setHosts(["online", "build", "spare", "extra"], "config")
+  panel.machines = remote.machines()
+  const lines = await render()
+  expect(lines[23]).toContain("Machines  5")
+  expect(lines[24]).toContain("online")
+  expect(lines[24]).toContain("Connected")
+  expect(lines[25]).toContain("Local Machine")
+  expect(lines[26]).toContain("build")
+  expect(lines[27]).toContain("spare")
+  expect(lines.join("")).not.toContain("Disconnected")
+  panel.key(key("end"))
+  await render()
+  panel.key(key("return"))
+  await t.mockMouse.click(4, 23)
+  await t.mockMouse.click(31, 23)
+  await t.mockMouse.click(4, 25)
+  expect(actions).toEqual([{ machine: "spare" }, "machines", "newMachine", { machine: null }])
+  remote.disconnected = true
+  panel.machines = remote.machines()
+  expect((await render())[24]).toContain("Disconnected")
+  panel.appearance = { ...panel.appearance, showMachines: false }
+  expect((await render()).join("")).not.toContain("Machines")
+  panel.key(key("end"))
+  await render()
+  panel.key(key("return"))
+  expect(actions.at(-1)).toEqual({ projectPath: "/work/old" })
+})
+
+test("machine badges keep two-line click targets in graphics mode and free space in a very short window", async () => {
+  const { t, panel, actions, render } = await setup(34, 28, true, true)
+  const model = new RemoteModel()
+  model.setHosts(["staging"], "config")
+  panel.machines = model.machines()
+  await render()
+  await t.mockMouse.click(5, 27)
+  expect(actions).toEqual([{ machine: "staging" }])
+  panel.height = 8
+  await render()
+  expect(panel.getChildren().filter(image => image instanceof ImageRenderable && !!image.source).every(image => image.y < 8)).toBe(true)
 })
 
 test("current project stays above recent projects, with exact project and section targets", async () => {
@@ -218,7 +364,7 @@ test("Kitty shows four distinct, clickable marks and clears hidden or removed ch
   const marks = () => panel.getChildren().filter((view): view is ImageRenderable => view instanceof ImageRenderable && !!view.source)
   await render()
   const initial = marks().map(m => m.source)
-  expect(initial).toHaveLength(22)
+  expect(initial).toHaveLength(23)
   panel.popup = { left: 33, top: 1, width: 40, height: 21 }
   await render()
   expect(marks().every((m, i) => m.source === initial[i])).toBe(true)
@@ -243,7 +389,7 @@ test("Kitty shows four distinct, clickable marks and clears hidden or removed ch
   sessions.close(codex)
   panel.height = 16
   await render()
-  expect(marks()).toHaveLength(20)
+  expect(marks()).toHaveLength(21)
   expect((await render()).join("")).not.toContain("Plan updates")
   expect(marks().every(mark => mark.height === 1)).toBe(true)
   panel.width = 7

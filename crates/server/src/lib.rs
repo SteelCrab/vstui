@@ -12,6 +12,7 @@ use vstui_core::document::{DiskChange, Document};
 use vstui_protocol::*;
 
 mod agents;
+mod calendar;
 mod char_ranges;
 mod command_history;
 mod commands;
@@ -34,6 +35,8 @@ mod terminal;
 mod trust;
 mod variables;
 mod watch;
+#[cfg(windows)]
+mod windows;
 mod workspace;
 mod workspace_fs;
 
@@ -1468,6 +1471,7 @@ mod tests {
         assert!(server.fs_changed(std::slice::from_ref(&path)).conflicts.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_opened_through_a_symlink_follows_outside_changes() {
         let (dir, mut server) = setup();
@@ -1482,6 +1486,7 @@ mod tests {
         assert_eq!(changed.buffers.len(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_file_under_two_paths_is_one_buffer() {
         let (dir, mut server) = setup();

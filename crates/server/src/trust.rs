@@ -134,6 +134,7 @@ mod tests {
         assert!(!trust.trusts(Path::new("relative/dir/x")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn entries_are_read_as_their_real_paths() {
         let config = tempfile::tempdir().unwrap();

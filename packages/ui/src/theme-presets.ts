@@ -84,18 +84,6 @@ const presets: Preset[] = [
     light: ["#e8eef7", "#f4f7fc", "#f9fbff", "#d1e3ff", "#c1cde2", "#151a2a", "#495771", "#0063d8", "#324466"],
     dark: ["#10131f", "#1f263a", "#242b40", "#263e67", "#425072", "#f5f7ff", "#b3bfd7", "#72bcff", "#d8e6ff"],
   },
-  {
-    iconStyle: "bear",
-    layout: { toolbar: "dock", chatWidth: 86, dockGap: 1, chatPadding: 4, composerPadding: 3 },
-    light: ["#fff9f1", "#f7e9d9", "#f5e7d7", "#f9ddbf", "#d9bfa7", "#39241c", "#74513f", "#924613", "#963f4b"],
-    dark: ["#231a19", "#191313", "#362623", "#533628", "#6a4d3f", "#fff4e3", "#dbbcac", "#ffc282", "#ffa7ad"],
-  },
-  {
-    iconStyle: "sheep",
-    layout: { toolbar: "dock", chatWidth: 90, dockGap: 2, chatPadding: 5, composerPadding: 3 },
-    light: ["#fbfbf2", "#eaf0df", "#edf1e3", "#d6e9d2", "#b7ceb6", "#203330", "#486158", "#1d674e", "#4c5285"],
-    dark: ["#15221f", "#101a19", "#233834", "#304c40", "#47665d", "#fffcef", "#b9d2c8", "#9fe1b2", "#b5c4ff"],
-  },
 ]
 
 function paletteColors(values: Palette, type: "light" | "dark", glass?: string) {
@@ -171,7 +159,6 @@ export function themePresets(type: "light" | "dark") {
 const paletteNames: Record<IconStyle, string> = {
   cat: "Apricot", folded: "Lilac", puppy: "Forest", line: "Slate", duo: "Lagoon",
   solid: "Indigo", coffee: "Mocha", penguin: "Sky", crab: "Coral", monkey: "Lime",
-  bear: "Honey", sheep: "Meadow",
 }
 
 const palettes: { name: string; light: Palette; dark: Palette }[] = [

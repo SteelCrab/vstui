@@ -87,6 +87,25 @@ test("a shared header paints all rows and keeps selected, hovered and idle color
   expect(await render()).toContain("Current")
 })
 
+test("split terminals never occupy an upper chat tab and a terminal-only split keeps its controls", async () => {
+  const { tabs, sessions, render } = await setup(true)
+  finish(sessions.active, "Earlier")
+  const earlier = sessions.active
+  sessions.start()
+  sessions.active.terminal = {}
+  sessions.active.customTitle = "Worker shell"
+  tabs.terminal = "ready"
+  const row = await render()
+  expect(row).toContain("Earlier")
+  expect(row).not.toContain("Worker shell")
+  expect(row).not.toContain("×")
+  sessions.close(earlier)
+  const only = await render()
+  expect(only).toContain(">_")
+  expect(only).toContain("+")
+  expect(only).not.toContain("Worker shell")
+})
+
 test("the entire shared header target works for selection, closing, opening, splitting and cycling", async () => {
   const { t, tabs, sessions, render, actions } = await setup(true)
   const original = sessions.active
@@ -205,7 +224,7 @@ test("a 230-column header renders large toolbar and close icons and reuses both 
   await t.mockMouse.click(210, tabs.y + 1)
   await t.mockMouse.click(217, tabs.y + 1)
   await t.mockMouse.click(224, tabs.y + 1)
-  expect(actions.slice(5)).toEqual([sessions.active, "terminal", "addTab", "splitMenu", "tabs"])
+  expect(actions.slice(5)).toEqual(["closeChat", "terminal", "addTab", "splitMenu", "tabs"])
 })
 
 test("picker, protocol and compact header changes restore the cell controls and hide title images", async () => {

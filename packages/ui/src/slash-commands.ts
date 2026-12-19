@@ -13,7 +13,9 @@ const commands: Command[] = [
   { name: "compact", action: "compactChat", title: () => t("Compact Conversation") },
   { name: "copy", action: "copyReply", title: () => t("Copy Last Reply") },
   { name: "stop", action: "stop", title: () => t("Stop") },
+  { name: "queue", action: "messageQueue", title: () => t("Message Queue") },
   { name: "agent", action: "provider", title: () => t("Agents") },
+  { name: "plan", action: "plan", title: () => t("Toggle Plan Mode") },
   { name: "parallel", action: "parallel", title: () => t("Run parallel workers") },
   { name: "orchestrate", action: "orchestrate", title: () => t("Run workers and combine results") },
   { name: "model", action: "modelOptions", title: () => t("Model Options") },
@@ -21,6 +23,7 @@ const commands: Command[] = [
   { name: "context", action: "chatContext", title: () => t("Context") },
   { name: "voice", action: "voice", title: () => t("Voice Input") },
   { name: "host", action: "host", title: () => t("Host") },
+  { name: "history", action: "chatHistory", title: () => t("Message History") },
   { name: "attach", action: "images", title: () => t("Attachments") },
   { name: "git", action: "git", title: () => t("Git") },
   { name: "terminal", action: "terminal", title: () => t("Terminal") },
@@ -40,6 +43,7 @@ const commands: Command[] = [
   { name: "tools", action: "tools", title: () => t("Tools") },
   { name: "quit", action: "quit", title: () => t("Quit") },
   { name: "help", action: "commands", title: () => t("Commands") },
+  { name: "welcome", action: "welcome", title: () => t("Getting Started"), local: true },
 ]
 
 export type SlashItem = PickerItem & { action: Action }

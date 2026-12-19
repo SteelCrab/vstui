@@ -11,6 +11,7 @@
     "@napi-rs/canvas": "1.2.1",
     "@opentui/core": "0.9.18",
     "@vstui/protocol": "workspace:*",
+    "beautiful-mermaid": "1.1.3",
     "markdown-it": "^14"
   },
   "devDependencies": {

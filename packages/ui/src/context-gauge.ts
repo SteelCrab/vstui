@@ -18,6 +18,17 @@ export function contextPercent(ratio: number | undefined): string {
   return Math.round(ratio * 100) + "%"
 }
 
+/** Keep the last measured token count visible when the CLI omits its limit. */
+export function contextLabel(usage: Usage): string {
+  const percent = contextPercent(contextRatio(usage))
+  if (percent) return percent
+  if (!usage || usage.turnOnly || !Number.isSafeInteger(usage.used) || usage.used < 0) return ""
+  const size = usage.used
+  if (size < 1000) return String(size)
+  if (size < 1_000_000) return Math.floor(size / 1000) + "k"
+  return Math.floor(size / 1_000_000) + "M"
+}
+
 export function contextDetails(usage: Usage, modelWindow?: number) {
   const ratio = contextRatio(usage)
   const count = (n: number) => n.toLocaleString(currentLocale())

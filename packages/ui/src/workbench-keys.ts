@@ -15,6 +15,7 @@ import type { PickerItem } from "./picker"
 export type ContextSource = {
   focus: "editor" | "sidebar" | "find" | "panel" | "breadcrumbs" | "chat" | "git"
   pickerOpen: boolean
+  chatInputFocus?: boolean
   sidebarOpen: boolean
   sidebarView: SidebarView
   /** The focused sidebar view's focus is in a text field, such as a query. */
@@ -95,6 +96,7 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
   const selections = s.tab?.frame.lines.some((l) => l.selections.length > 0) ?? false
   const keys: Record<string, unknown> = {
     agentWorkspaceFocus,
+    chatInputFocus: !s.pickerOpen && s.focus === "chat" && !!s.chatInputFocus,
     editorFocus,
     editorTextFocus,
     textInputFocus: editorTextFocus || fieldFocus,

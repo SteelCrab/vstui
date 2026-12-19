@@ -30,7 +30,7 @@ function cell(t: TestRendererSetup, x: number, y: number) {
   throw new Error("Missing rendered cell")
 }
 
-async function setup(columns = 100, rows = 34, local = true, images = false) {
+async function setup(columns = 100, rows = 36, local = true, images = false) {
   const t = await createTestRenderer({ width: columns, height: rows })
   screen = t
   const actions: SettingsAction[] = []
@@ -61,9 +61,9 @@ function card(popup: WorkspaceSettings): NativeImage | undefined {
   return view.source as NativeImage | undefined
 }
 
-test("Kitty draws fifteen large, distinct line icons in the theme colors and reuses an unchanged card", async () => {
+test("Kitty draws sixteen large, distinct line icons in the theme colors and reuses an unchanged card", async () => {
   applyTheme({ ...original, workspace: { ...original.workspace, "header.branch": "#98a8b8" } })
-  const { popup, render } = await setup(100, 34, true, true)
+  const { popup, render } = await setup(100, 36, true, true)
   popup.appearance = { ...popup.appearance, accent: "#59cdf3" }
   const { box } = await render()
   const first = card(popup)
@@ -74,7 +74,7 @@ test("Kitty draws fifteen large, distinct line icons in the theme colors and reu
   const shapes = new Set<string>()
   // The card uses two physical pixels per drawing unit. Read only the
   // pictogram area, not labels that depend on the system font.
-  for (let i = 0; i < 15; i++) {
+  for (let i = 0; i < 16; i++) {
     const y = (4 + 2 * i) * 36
     const [r, g, b] = color(i === 0 ? "#59cdf3" : "#98a8b8").toInts()
     const pixels: number[] = []
@@ -94,7 +94,7 @@ test("Kitty draws fifteen large, distinct line icons in the theme colors and reu
     expect(pixels.length).toBeGreaterThan(250)
     shapes.add(pixels.join(","))
   }
-  expect(shapes.size).toBe(15)
+  expect(shapes.size).toBe(16)
   await render()
   expect(card(popup)).toBe(first)
   popup.key(key("down"))
@@ -107,14 +107,14 @@ test("Kitty draws fifteen large, distinct line icons in the theme colors and reu
 })
 
 test("clicks on the card's icons, chevrons and close control reach their own actions", async () => {
-  const { t, popup, actions, render } = await setup(100, 34, true, true)
+  const { t, popup, actions, render } = await setup(100, 36, true, true)
   const { box } = await render()
   const before = card(popup)
   expect(before).toBeDefined()
   await t.mockMouse.moveTo(box.left + 4, box.top + 6)
   await render()
   expect(card(popup)).not.toBe(before)
-  const items: SettingsAction[] = ["themeColors", "theme", "themePresets", "agentIcon", "accounts", "provider", "projects", "themeJson", "layouts", "font", "agentTheme", "dock", "groupChats", "context", "advanced"]
+  const items: SettingsAction[] = ["themeColors", "theme", "themePresets", "agentIcon", "accounts", "provider", "projects", "themeJson", "layouts", "font", "agentTheme", "dock", "groupChats", "showMachines", "context", "advanced"]
   for (let i = 0; i < items.length; i++) await t.mockMouse.click(box.left + 4, box.top + 4 + i * 2)
   await t.mockMouse.click(box.left + box.width - 5, box.top + 5)
   await t.mockMouse.click(box.left + box.width - 5, box.top + 1)
@@ -164,7 +164,7 @@ test("settings are centered and show the current theme, provider and accent with
   const { t, popup, render } = await setup()
   popup.appearance = { ...popup.appearance, accent: "#56d4ff" }
   const { box, lines } = await render()
-  expect(box).toEqual({ left: 20, top: 0, width: 60, height: 34 })
+  expect(box).toEqual({ left: 20, top: 0, width: 60, height: 36 })
   expect([popup.x, popup.y, popup.width, popup.height]).toEqual([box.left, box.top, box.width, box.height])
   expect(lines.join("")).not.toMatch(/[╭╮─│╰╯]/)
   expect(position(lines, "Settings").y).toBe(box.top + 1)
@@ -178,6 +178,7 @@ test("settings are centered and show the current theme, provider and accent with
   expect(lines[position(lines, "Agents").y]).toContain("Codex")
   expect(lines[position(lines, "Dock").y]).toContain("Disabled")
   expect(lines[position(lines, "Group Chats by Project").y]).toContain("Enabled")
+  expect(lines[position(lines, "Show Machines").y]).toContain("Enabled")
   popup.appearance = { ...popup.appearance, toolbar: "dock" }
   expect((await render()).lines[position(lines, "Dock").y]).toContain("Enabled")
   const swatch = position(lines, "██ ██ ██ ██")
@@ -193,7 +194,7 @@ test("all local rows and the close button dispatch their own action", async () =
     ["Theme Colors", "themeColors"], ["Color Theme", "theme"], ["Theme Presets", "themePresets"],
     ["Create Icon with Agent", "agentIcon"], ["Provider Accounts", "accounts"], ["Agents", "provider"],
     ["Projects", "projects"], ["Theme JSON", "themeJson"], ["Layouts", "layouts"], ["Font", "font"], ["Create Theme with Agent", "agentTheme"], ["Dock", "dock"],
-    ["Group Chats by Project", "groupChats"], ["Context", "context"], ["Advanced Settings", "advanced"], ["×", "close"],
+    ["Group Chats by Project", "groupChats"], ["Show Machines", "showMachines"], ["Context", "context"], ["Advanced Settings", "advanced"], ["×", "close"],
   ]
   for (const [label] of buttons) {
     const { x, y } = position(lines, label)
@@ -254,15 +255,15 @@ test("keyboard navigation wraps and opening again resets selection and scroll", 
 test("remote mode hides local actions and skips them in mouse and keyboard navigation", async () => {
   const { t, popup, actions, render } = await setup(90, 36, false)
   const { box, lines } = await render()
-  expect(box.height).toBe(12)
+  expect(box.height).toBe(14)
   expect(lines.join("")).not.toMatch(/Theme Colors|Theme Presets|Create Icon|Provider Accounts|Projects|Theme JSON|Layouts|Dock/)
   const provider = position(lines, "Agents")
   await t.mockMouse.click(provider.x, provider.y)
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     popup.key(key("enter"))
     popup.key(key("tab"))
   }
-  expect(actions).toEqual(["provider", "theme", "provider", "context", "advanced"])
+  expect(actions).toEqual(["provider", "theme", "provider", "showMachines", "context", "advanced"])
 })
 
 test("mouse wheel, page keys and resizes keep actions attached to their visible rows", async () => {

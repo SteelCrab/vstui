@@ -2,7 +2,7 @@ import type { Chat, Conversations } from "./agent-workspace"
 import { t } from "./l10n"
 import { pickMenu, type MenuHost } from "./menu-host"
 import { SavedLayouts, type SavedLayout } from "./saved-layouts"
-import { MAX_PANES, moveSibling, parentSplit, removeLeaf, replaceLeaf, splitLeaf, splitTabs, type SplitDirection, type SplitTree } from "./split-tree"
+import { MAX_PANES, parentSplit, removeLeaf, replaceLeaf, splitLeaf, splitTabs, type SplitDirection, type SplitTree } from "./split-tree"
 
 /** Logical layout is independent of the space available in the terminal. */
 export class ChatLayout {
@@ -49,10 +49,6 @@ export class ChatLayout {
     if (next) this.sessions.active = next
     else start()
     this.tree = splitLeaf(this.tree, before.layoutId, this.sessions.active.layoutId, direction)
-  }
-
-  move(direction: SplitDirection): void {
-    this.tree = moveSibling(this.tree, this.sessions.active.layoutId, direction)
   }
 
   close(chat: Chat): void {

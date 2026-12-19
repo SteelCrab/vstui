@@ -3,6 +3,7 @@ export * from "./AgentEffort";
 export * from "./AgentEvent";
 export * from "./AgentOptions";
 export * from "./AgentSpeed";
+export * from "./SubagentStatus";
 export * from "./AgentsEventParams";
 export * from "./AgentsSendParams";
 export * from "./AgentsSendResult";

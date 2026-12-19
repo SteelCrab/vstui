@@ -32,6 +32,8 @@ export type PickerItem = {
   swatch?: ThemeSwatch
   fontPreview?: { family?: string; scale?: number }
   rename?: () => void
+  /** Search the whole question while keeping the rendered row and image cache small. */
+  historyText?: () => string
   keys?: string
   /** The label of the group the item starts, at the end of its row, as
    * VS Code's separators in the palette: "recently used". */
@@ -109,8 +111,17 @@ export class PickerModel {
     return this.list?.items[0]?.account !== undefined
   }
 
+  get historyMenu(): boolean {
+    return this.list?.items[0]?.historyText !== undefined
+  }
+
   /** The given list, filtered by the query. */
   filterList(): PickerItem[] {
+    if (this.historyMenu && this.query()) {
+      const query = this.query().toLocaleLowerCase()
+      return this.list!.items.filter(item => item.label.toLocaleLowerCase().includes(query)
+        || item.historyText?.().toLocaleLowerCase().includes(query))
+    }
     return filterItems(this.query(), this.list?.items ?? [])
   }
 
@@ -420,7 +431,7 @@ export class PickerView extends Renderable {
   layoutFor(workspace: boolean, height: number, top = 1, width = this.width): void {
     this.workspace = workspace
     const graphic = this.graphic.supported && (workspace || this.model.mode === "commands")
-    this.scrollable = graphic || workspace && (this.model.fontMenu || this.model.accountMenu)
+    this.scrollable = graphic || workspace && (this.model.fontMenu || this.model.accountMenu || this.model.historyMenu)
     this.card = graphic || workspace && this.model.agentMenu
     if (this.card) {
       this.pad = height >= 14 ? 1 : 0

@@ -169,7 +169,7 @@ export function spawnRpc(argv: string[], options: SpawnOptions): ServerProcess {
  * it leads its own process group. */
 export function killGroup(pid: number, signal: NodeJS.Signals): void {
   try {
-    process.kill(-pid, signal)
+    process.kill(process.platform === "win32" ? pid : -pid, signal)
   } catch {
     // Gone already.
   }

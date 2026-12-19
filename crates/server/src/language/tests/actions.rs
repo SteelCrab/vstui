@@ -211,6 +211,7 @@ fn workspace_edits_create_rename_and_delete_files_in_order() -> std::io::Result<
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn file_operations_outside_the_workspace_wait_for_the_person() -> std::io::Result<()> {
     let elsewhere = tempfile::tempdir()?;
@@ -251,6 +252,7 @@ fn text_edits_outside_the_workspace_need_confirmation_before_any_changes() -> st
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn file_operations_do_not_follow_the_last_link() -> std::io::Result<()> {
     let action = one_action(|file| {

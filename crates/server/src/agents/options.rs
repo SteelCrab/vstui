@@ -75,14 +75,15 @@ pub(super) fn codex_args(options: &AgentOptions, session: Option<&str>, configur
         Some(AgentApproval::Full) => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
         Some(AgentApproval::Auto) => {}
         mode => {
-            let sandbox = if mode == Some(AgentApproval::Ask) || configured == "read-only" { "read-only" } else { "workspace-write" };
+            let read_only = matches!(mode, Some(AgentApproval::Ask | AgentApproval::Plan));
+            let sandbox = if read_only || configured == "read-only" { "read-only" } else { "workspace-write" };
             // The resume subcommand does not accept --sandbox.
             if session.is_some() {
                 args.extend(["-c".into(), format!("sandbox_mode=\"{sandbox}\"")]);
             } else {
                 args.extend(["--sandbox".into(), sandbox.into()]);
             }
-            if mode == Some(AgentApproval::Ask) {
+            if read_only {
                 // This client confirms the turn, not individual tools.
                 args.extend(["-c".into(), "approval_policy=\"never\"".into()]);
             }
@@ -110,6 +111,7 @@ pub(super) fn claude_args(args: &mut Vec<String>, options: &AgentOptions, config
         Some(AgentApproval::Full) => "bypassPermissions",
         Some(AgentApproval::Auto) => "auto",
         Some(AgentApproval::Ask) => "manual",
+        Some(AgentApproval::Plan) => "plan",
         None if configured == "default" => return,
         None if configured == "plan" => "plan",
         None => "acceptEdits",

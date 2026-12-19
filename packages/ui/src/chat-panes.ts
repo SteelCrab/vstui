@@ -5,7 +5,7 @@ import type { Appearance } from "./chat-appearance"
 import { TerminalPane } from "./terminal-pane"
 import type { TerminalUi } from "./terminal-ui"
 import type { Icons } from "./panels"
-import { dragSplit, placeSplits, type SplitTree } from "./split-tree"
+import { dragSplit, paneDrop, placeSplits, type Pane, type SplitTree } from "./split-tree"
 import { color, currentTheme, theme } from "./theme"
 
 function place(view: Renderable, rect: { x: number; y: number; width: number; height: number }): void {
@@ -73,11 +73,24 @@ export class ChatPanes extends BoxRenderable {
   private readonly lines: SplitDivider[] = []
   private source?: SplitTree
   private preview?: SplitTree
-  stacked = false
+  private bounds: Pane[] = []
+  private readonly target: BoxRenderable
 
   constructor(ctx: RenderContext, private sessions: Conversations, private icons: Icons, private term: TerminalUi,
     private click: (chat: Chat, action: WorkspaceAction) => void, private resizeTree: (tree: SplitTree) => void, private project?: ChatProject) {
     super(ctx, { flexGrow: 1, flexBasis: 0 })
+    this.target = new BoxRenderable(ctx, { position: "absolute", visible: false, border: true, zIndex: 12 })
+    this.add(this.target)
+  }
+
+  dropTarget(tab: string, x: number, y: number, commit: boolean) {
+    const hit = this.visible ? paneDrop(this.bounds, x - this.x, y - this.y) : undefined
+    if (!hit || hit.tab === tab || commit) this.target.visible = false
+    else {
+      this.target.borderColor = color(currentTheme().workspace.accent ?? theme.accent)
+      place(this.target, hit.rect)
+    }
+    return hit
   }
 
   private newSlot(): ChatWorkspace {
@@ -114,7 +127,7 @@ export class ChatPanes extends BoxRenderable {
     if (tree !== this.source) this.preview = undefined
     this.source = tree
     const { panes, dividers } = placeSplits(this.preview ?? tree, this.sessions.active.layoutId, width, height, this._ctx.terminalHeight)
-    this.stacked = panes.length > 1 && panes[0]!.y !== panes[1]!.y
+    this.bounds = panes
     let chats = 0
     let terminals = 0
     for (const pane of panes) {

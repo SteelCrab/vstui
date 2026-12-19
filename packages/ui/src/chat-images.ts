@@ -52,6 +52,15 @@ export class ChatImages {
   get count(): number { return this.#items.length }
   get references() { return this.#items.map(item => ({ name: item.name, path: "path" in item ? item.path : undefined })) }
   get names(): string[] { return this.#items.map(item => item.name) }
+  get retainedBytes(): number {
+    return this.#items.reduce((size, item) => size + ("clipboard" in item ? item.clipboard.byteLength : 0), 0)
+  }
+
+  copy(): ChatImages {
+    const draft = new ChatImages()
+    draft.#items = this.#items.slice()
+    return draft
+  }
 
   clear(): void { this.#items = [] }
   remove(index: number): void {

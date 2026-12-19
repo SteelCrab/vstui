@@ -10,7 +10,8 @@ import type { LaunchTarget } from "./cli"
 import { processLauncher, type HostLauncher } from "./extensions/client"
 import { extensionsDir } from "./extensions/store"
 import { t } from "./l10n"
-import { useLocale } from "./locale"
+import { configDir, useLocale } from "./locale"
+import { Onboarding } from "./onboarding"
 import type { Icons } from "./panels"
 import { killGroup, spawnServer, type ServerProcess } from "./rpc"
 import { connectRemote, RemoteError } from "./ssh"
@@ -82,6 +83,7 @@ export class App {
   private localFolder: string
   /** A message for the next window to show. */
   private notice: string | null
+  private onboarding?: Onboarding
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -100,8 +102,11 @@ export class App {
    * window, so the progress shows and Quit works while it connects; if it
    * cannot be opened, the local window stays with the error. */
   async start(target: LaunchTarget): Promise<void> {
-    this.helper = this.spawn(this.options.localFolder, "helper")
     const { root, file } = localTarget(target.kind === "local" ? (target.path ?? this.localFolder) : this.localFolder)
+    if (target.kind === "local" && !file && !target.original) {
+      this.onboarding = new Onboarding(configDir({ ...process.env, ...this.options.env }))
+    }
+    this.helper = this.spawn(this.options.localFolder, "helper")
     const session = await this.openLocal(root)
     this.localFolder = session.root
     const diff = target.kind === "local" && target.original && target.path
@@ -149,7 +154,7 @@ export class App {
       const open = restart && (this.workbench?.openEditors() ?? restart.open)
       await this.close()
       if (restart) this.notice = useLocale(restart.locale)
-      await this.show(next, open, target.kind === "local" ? target.chatId : undefined)
+      await this.show(next, open, target.kind === "local" ? target : undefined)
     } catch (e) {
       if (!this.quitting) notify(message(e), true)
     } finally {
@@ -252,7 +257,7 @@ export class App {
   }
 
   /** Builds the window of `session`, with `open`'s files. */
-  private async show(session: Session, open?: OpenEditors, initialChatId?: string): Promise<void> {
+  private async show(session: Session, open?: OpenEditors, project?: Extract<LaunchTarget, { kind: "local" }>): Promise<void> {
     this.session = session
     const target = session.target
     if (target.kind === "local") this.localFolder = session.root
@@ -260,7 +265,10 @@ export class App {
     const workbench = new Workbench(this.renderer, session.server.client, session.root, {
       onQuit: () => void this.quit(),
       projectChats: this.projectChats,
-      initialChatId,
+      onboarding: this.onboarding,
+      skillEnv: this.options.env,
+      initialChatId: project?.chatId,
+      projectTab: project?.projectTab,
       onSwitch: (to) => void this.switchTo(to),
       onRestart: (locale, editors) => void this.restart(locale, editors),
       argvFile: this.options.argvFile,

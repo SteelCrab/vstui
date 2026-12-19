@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url"
 import type { AgentEntry, TranscriptLine } from "./agents-view"
 import { isArtworkPath, type ArtworkSource } from "./chat-artwork"
+import { remoteImageUrl } from "./chat-remote-images"
 import { width } from "./draw"
 import { rawMarkdownLinks, type PreviewDoc } from "./markdown-render"
 
@@ -91,10 +92,16 @@ export function chatResources(entry: AgentEntry, rows: TranscriptLine[], doc?: P
   const addImage = (path: string) => {
     if (previews.size < 4 && isArtworkPath(path)) previews.set(path, { path })
   }
-  for (const src of doc?.imageRefs ?? []) {
+  const imageLinks = doc?.imageRefs.map((src): ChatFile | undefined => {
+    if (external(src)) {
+      const url = remoteImageUrl(src)
+      if (entry.kind === "agent" && url && previews.size < 4) previews.set(url.href, { url: url.href })
+      return { path: src, external: true }
+    }
     const file = chatFile(src, true)
     if (file) addImage(file.path)
-  }
+    return file
+  })
   if (!doc) rawLinks(entry.text, rows, entry.kind === "agent" ? addImage : undefined)
   if (entry.kind === "user") {
     let col = 1
@@ -111,18 +118,22 @@ export function chatResources(entry: AgentEntry, rows: TranscriptLine[], doc?: P
   } else {
     const links = doc?.links.map(({ href }): ChatFile | undefined =>
       external(href) ? { path: href, external: true } : chatFile(href, true))
-    let image = 0
     for (const row of rows) {
       let col = 0
       for (const seg of row.markdown?.segments ?? []) {
         const cells = width(seg.text)
-        const src = seg.role === "image" ? doc?.imageRefs[image++] : undefined
-        const file = seg.link !== undefined ? links?.[seg.link] : src ? chatFile(src, true) : undefined
+        const file = seg.link !== undefined ? links?.[seg.link] : seg.imageRef !== undefined ? imageLinks?.[seg.imageRef] : undefined
         if (file) {
           (row.files ??= []).push({ start: col, cells, file })
           if (!file.external) addImage(file.path)
         } else if (seg.link !== undefined) delete seg.link
         col += cells
+      }
+    }
+    let diagrams = 0
+    for (const { code, diagram } of doc?.fences ?? []) {
+      if (diagram && diagram.rows && diagrams++ < 4) {
+        rows[diagram.row]!.diagram = { source: { mermaid: code }, rows: diagram.rows }
       }
     }
     const inline = doc?.fences.filter(f => /^(?:svg|xml)$/i.test(f.language)).map(f => f.code) ?? []

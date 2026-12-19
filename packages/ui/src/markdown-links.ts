@@ -136,7 +136,7 @@ export function lineFragment(fragment: string): { line: number; col: number } | 
  * fetched) or one that names no file. */
 export function imagePath(src: string, document: string, root: string): string | null {
   const written = printable(src).trim()
-  if (!written) return null
+  if (!written || written.startsWith("//")) return null
   const scheme = SCHEME.exec(written)?.[1]?.toLowerCase()
   if (scheme === "file") {
     try {

@@ -1,9 +1,9 @@
 // Local image and text attachments use the same path rules, including in a remote workspace.
 import { createHash } from "node:crypto"
 import { constants } from "node:fs"
-import { open, readdir } from "node:fs/promises"
+import { lstat, open, readdir, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
-import { dirname, resolve } from "node:path"
+import { dirname, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { pickMenu, type Item, type MenuHost } from "./menu-host"
 
@@ -26,11 +26,16 @@ export function localPath(line: string, root: string): string | undefined {
 }
 
 /** Check the opened descriptor, then read at most the approved size. */
-export async function readAttachment(path: string, limit: number, invalid: () => Error): Promise<Buffer> {
+export async function readAttachment(path: string, limit: number, invalid: () => Error, root?: string): Promise<Buffer> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = await file.stat()
     if (!stat.isFile() || !stat.size || stat.size > limit) throw invalid()
+    if (root) {
+      const current = await lstat(path)
+      if (stat.nlink !== 1 || stat.dev !== current.dev || stat.ino !== current.ino ||
+          await realpath(path) !== resolve(await realpath(root), relative(root, path))) throw invalid()
+    }
     const bytes = Buffer.alloc(stat.size)
     let offset = 0
     while (offset < stat.size) {

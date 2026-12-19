@@ -4,25 +4,12 @@ import { createTestRenderer, setRendererCapabilities } from "@opentui/core/testi
 import { iconSlots } from "../src/agent-icons"
 import { loadIconMasks } from "../src/activity-icons"
 import { WorkspaceNav } from "../src/agent-workspace"
-import { animalPortrait, portraits } from "../src/animal-portrait"
 import { mascotMask, mascotText } from "../src/mascot-icons"
 import { iconSet } from "../src/panels"
 import { applyTheme, currentTheme } from "../src/theme"
 import type { IconStyle } from "../src/workspace-layout"
 
 const styles = ["coffee", "penguin", "crab", "monkey"] as const
-
-test("bear and sheep have distinct cached color portraits and a five-row text fallback", () => {
-  for (const style of ["bear", "sheep"] as const) {
-    expect(portraits[style].map(row => Bun.stringWidth(row))).toEqual([12, 12, 12, 12, 12])
-    const icon = animalPortrait(style)
-    if (!icon) throw Error("Missing portrait " + style)
-    expect(animalPortrait(style)).toBe(icon)
-    expect(icon.data()[3]).toBe(0)
-    expect(icon.data()[(96 * 192 + 96) * 4 + 3]).toBe(255)
-  }
-  expect(animalPortrait("bear")!.data().equals(animalPortrait("sheep")!.data())).toBe(false)
-})
 
 test("all four families have distinct masks for each action and the welcome mascot", () => {
   const shapes = new Set<string>()

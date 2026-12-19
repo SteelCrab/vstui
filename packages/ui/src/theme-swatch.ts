@@ -1,7 +1,6 @@
 import type { Canvas, SKRSContext2D } from "@napi-rs/canvas"
 import { bake, loadIconMasks } from "./activity-icons"
 import type { LoadedTheme } from "./color-theme"
-import { animalPortrait } from "./animal-portrait"
 import { hasMascotFrame, mascotMask } from "./mascot-icons"
 import type { themePresets } from "./theme-presets"
 import { graphics, surfaceBox } from "./workspace-graphic"
@@ -36,8 +35,6 @@ export function activeSwatch({ workspace: p, colors }: LoadedTheme, style: IconS
 // Reuse the workspace artwork. The picker can repaint on every mouse move.
 const previews = new Map<string, Canvas>()
 function preview({ style, colors: [bg, , ink] }: ThemeSwatch): Canvas | undefined {
-  const portrait = animalPortrait(style)
-  if (portrait) return portrait
   const key = [style, bg, ink].join(":")
   const cached = previews.get(key)
   if (cached) return cached

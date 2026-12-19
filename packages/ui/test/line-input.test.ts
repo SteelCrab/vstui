@@ -120,6 +120,57 @@ describe("LineInput", () => {
 })
 
 describe("ChatInput", () => {
+  test("deleteLine removes one complete logical line and moves to the next start or previous end", () => {
+    const input = new ChatInput()
+    input.set("첫 줄\r\n가나다\r\n마지막")
+    input.key(key("up"))
+    input.key(key("left"))
+    input.deleteLine()
+    expect(input.text).toBe("첫 줄\n마지막")
+    expect(input.visible(30, 3)).toEqual({ lines: ["첫 줄", "마지막"], row: 1, cursor: 0 })
+    input.key(key("up"))
+    input.deleteLine()
+    expect([input.text, input.cursor]).toEqual(["마지막", 0])
+    input.insert("가나다\n")
+    input.key(key("end"))
+    input.deleteLine()
+    expect([input.text, input.cursor]).toEqual(["가나다", 3])
+    expect(input.visible(30, 2)).toEqual({ lines: ["가나다"], row: 0, cursor: 6 })
+    input.deleteLine()
+    const revision = input.revision
+    input.deleteLine()
+    expect([input.empty, input.lineCount, input.cursor, input.revision]).toEqual([true, 1, 0, revision])
+  })
+
+  test("deleting a blank or clipped line does not trim adjacent lines", () => {
+    const input = new ChatInput()
+    const long = "한글".repeat(80)
+    input.set("  first \n\n" + long + "\n\n")
+    input.deleteLine()
+    expect(input.text).toBe("  first \n\n" + long + "\n")
+    input.key(key("up"))
+    input.key(key("end"))
+    input.deleteLine()
+    expect(input.visible(20, 4)).toEqual({ lines: ["  first ", "", ""], row: 2, cursor: 0 })
+    input.key(key("up"))
+    input.deleteLine()
+    expect(input.text).toBe("  first \n")
+    expect(input.cursor).toBe(9)
+  })
+
+  test("Cmd+Backspace erases only the prefix of the current chat line and keeps its separator", () => {
+    const input = new ChatInput()
+    input.set("keep\n두 글자 남김")
+    input.key(key("left"))
+    input.key(key("left"))
+    input.key(key("backspace", { super: true }))
+    expect([input.text, input.cursor]).toEqual(["keep\n남김", 5])
+    input.key(key("backspace", { super: true }))
+    expect([input.text, input.cursor]).toEqual(["keep\n남김", 5])
+    input.key(key("backspace"))
+    expect(input.text).toBe("keep남김")
+  })
+
   test("normalizes CRLF, keeps blank lines, and does not change ordinary pasted fields", () => {
     const text = "one\r\n\r\n\t둘\r"
     const input = new ChatInput()

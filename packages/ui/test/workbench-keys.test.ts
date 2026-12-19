@@ -30,6 +30,21 @@ function source(over: Partial<ContextSource> = {}): ContextSource {
 }
 
 describe("context keys", () => {
+  test("line deletion applies only to the chat draft and never to the editor, picker or shell", () => {
+    const { bindings } = compileBindings(defaultBindings(), [], [])
+    const keys = bindings.filter(binding => binding.command === "vstui.chat.deleteLine")
+    expect(keys.map(binding => keysString(binding.keys))).toEqual(["ctrl+d", "ctrl+shift+k"])
+    const chat = { focus: "chat", chatInputFocus: true } as const
+    const enabled = (over: Partial<ContextSource>, terminal = false) =>
+      keys.filter(bindingFilter(contextKeys(source(over)), !!over.pickerOpen, terminal))
+    expect(enabled(chat)).toHaveLength(2)
+    expect(enabled(chat, true)).toHaveLength(0)
+    expect(enabled({ ...chat, pickerOpen: true })).toHaveLength(0)
+    expect(enabled({ ...chat, chatInputFocus: false })).toHaveLength(0)
+    expect(enabled({ focus: "editor" })).toHaveLength(0)
+    expect(enabled({ focus: "git" })).toHaveLength(0)
+  })
+
   test("editorLangId is the language id of the tab, plaintext without one", () => {
     expect(contextKeys(source({ tab: { ...tab, path: "/w/a.tsx", language: "typescriptreact" } }))("editorLangId")).toBe("typescriptreact")
     expect(contextKeys(source({ tab: { ...tab, path: "/w/notes", language: undefined } }))("editorLangId")).toBe("plaintext")

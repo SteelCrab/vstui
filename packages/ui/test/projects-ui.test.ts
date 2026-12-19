@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { MenuHost } from "../src/menu-host"
-import type { PickerItem } from "../src/picker"
+import type { PickerItem, Prompt } from "../src/picker"
 import { projectColor, projectColors, projectMarks } from "../src/project-icons"
 import { Projects } from "../src/projects"
 import { showProjects } from "../src/projects-ui"
@@ -20,13 +20,26 @@ class Menu implements MenuHost {
   opened: string[] = []
   changes = 0
   private accept?: (index: number) => Promise<void>
+  private browse?: (item: PickerItem) => Promise<void>
   submit?: (value: string) => Promise<void>
 
   pick(title: string, items: PickerItem[], accept: (index: number) => Promise<void>) {
     this.title = title
     this.items = items
     this.accept = accept
+    this.browse = undefined
     this.submit = undefined
+  }
+
+  folders(prompt: Prompt, accept: (item: PickerItem) => Promise<void>) {
+    this.title = prompt.placeholder
+    this.items = prompt.items
+    this.browse = accept
+    this.submit = async value => {
+      const row = prompt.typed?.(value)
+      if (!row) throw new Error("Not a path")
+      await accept(row)
+    }
   }
 
   input(title: string, accept: (value: string) => Promise<void>) {
@@ -40,6 +53,7 @@ class Menu implements MenuHost {
 
   async select(label: string) {
     const row = this.items.find(item => item.label.includes(label))
+    if (row && this.browse) return this.browse(row)
     if (!row || !this.accept) throw new Error("Missing menu item " + label)
     await this.accept(Number(row.id))
   }
@@ -169,6 +183,28 @@ test("editing recent metadata and confirming removal never touches the project f
   expect(readFileSync(file, "utf8")).toBe("keep")
 })
 
+test("open folder lists only directories and supports nested navigation before confirmation", async () => {
+  const { host, root } = fixture()
+  const child = join(root, "sub folder")
+  mkdirSync(join(child, "nested"), { recursive: true })
+  mkdirSync(join(root, ".hidden"))
+  writeFileSync(join(root, "notes"), "text")
+  symlinkSync(child, join(root, "link"), "dir")
+  await host.select("Open Folder")
+  expect(host.items.map(item => item.label)).toEqual(["Open this folder", "..", "sub folder/", ".hidden/"])
+  expect(host.items[0]?.detail).toBe(root)
+  await host.select("sub folder/")
+  expect(host.items[0]?.detail).toBe(child)
+  expect(host.items[1]?.detail).toBe(root)
+  expect(host.items[2]?.label).toBe("nested/")
+  await host.select("..")
+  expect(host.items[0]?.detail).toBe(root)
+  expect(host.opened).toEqual([])
+  await host.select("sub folder/")
+  await host.select("Open this folder")
+  expect(host.opened).toEqual([child])
+})
+
 test("typed roots resolve relative to the current folder, reject files and missing targets, and never follow replaced recent roots", async () => {
   const { host, root, recent, store } = fixture()
   const child = join(root, "sub folder")
@@ -179,6 +215,8 @@ test("typed roots resolve relative to the current folder, reject files and missi
   expect(host.opened).toEqual([])
   await host.submit!("sub folder")
   expect(host.opened).toEqual([child])
+  await host.submit!("/")
+  expect(host.opened.pop()).toBe("/")
   rmSync(recent, { recursive: true })
   symlinkSync(child, recent, "dir")
   showProjects(host, store, root)

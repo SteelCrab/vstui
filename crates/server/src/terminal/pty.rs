@@ -5,8 +5,7 @@
 //! editor's own terminal, and nothing unsafe runs after a fork of the
 //! server, which has threads.
 
-use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -24,65 +23,6 @@ pub const TERMINAL_FLAG: &str = "--exec-in-terminal";
 /// How long a closed terminal's program gets to exit after SIGHUP before
 /// it is killed.
 pub const GRACE: Duration = Duration::from_millis(1000);
-
-/// Variables of the editor's own terminal. Programs in vstui's terminal
-/// would talk to the wrong terminal with them, or use a wrong size.
-const OUTER: &[&str] = &[
-    "LINES",
-    "COLUMNS",
-    "TERM",
-    "TERMINFO",
-    "COLORTERM",
-    "COLORFGBG",
-    "TERM_PROGRAM",
-    "TERM_PROGRAM_VERSION",
-    "TERM_SESSION_ID",
-    "TMUX",
-    "TMUX_PANE",
-    "STY",
-    "WINDOWID",
-    "VTE_VERSION",
-    "WT_SESSION",
-    "WT_PROFILE_ID",
-    "LC_TERMINAL",
-    "LC_TERMINAL_VERSION",
-];
-
-/// Prefixes of more such variables.
-const OUTER_PREFIXES: &[&str] = &["KITTY_", "WEZTERM_", "ITERM_", "ALACRITTY_", "GHOSTTY_", "KONSOLE_", "HERDR_"];
-
-/// The environment of a terminal's program: `base` (the server's) without
-/// the editor terminal's variables, then vstui's terminal variables, then
-/// `settings` (`terminal.integrated.env`; `None` removes), then `extra`
-/// (the request's).
-pub fn environment(
-    base: impl Iterator<Item = (OsString, OsString)>,
-    settings: &[(String, Option<String>)],
-    extra: Option<&BTreeMap<String, Option<String>>>,
-) -> Vec<(OsString, OsString)> {
-    let outer = |name: &OsStr| {
-        let name = name.to_string_lossy();
-        OUTER.contains(&name.as_ref()) || OUTER_PREFIXES.iter().any(|p| name.starts_with(p))
-    };
-    let mut env: BTreeMap<OsString, OsString> = base.filter(|(k, _)| !outer(k)).collect();
-    let fixed = [
-        ("TERM", "xterm-256color"),
-        ("COLORTERM", "truecolor"),
-        ("TERM_PROGRAM", "vstui"),
-        ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
-    ];
-    for (k, v) in fixed {
-        env.insert(k.into(), v.into());
-    }
-    let settings = settings.iter().map(|(k, v)| (k, v));
-    for (k, v) in settings.chain(extra.into_iter().flatten()) {
-        match v {
-            Some(v) => env.insert(k.into(), v.into()),
-            None => env.remove(OsStr::new(k)),
-        };
-    }
-    env.into_iter().collect()
-}
 
 /// What to run on a new pseudo-terminal.
 pub struct Spawn<'a> {

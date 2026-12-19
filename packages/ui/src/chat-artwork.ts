@@ -4,15 +4,16 @@ import type { RpcClient } from "./rpc"
 import { graphics } from "./workspace-graphic"
 
 export type InlinePicture = { bytes: Uint8Array; extension: string }
-export type ArtworkSource = { path: string } | { svg: string } | InlinePicture
+type LocalArtwork = { path: string } | { svg: string } | InlinePicture
+export type ArtworkSource = LocalArtwork | { url: string } | { mermaid: string }
 
 export function toolPicture(data: string, mimeType: string): InlinePicture | undefined {
   if (!/^image\/(png|jpeg|gif|webp)$/.test(mimeType) || !data || data.length > Math.ceil(MAX_IMAGE / 3) * 4) return
   const bytes = Buffer.from(data, "base64")
   if (bytes.length && bytes.length <= MAX_IMAGE) return { bytes, extension: "." + mimeType.slice(6) }
 }
-const MAX_SVG = 2 * 1024 * 1024
-const MAX_IMAGE = 5 * 1024 * 1024
+export const MAX_SVG = 2 * 1024 * 1024
+export const MAX_IMAGE = 5 * 1024 * 1024
 const MAX_PIXELS = 4096 * 4096
 const extensions = new Set([".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"])
 
@@ -28,14 +29,27 @@ function fit(width: number, height: number, maxWidth: number, maxHeight: number,
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
 }
 
-// A closed subset of static SVG. No links, embedded files, scripts, reusable
+// A closed subset of static SVG. No external links, scripts, reusable
 // <use> trees, filters, entity declarations or stylesheets reach the decoder.
 const elements = new Set([
   "svg", "title", "desc", "g", "defs", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
-  "text", "tspan", "linearGradient", "radialGradient", "stop", "clipPath",
+  "text", "tspan", "image", "linearGradient", "radialGradient", "stop", "clipPath",
 ])
 
+// The generated README screenshots contain their own small PNGs. Check
+// the actual format and dimensions before allowing one into the SVG.
+function embeddedPixels(value: string): number {
+  const prefix = "data:image/png;base64,"
+  if (!value.startsWith(prefix)) return 0
+  const encoded = value.slice(prefix.length)
+  const bytes = Buffer.from(encoded, "base64")
+  if (!bytes.length || bytes.toString("base64") !== encoded) return 0
+  const { format, width, height } = imageInfo(bytes)
+  return format === "png" && width <= 4096 && height <= 4096 ? width * height : 0
+}
+
 function safeValue(name: string, value: string): boolean {
+  if (name === "xml:space") return value === "preserve" || value === "default"
   if (name === "xmlns") return value === "http://www.w3.org/2000/svg"
   if (name === "xmlns:xlink") return value === "http://www.w3.org/1999/xlink"
   if (name.includes(":") || /^(?:on|href|src)/i.test(name) || /[&\\@]|\/\*|:\/\//.test(value)) return false
@@ -50,6 +64,8 @@ function svgRoot(xml: string): Map<string, string> | undefined {
   const attr = /\s+([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y
   let root: Map<string, string> | undefined
   let count = 0
+  let embedded = 0
+  let pixels = 0
   let start = 0
   while (start < xml.length) {
     const index = xml.indexOf("<", start)
@@ -81,10 +97,16 @@ function svgRoot(xml: string): Map<string, string> | undefined {
       if (!part || values.size >= 64) return
       const key = part[1]!
       const value = (part[2] ?? part[3])!
-      if (values.has(key) || !safeValue(key, value)) return
+      if (values.has(key)) return
+      if (name === "image" && key === "href") {
+        const area = embeddedPixels(value)
+        pixels += area
+        if (!area || ++embedded > 32 || pixels > 4096 * 1024) return
+      } else if (!safeValue(key, value)) return
       if (key === "clip-path" && (name === "clipPath" || stack.includes("clipPath"))) return
       values.set(key, value)
     }
+    if (name === "image" && !values.has("href")) return
     if (!stack.length) root = values
     if (!empty) stack.push(name)
   }
@@ -96,7 +118,7 @@ function dimension(value: string | undefined, fallback: number): number {
   return Number(value.replace(/px$/, ""))
 }
 
-async function svgImage(bytes: Uint8Array, maxWidth: number, maxHeight: number): Promise<NativeImage | undefined> {
+async function svgCanvas(bytes: Uint8Array, maxWidth: number, maxHeight: number) {
   const xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim()
     .replace(/^<\?xml\s+[^<>?]*\?>\s*/, "")
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(xml)) return
@@ -111,19 +133,34 @@ async function svgImage(bytes: Uint8Array, maxWidth: number, maxHeight: number):
   if (!size || !mod) return
   const image = new mod.Image(size.width, size.height)
   // A byte source never goes through the URL or local filename loader.
-  image.src = Buffer.from(box ? xml : xml.replace("<svg", '<svg viewBox="0 0 ' + width + ' ' + height + '"'))
+  const namespace = root.has("xmlns") ? "" : ' xmlns="http://www.w3.org/2000/svg"'
+  const view = box ? "" : ' viewBox="0 0 ' + width + ' ' + height + '"'
+  image.src = Buffer.from(xml.replace("<svg", "<svg" + namespace + view))
   await image.decode()
   const canvas = mod.createCanvas(size.width, size.height)
   const ctx = canvas.getContext("2d")
   ctx.drawImage(image, 0, 0, size.width, size.height)
-  const pixels = ctx.getImageData(0, 0, size.width, size.height).data
-  return NativeImage.fromRgba(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), size.width, size.height)
+  return canvas
+}
+
+/** Generated diagrams go through the same static SVG checks as user files. */
+export async function diagramPng(xml: string): Promise<InlinePicture | undefined> {
+  const bytes = Buffer.from(xml)
+  if (bytes.length > MAX_SVG) return
+  const canvas = await svgCanvas(bytes, 1600, 1200)
+  if (canvas) return { bytes: await canvas.encode("png"), extension: ".png" }
 }
 
 async function decode(bytes: Uint8Array, extension: string, maxWidth: number, maxHeight: number): Promise<NativeImage | undefined> {
   if (!bytes.length || !extensions.has(extension) || bytes.length > (extension === ".svg" ? MAX_SVG : MAX_IMAGE)) return
   try {
-    if (extension === ".svg") return await svgImage(bytes, maxWidth, maxHeight)
+    if (extension === ".svg") {
+      const canvas = await svgCanvas(bytes, maxWidth, maxHeight)
+      if (!canvas) return
+      const { width, height } = canvas
+      const pixels = canvas.getContext("2d").getImageData(0, 0, width, height).data
+      return NativeImage.fromRgba(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), width, height)
+    }
     const info = imageInfo(bytes)
     if (info.format !== (extension === ".jpg" ? "jpeg" : extension.slice(1))) return
     const size = fit(info.width, info.height, maxWidth, maxHeight)
@@ -146,7 +183,7 @@ export function previewImage(bytes: Uint8Array, extension: string, maxSize = 204
 }
 
 /** Resolve relative links on the workspace machine, never on the UI machine. */
-export async function loadChatArtwork(rpc: Pick<RpcClient, "call">, root: string, source: ArtworkSource): Promise<NativeImage | undefined> {
+export async function loadChatArtwork(rpc: Pick<RpcClient, "call">, root: string, source: LocalArtwork): Promise<NativeImage | undefined> {
   if ("bytes" in source) return decode(source.bytes, source.extension, 1080, 720)
   if ("svg" in source) {
     if (Buffer.byteLength(source.svg) > MAX_SVG) return

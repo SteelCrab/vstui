@@ -16,6 +16,7 @@ import { plural, t } from "./l10n"
 import { CONTROL, htmlPieces, inlineTag, printable, type HtmlRun } from "./markdown-html"
 import { Slugs } from "./markdown-links"
 import { mathPlugin } from "./markdown-math"
+import { diagramSource, MERMAID, mermaidRows } from "./mermaid"
 
 /** The `markdown.*` settings that change what the preview shows. */
 export type MarkdownSettings = {
@@ -56,6 +57,8 @@ export type Segment = {
   attrs: number
   /** The link it belongs to, an index of `PreviewDoc.links`. */
   link?: number
+  /** Preserve the original target when an image label wraps across rows. */
+  imageRef?: number
   /** The highlight name of code, such as `keyword`. */
   syntax?: string
 }
@@ -97,11 +100,12 @@ export type PreviewDoc = {
   headings: HeadingInfo[]
   /** Fenced code with a language that is highlighted (the first
    * `MAX_HIGHLIGHTED_FENCES`). */
-  fences: { language: string; code: string }[]
+  fences: { language: string; code: string; diagram?: { row: number; rows: number } }[]
 }
 
 export type LayoutOptions = {
   width: number
+  textDiagrams?: boolean
   /** Rows starting with an automatic wrap, for copying text without introducing newlines. */
   onWrap?: (row: number, droppedSpace?: boolean) => void
   /** Optional link for an inline code span, resolved before wrapping. */
@@ -261,7 +265,7 @@ function cells(s: string): number {
 
 /** Whether two segments look the same and can be one. */
 function same(a: Segment, b: Segment): boolean {
-  return a.role === b.role && a.attrs === b.attrs && a.link === b.link && a.syntax === b.syntax
+  return a.role === b.role && a.attrs === b.attrs && a.link === b.link && a.syntax === b.syntax && a.imageRef === b.imageRef
 }
 
 /** Adds a segment to a row, joined to the last one when they look the same. */
@@ -682,9 +686,36 @@ class Layout {
     this.startBlock()
     const lines = content.replace(/\n$/, "").split("\n")
     const highlighted = language !== "" && highlight && this.doc.fences.length < MAX_HIGHLIGHTED_FENCES
-    const spans = highlighted ? this.options.highlight?.(language, content) : undefined
-    if (highlighted) this.doc.fences.push({ language, code: content })
+    const row = this.doc.lines.length
+    // Markdown accepts a missing closing delimiter. Do not lay out a graph
+    // on every partial streaming update or while its source is being typed.
+    const diagram = highlighted && language.toLowerCase() === "mermaid" && map &&
+      map[1] - map[0] === lines.length + 2 && diagramSource(content)
+    if (diagram && this.options.imageSize && this.doc.imageRefs.length < MAX_IMAGE_REFS) {
+      const src = MERMAID + content
+      this.doc.imageRefs.push(src)
+      this.doc.imageRefRows.push(row)
+      const size = this.imageCells(src)
+      if (size) {
+        for (let r = 0; r < size.rows; r++) this.emit([])
+        if (!this.full) this.doc.images.push({ src, alt: "Mermaid", row, col: this.indent(), ...size })
+        this.block(map, row)
+        this.needBlank = true
+        return
+      }
+    }
     const inner = Math.max(1, this.content() - 2)
+    if (diagram && this.options.textDiagrams && this.doc.fences.length < 4) {
+      const layout = mermaidRows(content, inner)
+      if (layout) {
+        for (const line of layout) this.emit([plain(" " + line, "codeBlock")], "codeBlock")
+        this.doc.fences.push({ language, code: content })
+        this.block(map, row)
+        this.needBlank = true
+        return
+      }
+    }
+    const spans = highlighted && !diagram ? this.options.highlight?.(language, content) : undefined
     lines.forEach((text, n) => {
       const row = this.doc.lines.length
       for (const wrapped of cutRuns(expandTabs(this.styled(text, spans?.[n])), inner)) {
@@ -693,6 +724,10 @@ class Layout {
       }
       if (map) this.block([map[0] + skip + n, map[0] + skip + n + 1], row)
     })
+    if (highlighted) {
+      const fence = { language, code: content }
+      this.doc.fences.push(diagram ? { ...fence, diagram: { row, rows: this.doc.lines.length - row } } : fence)
+    }
     this.needBlank = true
   }
 
@@ -855,13 +890,15 @@ class Layout {
       if (run.kind === "text") pending.push(run.seg)
       else if (run.kind === "break") pending.push(null)
       else {
-        if (this.doc.imageRefs.length < MAX_IMAGE_REFS) {
+        const imageRef = this.doc.imageRefs.length
+        if (imageRef < MAX_IMAGE_REFS) {
           this.doc.imageRefs.push(run.src)
           this.doc.imageRefRows.push(this.doc.lines.length)
         }
         const size = this.imageCells(run.src)
         if (!size) {
           const seg = plain(imageText(run.alt, run.src), run.link === undefined ? "image" : "link")
+          if (imageRef < MAX_IMAGE_REFS) seg.imageRef = imageRef
           if (run.link !== undefined) seg.link = run.link
           pending.push(seg)
           continue

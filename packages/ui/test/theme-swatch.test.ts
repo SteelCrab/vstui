@@ -19,7 +19,7 @@ for (const type of ["light", "dark"] as const) {
         const bytes = layer.data()
         const colors = new Set<string>()
         const form: number[] = []
-        const iconInk = swatch.style === "bear" ? "#dd9253" : swatch.style === "sheep" ? "#262932" : swatch.colors[2].toLowerCase()
+        const iconInk = swatch.colors[2].toLowerCase()
         let outside = 0
         for (let y = 0; y < 48; y++) for (let x = 0; x < width + 12; x++) {
           const offset = (y * (width + 12) + x) * 4

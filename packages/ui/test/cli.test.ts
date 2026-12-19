@@ -99,6 +99,14 @@ describe("--locale", () => {
   })
 })
 
+test("--text preserves local, remote and diff targets", () => {
+  for (const args of [["project"], ["--remote", "ssh-remote+dev", "/work"], ["--diff", "a", "b"]]) {
+    const result = parseArgs(args)
+    if (result.kind !== "open") throw new Error("Expected a launch target")
+    expect(parseArgs(["--text", ...args])).toEqual({ ...result, textOnly: true })
+  }
+})
+
 describe("usage", () => {
   afterEach(() => setMessages("en", {}))
 

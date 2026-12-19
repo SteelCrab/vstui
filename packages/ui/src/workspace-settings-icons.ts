@@ -21,6 +21,14 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
     ctx.arc(cx, cy, radius, 0, 2 * Math.PI)
   }
   switch (action) {
+    case "showMachines":
+      ctx.roundRect(2, 3, 20, 14, 2.5)
+      line(12, 17, 12, 21)
+      line(7, 21, 17, 21)
+      line(6, 8, 8, 10)
+      line(8, 10, 6, 12)
+      line(11, 12, 15, 12)
+      break
     case "context":
       circle(12, 12, 9)
       line(12, 3, 12, 12)

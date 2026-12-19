@@ -61,6 +61,36 @@ function pixels(view: ImageRenderable): Buffer {
   return Buffer.from(raw.data)
 }
 
+test("the question timeline follows scrolling, redraws on resize and opens from its whole rail", async () => {
+  const { t, sessions, chat, actions, render } = await setup(true)
+  const model = sessions.active
+  for (let id = 1; id <= 32; id++) {
+    model.begin(id, "question " + id, null, 0)
+    model.apply(id, { type: "text", text: "answer " + id })
+    model.apply(id, { type: "done", ok: true, stopped: false })
+  }
+  await render()
+  const rail = () => images(chat).find(image => image.x === chat.x + chat.width - 3 && image.width === 3)
+  const first = rail()!
+  expect(first.height).toBe(20)
+  expect(model.currentQuestion).toBe(31)
+  const before = pixels(first)
+  model.scroll(-9999)
+  await render()
+  expect(model.currentQuestion).toBe(0)
+  expect(pixels(rail()!).equals(before)).toBe(false)
+  await t.mockMouse.click(first.x + 2, first.y + 6)
+  expect(actions).toEqual(["chatHistory"])
+  model.jumpToQuestion(model.entries[10]!)
+  t.resize(75, 17)
+  await render()
+  expect(model.currentQuestion).toBe(5)
+  expect(rail()!.height).toBeLessThan(20)
+  model.clear()
+  await render()
+  expect(rail()).toBeUndefined()
+})
+
 test("large windows enlarge the default sidebar while explicit user and theme sizes win", () => {
   const large = { width: 160, height: 40 }
   expect(appearance({}, large).iconSize).toBe(3)
@@ -285,6 +315,8 @@ test("context percentage and microphone use separate click targets and absent li
   await t.mockMouse.click(mic, y)
   expect(actions).toEqual(["chatContext", "voice"])
   expect(chat.anchor("chatContext").width).toBe(9)
+  sessions.active.contextUsage = { used: 20250 }
+  expect(await render()).toContain("20k")
   sessions.active.contextUsage = { used: 20250, turnOnly: true }
   const fallback = await render()
   expect(fallback).not.toContain("%")

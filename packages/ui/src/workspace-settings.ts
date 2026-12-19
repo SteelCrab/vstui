@@ -11,7 +11,7 @@ import { settingsIcon } from "./workspace-settings-icons"
 
 export type SettingsAction =
   | "close" | "theme" | "themePresets" | "themeColors" | "themeJson" | "agentTheme" | "agentIcon"
-  | "accounts" | "provider" | "projects" | "layouts" | "font" | "dock" | "groupChats" | "context" | "advanced"
+  | "accounts" | "provider" | "projects" | "layouts" | "font" | "dock" | "groupChats" | "showMachines" | "context" | "advanced"
 
 type Row = { action: Exclude<SettingsAction, "close">; icon: string; label: string; value?: string; swatch?: ThemeSwatch }
 type Hit = { x: number; y: number; cells: number; height: number; index: number }
@@ -89,6 +89,7 @@ export class WorkspaceSettings extends Renderable {
       { action: "dock", icon: "▰", label: t("Dock"), value: this.appearance.toolbar === "dock" ? t("Enabled") : t("Disabled") },
       { action: "groupChats", icon: "⊞", label: t("Group Chats by Project"), value: this.appearance.groupChatsByProject ? t("Enabled") : t("Disabled") },
     )
+    rows.push({ action: "showMachines", icon: "▣", label: t("Show Machines"), value: this.appearance.showMachines ? t("Enabled") : t("Disabled") })
     if (this.contextEnabled) rows.push({ action: "context", icon: "◔", label: t("Context") })
     rows.push({ action: "advanced", icon: "⚙", label: t("Advanced Settings") })
     return rows

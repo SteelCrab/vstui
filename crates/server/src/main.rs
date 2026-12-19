@@ -29,10 +29,13 @@ fn main() -> io::Result<()> {
     if let Ok(exe) = std::env::current_exe() {
         server = server.with_agent_launcher(exe);
     }
-    if let Some(home) = var("HOME").filter(|h| !h.is_empty()) {
+    let home = var("HOME").filter(|h| !h.is_empty());
+    #[cfg(windows)]
+    let home = home.or_else(|| var("USERPROFILE").filter(|h| !h.is_empty()));
+    if let Some(home) = home.clone() {
         server = server.with_home(home.into());
     }
-    if let Some(dir) = config_dir_from(var("VSTUI_CONFIG_DIR"), var("XDG_CONFIG_HOME"), var("HOME")) {
+    if let Some(dir) = config_dir_from(var("VSTUI_CONFIG_DIR"), var("XDG_CONFIG_HOME"), home) {
         // Created so it can be watched for a settings file to appear.
         match std::fs::create_dir_all(&dir) {
             Ok(()) => server = server.with_config_dir(dir),

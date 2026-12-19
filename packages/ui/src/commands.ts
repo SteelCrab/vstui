@@ -154,6 +154,13 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.chat.newChat", title: "Agents: New Chat", keys: [{ key: "ctrl+n", when: "agentWorkspaceFocus" }], action: { kind: "agentsNew" } },
   { id: "vstui.chat", title: "Agents: Workspace", keys: [{ key: "ctrl+l", when: "activePanel != workbench.panel.repl || !panelFocus" }], action: { kind: "agentWorkspace", page: "chat" } },
   { id: "vstui.git", title: "Git: Changes", keys: ["ctrl+g"], action: { kind: "agentWorkspace", page: "git" } },
+  {
+    id: "vstui.chat.deleteLine", title: "Agents: Delete Current Line",
+    keys: ["ctrl+d", "ctrl+shift+k"], when: "chatInputFocus", palette: "chatInputFocus",
+    action: { kind: "agentWorkspace", page: "deleteChatLine" },
+  },
+  { id: "vstui.chat.plan", title: "Agents: Toggle Plan Mode", palette: "chatInputFocus", action: { kind: "agentWorkspace", page: "plan" } },
+  { id: "vstui.chat.welcome", title: "Agents: Getting Started", palette: "chatInputFocus && !remoteName", action: { kind: "agentWorkspace", page: "welcome" } },
   { id: "vstui.provider", title: "Agents: Provider", keys: [{ key: "ctrl+u", when: "agentWorkspaceFocus" }], action: { kind: "agentWorkspace", page: "provider" } },
   { id: "vstui.chats", title: "Agents: Chats", keys: [{ key: "ctrl+r", when: "agentWorkspaceFocus" }], action: { kind: "agentWorkspace", page: "chats" } },
   { id: "workbench.action.chat.cancel", title: "Agents: Stop", action: { kind: "agentsStop" } },

@@ -119,11 +119,11 @@ pub fn resolve(root: &Path, label: &str, ctx: &VarContext, shell: &str) -> Resul
     Ok(TasksResolveResult { inputs: Vec::new(), command })
 }
 
-/// The shell tasks run in: `terminal.integrated.shell`, else `$SHELL`,
-/// else `/bin/sh`, as the terminal chooses it.
+/// Use the same shell for interactive terminals and shell tasks.
 pub fn shell(setting: &str) -> String {
-    let env = std::env::var("SHELL").unwrap_or_default();
-    [setting.trim(), env.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("/bin/sh").to_string()
+    let (variable, fallback) = if cfg!(windows) { ("COMSPEC", "cmd.exe") } else { ("SHELL", "/bin/sh") };
+    let env = std::env::var(variable).unwrap_or_default();
+    [setting.trim(), env.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or(fallback).to_string()
 }
 
 const TEMPLATE: &str = r#"{

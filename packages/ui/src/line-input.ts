@@ -180,7 +180,40 @@ export class ChatInput extends LineInput {
     this.insertText(text.replace(/\r\n?/g, "\n"))
   }
 
+  private erase(start: number, end: number): void {
+    this.goal = undefined
+    this.anchor = null
+    this.cursor = start
+    if (end <= start) return
+    this.chars.splice(start, end - start)
+    this.revision++
+  }
+
+  beforeCursor(length: number): string {
+    return this.chars.slice(Math.max(0, this.cursor - length), this.cursor).join("")
+  }
+
+  replaceBeforeCursor(length: number, text: string): void {
+    this.erase(Math.max(0, this.cursor - length), this.cursor)
+    this.insert(text)
+  }
+
+  /** Delete one logical line. Leave the cursor at the start of the next
+   * line, or at the end of the previous one when deleting the last line. */
+  deleteLine(): void {
+    const row = this.lines.findLastIndex(start => start <= this.cursor)
+    const start = this.lines[row]!
+    const next = this.lines[row + 1]
+    if (next !== undefined) this.erase(start, next)
+    else this.erase(Math.max(0, start - 1), this.chars.length)
+  }
+
   override key(k: KeyInput): boolean {
+    if (k.name === "backspace" && k.super && !k.shift && !k.ctrl && !k.meta && !k.option && !this.selection()) {
+      const start = this.lines.findLast(start => start <= this.cursor)!
+      this.erase(start, this.cursor)
+      return true
+    }
     if (isChatNewline(k)) {
       this.insert("\n")
       return true

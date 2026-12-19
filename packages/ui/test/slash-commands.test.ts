@@ -11,10 +11,10 @@ afterEach(() => { loadLocale(original) })
 test("every slash name selects its exact action before translated matches", () => {
   const actions = {
     new: "new", chats: "chats", rename: "renameChat", clear: "clearChat", compact: "compactChat",
-    copy: "copyReply", stop: "stop", agent: "provider", parallel: "parallel", orchestrate: "orchestrate", model: "modelOptions", approval: "approval", context: "chatContext", voice: "voice",
-    host: "host", attach: "images", git: "git", terminal: "terminal",
+    copy: "copyReply", stop: "stop", queue: "messageQueue", agent: "provider", plan: "plan", parallel: "parallel", orchestrate: "orchestrate", model: "modelOptions", approval: "approval", context: "chatContext", voice: "voice",
+    host: "host", history: "chatHistory", attach: "images", git: "git", terminal: "terminal",
     split: "splitMenu", layout: "layouts", tabs: "tabs", markdown: "markdown", files: "files", tree: "tree", search: "search", projects: "projects",
-    usage: "accounts", computer: "computerUse", settings: "settings", theme: "theme", dock: "dock", tools: "tools", quit: "quit", help: "commands",
+    usage: "accounts", computer: "computerUse", settings: "settings", theme: "theme", dock: "dock", tools: "tools", quit: "quit", help: "commands", welcome: "welcome",
   } as const
   expect(slashItems("/").map(item => item.id)).toEqual(Object.keys(actions))
   for (const [name, action] of Object.entries(actions)) {
@@ -26,6 +26,7 @@ test("every slash name selects its exact action before translated matches", () =
 
 test("localized labels and case-insensitive command names share the same search", () => {
   expect(loadLocale("ko")).toBeNull()
+  expect(slashItems("/계획")[0]?.action).toBe("plan")
   expect(slashItems("/압축")[0]?.action).toBe("compactChat")
   expect(slashItems("/설정")[0]).toMatchObject({ label: "/settings", detail: "설정", action: "settings" })
   expect(slashItems("/AGENT")[0]?.action).toBe("provider")
@@ -45,7 +46,7 @@ test("paths, arguments, unknown commands and mid-message slashes have no executa
 
 test("a remote menu never offers a local-only command", () => {
   const menu = slashItems("/", true)
-  for (const name of ["projects", "layout", "computer", "usage", "dock"]) {
+  for (const name of ["projects", "layout", "computer", "usage", "dock", "welcome"]) {
     expect(menu.some(item => item.id === name)).toBe(false)
     expect(slashItems("/" + name, true)).toEqual([])
   }

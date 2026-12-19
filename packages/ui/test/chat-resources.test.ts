@@ -84,14 +84,27 @@ test("tool images are bounded per live chat and unavailable on text terminals", 
   expect(list.filter(line => line.thumbnail)).toHaveLength(4 * THUMBNAIL_ROWS)
 })
 
-test("local images are deduplicated and remote images never reserve space", () => {
+test("local and public HTTPS Markdown pictures are deduplicated and depend on preview support", () => {
   const reply = "![로고](logo.svg)\n\n`logo.svg`\n\n![external](https://example.org/banner.jpg)"
   const list = rows(reply)
   const images = list.filter(line => line.thumbnail)
-  expect(images).toHaveLength(THUMBNAIL_ROWS)
+  expect(images).toHaveLength(2 * THUMBNAIL_ROWS)
   expect(images[0]?.thumbnail).toEqual({ offset: 0, source: { path: "logo.svg" } })
+  expect(images[THUMBNAIL_ROWS]?.thumbnail).toEqual({ offset: 0, source: { url: "https://example.org/banner.jpg" } })
   expect(list.find(line => line.text.includes("로고"))?.files?.[0]?.file.path).toBe("logo.svg")
   expect(rows(reply, false).some(line => line.thumbnail)).toBe(false)
+})
+
+test("every wrapped part of an external picture links to its own source even without graphics", () => {
+  const url = "https://upload.wikimedia.org/wikipedia/commons/a/af/Tux.png"
+  const text = "![리눅스 마스코트 턱스](" + url + ")\n\n![icon](badge.svg)"
+  const list = rows(text, false).filter(row => row.text)
+  expect(list.length).toBeGreaterThan(2)
+  for (const row of list.slice(0, -1)) expect(row.files?.[0]?.file).toEqual({ path: url, external: true })
+  expect(list.at(-1)?.files?.[0]?.file).toEqual({ path: "badge.svg" })
+  for (const example of [url, "[text](" + url + ")", "![no](http://example.org/a.png)", "![no](https://localhost/secret)"]) {
+    expect(rows(example).some(row => row.thumbnail)).toBe(false)
+  }
 })
 
 test("raw SVG and fenced SVG both preview after the source, preserving selectable text", () => {
