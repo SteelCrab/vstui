@@ -1,8 +1,8 @@
 # vstui
 
-[English](README.md) · [32초 기능 소개 영상](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-ko.mp4)
+[English](README.md) · [32초 기능 소개 영상](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-orange-ko.mp4)
 
-[![vstui 기능 소개](docs/images/vstui-ko.jpg)](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-ko.mp4)
+[![vstui 기능 소개](docs/images/vstui-ko.jpg)](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-orange-ko.mp4)
 
 ## 설치
 
@@ -18,6 +18,8 @@ Bun과 서버는 포함되어 있습니다. 채팅을 쓰려면 Codex나 Claude 
 - Windows PowerShell에서 `.\vstui.exe C:\projects\demo`
 
 ## 사용법
+
+영상과 같은 테마를 쓰려면 [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json)를 `~/.config/vstui/themes/`에 저장하세요. Ctrl+K를 누른 뒤 Ctrl+T를 눌러 **Orange Cat Light**를 선택하세요.
 
 - **프로젝트** 옆 **+**로 폴더를 추가합니다. 위쪽에서 채팅 탭을, 아래쪽에서 터미널 탭을 전환합니다.
 - Enter로 보내고 Shift+Enter로 줄을 바꿉니다. Tab으로 메뉴를 엽니다.
