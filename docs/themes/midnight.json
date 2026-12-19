@@ -1,0 +1,78 @@
+{
+  "name": "Midnight",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#141923",
+    "editor.foreground": "#e2e8f0",
+    "sideBar.background": "#10151d",
+    "sideBar.border": "#354050",
+    "descriptionForeground": "#9daec3",
+    "input.background": "#202936",
+    "input.foreground": "#e2e8f0",
+    "vstui.accent": "#65dec3",
+    "vstui.border": "#354050",
+    "vstui.sidebar.background": "#10151d",
+    "vstui.sidebar.icon": "#b6c4d7",
+    "vstui.sidebar.activeIcon": "#65dec3",
+    "vstui.sidebar.hoverBackground": "#273444",
+    "vstui.sidebar.hoverIcon": "#f1f5f9",
+    "vstui.sidebar.badge": "#ffa489",
+    "vstui.header.background": "#141923",
+    "vstui.header.foreground": "#e2e8f0",
+    "vstui.header.branch": "#9daec3",
+    "vstui.header.running": "#65dec3",
+    "vstui.header.usage": "#c4d3e8",
+    "vstui.header.refresh": "#9daec3",
+    "vstui.chat.background": "#141923",
+    "vstui.chat.foreground": "#e2e8f0",
+    "vstui.chat.agent": "#65dec3",
+    "vstui.chat.tool": "#94bcff",
+    "vstui.chat.context": "#9daec3",
+    "vstui.chat.note": "#b0bfd3",
+    "vstui.chat.error": "#ff8da1",
+    "vstui.chat.userBackground": "#273444",
+    "vstui.chat.userForeground": "#f1f5f9",
+    "vstui.chat.mark": "#65dec3",
+    "vstui.composer.background": "#202936",
+    "vstui.composer.foreground": "#f1f5f9",
+    "vstui.composer.placeholder": "#9daec3",
+    "vstui.composer.provider": "#a7c8ff",
+    "vstui.composer.context": "#b0bfd3",
+    "vstui.composer.send": "#65dec3",
+    "vstui.composer.stop": "#ff8da1",
+    "vstui.git.background": "#10151d",
+    "vstui.git.foreground": "#e2e8f0",
+    "vstui.git.border": "#354050",
+    "vstui.git.header": "#b6c4d7",
+    "vstui.git.branch": "#65dec3",
+    "vstui.git.selectionBackground": "#2b425b",
+    "vstui.git.selectionForeground": "#f1f5f9",
+    "vstui.git.buttonBackground": "#65dec3",
+    "vstui.git.buttonForeground": "#10151d",
+    "vstui.git.inputBackground": "#202936",
+    "vstui.git.inputForeground": "#f1f5f9",
+    "vstui.git.placeholder": "#9daec3"
+  },
+  "appearance": {
+    "iconStyle": "cat",
+    "iconStyles": {
+      "chat": "puppy",
+      "mark": "folded"
+    },
+    "iconSize": 2,
+    "iconGap": 1,
+    "toolbar": "top",
+    "chatWidth": 92,
+    "chatAlign": "center",
+    "userBubble": true
+  },
+  "tokenColors": [
+    {
+      "scope": "comment",
+      "settings": {
+        "foreground": "#9daec3",
+        "fontStyle": "italic"
+      }
+    }
+  ]
+}

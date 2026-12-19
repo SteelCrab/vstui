@@ -4,7 +4,7 @@ Terminal için, VS Code gibi çalışan bir kod düzenleyicisi: aynı komutlar, 
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · **Türkçe** · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![Gezgin, düzenleyicide bir Rust dosyası ve Durum Çubuğu ile vstui](../images/editor.svg)
+![vstui · Sohbet · Git](../images/workspace.svg)
 
 ## Özellikler
 
@@ -102,6 +102,11 @@ vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşla
 
 | Görev | Tuşlar | Paletteki komut |
 | --- | --- | --- |
+| Sohbet | Ctrl+L | Agents: Workspace |
+| Ajanlar | Ctrl+U | Agents: Provider |
+| Yeni Sohbet | Ctrl+N | Agents: New Chat |
+| Sohbetler | Ctrl+R | Agents: Chats |
+| Değişiklikler | Ctrl+G | Git: Changes |
 | Bir dosyayı adıyla açma | Ctrl+P | Go to File |
 | Herhangi bir komutu çalıştırma | Ctrl+Shift+P, F1 | Show All Commands |
 | Kaydetme | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşla
 | Etkin Dosyayı Kaydedilenle Karşılaştır | Ctrl+K D | File: Compare Active File with Saved |
 | Karşılaştırmak İçin Seç |  | File: Select for Compare |
 | Seçilenle Karşılaştır |  | File: Compare with Selected |
-| Sonraki Değişikliğe Git | F7 | Go to Next Change |
-| Önceki Değişikliğe Git | Shift+F7 | Go to Previous Change |
+| Sonraki Değişikliğe Git | N | Go to Next Change |
+| Önceki Değişikliğe Git | P | Go to Previous Change |
 | Satır İçi Görünümü Aç/Kapat | Tab | Diff Editor: Toggle Inline View |
 | Dosya Aç | Enter | Git: Open File |
 | Yukarıya veya aşağıya imleç ekleme | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ Ortam değişkenleri:
 | `VSTUI_EXTENSIONS_DIR` | Yüklü uzantıların klasörü (varsayılan `~/.vstui/extensions`). |
 
 ## Ekran görüntüleri
+
+![Gezgin, düzenleyicide bir Rust dosyası ve Durum Çubuğu ile vstui](../images/editor.svg)
 
 Komut Paleti (Ctrl+Shift+P):
 

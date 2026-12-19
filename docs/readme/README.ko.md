@@ -1,10 +1,10 @@
 # vstui
 
-VS Code처럼 동작하는 터미널용 코드 편집기입니다. 명령, 키, 설정 파일, 테마가 VS Code와 같습니다.
+터미널에서 에이전트와 대화하고 Git 변경 내용을 검토하세요. 파일을 열면 바로 편집할 수 있습니다.
 
 [English](../../README.md) · **한국어** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![탐색기, 편집기에 열린 Rust 파일, 상태 표시줄이 보이는 vstui](../images/editor.svg)
+![vstui · 채팅 · Git](../images/workspace.svg)
 
 ## 기능
 
@@ -36,8 +36,8 @@ VS Code처럼 동작하는 터미널용 코드 편집기입니다. 명령, 키, 
 - git: 소스 제어에 필요합니다.
 - ssh: Remote-SSH에 필요합니다.
 - 트루 컬러를 지원하는 터미널. 권장 사항:
-  - **Kitty 키보드 프로토콜** (Ghostty, Kitty, WezTerm, foot 등). Ctrl+Shift+P와 Ctrl+, 그리고 Ctrl+\` 같은 키에 필요합니다. 이 프로토콜이 없으면 F1을 누르세요. 명령 팔레트에서 모든 명령을 실행할 수 있습니다.
-  - **Kitty 그래픽 또는 Sixel**: 작업 표시줄 아이콘과 Markdown 미리 보기의 이미지에 필요합니다. 다른 터미널에서는 한 칸짜리 아이콘이 표시됩니다.
+  - **Kitty 키보드 프로토콜**은 일부 키 조합에 필요합니다. 채팅에서 Tab을 누르면 명령을 선택할 수 있습니다.
+  - **Kitty 그래픽 또는 Sixel**을 지원하면 큰 아이콘과 Markdown 이미지를 볼 수 있습니다. 그 외 터미널에서도 채팅 아이콘은 여러 줄로 표시됩니다.
   - **Nerd Font**: 상태 표시줄의 아이콘에 필요합니다. 없으면 `VSTUI_ICONS=unicode`로 설정하세요.
 - 선택 사항: PATH에 있는 언어 서버와 디버그 어댑터.
 
@@ -98,10 +98,72 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## 사용법
 
-vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사용)를 사용합니다. 터미널이 Cmd 키를 보내면(Kitty 키보드 프로토콜) Ctrl 대신 Cmd를 사용할 수 있습니다. 모든 명령은 명령 팔레트에 있습니다. F1 또는 Ctrl+Shift+P를 누르고 명령 이름의 일부를 입력하세요. 팔레트는 최근에 사용한 명령을 먼저 보여 주고, 지금 쓸 수 있는 명령만 보여 줍니다(VS Code의 `when` 절). Clear Command History는 이 목록을 지웁니다.
+폴더를 열면 채팅 입력창에 커서가 놓입니다. 파일 경로를 지정하면 편집기가 열리고, `--diff`로 실행하면 비교 화면이 열립니다.
+
+- **채팅**에서 아래쪽 에이전트 이름을 눌러 설치된 Claude Code, Codex 또는 사용자 명령을 선택하세요. Enter로 보내고 Esc로 실행을 중지합니다. 기본 에이전트는 `agents.provider`로 설정합니다.
+- **메뉴**는 Tab으로 엽니다. 방향키와 Enter로 선택하거나 왼쪽 아이콘을 클릭하세요. 채팅, Git, 변경 비교 화면에서 사이드바가 계속 보입니다. 아이콘 위에 마우스를 올리면 이름이 표시됩니다.
+- **Git**에서 파일을 선택하고 Enter를 누르면 변경 내용을 볼 수 있습니다. N과 P로 이동하고 Esc로 돌아옵니다. Space로 스테이징을 전환하고 Tab으로 커밋 메시지를 입력합니다.
+
+프로젝트마다 채팅 탭과 초안을 따로 보관합니다. **+**로 탭을 열고 **◫**로 두 대화를 나란히 보세요. 입력할 쪽을 누르면 커서가 이동합니다. 폭이 좁으면 위아래로 배치하고, 높이도 부족하면 선택한 대화만 보여 줍니다. Ctrl+PageUp과 Ctrl+PageDown으로 탭을 전환합니다. Ctrl+W로 닫을 때 대화나 초안이 있으면 확인을 받습니다. 한 번에 에이전트 하나만 실행할 수 있습니다.
+
+위쪽 **프로젝트 이름**을 누르거나 Tab 메뉴에서 **프로젝트**를 선택하세요. 이름 앞의 아이콘을 누르거나 Ctrl+B를 누르면 최근 프로젝트와 열린 대화를 보여 주는 상세 사이드바가 열립니다. 접어도 왼쪽 아이콘은 그대로 남습니다. 현재 폴더를 선택하면 프로젝트 이름과 아이콘을 바꿀 수 있습니다. **폴더 열기**로 다른 로컬 폴더를 추가하세요. 목록과 아이콘은 사용자 설정 옆 `projects.json`에 저장합니다. 앱을 닫을 때까지 프로젝트마다 대화와 초안을 최대 32개까지 메모리에 보관합니다. 프로젝트를 다시 열면 기록과 초안이 복원되고 에이전트 CLI는 새 세션으로 시작합니다.
+
+### 계정과 사용량
+
+Tab 메뉴에서 **공급자 계정**을 선택하거나 오른쪽 아래 **사용**을 누르세요. 퍼센트를 누르면 해당 공급자의 기간별 사용량, 남은 비율과 확인 가능한 초기화 시각이 표시됩니다. Esc를 눌러 닫으세요. 왼쪽 아래 브랜치 이름을 누르면 Git이 열립니다. 공급자나 계정 이름으로 검색할 수 있습니다. Codex 또는 Claude에서 **계정 추가**를 선택하고 표시 이름을 입력하세요. **로그인**을 선택하면 통합 터미널에서 공급자의 로그인 절차가 열립니다. 로그인 후 **새 채팅에 사용**을 선택하세요. 시스템 기본값으로 돌아갈 수 있으며, 기존 대화의 계정은 그대로 유지됩니다. 목록에서 계정을 제거해도 로컬 프로필 파일은 남습니다.
+
+`accounts.json`에는 표시 이름과 공급자, 계정 식별자와 선택 정보가 들어갑니다. 로그인은 각 CLI가 `CODEX_HOME` 또는 `CLAUDE_CONFIG_DIR`로 지정된 `accounts/<id>`에서 관리합니다. 이 폴더는 공유하지 마세요. 새로 고침을 누르면 선택한 Codex 계정의 한도 사용량을 조회합니다. Antigravity는 계정 목록에서 선택한 뒤 로그인이나 새로 고침을 누르면 시스템의 `agy` CLI로 연결합니다. 다른 공급자의 사용량은 사용자 설정 옆 `usage.json`에서 읽습니다.
+
+```json
+{"providers":[
+  {"name":"Claude","window":"weekly","usedPercent":42},
+  {"name":"GitHub Copilot","window":"Chat","used":3,"limit":100}
+]}
+```
+
+특정 계정에는 `accountId`를 넣습니다. 초기화 시각인 `resetsAt`은 유닉스 시간의 초 단위 값입니다. 만료된 값이나 알 수 없는 수치에는 가로줄을 표시합니다. 하단에는 공급자별 첫 번째 사용량이 보이며, 누르면 다른 기간도 확인할 수 있습니다.
+
+### Computer Use
+
+Orca가 설치되고 손쉬운 사용 권한이 허용된 로컬 Mac에서 Tab 메뉴의 **Computer Use**를 선택하세요. 열려 있는 브라우저나 앱, 창, 조작할 항목을 차례로 고르고 클릭이나 입력 내용을 확인한 뒤 승인하세요. 채팅 첨부를 선택하면 일부 항목의 이름을 미리 보고 초안에 넣을 수 있습니다. 보내기 전에 내용을 확인하고 비밀번호 등 민감한 정보는 입력하지 마세요.
+
+### 화면 꾸미기
+
+사이드바 맨 아래 메뉴에서 **화면 꾸미기**를 선택하세요. 마우스로 값을 누르면 화면에 바로 반영됩니다. 위아래 방향키로 항목을 고르고 좌우 방향키로 값을 바꿀 수도 있습니다. Enter로 저장하고 Esc로 취소합니다. 원래 모습으로 돌아가려면 기본값을 누른 뒤 저장하세요.
+
+아이콘은 A 라인, B 솔리드, C 듀오톤, D 강아지, E 고양이, F 접힌 귀 중에서 고릅니다. 기본값은 가로 4칸, 세로 2줄 크기의 고양이입니다. 창이 작으면 아이콘을 줄여 사이드바를 유지합니다.
+
+**테마 프리셋**에서 여섯 가지 스타일의 밝은 버전과 어두운 버전을 미리 보고 Enter로 저장하세요. **색 테마**에서 두 기본 테마와 저장한 테마를 고르고 **테마 JSON**에서 편집할 수 있습니다. [테마 설정 안내](../themes/README.md)와 [예제](../themes/daylight.json)를 참고하세요.
+
+**AI로 아이콘 만들기**에서 바꾸려는 항목을 고르고 원하는 모양을 설명하세요. 선택한 에이전트가 그린 16 x 16 픽셀 아이콘을 미리 보고 적용하면 새 테마로 저장됩니다. Esc로 취소할 수 있습니다. CLI에는 평소 설정한 권한이 적용됩니다.
+
+사용자 설정의 `workbench.chatAppearance`에 저장한 예시입니다. 대화 폭은 104칸이며, 4줄 높이의 듀오톤 아이콘을 왼쪽 사이드바 가운데에 배치합니다.
+
+```json
+{
+  "workbench.chatAppearance": {
+    "iconStyle": "duo",
+    "iconSize": 4,
+    "toolbar": "center",
+    "accent": "#69d7ad",
+    "chatWidth": 104
+  }
+}
+```
+
+아이콘 모양은 `line`, `solid`, `duo`, `puppy`, `cat`, `folded` 중에서 선택하세요. 크기는 2줄에서 4줄, 위치는 `top`, `center`, `bottom`으로 지정할 수 있습니다. 대화 폭은 40칸에서 160칸까지 설정할 수 있습니다. 강조색에는 `coral`, `blue`, `green`, `violet`, `gold` 또는 여섯 자리 색상 코드를 쓸 수 있습니다. 고대비 테마는 테마 자체의 강조색을 유지합니다.
+
+### 단축키
+
+편집기에서는 Ctrl+Shift+P로 명령 팔레트를 엽니다. 현재 사용할 수 있는 명령 중 최근 사용한 명령이 먼저 나옵니다. Clear Command History로 목록을 지울 수 있습니다.
 
 | 할 일 | 키 | 팔레트의 명령 |
 | --- | --- | --- |
+| 채팅 | Ctrl+L | Agents: Workspace |
+| 에이전트 | Ctrl+U | Agents: Provider |
+| 새 채팅 | Ctrl+N | Agents: New Chat |
+| 대화 목록 | Ctrl+R | Agents: Chats |
+| 변경 내용 | Ctrl+G | Git: Changes |
 | 이름으로 파일 열기 | Ctrl+P | Go to File |
 | 아무 명령이나 실행 | Ctrl+Shift+P, F1 | Show All Commands |
 | 저장 | Ctrl+S | File: Save |
@@ -137,8 +199,8 @@ vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사�
 | 활성 파일을 저장본과 비교 | Ctrl+K D | File: Compare Active File with Saved |
 | 비교 대상으로 선택 |  | File: Select for Compare |
 | 선택한 파일과 비교 |  | File: Compare with Selected |
-| 다음 변경 내용으로 이동 | F7 | Go to Next Change |
-| 이전 변경 내용으로 이동 | Shift+F7 | Go to Previous Change |
+| 다음 변경 내용으로 이동 | N | Go to Next Change |
+| 이전 변경 내용으로 이동 | P | Go to Previous Change |
 | 인라인 보기 전환 | Tab | Diff Editor: Toggle Inline View |
 | 파일 열기 | Enter | Git: Open File |
 | 위 또는 아래에 커서 추가 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -225,6 +287,8 @@ vstui는 VS Code의 파일 형식(주석을 쓸 수 있는 JSON)을 읽습니다
 | `VSTUI_EXTENSIONS_DIR` | 설치한 확장이 있는 폴더(기본값 `~/.vstui/extensions`). |
 
 ## 스크린샷
+
+![탐색기, 편집기에 열린 Rust 파일, 상태 표시줄이 보이는 vstui](../images/editor.svg)
 
 명령 팔레트(Ctrl+Shift+P):
 

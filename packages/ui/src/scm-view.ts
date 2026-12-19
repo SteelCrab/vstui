@@ -6,7 +6,7 @@ import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { plural, t, upper } from "./l10n"
 import { LineInput } from "./line-input"
-import { color, rowFg, theme } from "./theme"
+import { color, currentTheme, rowFg, theme } from "./theme"
 
 export type ScmGroup = "merge" | "staged" | "changes"
 
@@ -270,9 +270,6 @@ export function decorations(status: ScmStatus | null): Map<string, ChangeKind> {
   return map
 }
 
-/** Rows above the list: title, message, commit button. */
-const LIST_TOP = 3
-
 export type ScmEvents = {
   focus: () => void
   commit: () => void
@@ -285,6 +282,28 @@ export type ScmEvents = {
 
 export class ScmView extends Renderable {
   hasFocus = false
+  workspace = false
+
+  private get colors() {
+    return this.workspace ? currentTheme().workspace : {}
+  }
+
+  private get docked(): boolean {
+    return this.workspace && this.height >= 12
+  }
+
+  private get listTop(): number {
+    return this.docked ? 4 : 3
+  }
+
+  private get messageRow(): number {
+    return this.docked ? this.height - 4 : 1
+  }
+
+  private get commitRow(): number {
+    return this.docked ? this.height - 2 : 2
+  }
+
   private scrollTop = 0
   /** Row under the mouse, or -1. */
   private hovered = -1
@@ -304,7 +323,7 @@ export class ScmView extends Renderable {
     }
     this.onMouseMove = (e) => {
       const row = e.y - this.y
-      const hovered = row >= LIST_TOP ? this.scrollTop + row - LIST_TOP : -1
+      const hovered = row >= this.listTop ? this.scrollTop + row - this.listTop : -1
       if (hovered !== this.hovered) {
         this.hovered = hovered
         this.requestRender()
@@ -326,13 +345,13 @@ export class ScmView extends Renderable {
     const status = this.model.status
     if (!status) return
     if (!status.repo) {
-      if (row === LIST_TOP && !status.gitMissing) this.events.init()
+      if (row === this.listTop && !status.gitMissing) this.events.init()
       return
     }
-    if (row === 1) return this.events.focus()
-    if (row === 2) return this.events.commit()
-    if (row < LIST_TOP) return
-    const index = this.scrollTop + row - LIST_TOP
+    if (row === this.messageRow) return this.events.focus()
+    if (row === this.commitRow) return this.events.commit()
+    if (row < this.listTop || (this.docked && row >= this.messageRow - 1)) return
+    const index = this.scrollTop + row - this.listTop
     const target = this.model.rows()[index]
     if (!target) return
     const hit = this.actionCells(target).find((a) => a.x === x)
@@ -355,47 +374,55 @@ export class ScmView extends Renderable {
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
-    const bg = color(theme.panel)
+    if (this.width < 5 || this.height < 4) return
+    const palette = this.colors
+    const bg = color(palette["git.background"] ?? theme.panel)
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
-    fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, upper(t("Source Control")), w - 1, color(theme.fg), bg, true)
     const status = this.model.status
+    if (this.docked) {
+      text(buf, this.x + 2, this.y + 1, "Git", w - 3, color(palette["git.header"] ?? (this.hasFocus ? palette.accent ?? theme.accent : theme.bright)), bg, true)
+      if (status?.repo) text(buf, this.x + 7, this.y + 1, branchLabel(status.repo, "⑂"), w - 8, color(palette["git.branch"] ?? theme.dim), bg)
+      text(buf, this.x + 1, this.y + 2, "─".repeat(w - 2), w - 2, color(palette["git.border"] ?? palette.border ?? theme.border), bg)
+    } else {
+      fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
+      text(buf, this.x + 1, this.y, upper(t("Source Control")), w - 1, color(theme.fg), bg, true)
+    }
     if (!status) return
     if (!status.repo) {
       const line = status.gitMissing ? t("Git was not found.") : t("No git repository.")
-      text(buf, this.x + 1, this.y + 1, line, w - 1, color(theme.dim), bg)
-      if (!status.gitMissing) this.drawButton(buf, LIST_TOP, t("Initialize Repository"), w)
+      text(buf, this.x + 1, this.y + this.listTop - 1, line, w - 1, color(palette["git.foreground"] ?? theme.dim), bg)
+      if (!status.gitMissing) this.drawButton(buf, this.listTop, t("Initialize Repository"), w)
       return
     }
     this.drawMessage(buf, w)
-    this.drawButton(buf, 2, `✓ ${t("Commit")}`, w)
+    this.drawButton(buf, this.commitRow, `✓ ${t("Commit")}`, w)
     const rows = this.model.rows()
-    if (rows.length === 0) text(buf, this.x + 1, this.y + LIST_TOP, t("No changes"), w - 1, color(theme.dim), bg)
+    if (rows.length === 0) text(buf, this.x + 1, this.y + this.listTop, t("No changes"), w - 1, color(palette["git.foreground"] ?? theme.dim), bg)
     else this.drawRows(buf, rows, w)
   }
 
   private drawMessage(buf: OptimizedBuffer, w: number): void {
-    const y = this.y + 1
+    const y = this.y + this.messageRow
     const focused = this.hasFocus && this.model.field === "message"
-    const fieldBg = color(focused ? theme.inputFocused : theme.input)
+    const fieldBg = color(this.colors["git.inputBackground"] ?? (focused ? theme.inputFocused : theme.input))
     fill(buf, this.x + 1, y, w - 2, 1, fieldBg)
     const view = this.model.message.view(w - 3)
-    if (view.text) buf.drawText(view.text, this.x + 1, y, color(theme.bright), fieldBg)
-    else text(buf, this.x + 1, y, t("Message (Enter to commit)"), w - 2, color(theme.faint), fieldBg)
+    if (view.text) buf.drawText(view.text, this.x + 1, y, color(this.colors["git.inputForeground"] ?? theme.bright), fieldBg)
+    else text(buf, this.x + 1, y, t("Message (Enter to commit)"), w - 2, color(this.colors["git.placeholder"] ?? theme.faint), fieldBg)
     if (focused) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
   }
 
   private drawButton(buf: OptimizedBuffer, row: number, label: string, w: number): void {
     const y = this.y + row
-    const buttonBg = color(theme.button)
+    const buttonBg = color(this.colors["git.buttonBackground"] ?? (this.docked ? theme.treeSelected : theme.button))
     fill(buf, this.x + 1, y, w - 2, 1, buttonBg)
     const x = this.x + 1 + Math.max(0, Math.floor((w - 2 - width(label)) / 2))
-    text(buf, x, y, label, w - 2, color(theme.buttonFg), buttonBg)
+    text(buf, x, y, label, w - 2, color(this.colors["git.buttonForeground"] ?? (this.docked ? theme.bright : theme.buttonFg)), buttonBg)
   }
 
   private drawRows(buf: OptimizedBuffer, rows: ScmRow[], w: number): void {
-    const visible = Math.max(0, this.height - LIST_TOP)
+    const visible = Math.max(0, this.height - this.listTop - (this.docked ? 5 : 0))
     const selected = this.model.selected
     if (selected !== this.followed.selected || this.model.status !== this.followed.status) {
       this.followed = { selected, status: this.model.status }
@@ -408,16 +435,20 @@ export class ScmView extends Renderable {
       const index = this.scrollTop + i
       const row = rows[index]
       if (!row) break
-      const y = this.y + LIST_TOP + i
+      const y = this.y + this.listTop + i
       const isSelected = index === selected
-      const rowBg = isSelected ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : color(theme.panel)
+      const rowBg = isSelected
+        ? color(this.colors["git.selectionBackground"] ?? (focused ? theme.treeSelectedFocused : theme.treeSelected))
+        : color(this.colors["git.background"] ?? theme.panel)
       fill(buf, this.x, y, w, 1, rowBg)
       this.drawRow(buf, y, w, row, rowBg, isSelected || index === this.hovered, focused && isSelected)
     }
   }
 
   private drawRow(buf: OptimizedBuffer, y: number, w: number, row: ScmRow, bg: RGBA, showActions: boolean, selected: boolean): void {
-    const ink = (hex: string) => rowFg(selected, hex)
+    const ink = (hex: string) => selected && this.colors["git.selectionForeground"]
+      ? color(this.colors["git.selectionForeground"])
+      : rowFg(selected, this.colors["git.foreground"] ?? hex)
     const tail = this.tail(row)
     const cells = this.actionCells(row)
     // The name may use the cells up to the actions, or up to the tail.

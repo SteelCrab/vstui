@@ -226,7 +226,8 @@ export function frameSvg(t: TestRendererSetup, options: FrameOptions): string {
   const images: string[] = []
   const covered = new Set<string>()
   const walk = (node: Renderable) => {
-    if (node instanceof ImageRenderable && node.source !== undefined && node.visible) {
+    if (!node.visible) return
+    if (node instanceof ImageRenderable && node.source !== undefined) {
       const raw = (node.source as NativeImage).raw("rgba8")
       const png = encodePng(raw.data, raw.width, raw.height, raw.stride)
       images.push(

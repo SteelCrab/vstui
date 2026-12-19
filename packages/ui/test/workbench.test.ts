@@ -9,8 +9,9 @@ import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } f
 import type { RemoteFolder } from "@vstui/protocol"
 import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
+import { currentTheme } from "../src/theme"
 import { width } from "../src/draw"
-import { ACTIVITY_WIDTH } from "../src/panels"
+import { ACTIVITY_WIDTH, iconSet } from "../src/panels"
 import type { TaskTerminal, TaskTerminalSpec } from "../src/task-runner"
 import { STALL_MS, Workbench } from "../src/workbench"
 import { inProcess, writeExtension } from "./extension-harness"
@@ -42,6 +43,7 @@ let env: Env | null = null
 
 type Options = {
   size?: { width: number; height: number }
+  home?: boolean
   renderBeforeOpen?: boolean
   kitty?: boolean
   git?: boolean
@@ -49,6 +51,8 @@ type Options = {
   files?: Record<string, string>
   /** The text of the user settings.json. */
   userSettings?: string
+  usage?: unknown
+  themes?: unknown[]
   /** The text of the user keybindings.json. */
   keybindings?: string
   /** The workspace folder is trusted (Workspace Trust); the default. */
@@ -94,6 +98,11 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   // Never the real user settings: every server gets its own folder.
   const config = tempDir("vstui-config-")
   if (options.userSettings !== undefined) writeFileSync(join(config, "settings.json"), options.userSettings)
+  if (options.usage) writeFileSync(join(config, "usage.json"), JSON.stringify(options.usage))
+  if (options.themes) {
+    mkdirSync(join(config, "themes"))
+    options.themes.forEach((theme, i) => writeFileSync(join(config, "themes", i + ".json"), JSON.stringify(theme)))
+  }
   if (options.keybindings !== undefined) writeFileSync(join(config, "keybindings.json"), options.keybindings)
   // Tests run language servers without the trust prompt unless they test it.
   if (options.trusted ?? true) writeFileSync(join(config, "trusted-folders.json"), JSON.stringify({ folders: [realpathSync(dir)] }))
@@ -135,7 +144,8 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     taskTerminal: options.taskTerminal,
     openExternal: options.openExternal,
   })
-  const started = e.wb.start(open ? join(root, open) : undefined)
+  // Editor scenarios start with an explicit empty editor group. Folder launches start in chat.
+  const started = e.wb.start(open ? join(root, open) : options.home ? undefined : { files: [], active: null })
   if (!options.hangs) await started
   env = e
   return e
@@ -143,6 +153,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
 
 afterEach(async () => {
   if (!env) return
+  env.wb.destroy()
   await env.wb.dispose()
   await env.t.dispose()
   await env.server.stop()
@@ -718,8 +729,7 @@ describe("diff editor", () => {
     await t.mockInput.typeText("new ")
     t.mockInput.pressKey("k", { ctrl: true })
     t.mockInput.pressKey("d")
-    const frame = await shows(t, "Saved")
-    expect(frame).toContain("new hello")
+    const frame = await until(t, f => f.includes("Saved") && f.includes("new hello"), "completed comparison with the saved file")
     expect(frame.split("\n").some(l => l.includes("hello") && l.includes("new hello") && l.indexOf("hello") < l.indexOf("new hello"))).toBe(true)
     t.mockInput.pressTab()
     await until(t, f => f.includes("− hello") && f.includes("+ new hello") && !f.split("\n").some(l => l.includes("− hello") && l.includes("+ new hello")), "inline comparison")
@@ -742,11 +752,11 @@ describe("diff editor", () => {
     t.mockInput.pressEnter()
     await shows(t, "updated 2")
     await shows(t, "1 / 2")
-    t.mockInput.pressKey("F7")
+    t.mockInput.pressKey("n")
     await shows(t, "updated 51")
-    t.mockInput.pressKey("F7", { shift: true })
+    t.mockInput.pressKey("p")
     await shows(t, "1 / 2")
-    t.mockInput.pressKey("F7")
+    t.mockInput.pressKey("n")
     await shows(t, "2 / 2")
     t.mockInput.pressEnter()
     await shows(t, "Ln 52, Col 1")
@@ -1069,6 +1079,414 @@ describe("agents", () => {
     await t.mockMouse.click(AGENTS_TILE.x, AGENTS_TILE.y)
     await shows(t, "Enter sends")
   }
+
+  const wide = { width: 138, height: 34 }
+
+  async function menu(t: TestRendererSetup, label: string): Promise<void> {
+    t.mockInput.pressTab()
+    await shows(t, "Ctrl+U")
+    await t.mockInput.typeText(label)
+    t.mockInput.pressEnter()
+  }
+
+  test("agent workspace splits independent drafts, focuses by click, stacks on resize and confirms closing", async () => {
+    const { t } = await setup(undefined, { home: true, size: wide })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("left draft")
+    await menu(t, "Split Chat")
+    await until(t, f => f.includes("left draft") && f.includes("What would you like"), "split with empty second chat")
+    await t.mockInput.typeText("right draft")
+    const both = await shows(t, "right draft")
+    const left = locate(both, "left draft")
+    const right = locate(both, "right draft")
+    expect(left.x).toBeLessThan(right.x)
+    await t.mockMouse.click(left.x, left.y)
+    await t.mockInput.typeText(" typed")
+    expect(await shows(t, "left draft typed")).toContain("right draft")
+    t.resize(78, 32)
+    const stacked = await until(t, f => f.includes("right draft") && f.includes("left draft typed") &&
+      locate(f, "left draft typed").y < locate(f, "right draft").y, "stacked drafts")
+    expect(locate(stacked, "left draft typed").x).toBe(locate(stacked, "right draft").x)
+    t.resize(wide.width, wide.height)
+    await menu(t, "Single View")
+    await until(t, f => f.includes("left draft typed") && !f.includes("right draft"), "single pane")
+    t.mockInput.pressKey("\x1b[6;5~") // Ctrl+PageDown
+    await shows(t, "right draft")
+    t.mockInput.pressKey("w", { ctrl: true })
+    await shows(t, "Close this chat")
+    t.mockInput.pressEnter()
+    await until(t, f => !f.includes("Close this chat") && f.includes("right draft"), "canceled close")
+    t.mockInput.pressKey("w", { ctrl: true })
+    await shows(t, "Close this chat")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    expect(await shows(t, "left draft typed")).not.toContain("right draft")
+  })
+
+  test("agent workspace uses a new provider profile for the CLI without moving the previous draft", async () => {
+    const cli = join(tempDir("vstui-codex-profile-"), "codex")
+    const answer = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "profile confirmed" } })
+    writeFileSync(cli, "#!/bin/sh\ncat >/dev/null\n[ -d \"$CODEX_HOME\" ] || exit 1\n" +
+      "printf %s \"$CODEX_HOME\" > profile-path\necho '" + answer + "'\n", { mode: 0o755 })
+    const userSettings = JSON.stringify({ "agents.codex.path": cli })
+    const commands: TaskTerminalSpec[] = []
+    const { t, config, root } = await setup(undefined, { home: true, size: wide, userSettings, taskTerminal: async spec => {
+      commands.push(spec)
+      return { id: 1, exited: Promise.resolve(0) }
+    } })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("personal draft")
+    await menu(t, "Provider Accounts")
+    await shows(t, "Search providers and accounts")
+    await t.mockInput.typeText("Codex Add")
+    t.mockInput.pressEnter()
+    await shows(t, "Account name")
+    await t.mockInput.typeText("Studio")
+    t.mockInput.pressEnter()
+    await shows(t, "Sign In")
+    t.mockInput.pressEnter()
+    await until(t, () => commands.length === 1, "login with an isolated profile")
+    const file = join(config, "accounts.json")
+    const { accounts } = JSON.parse(readFileSync(file, "utf8"))
+    const directory = join(realpathSync(config), "accounts", accounts[0].id)
+    expect(commands[0]?.command).toEqual([cli, "login"])
+    expect(commands[0]?.env?.CODEX_HOME).toBe(directory)
+    await menu(t, "Provider Accounts")
+    await shows(t, "Search providers and accounts")
+    await t.mockInput.typeText("Studio")
+    t.mockInput.pressEnter()
+    await shows(t, "Use for New Chats")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Codex · Studio  ▾")
+    await t.mockInput.typeText("check")
+    t.mockInput.pressEnter()
+    await shows(t, "profile confirmed")
+    expect(readFileSync(join(root, "profile-path"), "utf8")).toEqual(directory)
+    expect(JSON.parse(readFileSync(file, "utf8")).active.codex).toBe(accounts[0].id)
+    t.mockInput.pressKey("r", { ctrl: true })
+    await shows(t, "personal draft")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    expect(await shows(t, "Claude Code  ▾")).toContain("personal draft")
+  })
+
+  test("agent workspace opens a compact project sidebar and provider detail from the footer", async () => {
+    const { t } = await setup(undefined, { home: true, size: wide, git: true, usage: { providers: [
+      { name: "Claude", window: "weekly", usedPercent: 89, resetsAt: 4102444800 },
+      { name: "Claude", window: "5h", usedPercent: 21 },
+      { name: "OpenAI", usedPercent: 8 },
+    ] } })
+    const first = await shows(t, "89%")
+    const footer = locate(first, "89%")
+    expect(footer.y).toBe(wide.height - 1)
+    expect(locate(first, "main").y).toBe(footer.y)
+    expect(first).not.toContain("Weekly")
+    expect(first).not.toContain("21%")
+    await t.mockInput.typeText("unfinished")
+    await t.mockMouse.click(footer.x, footer.y)
+    const detail = await shows(t, "89% Used")
+    expect(detail).toContain("Weekly")
+    expect(detail).toContain("Resets")
+    expect(detail).toContain("79% Remaining")
+    expect(detail).not.toContain("8% Used")
+    t.mockInput.pressEscape()
+    await until(t, f => !f.includes("Remaining") && f.includes("unfinished"), "usage popover closed")
+    t.mockInput.pressKey("b", { ctrl: true })
+    const panel = await shows(t, "Projects")
+    expect(panel).toContain("Chats")
+    expect(panel).toContain("unfinished")
+    expect(locate(panel, "Projects").x).toBeGreaterThan(6)
+    t.mockInput.pressEscape()
+    const collapsed = await until(t, f => !f.includes("Projects") && f.includes("unfinished"), "icon rail remains")
+    expect(collapsed).toContain("●──╯")
+    const branch = locate(collapsed, "main")
+    await t.mockMouse.click(branch.x, branch.y)
+    await shows(t, "Commit")
+  })
+
+  test("agent workspace loads local quotas and refreshes from the user-selected CLI", async () => {
+    const cli = join(tempDir("vstui-quota-"), "codex")
+    writeFileSync(cli, [
+      "#!/bin/sh", "read init", 'echo \'{"id":1,"result":{}}\'', "read initialized", "read request",
+      'echo \'{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":37}}}}\'',
+    ].join("\n"), { mode: 0o755 })
+    const userSettings = JSON.stringify({ "agents.codex.path": cli })
+    const { t } = await setup(undefined, { home: true, size: wide, userSettings,
+      usage: { providers: [{ name: "Claude", used: 56, limit: 100 }, { name: "OpenAI", usedPercent: 0 }] } })
+    const frame = await shows(t, "56%")
+    expect(frame).toContain("0%")
+    expect(frame).not.toContain("37%")
+    const refresh = locate(frame, "↻")
+    await t.mockMouse.click(refresh.x, refresh.y)
+    expect(await shows(t, "37%")).toContain("56%")
+  })
+
+  test("agent workspace previews a folded theme, restores the previous JSON and installs on Enter", async () => {
+    const base = { name: "My existing theme", type: "dark", colors: { "vstui.accent": "#efa2a5" } }
+    const { t, config } = await setup(undefined, { home: true, size: wide, themes: [base],
+      userSettings: JSON.stringify({ "workbench.colorTheme": base.name }) })
+    await shows(t, "What would you like")
+    expect(currentTheme().workspace.accent).toBe("#efa2a5")
+    const go = async () => {
+      await menu(t, "Theme Presets")
+      await shows(t, "Folded Dark")
+      t.mockInput.pressArrow("down")
+      await until(t, () => currentTheme().appearance.iconStyle === "folded", "folded preview")
+    }
+    await go()
+    t.mockInput.pressEscape()
+    await until(t, () => currentTheme().workspace.accent === "#efa2a5", "restored JSON theme")
+    const path = join(config, "themes", "folded-dark.json")
+    expect(existsSync(path)).toBe(false)
+    await go()
+    t.mockInput.pressEnter()
+    await until(t, f => !f.includes("Folded Dark") && existsSync(path), "saved folded theme")
+    const saved = JSON.parse(readFileSync(path, "utf8"))
+    expect(saved.appearance.iconStyle).toBe("folded")
+    await until(t, () => JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))["workbench.colorTheme"] === saved.name, "active preset")
+    expect(JSON.parse(readFileSync(join(config, "themes", "0.json"), "utf8"))).toEqual(base)
+    await menu(t, "Theme JSON")
+    await shows(t, "folded-dark.json")
+    await t.mockInput.typeText("Folded Dark")
+    t.mockInput.pressEnter()
+    await shows(t, '"name": "Folded Dark"')
+  })
+
+  test("agent workspace creates a new editable dark JSON theme from the menu", async () => {
+    const { t, config } = await setup(undefined, { home: true, size: wide })
+    await shows(t, "What would you like")
+    await menu(t, "Theme JSON")
+    await shows(t, "+ Dark Modern")
+    t.mockInput.pressEnter()
+    await shows(t, "my-dark.json")
+    const path = join(config, "themes", "my-dark.json")
+    expect(JSON.parse(readFileSync(path, "utf8")).appearance.iconStyle).toBe("cat")
+  })
+
+  async function askForIcon(t: TestRendererSetup): Promise<void> {
+    await menu(t, "Create Icon with Agent")
+    await shows(t, "mark")
+    t.mockInput.pressEnter()
+    await shows(t, "Describe the icon")
+    await t.mockInput.typeText("a small star")
+    t.mockInput.pressEnter()
+  }
+
+  test("agent workspace applies a generated icon only after preview and keeps the original draft and theme", async () => {
+    const rows = Array.from({ length: 16 }, (_, i) => ".".repeat(i) + "#" + ".".repeat(15 - i))
+    const base = { name: "Soft", type: "light", colors: { "vstui.accent": "#852831" }, appearance: { iconStyle: "puppy" } }
+    const script = "grep -q 'a small star' || exit 1\necho '" + JSON.stringify({ new: rows }) + "'"
+    const userSettings = JSON.stringify({ ...JSON.parse(fakeAgent(script)), "workbench.colorTheme": "Soft" })
+    const { t, config } = await setup(undefined, { home: true, size: wide, userSettings, themes: [base] })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("draft for later")
+    await askForIcon(t)
+    await shows(t, "Apply this icon?")
+    expect(currentTheme().icons.new).toEqual(rows)
+    t.mockInput.pressEscape()
+    await until(t, () => !currentTheme().icons.new, "canceled icon")
+    const path = join(config, "themes", "my-icon.json")
+    expect(existsSync(path)).toBe(false)
+    await askForIcon(t)
+    await shows(t, "Apply this icon?")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, () => existsSync(path) && !!currentTheme().icons.new, "applied icon")
+    const saved = JSON.parse(readFileSync(path, "utf8"))
+    expect(saved).toMatchObject({ ...base, name: "My Icon", icons: { new: rows } })
+    expect(JSON.parse(readFileSync(join(config, "themes", "0.json"), "utf8"))).toEqual(base)
+    t.mockInput.pressKey("r", { ctrl: true })
+    await shows(t, "draft for later")
+  })
+
+  test("agent workspace rejects malformed icon output without creating a theme", async () => {
+    const userSettings = fakeAgent("cat >/dev/null; echo '<svg onload=bad>'")
+    const { t, config } = await setup(undefined, { home: true, size: wide, userSettings })
+    await shows(t, "What would you like")
+    await askForIcon(t)
+    expect(await shows(t, "The agent returned an invalid icon.")).not.toContain("onload")
+    expect(existsSync(join(config, "themes"))).toBe(false)
+  })
+
+  test("agent workspace starts in the composer and keeps drafts and replies with their chat", async () => {
+    const { t } = await setup(undefined, { home: true, size: { width: 128, height: 26 }, userSettings: fakeAgent("sleep 0.3; echo answer; cat") })
+    const frame = await shows(t, "What would you like")
+    expect(frame).toContain("sh  ▾")
+    expect(frame).toContain("●──╯")
+    expect(frame).not.toContain("Ctrl+")
+    expect(frame).not.toContain("EXPLORER")
+    await t.mockInput.typeText("first question")
+    t.mockInput.pressEnter()
+    await shows(t, "Working…")
+    t.mockInput.pressKey("n", { ctrl: true })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("second draft")
+    t.mockInput.pressKey("r", { ctrl: true })
+    await shows(t, "first question")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    const reply = await shows(t, "answer")
+    expect(reply).not.toContain("second draft")
+    t.mockInput.pressKey("r", { ctrl: true })
+    t.mockInput.pressArrow("up")
+    t.mockInput.pressEnter()
+    await shows(t, "second draft")
+  })
+
+  test("agent workspace navigates to an agent and the Git review with Tab and Enter", async () => {
+    const { t, root } = await setup(undefined, { home: true, size: { width: 80, height: 22 }, git: true })
+    writeFileSync(join(root, "notes.txt"), "edited locally\\n")
+    await shows(t, "Claude Code  ▾")
+    t.mockInput.pressTab()
+    await shows(t, "Ctrl+U")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Codex")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Codex  ▾")
+    await t.mockInput.typeText("draft")
+    t.mockInput.pressTab()
+    await shows(t, "Ctrl+U")
+    t.mockInput.pressEnter()
+    await shows(t, "notes.txt")
+    t.mockInput.pressEnter()
+    const review = await shows(t, "edited locally")
+    expect(review).toContain("hello")
+    expect(review).not.toContain("EXPLORER")
+    t.mockInput.pressEscape()
+    await shows(t, "notes.txt")
+    await shows(t, "Commit")
+    t.mockInput.pressKey(" ")
+    await shows(t, "Staged Changes")
+    expect(gitIn(root, "diff", "--cached", "--name-only").trim()).toBe("notes.txt")
+    t.mockInput.pressEscape()
+    await shows(t, "draft")
+    t.resize(132, 28)
+    await until(t, f => f.includes("draft") && !f.includes("Staged Changes"), "distraction-free chat")
+    t.mockInput.pressKey("g", { ctrl: true })
+    await until(t, f => f.includes("draft") && f.includes("Staged Changes"), "the split workspace")
+    t.resize(74, 19)
+    await until(t, f => !f.includes("draft") && f.includes("Staged Changes"), "only Git")
+    t.mockInput.pressKey("l", { ctrl: true })
+    await until(t, f => f.includes("draft") && !f.includes("Staged Changes"), "only the conversation")
+  })
+
+  test("agent workspace lets a mouse open Git and return to chat without losing a draft", async () => {
+    const { t } = await setup(undefined, { home: true, size: tall })
+    const frame = await shows(t, "Claude Code  ▾")
+    const git = locate(frame, "●──╯")
+    await t.mockInput.typeText("pending chat")
+    await t.mockMouse.click(git.x, git.y)
+    const changes = await shows(t, "No git repository.")
+    const chat = locate(changes, "╰┐─╯")
+    await t.mockMouse.click(chat.x, chat.y)
+    await shows(t, "pending chat")
+  })
+
+  test("agent workspace keeps compact sidebar images clickable and falls back to glyphs in short terminals", async () => {
+    const { t } = await setup(undefined, { home: true, size: tall })
+    await shows(t, "Claude Code  ▾")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    await until(t, f => !f.includes("●──╯"), "graphical toolbar")
+    await t.renderOnce()
+    const toolbar: ImageRenderable[] = []
+    const walk = (node: Renderable) => {
+      if (!node.visible) return
+      if (node instanceof ImageRenderable && node.source && node.x < 12) toolbar.push(node)
+      for (const child of node.getChildren()) walk(child as Renderable)
+    }
+    walk(t.renderer.root)
+    expect(toolbar).toHaveLength(5)
+    expect(toolbar.every(icon => icon.width === 4 && icon.height === 2)).toBe(true)
+    t.mockInput.pressTab()
+    await shows(t, "Ctrl+U")
+    expect(toolbar.every(icon => !!icon.source)).toBe(true)
+    t.mockInput.pressEscape()
+    await until(t, () => toolbar.every(icon => !!icon.source), "sidebar after dismissing the menu")
+    const git = toolbar[3]!
+    await t.mockMouse.moveTo(git.x + 2, git.y + 1)
+    await shows(t, "Git")
+    await t.mockMouse.click(git.x + git.width, git.y + git.height)
+    await shows(t, "No git repository.")
+    t.resize(60, 13)
+    await shows(t, iconSet(undefined).glyph.scm)
+    expect(toolbar.every(icon => !icon.source)).toBe(true)
+    t.mockInput.pressEscape()
+    await shows(t, "Claude Code  ▾")
+    t.resize(90, 24)
+    await until(t, () => toolbar.every(icon => !!icon.source), "sidebar images restored")
+  })
+
+  test("agent workspace sends and stops a turn from the same large target", async () => {
+    const { t } = await setup(undefined, { home: true, size: tall, userSettings: fakeAgent("echo started; sleep 30") })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("run")
+    const button = locate(await shows(t, "▄▀██▀▄"), "▄▀██▀▄")
+    await t.mockMouse.click(button.x, button.y)
+    await shows(t, "started")
+    const stop = locate(t.captureCharFrame(), "████")
+    await t.mockMouse.click(stop.x, stop.y)
+    await shows(t, "Stopped.")
+    await shows(t, "▄▀██▀▄")
+  })
+
+  test("agent workspace previews appearance, cancels, saves and restores defaults without losing the draft", async () => {
+    const { t, config } = await setup(undefined, { home: true, size: { width: 144, height: 34 }, userSettings: '{"editor.tabSize": 3}' })
+    const settings = () => JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))
+    const edit = async () => {
+      t.mockInput.pressTab()
+      await shows(t, "Customize Chat")
+      await t.mockInput.typeText("customize")
+      t.mockInput.pressEnter()
+      await shows(t, "Icon Size")
+    }
+    const clickLabel = async (label: string) => {
+      const at = locate(await shows(t, label), label)
+      await t.mockMouse.click(at.x, at.y)
+    }
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("draft here")
+    await edit()
+    await clickLabel("4×")
+    await shows(t, "├────╯")
+    expect(settings()["workbench.chatAppearance"]).toBeUndefined()
+    t.mockInput.pressEscape()
+    await shows(t, "●──╯")
+    expect(settings()["workbench.chatAppearance"]).toBeUndefined()
+    await edit()
+    for (const direction of ["right", "right", "down", "right", "down", "right", "right", "down", "right"] as const) t.mockInput.pressArrow(direction)
+    const preview = await until(t, f => f.includes("├────╯") && locate(f, "draft here").x === 29, "larger centered icons and a wider input")
+    expect(locate(preview, "├────╯").x).toBeLessThan(14)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("left")
+    t.mockInput.pressArrow("left")
+    await shows(t, "◉    ◉")
+    t.mockInput.pressEnter()
+    await until(t, f => f.includes("draft here") && !f.includes("Icon Size"), "the saved chat")
+    expect(settings()["workbench.chatAppearance"]).toEqual({ iconSize: 4, iconStyle: "duo", toolbar: "center", accent: "green", chatWidth: 104 })
+    await edit()
+    await clickLabel("Default")
+    await shows(t, "●──╯")
+    await clickLabel("Save")
+    await until(t, f => f.includes("draft here") && !f.includes("Icon Size"), "chat after reset")
+    expect(settings()).toEqual({ "editor.tabSize": 3 })
+  })
+
+  test("agent workspace applies a saved custom color, size, width and position on startup", async () => {
+    const userSettings = JSON.stringify({ "workbench.chatAppearance": { iconSize: 2, toolbar: "top", chatWidth: 70, accent: "#34bfff" } })
+    const { t } = await setup(undefined, { home: true, size: { width: 120, height: 30 }, userSettings })
+    const frame = await shows(t, "What would you like")
+    expect(locate(frame, "What would you like").x).toBe(32)
+    expect(locate(frame, "●──╯").x).toBeLessThan(40)
+    const colors = t.captureSpans().lines.flatMap(line => line.spans.map(span => span.fg.toInts().slice(0, 3)))
+    expect(colors).toContainEqual([52, 191, 255])
+    t.resize(70, 14)
+    await shows(t, iconSet(undefined).glyph.scm)
+    t.resize(120, 30)
+    await shows(t, "●──╯")
+  })
 
   test("a prompt goes to the agent and its reply streams in", async () => {
     const userSettings = fakeAgent("printf 'Thinking'\nsleep 0.3\nprintf ' got: '\ncat\n")
@@ -3154,6 +3572,7 @@ describe("tasks", () => {
     await Bun.sleep(500)
     expect(await wb.runTaskByLabel("build")).toBe(true)
     expect(await build).toBe(true)
+    await t.renderOnce()
     expect(t.captureCharFrame()).not.toContain("already active")
   })
 
@@ -3974,8 +4393,9 @@ describe("command palette", () => {
     await until(t, (f) => !f.includes("Do you want to clear"), "the question answered")
     t.mockInput.pressKey("F1")
     // All commands, by title.
-    list = await rows(t, "Agents: New Chat")
-    expect(list[1]).toContain("Agents: Open Chat")
+    list = await rows(t, "Agents: Chats")
+    expect(list[1]).toContain("Agents: New Chat")
+    expect(list[2]).toContain("Agents: Open Chat")
     expect(list.join("\n")).not.toContain("recently used")
     expect(list.join("\n")).not.toContain("other commands")
     expect(JSON.parse(readFileSync(join(config, "command-history.json"), "utf8"))).toEqual([])
@@ -3987,7 +4407,7 @@ describe("command palette", () => {
     await run(t, "View: Toggle Panel")
     await shows(t, "PROBLEMS")
     t.mockInput.pressKey("F1")
-    expect((await rows(t, "Agents: New Chat")).join("\n")).not.toContain("recently used")
+    expect((await rows(t, "Agents: Chats")).join("\n")).not.toContain("recently used")
     expect(existsSync(join(config, "command-history.json"))).toBe(false)
   })
 

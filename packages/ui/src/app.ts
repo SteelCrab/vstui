@@ -5,6 +5,7 @@
 import type { CliRenderer } from "@opentui/core"
 import { existsSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
+import type { Conversations } from "./agent-workspace"
 import type { LaunchTarget } from "./cli"
 import { processLauncher, type HostLauncher } from "./extensions/client"
 import { extensionsDir } from "./extensions/store"
@@ -59,6 +60,7 @@ function localTarget(path: string): { root: string; file?: string } {
 
 export class App {
   private session: Session | null = null
+  private readonly projectChats = new Map<string, Conversations>()
   private workbench: Workbench | null = null
   /** A local server that is never initialized: SSH hosts, recent remote
    * folders and the remote.SSH settings, also in a remote window. */
@@ -253,9 +255,11 @@ export class App {
   private async show(session: Session, open?: OpenEditors): Promise<void> {
     this.session = session
     const target = session.target
+    if (target.kind === "local") this.localFolder = session.root
     const remote = target.kind === "remote" ? { host: target.host, path: session.root } : null
     const workbench = new Workbench(this.renderer, session.server.client, session.root, {
       onQuit: () => void this.quit(),
+      projectChats: this.projectChats,
       onSwitch: (to) => void this.switchTo(to),
       onRestart: (locale, editors) => void this.restart(locale, editors),
       argvFile: this.options.argvFile,

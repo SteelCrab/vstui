@@ -4,7 +4,7 @@ VS Code のように動作するターミナル用のコード エディター�
 
 [English](../../README.md) · [한국어](README.ko.md) · **日本語** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![エクスプローラー、エディターで開いた Rust ファイル、ステータス バーが表示された vstui](../images/editor.svg)
+![vstui · チャット · Git](../images/workspace.svg)
 
 ## 機能
 
@@ -102,6 +102,11 @@ vstui は VS Code のコマンド名と、Linux と Windows 向けの既定の�
 
 | 操作 | キー | パレットのコマンド |
 | --- | --- | --- |
+| チャット | Ctrl+L | Agents: Workspace |
+| エージェント | Ctrl+U | Agents: Provider |
+| 新しいチャット | Ctrl+N | Agents: New Chat |
+| チャット一覧 | Ctrl+R | Agents: Chats |
+| 変更 | Ctrl+G | Git: Changes |
 | 名前でファイルを開く | Ctrl+P | Go to File |
 | 任意のコマンドを実行 | Ctrl+Shift+P, F1 | Show All Commands |
 | 保存 | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui は VS Code のコマンド名と、Linux と Windows 向けの既定の�
 | アクティブ ファイルを保存済みファイルと比較 | Ctrl+K D | File: Compare Active File with Saved |
 | 比較対象に選択 |  | File: Select for Compare |
 | 選択項目と比較 |  | File: Compare with Selected |
-| 次の変更に移動 | F7 | Go to Next Change |
-| 前の変更に移動 | Shift+F7 | Go to Previous Change |
+| 次の変更に移動 | N | Go to Next Change |
+| 前の変更に移動 | P | Go to Previous Change |
 | インライン表示の切り替え | Tab | Diff Editor: Toggle Inline View |
 | ファイルを開く | Enter | Git: Open File |
 | 上または下にカーソルを追加 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ vstui は VS Code のファイル形式 (コメントを書ける JSON) を読�
 | `VSTUI_EXTENSIONS_DIR` | インストールした拡張機能があるフォルダー (既定は `~/.vstui/extensions`)。 |
 
 ## スクリーンショット
+
+![エクスプローラー、エディターで開いた Rust ファイル、ステータス バーが表示された vstui](../images/editor.svg)
 
 コマンド パレット (Ctrl+Shift+P):
 

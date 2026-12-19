@@ -4,7 +4,7 @@ Um editor de código para o terminal que funciona como o VS Code: os mesmos coma
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · **Português (Brasil)** · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![vstui com o Explorador, um arquivo Rust no editor e a Barra de Status](../images/editor.svg)
+![vstui · Chat · Git](../images/workspace.svg)
 
 ## Recursos
 
@@ -102,6 +102,11 @@ O vstui usa os nomes de comando do VS Code e as teclas padrão dele para Linux e
 
 | Tarefa | Teclas | Comando na paleta |
 | --- | --- | --- |
+| Chat | Ctrl+L | Agents: Workspace |
+| Agentes | Ctrl+U | Agents: Provider |
+| Novo Chat | Ctrl+N | Agents: New Chat |
+| Conversas | Ctrl+R | Agents: Chats |
+| Alterações | Ctrl+G | Git: Changes |
 | Abrir um arquivo pelo nome | Ctrl+P | Go to File |
 | Executar qualquer comando | Ctrl+Shift+P, F1 | Show All Commands |
 | Salvar | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ O vstui usa os nomes de comando do VS Code e as teclas padrão dele para Linux e
 | Comparar arquivo ativo com o salvo | Ctrl+K D | File: Compare Active File with Saved |
 | Selecionar para comparação |  | File: Select for Compare |
 | Comparar com o selecionado |  | File: Compare with Selected |
-| Ir para a próxima alteração | F7 | Go to Next Change |
-| Ir para a alteração anterior | Shift+F7 | Go to Previous Change |
+| Ir para a próxima alteração | N | Go to Next Change |
+| Ir para a alteração anterior | P | Go to Previous Change |
 | Alternar exibição embutida | Tab | Diff Editor: Toggle Inline View |
 | Abrir arquivo | Enter | Git: Open File |
 | Adicionar um cursor acima ou abaixo | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ Variáveis de ambiente:
 | `VSTUI_EXTENSIONS_DIR` | A pasta das extensões instaladas (padrão `~/.vstui/extensions`). |
 
 ## Capturas de tela
+
+![vstui com o Explorador, um arquivo Rust no editor e a Barra de Status](../images/editor.svg)
 
 A Paleta de Comandos (Ctrl+Shift+P):
 

@@ -225,8 +225,8 @@ export class DiffView extends Renderable {
       draw(Math.max(1, m.index() + 1) + " / " + m.changes.length, theme.bright)
       draw("+" + m.added, theme.added)
       draw("−" + m.removed, theme.deleted)
-      draw("↑", theme.accent, "previous")
-      draw("F7 ↓", theme.accent, "next")
+      draw("P ↑", theme.accent, "previous")
+      draw("N ↓", theme.accent, "next")
     }
     draw("Tab " + (m.split ? t("Inline") : t("Side by Side")), theme.accent, "layout")
     draw("↵ " + t("Open File"), theme.accent, "open")

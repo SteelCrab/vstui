@@ -2,19 +2,24 @@
 // `tokenColors` (TextMate scopes), `include` of a parent theme. Built-in
 // themes are in packages/ui/themes; extensions contribute more.
 
-import { readFileSync } from "node:fs"
+import { lstatSync, readFileSync, readdirSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { parseIcons, type ThemeIcons } from "./agent-icons"
 import type { ExtensionInfo } from "./extensions/protocol"
 import { parseJsonc } from "./jsonc"
 import { t } from "./l10n"
 import type { PickerItem } from "./picker"
+import { parseAppearance, type Appearance } from "./workspace-layout"
 
 export type ThemeType = "dark" | "light" | "hc"
 
 /** A theme to choose: `id` is VS Code's `workbench.colorTheme` value. An
  * extension's theme has the extension's name and folder (`root`): its
  * files must be in that folder. */
-export type ThemeInfo = { id: string; label: string; uiTheme: string; path: string; extension?: string; root?: string }
+export type ThemeInfo = { id: string; label: string; uiTheme: string; path: string; extension?: string; root?: string } & (
+  | { user?: false }
+  | { user: true; definition: UserDefinition }
+)
 
 export type TokenRule = { scopes: string[]; foreground?: string; fontStyle?: string }
 
@@ -210,6 +215,71 @@ export const ANSI_FIELDS = [
 export type ThemeField = (typeof FIELDS)[number][0] | "inputFocused" | "errorBg" | "warningBg" | "infoBg"
 export type ThemeColors = Record<ThemeField, string>
 
+/** Colors in a user's `colors` object with the prefix `vstui.`. Each
+ * entry names the surface behind it for alpha blending, backgrounds first. */
+const workspaceBases = {
+  "chat.background": "bg",
+  accent: "chat.background",
+  border: "chat.background",
+  "sidebar.background": "panel",
+  "sidebar.icon": "sidebar.background",
+  "sidebar.activeIcon": "sidebar.background",
+  "sidebar.hoverBackground": "sidebar.background",
+  "sidebar.hoverIcon": "sidebar.hoverBackground",
+  "sidebar.badge": "sidebar.background",
+  "header.background": "chat.background",
+  "header.foreground": "header.background",
+  "header.branch": "header.background",
+  "header.running": "header.background",
+  "header.usage": "header.background",
+  "header.refresh": "header.background",
+  "chat.foreground": "chat.background",
+  "chat.agent": "chat.background",
+  "chat.tool": "chat.background",
+  "chat.context": "chat.background",
+  "chat.note": "chat.background",
+  "chat.error": "chat.background",
+  "chat.userBackground": "treeSelected",
+  "chat.userForeground": "chat.userBackground",
+  "chat.mark": "chat.background",
+  "composer.background": "composer",
+  "composer.foreground": "composer.background",
+  "composer.placeholder": "composer.background",
+  "composer.provider": "composer.background",
+  "composer.context": "composer.background",
+  "composer.send": "composer.background",
+  "composer.stop": "composer.background",
+  "git.background": "panel",
+  "git.foreground": "git.background",
+  "git.border": "git.background",
+  "git.header": "git.background",
+  "git.branch": "git.background",
+  "git.selectionBackground": "treeSelectedFocused",
+  "git.selectionForeground": "git.selectionBackground",
+  "git.buttonBackground": "treeSelected",
+  "git.buttonForeground": "git.buttonBackground",
+  "git.inputBackground": "input",
+  "git.inputForeground": "git.inputBackground",
+  "git.placeholder": "git.inputBackground",
+} as const
+
+export type WorkspaceColor = keyof typeof workspaceBases
+export const WORKSPACE_COLORS = Object.keys(workspaceBases) as WorkspaceColor[]
+type WorkspaceColors = Partial<Record<WorkspaceColor, string>>
+
+function workspaceColors(source: Record<string, string>, colors: ThemeColors, type: ThemeType): WorkspaceColors {
+  const result: WorkspaceColors = {}
+  const bases: Record<string, string> = { ...colors, composer: type === "dark" ? colors.input : colors.panel }
+  for (const key of WORKSPACE_COLORS) {
+    const base = bases[workspaceBases[key]]!
+    const value = source["vstui." + key]
+    const color = value && opaque(value, base)
+    if (color) result[key] = color
+    bases[key] = color || base
+  }
+  return result
+}
+
 /** Which TextMate scopes each highlight name of the server takes, most
  * specific first; `function.method` falls back to `function`. */
 const CAPTURE_SCOPES: Record<string, string[]> = {
@@ -245,6 +315,9 @@ const CAPTURE_SCOPES: Record<string, string[]> = {
 export type LoadedTheme = {
   type: ThemeType
   colors: ThemeColors
+  workspace: WorkspaceColors
+  appearance: Partial<Appearance>
+  icons: ThemeIcons
   rules: TokenRule[]
   /** The style of a highlight name such as `function.method`. */
   syntax: (capture: string) => TokenStyle
@@ -266,6 +339,120 @@ const BUILTIN: ThemeInfo[] = [
 
 export function builtinThemes(): ThemeInfo[] {
   return BUILTIN
+}
+
+/** Only the two Modern bases and local JSON themes appear in the chat picker.
+ * Legacy and extension themes remain available by their setting names. */
+export function workspaceThemes(users: ThemeInfo[]): ThemeInfo[] {
+  return [modernTheme("dark"), modernTheme("light"), ...users]
+}
+
+function modernTheme(type: ThemeType): ThemeInfo {
+  return type === "light" ? BUILTIN[1]! : BUILTIN[0]!
+}
+
+type UserDefinition = {
+  colors: Record<string, string>
+  rules: TokenRule[]
+  appearance: Partial<Appearance>
+  icons: ThemeIcons
+  errors: string[]
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
+/** Bad fields inherit from the base. A missing name or type makes the
+ * theme unusable so that file is skipped by discovery. */
+export function userTheme(path: string, value: unknown): ThemeInfo & { user: true } {
+  if (!object(value)) throw new Error(t("expected {0}", "JSON object"))
+  const name = typeof value.name === "string" ? value.name.trim() : ""
+  if (!name || /[\u0000-\u001f\u007f-\u009f]/.test(name)) throw new Error(t("expected {0}", "name"))
+  if (value.type !== "light" && value.type !== "dark") throw new Error(t("expected {0}", 'type "light" | "dark"'))
+  const errors: string[] = []
+  const invalid = (key: string) => errors.push(t("unexpected {0}", key))
+  if (value.include !== undefined) invalid("include")
+  const colors: Record<string, string> = Object.create(null)
+  if (object(value.colors)) {
+    for (const [id, color] of Object.entries(value.colors)) {
+      if (typeof color !== "string" || !rgba(color) || (id.startsWith("vstui.") && !Object.hasOwn(workspaceBases, id.slice(6)))) {
+        invalid("colors." + id)
+        continue
+      }
+      colors[id] = color
+    }
+  } else if (value.colors !== undefined) invalid("colors")
+  const rules: TokenRule[] = []
+  if (Array.isArray(value.tokenColors)) {
+    value.tokenColors.forEach((entry, i) => {
+      const [rule] = tokenRule(entry)
+      const scope = object(entry) ? entry.scope : undefined
+      const validScope = scope === undefined || typeof scope === "string"
+        || (Array.isArray(scope) && scope.length > 0 && scope.every((s) => typeof s === "string"))
+      if (!rule || !validScope || (rule.foreground === undefined && rule.fontStyle === undefined)
+        || (rule.foreground !== undefined && !rgba(rule.foreground))) {
+        invalid(`tokenColors[${i}]`)
+        return
+      }
+      rules.push(rule)
+    })
+  } else if (value.tokenColors !== undefined) invalid("tokenColors")
+  const appearance = value.appearance === undefined ? {} : parseAppearance(value.appearance, (key) => invalid(key ? "appearance." + key : "appearance"))
+  const icons = value.icons === undefined ? {} : parseIcons(value.icons, (key) => invalid(key ? "icons." + key : "icons"))
+  return {
+    user: true, path, id: name, label: name, uiTheme: value.type === "light" ? "vs" : "vs-dark",
+    definition: { colors, rules, appearance, icons, errors },
+  }
+}
+
+/** A fresh, editable JSON definition containing only accepted local fields.
+ * Built-in and extension files never contribute paths or inline includes. */
+export function themeTemplate(info: ThemeInfo) {
+  const base = { name: info.label, type: info.uiTheme === "vs" ? "light" : "dark" }
+  if (!info.user) return { ...base, icons: {} as ThemeIcons }
+  const { colors, rules, appearance, icons } = info.definition
+  const tokenColors = rules.map(({ scopes, foreground, fontStyle }) => ({
+    scope: [...scopes], settings: { foreground, fontStyle },
+  }))
+  return {
+    ...base, colors: { ...colors }, appearance: structuredClone(appearance), icons: structuredClone(icons),
+    ...(tokenColors.length ? { tokenColors } : {}),
+  }
+}
+
+/** Read the regular JSON files in the themes folder beside the user's
+ * settings. Discovery never follows links or paths supplied by a theme. */
+export function userThemes(settingsPath: string): { themes: ThemeInfo[]; errors: string[] } {
+  const themes: ThemeInfo[] = []
+  const errors: string[] = []
+  if (!settingsPath) return { themes, errors }
+  const folder = join(dirname(settingsPath), "themes")
+  const names = new Set(BUILTIN.flatMap((info) => [info.id, info.label]))
+  const message = (e: unknown) => e instanceof Error ? e.message : String(e)
+  try {
+    const dir = lstatSync(folder, { throwIfNoEntry: false })
+    if (!dir) return { themes, errors }
+    if (!dir.isDirectory()) throw new Error(t("expected {0}", "directory"))
+    const files = readdirSync(folder, { withFileTypes: true })
+      .filter((f) => f.isFile() && /\.json$/i.test(f.name))
+      .map((f) => f.name).sort()
+    for (const file of files) {
+      const path = join(folder, file)
+      try {
+        const theme = userTheme(path, parseJsonc(readFileSync(path, "utf8")))
+        if (names.has(theme.id)) throw new Error(t("expected {0}", `unique name (${theme.id})`))
+        names.add(theme.id)
+        themes.push(theme)
+        for (const error of theme.definition.errors) errors.push(`${file}: ${error}`)
+      } catch (e) {
+        errors.push(`${file}: ${message(e)}`)
+      }
+    }
+  } catch (e) {
+    errors.push(`${folder}: ${message(e)}`)
+  }
+  return { themes, errors }
 }
 
 /** Themes that enabled extensions contribute (`contributes.themes`). A path
@@ -475,7 +662,16 @@ export function tokenStyle(scopes: string[], rules: TokenRule[]): TokenStyle {
 export function loadTheme(info: ThemeInfo): LoadedTheme {
   const type = themeType(info.uiTheme)
   const raw: Raw = { colors: {}, rules: [], errors: [], root: info.root }
-  readRaw(info.path, new Set(), raw)
+  if (info.user) {
+    // Only the bundled base can include other files. A user definition is
+    // the validated snapshot that was listed when the picker opened.
+    readRaw(modernTheme(type).path, new Set(), raw)
+    Object.assign(raw.colors, info.definition.colors)
+    raw.rules = raw.rules.concat(info.definition.rules)
+    raw.errors = raw.errors.concat(info.definition.errors)
+  } else {
+    readRaw(info.path, new Set(), raw)
+  }
   const colors = resolveColors(raw.colors, type)
   // A rule without a scope sets the default text color of old themes.
   // The last one wins: an including theme's rules come after its parent's.
@@ -498,5 +694,8 @@ export function loadTheme(info: ThemeInfo): LoadedTheme {
     cache.set(capture, style)
     return style
   }
-  return { type, colors, rules: raw.rules, syntax, errors: raw.errors }
+  const workspace = workspaceColors(raw.colors, colors, type)
+  const appearance = info.user ? info.definition.appearance : {}
+  const icons = info.user ? info.definition.icons : {}
+  return { type, colors, workspace, appearance, icons, rules: raw.rules, syntax, errors: raw.errors }
 }

@@ -27,3 +27,16 @@ for pair in explorer:files search:search scm:source-control debug:debug-alt agen
     rsvg-convert -w 96 -h 96 -o "${pair%%:*}.png"
 done
 ```
+
+## Workspace icons
+
+The `workspace-*.png` files are original artwork for vstui. Their source
+files are in [workspace](workspace/). The chat view colors each mask at
+runtime. To rebuild them with librsvg, run this in the icons directory.
+
+```sh
+for source in workspace/*.svg; do
+  name=$(basename "$source" .svg)
+  rsvg-convert -w 128 -h 128 "$source" -o "workspace-$name.png"
+done
+```

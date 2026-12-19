@@ -1,5 +1,6 @@
 //! The server running fake agents: small `sh` scripts in a temp folder.
 
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -47,7 +48,6 @@ fn write(path: &Path, text: &str) {
 
 /// Writes an executable `sh` script.
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
     write(&path, &format!("#!/bin/sh\n{body}"));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -59,7 +59,8 @@ fn ok(server: &mut Server, request: Request) -> Value {
 }
 
 fn send(f: &mut Fixture, prompt: &str, buffer_id: Option<u32>) -> AgentsSendResult {
-    let v = ok(&mut f.server, Request::AgentsSend(AgentsSendParams { prompt: prompt.into(), buffer_id }));
+    let params = AgentsSendParams { prompt: prompt.into(), buffer_id, chat_id: None, provider: None, account_id: None };
+    let v = ok(&mut f.server, Request::AgentsSend(params));
     serde_json::from_value(v).unwrap()
 }
 
@@ -175,6 +176,145 @@ fn a_fake_claude_shows_text_and_tools_and_the_next_prompt_resumes() {
 }
 
 #[test]
+fn sessions_are_isolated_by_chat_and_provider() {
+    let mut f = fixture(r#"{"agents.claude.path": "{bin}/claude", "agents.codex.path": "{bin}/codex"}"#);
+    fake_claude(&f);
+    let bin = f.bin.path().display();
+    let body = format!("{{ printf '%s\\n' \"$@\"; echo ==; }} >> {bin}/args.txt\ncat >/dev/null\n");
+    script(f.bin.path(), "codex", &body);
+    for (i, (chat, provider)) in [(1, "claude"), (2, "claude"), (1, "claude"), (1, "codex")].into_iter().enumerate() {
+        let params = AgentsSendParams {
+            prompt: "hello".into(),
+            buffer_id: None,
+            chat_id: Some(chat),
+            provider: Some(provider.into()),
+            account_id: None,
+        };
+        ok(&mut f.server, Request::AgentsSend(params));
+        turn(&mut f, (i + 1) as u32);
+    }
+    let args = recorded_args(&f);
+    assert!(!args[1].iter().any(|s| s == "--resume"));
+    assert!(args[2].windows(2).any(|pair| pair == ["--resume", "sess-1"]));
+    assert_eq!(args[3][0], "exec");
+    assert!(!args[3].iter().any(|s| s == "resume"));
+}
+
+const ACCOUNT_A: &str = "958f4e57-571d-40b5-8296-77914f25c549";
+const ACCOUNT_B: &str = "c6c5b7e4-d1f0-4d93-b89b-d5507e9fa595";
+
+fn account_request(provider: &str, id: Option<&str>) -> Request {
+    Request::AgentsSend(AgentsSendParams {
+        prompt: "hello".into(),
+        buffer_id: None,
+        chat_id: Some(1),
+        provider: Some(provider.into()),
+        account_id: id.map(str::to_owned),
+    })
+}
+
+#[test]
+fn account_directories_and_resumes_are_isolated() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.claude.path":"{bin}/agent","agents.codex.path":"{bin}/agent"}"#);
+    let accounts = f.config.path().canonicalize()?.join("accounts");
+    let mut directory = std::fs::DirBuilder::new();
+    directory.recursive(true).mode(0o700);
+    directory.create(accounts.join(ACCOUNT_A))?;
+    directory.create(accounts.join(ACCOUNT_B))?;
+    script(
+        f.bin.path(),
+        "agent",
+        r#"
+cat >/dev/null
+{ printf '%s\n' "$@"; echo ==; } >> "${0%/*}/args.txt"
+if [ "$1" = exec ]; then
+    printf '%s\n' "$CODEX_HOME" >> "${0%/*}/home.txt"
+    echo '{"type":"thread.started","thread_id":"codex-session"}'
+else
+    printf '%s\n' "$CLAUDE_CONFIG_DIR" >> "${0%/*}/home.txt"
+    echo '{"type":"system","subtype":"init","session_id":"claude-session"}'
+fi
+"#,
+    );
+    let turns = [
+        ("claude", Some(ACCOUNT_A), false),
+        ("claude", Some(ACCOUNT_A), true),
+        ("claude", Some(ACCOUNT_B), false),
+        ("codex", Some(ACCOUNT_B), false),
+        ("codex", Some(ACCOUNT_B), true),
+        ("codex", Some(ACCOUNT_A), false),
+        ("codex", None, false),
+        ("codex", Some(ACCOUNT_A), false),
+    ];
+    for (provider, id, _) in turns {
+        let result: AgentsSendResult = serde_json::from_value(ok(&mut f.server, account_request(provider, id)))?;
+        assert_eq!(turn(&mut f, result.turn).last(), Some(&done(true, false)));
+    }
+    let homes = std::fs::read_to_string(f.bin.path().join("home.txt"))?;
+    let calls = recorded_args(&f);
+    assert_eq!(calls.len(), turns.len());
+    assert_eq!(homes.lines().count(), turns.len());
+    for (((provider, id, resume), args), home) in turns.into_iter().zip(calls).zip(homes.lines()) {
+        if let Some(id) = id {
+            assert_eq!(Path::new(home), accounts.join(id));
+            assert!(!args.iter().any(|arg| arg.contains(id)));
+        } else {
+            assert!(!Path::new(home).starts_with(&accounts));
+        }
+        let flag = if provider == "codex" { "resume" } else { "--resume" };
+        assert_eq!(args.iter().any(|arg| arg == flag), resume);
+    }
+    Ok(())
+}
+
+#[test]
+fn unsafe_or_missing_accounts_are_refused_before_launch() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.codex.path":"{bin}/agent"}"#);
+    let accounts = f.config.path().join("accounts");
+    std::fs::DirBuilder::new().mode(0o700).create(&accounts)?;
+    let home = accounts.join(ACCOUNT_A);
+    let reject = |server: &mut Server, provider: &str, id: &str, expected: &str| {
+        let error = server.handle(account_request(provider, Some(id))).0.expect_err("invalid account must not start a turn");
+        assert_eq!(error.message, expected);
+    };
+    for id in [
+        "",
+        "../outside",
+        "/tmp/other",
+        "958f4e57-571d-40b5-8296-77914f25c54A",
+        "958f4e57-571d-30b5-8296-77914f25c549",
+        "958f4e57-571d-40b5-7296-77914f25c549",
+        "958f4e57/571d-40b5-8296-77914f25c549",
+        "958f4e57-571d-40b5-8296-77914f25c549/..",
+    ] {
+        reject(&mut f.server, "codex", id, "Invalid account ID. Expected a lowercase UUID v4.");
+    }
+    let unsafe_dir = "The account directory is missing or unsafe.";
+    reject(&mut f.server, "codex", ACCOUNT_A, unsafe_dir);
+    std::fs::create_dir(&home)?;
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755))?;
+    reject(&mut f.server, "codex", ACCOUNT_A, unsafe_dir);
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::set_permissions(&accounts, std::fs::Permissions::from_mode(0o750))?;
+    reject(&mut f.server, "codex", ACCOUNT_A, unsafe_dir);
+    std::fs::set_permissions(&accounts, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::remove_dir(&home)?;
+    std::fs::write(&home, "")?;
+    reject(&mut f.server, "codex", ACCOUNT_A, unsafe_dir);
+    std::fs::remove_file(&home)?;
+    std::os::unix::fs::symlink(f.root.path(), &home)?;
+    reject(&mut f.server, "codex", ACCOUNT_A, unsafe_dir);
+    std::fs::remove_file(&home)?;
+    std::fs::remove_dir(&accounts)?;
+    std::fs::DirBuilder::new().mode(0o700).create(f.root.path().join(ACCOUNT_A))?;
+    std::os::unix::fs::symlink(f.root.path(), &accounts)?;
+    reject(&mut f.server, "claude", ACCOUNT_A, unsafe_dir);
+    reject(&mut f.server, "custom", ACCOUNT_A, "Accounts are only supported by Codex and Claude.");
+    assert_eq!(super::account_home(None, "codex", ACCOUNT_A).err().as_deref(), Some("Account storage is not configured."));
+    Ok(())
+}
+
+#[test]
 fn new_chat_forgets_the_session_and_default_permission_mode_adds_no_flag() {
     let mut f = fixture(r#"{"agents.claude.path": "{bin}/claude", "agents.claude.permissionMode": "default"}"#);
     fake_claude(&f);
@@ -215,7 +355,8 @@ fn stop_kills_the_agent_and_its_child() {
 fn a_second_prompt_while_a_turn_runs_is_refused() {
     let mut f = fixture(&custom(&["sleep", "30"]));
     send(&mut f, "one", None);
-    let error = f.server.handle(Request::AgentsSend(AgentsSendParams { prompt: "two".into(), buffer_id: None })).0.unwrap_err();
+    let params = AgentsSendParams { prompt: "two".into(), buffer_id: None, chat_id: None, provider: None, account_id: None };
+    let error = f.server.handle(Request::AgentsSend(params)).0.expect_err("the running agent has not stopped");
     assert_eq!(error.message, "The agent is still working. Stop it first with Escape or Agents: Stop.");
     ok(&mut f.server, Request::AgentsStop(Empty {}));
     assert_eq!(turn(&mut f, 1).last(), Some(&done(false, true)));

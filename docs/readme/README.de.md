@@ -4,7 +4,7 @@ Ein Code-Editor für das Terminal, der wie VS Code funktioniert: dieselben Befeh
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **Deutsch** · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![vstui mit dem Explorer, einer Rust-Datei im Editor und der Statusleiste](../images/editor.svg)
+![vstui · Chat · Git](../images/workspace.svg)
 
 ## Funktionen
 
@@ -102,6 +102,11 @@ vstui verwendet die Befehlsnamen von VS Code und dessen Standardtasten für Linu
 
 | Aktion | Tasten | Befehl in der Palette |
 | --- | --- | --- |
+| Chat | Ctrl+L | Agents: Workspace |
+| Agents | Ctrl+U | Agents: Provider |
+| Neuer Chat | Ctrl+N | Agents: New Chat |
+| Chats | Ctrl+R | Agents: Chats |
+| Änderungen | Ctrl+G | Git: Changes |
 | Datei nach Namen öffnen | Ctrl+P | Go to File |
 | Beliebigen Befehl ausführen | Ctrl+Shift+P, F1 | Show All Commands |
 | Speichern | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui verwendet die Befehlsnamen von VS Code und dessen Standardtasten für Linu
 | Aktive Datei mit gespeicherter Version vergleichen | Ctrl+K D | File: Compare Active File with Saved |
 | Für Vergleich auswählen |  | File: Select for Compare |
 | Mit Auswahl vergleichen |  | File: Compare with Selected |
-| Zur nächsten Änderung wechseln | F7 | Go to Next Change |
-| Zur vorherigen Änderung wechseln | Shift+F7 | Go to Previous Change |
+| Zur nächsten Änderung wechseln | N | Go to Next Change |
+| Zur vorherigen Änderung wechseln | P | Go to Previous Change |
 | Inlineansicht umschalten | Tab | Diff Editor: Toggle Inline View |
 | Datei öffnen | Enter | Git: Open File |
 | Cursor oberhalb oder unterhalb hinzufügen | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ Umgebungsvariablen:
 | `VSTUI_EXTENSIONS_DIR` | Der Ordner der installierten Erweiterungen (Standard: `~/.vstui/extensions`). |
 
 ## Screenshots
+
+![vstui mit dem Explorer, einer Rust-Datei im Editor und der Statusleiste](../images/editor.svg)
 
 Die Befehlspalette (Ctrl+Shift+P):
 

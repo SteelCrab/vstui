@@ -94,6 +94,7 @@ export type GlobalAction =
   | { kind: "clearCommandHistory" }
   | { kind: "showView"; view: SidebarView }
   | { kind: "openSettingsFile"; scope: SettingsScope }
+  | { kind: "agentWorkspace"; page: "chat" | "git" | "provider" | "chats" }
   | { kind: "agentsNew" }
   | { kind: "agentsStop" }
   | { kind: "language"; command: LanguageCommand }

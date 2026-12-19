@@ -4,7 +4,7 @@ Edytor kodu dla terminala, który działa jak VS Code: te same polecenia, klawis
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · **Polski** · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![vstui z Eksploratorem, plikiem Rust w edytorze i paskiem stanu](../images/editor.svg)
+![vstui · Czat · Git](../images/workspace.svg)
 
 ## Funkcje
 
@@ -102,6 +102,11 @@ vstui używa nazw poleceń VS Code i jego domyślnych klawiszy dla Linuksa i Win
 
 | Zadanie | Klawisze | Polecenie w palecie |
 | --- | --- | --- |
+| Czat | Ctrl+L | Agents: Workspace |
+| Agenci | Ctrl+U | Agents: Provider |
+| Nowy czat | Ctrl+N | Agents: New Chat |
+| Czaty | Ctrl+R | Agents: Chats |
+| Zmiany | Ctrl+G | Git: Changes |
 | Otwórz plik według nazwy | Ctrl+P | Go to File |
 | Uruchom dowolne polecenie | Ctrl+Shift+P, F1 | Show All Commands |
 | Zapisz | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui używa nazw poleceń VS Code i jego domyślnych klawiszy dla Linuksa i Win
 | Porównaj aktywny plik z zapisanym | Ctrl+K D | File: Compare Active File with Saved |
 | Wybierz do porównania |  | File: Select for Compare |
 | Porównaj z wybranym |  | File: Compare with Selected |
-| Przejdź do następnej zmiany | F7 | Go to Next Change |
-| Przejdź do poprzedniej zmiany | Shift+F7 | Go to Previous Change |
+| Przejdź do następnej zmiany | N | Go to Next Change |
+| Przejdź do poprzedniej zmiany | P | Go to Previous Change |
 | Przełącz widok wbudowany | Tab | Diff Editor: Toggle Inline View |
 | Otwórz plik | Enter | Git: Open File |
 | Dodaj kursor powyżej lub poniżej | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ Zmienne środowiskowe:
 | `VSTUI_EXTENSIONS_DIR` | Folder zainstalowanych rozszerzeń (domyślnie `~/.vstui/extensions`). |
 
 ## Zrzuty ekranu
+
+![vstui z Eksploratorem, plikiem Rust w edytorze i paskiem stanu](../images/editor.svg)
 
 Paleta poleceń (Ctrl+Shift+P):
 

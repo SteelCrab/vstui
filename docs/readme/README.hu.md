@@ -4,7 +4,7 @@ Kódszerkesztő a terminálhoz, amely úgy működik, mint a VS Code: ugyanazok 
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · **Magyar**
 
-![A vstui a Fájlkezelővel, egy Rust-fájllal a szerkesztőben és az állapotsorral](../images/editor.svg)
+![vstui · Csevegés · Git](../images/workspace.svg)
 
 ## Funkciók
 
@@ -102,6 +102,11 @@ A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-bi
 
 | Feladat | Billentyűk | Parancs a katalógusban |
 | --- | --- | --- |
+| Csevegés | Ctrl+L | Agents: Workspace |
+| Ügynökök | Ctrl+U | Agents: Provider |
+| Új csevegés | Ctrl+N | Agents: New Chat |
+| Csevegések | Ctrl+R | Agents: Chats |
+| Módosítások | Ctrl+G | Git: Changes |
 | Fájl megnyitása név alapján | Ctrl+P | Go to File |
 | Bármely parancs futtatása | Ctrl+Shift+P, F1 | Show All Commands |
 | Mentés | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-bi
 | Aktív fájl összehasonlítása a mentett változattal | Ctrl+K D | File: Compare Active File with Saved |
 | Kijelölés összehasonlításhoz |  | File: Select for Compare |
 | Összehasonlítás a kijelölttel |  | File: Compare with Selected |
-| Ugrás a következő módosításra | F7 | Go to Next Change |
-| Ugrás az előző módosításra | Shift+F7 | Go to Previous Change |
+| Ugrás a következő módosításra | N | Go to Next Change |
+| Ugrás az előző módosításra | P | Go to Previous Change |
 | Beágyazott nézet váltása | Tab | Diff Editor: Toggle Inline View |
 | Fájl megnyitása | Enter | Git: Open File |
 | Kurzor hozzáadása fölé vagy alá | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ Környezeti változók:
 | `VSTUI_EXTENSIONS_DIR` | A telepített bővítmények mappája (alapértelmezés: `~/.vstui/extensions`). |
 
 ## Képernyőképek
+
+![A vstui a Fájlkezelővel, egy Rust-fájllal a szerkesztőben és az állapotsorral](../images/editor.svg)
 
 A parancskatalógus (Ctrl+Shift+P):
 

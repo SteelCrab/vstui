@@ -65,7 +65,9 @@ function markColors(severity: ProblemSeverity): { dot: string; bg: string | null
 function welcome(): string[] {
   const keys: [string, string][] = [
     ["Ctrl+P", t("Go to file")],
-    ["F1", t("Commands")],
+    ["Ctrl+L", t("Chat")],
+    ["Ctrl+G", t("Git")],
+    ["Ctrl+Shift+P", t("Commands")],
     ["Ctrl+E", t("Explorer / editor")],
     ["Ctrl+B", t("Show or hide sidebar")],
     ["Ctrl+S", t("Save")],

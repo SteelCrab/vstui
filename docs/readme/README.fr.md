@@ -4,7 +4,7 @@ Un éditeur de code pour le terminal qui fonctionne comme VS Code : les mêmes c
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · **Français** · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![vstui avec l'Explorateur, un fichier Rust dans l'éditeur et la barre d'état](../images/editor.svg)
+![vstui · Discussion · Git](../images/workspace.svg)
 
 ## Fonctionnalités
 
@@ -102,6 +102,11 @@ vstui utilise les noms de commandes de VS Code et ses touches par défaut pour L
 
 | Action | Touches | Commande dans la palette |
 | --- | --- | --- |
+| Discussion | Ctrl+L | Agents: Workspace |
+| Agents | Ctrl+U | Agents: Provider |
+| Nouveau chat | Ctrl+N | Agents: New Chat |
+| Discussions | Ctrl+R | Agents: Chats |
+| Modifications | Ctrl+G | Git: Changes |
 | Ouvrir un fichier par son nom | Ctrl+P | Go to File |
 | Exécuter une commande quelconque | Ctrl+Shift+P, F1 | Show All Commands |
 | Enregistrer | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui utilise les noms de commandes de VS Code et ses touches par défaut pour L
 | Comparer le fichier actif avec la version enregistrée | Ctrl+K D | File: Compare Active File with Saved |
 | Sélectionner pour comparer |  | File: Select for Compare |
 | Comparer avec la sélection |  | File: Compare with Selected |
-| Aller à la modification suivante | F7 | Go to Next Change |
-| Aller à la modification précédente | Shift+F7 | Go to Previous Change |
+| Aller à la modification suivante | N | Go to Next Change |
+| Aller à la modification précédente | P | Go to Previous Change |
 | Basculer la vue en ligne | Tab | Diff Editor: Toggle Inline View |
 | Ouvrir le fichier | Enter | Git: Open File |
 | Ajouter un curseur au-dessus ou en dessous | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ Variables d'environnement :
 | `VSTUI_EXTENSIONS_DIR` | Le dossier des extensions installées (par défaut `~/.vstui/extensions`). |
 
 ## Captures d'écran
+
+![vstui avec l'Explorateur, un fichier Rust dans l'éditeur et la barre d'état](../images/editor.svg)
 
 La palette de commandes (Ctrl+Shift+P) :
 

@@ -1,10 +1,10 @@
 # vstui
 
-A code editor for the terminal that works like VS Code: the same commands, keys, settings files and themes.
+Chat with coding agents, review Git changes and edit files in your terminal.
 
 **English** · [한국어](docs/readme/README.ko.md) · [日本語](docs/readme/README.ja.md) · [简体中文](docs/readme/README.zh-CN.md) · [繁體中文](docs/readme/README.zh-TW.md) · [Deutsch](docs/readme/README.de.md) · [Français](docs/readme/README.fr.md) · [Español](docs/readme/README.es.md) · [Italiano](docs/readme/README.it.md) · [Português (Brasil)](docs/readme/README.pt-BR.md) · [Русский](docs/readme/README.ru.md) · [Türkçe](docs/readme/README.tr.md) · [Polski](docs/readme/README.pl.md) · [Čeština](docs/readme/README.cs.md) · [Magyar](docs/readme/README.hu.md)
 
-![vstui with the explorer, a Rust file in the editor and the status bar](docs/images/editor.svg)
+![vstui · Chat · Git](docs/images/workspace.svg)
 
 ## Features
 
@@ -37,7 +37,7 @@ A code editor for the terminal that works like VS Code: the same commands, keys,
 - ssh, for Remote-SSH.
 - A terminal with true color. Recommended:
   - The **Kitty keyboard protocol** (Ghostty, Kitty, WezTerm, foot, …). Keys such as Ctrl+Shift+P, Ctrl+, and Ctrl+\` need it. Without it, press F1: the Command Palette runs every command.
-  - **Kitty graphics or Sixel**, for the activity bar icons and the images of the Markdown preview. Other terminals get one-cell icons.
+  - **Kitty graphics or Sixel** for large icons and Markdown images. Chat uses multi-row symbols in text-only terminals.
   - A **Nerd Font**, for the icons in the status bar. Without one, set `VSTUI_ICONS=unicode`.
 - Optional: language servers and debug adapters on your PATH.
 
@@ -98,10 +98,70 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Usage
 
-vstui uses VS Code's command names and its default keys for Linux and Windows, with Ctrl. If your terminal sends the Cmd key (Kitty keyboard protocol), Cmd works in place of Ctrl. Every command is in the Command Palette: press F1 or Ctrl+Shift+P and type part of its name. The palette lists recently used commands first, and only the commands that apply now (VS Code's `when` clauses). Clear Command History empties the list.
+Opening a folder puts the cursor in chat. Pass a file path to open the editor or use `--diff` to compare files directly.
+
+- **Chat** with Claude Code, Codex or a custom command. Install the CLI you want to use and click the agent name to select it. Enter sends a message and Esc stops the agent. Set the default with `agents.provider`.
+- **Navigate** with Tab in chat, then the arrow keys and Enter. The left sidebar stays visible in chat, Git and the change viewer. Click an icon or hover to see its name.
+- **Review Git changes** with Enter on a file. N and P move between changes and Esc takes you back. In the file list, Space toggles staging and Tab focuses the commit message.
+
+Each local project has its own chat tabs and drafts. Use **+** for a new tab and **◫** for two chats. Click either pane to type there. Narrow windows stack the panes or show the focused chat when space is tight. Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W closes the active chat after confirmation if it contains messages or a draft. Only one agent can run at a time.
+
+Click the **project name** or choose **Projects** in the Tab menu. The small panel icon next to the name or Ctrl+B toggles the detailed sidebar. It lists recent projects and open conversations. The icon rail stays visible. Choose the current folder to rename it or set its icon. Choose **Open Folder** to add a local project. The list and icons live in `projects.json` beside your settings. Up to 32 chats per project stay in memory until you quit. Returning to a folder restores its transcripts and drafts and starts a fresh CLI session.
+
+### Accounts and usage
+
+Choose **Provider Accounts** from Tab or click **Usage** at the bottom right. Clicking a percentage shows its provider's used and remaining quota and reset times when available. Esc closes this view. The branch at the bottom left opens Git. Search by provider or account name. For Codex or Claude, select **Add Account**, enter a label and use **Sign In** in the integrated terminal. After login, choose **Use for New Chats**. You can switch back to the system default. Existing chats keep their account. Removing a profile from the list keeps its CLI files on disk.
+
+vstui stores account labels and selected IDs in `accounts.json`. The CLIs manage authentication in `accounts/<id>` via `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. Keep those directories private. The refresh button requests the active Codex profile's rate limits. For Antigravity, select the provider in the accounts list and choose Sign In or Refresh to use the system `agy` CLI. Other providers can supply usage in `usage.json` beside your settings. This example shows two formats.
+
+```json
+{"providers":[
+  {"name":"Claude","window":"weekly","usedPercent":42},
+  {"name":"GitHub Copilot","window":"Chat","used":3,"limit":100}
+]}
+```
+
+Use `accountId` for a named profile and `resetsAt` for the reset time in Unix seconds. An expired or unknown value displays as a dash. The footer shows the first window per provider. Click through to see the others.
+
+### Computer Use
+
+On a local Mac with Orca installed and Accessibility permission enabled, select **Computer Use** from Tab. Choose an open browser or app, its window and a control. Review each click or text change before confirming. **Attach to Chat** previews a short list of control labels for your draft. Review it before sending and avoid entering secrets.
+
+### Customize Chat
+
+Open the menu at the bottom of the sidebar and choose **Customize Chat**. Click a value to preview it, or use Up and Down to choose a row and Left and Right to change it. Enter saves, Esc cancels and Default previews the original layout. Sidebar icons start at four columns by two rows. The last row switches between A (line), B (solid), C (duo), D (puppy), E (cat, the default) and F (folded ear).
+
+**Theme Presets** previews each style in light and dark. Enter saves a personal JSON theme. **Color Theme** lists the two base themes and your saved themes. **Theme JSON** opens a theme for editing. See [theme settings](docs/themes/README.md) and [a sample theme](docs/themes/daylight.json).
+
+**Create Icon with Agent** asks your selected CLI to draw a single icon. Pick the control and describe the artwork. Review the 16 by 16 pixel preview, then choose Apply to save a new theme or Esc to cancel. The CLI runs with its configured permissions.
+
+vstui saves these options under `workbench.chatAppearance` in your user settings. The example below uses four rows per icon, a centered group of icons, a custom mint accent and a wider chat. Short terminals reduce the icons to fit.
+
+```json
+{
+  "workbench.chatAppearance": {
+    "iconStyle": "duo",
+    "iconSize": 4,
+    "toolbar": "center",
+    "accent": "#69d7ad",
+    "chatWidth": 104
+  }
+}
+```
+
+Use `line`, `solid`, `duo`, `puppy`, `cat` or `folded` for the icons, 2 to 4 rows for the size and `top`, `center` or `bottom` for the position. Chat width ranges from 40 to 160 columns. The accent can be `coral`, `blue`, `green`, `violet`, `gold` or a six-digit hex color. High contrast themes keep their own accent.
+
+### Keyboard shortcuts
+
+Press Ctrl+Shift+P in the editor to open the Command Palette. It shows commands available in the current view, with recently used commands first. Clear Command History empties this list.
 
 | Task | Keys | Command in the palette |
 | --- | --- | --- |
+| Chat | Ctrl+L | Agents: Workspace |
+| Agents | Ctrl+U | Agents: Provider |
+| New Chat | Ctrl+N | Agents: New Chat |
+| Chats | Ctrl+R | Agents: Chats |
+| Changes | Ctrl+G | Git: Changes |
 | Open a file by name | Ctrl+P | Go to File |
 | Run any command | Ctrl+Shift+P, F1 | Show All Commands |
 | Save | Ctrl+S | File: Save |
@@ -137,8 +197,8 @@ vstui uses VS Code's command names and its default keys for Linux and Windows, w
 | Compare Active File with Saved | Ctrl+K D | File: Compare Active File with Saved |
 | Select for Compare |  | File: Select for Compare |
 | Compare with Selected |  | File: Compare with Selected |
-| Go to Next Change | F7 | Go to Next Change |
-| Go to Previous Change | Shift+F7 | Go to Previous Change |
+| Go to Next Change | N | Go to Next Change |
+| Go to Previous Change | P | Go to Previous Change |
 | Toggle Inline View | Tab | Diff Editor: Toggle Inline View |
 | Open File | Enter | Git: Open File |
 | Add a cursor above or below | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -225,6 +285,8 @@ Environment variables:
 | `VSTUI_EXTENSIONS_DIR` | The folder of the installed extensions (default `~/.vstui/extensions`). |
 
 ## Screenshots
+
+![vstui with the explorer, a Rust file in the editor and the status bar](docs/images/editor.svg)
 
 The Command Palette (Ctrl+Shift+P):
 

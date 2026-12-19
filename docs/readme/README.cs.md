@@ -4,7 +4,7 @@ Editor kódu pro terminál, který funguje jako VS Code: stejné příkazy, klá
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · **Čeština** · [Magyar](README.hu.md)
 
-![vstui s Průzkumníkem, souborem Rust v editoru a stavovým řádkem](../images/editor.svg)
+![vstui · Chat · Git](../images/workspace.svg)
 
 ## Funkce
 
@@ -102,6 +102,11 @@ vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a
 
 | Úkol | Klávesy | Příkaz v paletě |
 | --- | --- | --- |
+| Chat | Ctrl+L | Agents: Workspace |
+| Agenti | Ctrl+U | Agents: Provider |
+| Nový chat | Ctrl+N | Agents: New Chat |
+| Chaty | Ctrl+R | Agents: Chats |
+| Změny | Ctrl+G | Git: Changes |
 | Otevřít soubor podle názvu | Ctrl+P | Go to File |
 | Spustit libovolný příkaz | Ctrl+Shift+P, F1 | Show All Commands |
 | Uložit | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a
 | Porovnat aktivní soubor s uloženým | Ctrl+K D | File: Compare Active File with Saved |
 | Vybrat k porovnání |  | File: Select for Compare |
 | Porovnat s vybraným |  | File: Compare with Selected |
-| Přejít na další změnu | F7 | Go to Next Change |
-| Přejít na předchozí změnu | Shift+F7 | Go to Previous Change |
+| Přejít na další změnu | N | Go to Next Change |
+| Přejít na předchozí změnu | P | Go to Previous Change |
 | Přepnout vložené zobrazení | Tab | Diff Editor: Toggle Inline View |
 | Otevřít soubor | Enter | Git: Open File |
 | Přidat kurzor nad nebo pod | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ Proměnné prostředí:
 | `VSTUI_EXTENSIONS_DIR` | Složka nainstalovaných rozšíření (výchozí `~/.vstui/extensions`). |
 
 ## Snímky obrazovky
+
+![vstui s Průzkumníkem, souborem Rust v editoru a stavovým řádkem](../images/editor.svg)
 
 Paleta příkazů (Ctrl+Shift+P):
 

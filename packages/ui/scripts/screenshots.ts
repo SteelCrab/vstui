@@ -289,7 +289,7 @@ function sampleProject(): string {
 type Window = { t: TestRendererSetup; wb: Workbench; server: ServerProcess; root: string }
 
 /** Starts the server and the workbench on `root` with these user settings, and opens `open`. */
-async function startWindow(root: string, settings: Record<string, unknown>, open: string): Promise<Window> {
+async function startWindow(root: string, settings: Record<string, unknown>, open?: string): Promise<Window> {
   const config = tempDir("vstui-shots-config-")
   writeFileSync(join(config, "settings.json"), JSON.stringify(settings, null, 2))
   writeFileSync(join(config, "trusted-folders.json"), JSON.stringify({ folders: [realpathSync(root)] }))
@@ -301,7 +301,7 @@ async function startWindow(root: string, settings: Record<string, unknown>, open
     clipboard: { write: () => {} },
     extensions: false,
   })
-  await wb.start(join(served, open))
+  await wb.start(open ? join(served, open) : undefined)
   // A terminal with Kitty graphics, as the E2E tests make one after the
   // first frame: the activity bar shows its icon images, not glyphs.
   await t.renderOnce()
@@ -383,8 +383,8 @@ type Scene = {
   dark: boolean
   /** The user settings.json. */
   settings?: Record<string, unknown>
-  /** The file the window opens. */
-  open: string
+  /** Omit the file to open the folder in chat. */
+  open?: string
   /** Changes made to the project before the window opens. */
   prepare?: (root: string) => void
   /** Drives the window to the screen to take. */
@@ -392,6 +392,16 @@ type Scene = {
 }
 
 const SCENES: Scene[] = [
+  {
+    name: "workspace",
+    dark: true,
+    prepare: (root) => write(root, "src/count.rs", COUNT_RS_CHANGED),
+    drive: async ({ t }) => {
+      await shows(t, "What would you like to work on?")
+      await t.mockInput.typeText("Review my changes to the word counter")
+      await shows(t, "Review my changes")
+    },
+  },
   {
     name: "editor",
     dark: true,

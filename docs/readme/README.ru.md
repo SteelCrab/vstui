@@ -4,7 +4,7 @@
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · **Русский** · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
-![vstui с проводником, файлом Rust в редакторе и строкой состояния](../images/editor.svg)
+![vstui · Чат · Git](../images/workspace.svg)
 
 ## Возможности
 
@@ -102,6 +102,11 @@ vstui использует названия команд VS Code и его ст�
 
 | Задача | Клавиши | Команда в палитре |
 | --- | --- | --- |
+| Чат | Ctrl+L | Agents: Workspace |
+| Агенты | Ctrl+U | Agents: Provider |
+| Новый чат | Ctrl+N | Agents: New Chat |
+| Чаты | Ctrl+R | Agents: Chats |
+| Изменения | Ctrl+G | Git: Changes |
 | Открыть файл по имени | Ctrl+P | Go to File |
 | Выполнить любую команду | Ctrl+Shift+P, F1 | Show All Commands |
 | Сохранить | Ctrl+S | File: Save |
@@ -137,8 +142,8 @@ vstui использует названия команд VS Code и его ст�
 | Сравнить активный файл с сохраненным | Ctrl+K D | File: Compare Active File with Saved |
 | Выбрать для сравнения |  | File: Select for Compare |
 | Сравнить с выбранным |  | File: Compare with Selected |
-| Перейти к следующему изменению | F7 | Go to Next Change |
-| Перейти к предыдущему изменению | Shift+F7 | Go to Previous Change |
+| Перейти к следующему изменению | N | Go to Next Change |
+| Перейти к предыдущему изменению | P | Go to Previous Change |
 | Переключить встроенный режим | Tab | Diff Editor: Toggle Inline View |
 | Открыть файл | Enter | Git: Open File |
 | Добавить курсор выше или ниже | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
@@ -223,6 +228,8 @@ vstui читает форматы файлов VS Code (JSON с коммента
 | `VSTUI_EXTENSIONS_DIR` | Папка установленных расширений (по умолчанию `~/.vstui/extensions`). |
 
 ## Снимки экрана
+
+![vstui с проводником, файлом Rust в редакторе и строкой состояния](../images/editor.svg)
 
 Палитра команд (Ctrl+Shift+P):
 

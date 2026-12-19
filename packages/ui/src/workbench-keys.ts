@@ -13,7 +13,7 @@ import type { SidebarView } from "./panels"
 import type { PickerItem } from "./picker"
 
 export type ContextSource = {
-  focus: "editor" | "sidebar" | "find" | "panel" | "breadcrumbs"
+  focus: "editor" | "sidebar" | "find" | "panel" | "breadcrumbs" | "chat" | "git"
   pickerOpen: boolean
   sidebarOpen: boolean
   sidebarView: SidebarView
@@ -83,16 +83,18 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
   // The welcome page is no editor.
   const editorFocus = !s.pickerOpen && s.tab !== null && (s.focus === "editor" || s.focus === "find")
   const editorTextFocus = editorFocus && s.focus === "editor"
-  const sideBarFocus = !s.pickerOpen && s.sidebarOpen && s.focus === "sidebar"
+  const sideBarFocus = !s.pickerOpen && s.sidebarOpen && (s.focus === "sidebar" || s.focus === "git")
+  const agentWorkspaceFocus = !s.pickerOpen && (s.focus === "chat" || s.focus === "git")
   const panelFocus = !s.pickerOpen && s.panelOpen && s.focus === "panel"
   // Text fields outside the editor: the find widget's and the sidebar's.
-  const fieldFocus = !s.pickerOpen && ((s.focus === "find" && s.findOpen) || (sideBarFocus && s.sidebarTextInput))
+  const fieldFocus = !s.pickerOpen && (s.focus === "chat" || (s.focus === "find" && s.findOpen) || (sideBarFocus && s.sidebarTextInput))
   const viewlet = s.sidebarOpen ? VIEWLETS[s.sidebarView] : undefined
   const path = s.tab?.path ?? ""
   const name = path.slice(path.lastIndexOf("/") + 1)
   const dot = name.lastIndexOf(".")
   const selections = s.tab?.frame.lines.some((l) => l.selections.length > 0) ?? false
   const keys: Record<string, unknown> = {
+    agentWorkspaceFocus,
     editorFocus,
     editorTextFocus,
     textInputFocus: editorTextFocus || fieldFocus,
