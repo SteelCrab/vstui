@@ -104,7 +104,9 @@ Opening a folder puts the cursor in chat. Pass a file path to open the editor or
 - **Navigate** with Tab in chat, then the arrow keys and Enter. The left sidebar stays visible in chat, Git and the change viewer. Click an icon or hover to see its name.
 - **Review Git changes** with Enter on a file. N and P move between changes and Esc takes you back. In the file list, Space toggles staging and Tab focuses the commit message.
 
-Each local project has its own chat tabs and drafts. Use **+** for a new tab and **◫** for two chats. Click either pane to type there. Narrow windows stack the panes or show the focused chat when space is tight. Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W closes the active chat after confirmation if it contains messages or a draft. Only one agent can run at a time.
+Each local project has its own chat tabs and drafts. Click **+** in the header and choose **New Chat** or **Terminal**. The terminal opens in the workspace. Use `>_` to switch between the shell and your draft. The close button hides the terminal without ending its shell. Type `exit` in the shell to end it. Ctrl+N and the sidebar's new chat button still start a chat directly. Ctrl+PageUp and Ctrl+PageDown switch chat tabs. Ctrl+W asks before closing a chat with messages or a draft. Only one agent can run at a time.
+
+Use the split button next to **+**, or choose **Tab > Tabs > Split Chat**, to put a second chat above, below, left or right of the focused chat. Click a pane to type there. Choose a direction again to move the other chat, or **Single View** to collapse the split. `Ctrl+\` toggles automatic splitting. If space runs out, the panes change orientation or only the focused chat is shown. Widen or enlarge the window to restore the split.
 
 Click the **project name** or choose **Projects** in the Tab menu. The small panel icon next to the name or Ctrl+B toggles the detailed sidebar. It lists recent projects and open conversations. The icon rail stays visible. Choose the current folder to rename it or set its icon. Choose **Open Folder** to add a local project. The list and icons live in `projects.json` beside your settings. Up to 32 chats per project stay in memory until you quit. Returning to a folder restores its transcripts and drafts and starts a fresh CLI session.
 
@@ -129,7 +131,11 @@ On a local Mac with Orca installed and Accessibility permission enabled, select 
 
 ### Customize Chat
 
-Open the menu at the bottom of the sidebar and choose **Customize Chat**. Click a value to preview it, or use Up and Down to choose a row and Left and Right to change it. Enter saves, Esc cancels and Default previews the original layout. Sidebar icons start at four columns by two rows. The last row switches between A (line), B (solid), C (duo), D (puppy), E (cat, the default) and F (folded ear).
+In chat or Git, click the sidebar gear, press Ctrl+, or choose **Tab > Settings**. Click an item or use the arrow keys and Enter. Esc and clicks outside the popup dismiss it. **Open Settings** opens the full settings editor.
+
+Terminals with Kitty graphics or Sixel can display a large welcome title, rounded buttons and a graphical settings popup. Other terminals use text controls. Set `showQuickActions` to `false` in the theme's `appearance` or in `workbench.chatAppearance` to hide the welcome shortcuts.
+
+Choose **Customize Chat** in Settings. Click a value to preview it, or use Up and Down to choose a row and Left and Right to change it. Enter saves, Esc cancels and Default previews the original layout. Sidebar icons start at four columns by two rows. The last row switches between A (line), B (solid), C (duo), D (puppy), E (cat, the default) and F (folded ear).
 
 **Theme Presets** previews each style in light and dark. Enter saves a personal JSON theme. **Color Theme** lists the two base themes and your saved themes. **Theme JSON** opens a theme for editing. See [theme settings](docs/themes/README.md) and [a sample theme](docs/themes/daylight.json).
 
