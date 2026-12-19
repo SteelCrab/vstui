@@ -185,6 +185,38 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Object(serde_json::Map::new()),
         ),
         def(
+            "diffEditor.renderSideBySide",
+            "Render Side By Side",
+            "Diff Editor",
+            "Show the original and modified files side by side.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "diffEditor.useInlineViewWhenSpaceIsLimited",
+            "Use Inline View When Space Is Limited",
+            "Diff Editor",
+            "Switch to an inline comparison in narrow editors.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "diffEditor.ignoreTrimWhitespace",
+            "Ignore Trim Whitespace",
+            "Diff Editor",
+            "Ignore leading and trailing whitespace when comparing lines.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "git.openDiffOnClick",
+            "Open Diff On Click",
+            "Git",
+            "Show a comparison when opening a file from Source Control.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
             "scm.diffDecorations",
             "Diff Decorations",
             "Source Control",
@@ -1074,7 +1106,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 59);
+        assert_eq!(state.schema.len(), 63);
         assert_eq!(state.effective.get("workbench.commandPalette.history"), Some(&SettingValue::Int(50)));
         assert_eq!(state.effective.get("workbench.commandPalette.preserveInput"), Some(&SettingValue::Bool(false)));
         let on_errors = state.schema.iter().find(|d| d.key == "debug.onTaskErrors").expect("debug.onTaskErrors");
@@ -1166,6 +1198,10 @@ mod tests {
                 "files.insertFinalNewline",
                 "files.exclude",
                 "files.associations",
+                "diffEditor.renderSideBySide",
+                "diffEditor.useInlineViewWhenSpaceIsLimited",
+                "diffEditor.ignoreTrimWhitespace",
+                "git.openDiffOnClick",
                 "scm.diffDecorations",
                 "workbench.sideBar.width",
                 "workbench.colorTheme",

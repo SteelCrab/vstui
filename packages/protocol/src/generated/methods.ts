@@ -48,6 +48,8 @@ import type { DebugVariablesResult } from "./DebugVariablesResult";
 import type { DebugWatchesParams } from "./DebugWatchesParams";
 import type { DescribeLocationsParams } from "./DescribeLocationsParams";
 import type { DiagnosticsParams } from "./DiagnosticsParams";
+import type { DiffParams } from "./DiffParams";
+import type { DiffResult } from "./DiffResult";
 import type { EditResult } from "./EditResult";
 import type { Empty } from "./Empty";
 import type { FilesFindParams } from "./FilesFindParams";
@@ -157,6 +159,7 @@ export interface Methods {
   "files/search": { params: FilesSearchParams; result: FilesSearchResult };
   "workspace/search": { params: WorkspaceSearchParams; result: WorkspaceSearchResult };
   "workspace/replace": { params: WorkspaceReplaceParams; result: WorkspaceReplaceResult };
+  "diff/compare": { params: DiffParams; result: DiffResult };
   "scm/status": { params: Empty; result: ScmStatus };
   "scm/stage": { params: ScmPaths; result: ScmResult };
   "scm/unstage": { params: ScmPaths; result: ScmResult };

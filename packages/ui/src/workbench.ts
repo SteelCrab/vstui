@@ -9,6 +9,7 @@ import type {
   FsChangedParams,
   KeybindingsState,
   RemoteFolder,
+  ScmChange,
   ScmResult,
   ScmStatus,
   SettingsLayer,
@@ -70,6 +71,8 @@ import { LanguageUi } from "./language"
 import { languageName } from "./languages"
 import { markdownProvider, readMarkdownText } from "./markdown-language"
 import { isMarkdownPath, lineFragment, resolveLink, slugMatches } from "./markdown-links"
+import { diffTitle, type DiffCommand, type DiffTab } from "./diff-editor"
+import { DiffView } from "./diff-view"
 import { DOUBLE_CLICK_MS, MarkdownPreview, PreviewView } from "./markdown-preview"
 import { lineForRow, markdownHeadings } from "./markdown-render"
 import { MarkdownUi } from "./markdown-ui"
@@ -154,7 +157,7 @@ export type WorkbenchOptions = {
 }
 
 /** The files a window opens at start, in tab order, and the active one. */
-export type OpenEditors = { files: string[]; active: string | null }
+export type OpenEditors = { files: string[]; active: string | null; diff?: { original: string; modified: string } }
 
 /** A question the picker asks, and what its answer is for. */
 type Asking =
@@ -207,7 +210,7 @@ export const SCM_DELAY_MS = 300
 export const EXTENSIONS_SEARCH_DELAY_MS = 400
 
 /** Commands extensions may run that are not in the registry. */
-const SPECIAL_COMMANDS = ["setContext", "vscode.open", "workbench.extensions.installExtension", "workbench.action.reloadWindow"]
+const SPECIAL_COMMANDS = ["setContext", "vscode.open", "vscode.diff", "workbench.extensions.installExtension", "workbench.action.reloadWindow"]
 
 /** The theme `workbench.colorTheme` names when it names none that exists. */
 const DEFAULT_THEME = "Dark Modern"
@@ -233,6 +236,8 @@ export class Workbench {
   private readonly markdown: MarkdownUi
   /** The main group's preview, shown when a preview is its active tab. */
   private readonly mainPreview: PreviewView
+  private readonly diffView: DiffView
+  private selectedForCompare: string | null = null
   private readonly sideColumn: BoxRenderable
   private readonly sideTabBar: TabBar
   private readonly sidePreview: PreviewView
@@ -609,6 +614,14 @@ export class Workbench {
             for (const p of this.groupNamed(group)?.previews() ?? []) p.resize(width, height)
           }),
       })
+    this.diffView = new DiffView(renderer, rpc, action => click(async () => {
+      this.activeGroup = "main"
+      this.focus = "editor"
+      const model = this.diffView.model
+      if (typeof action === "string") return this.onDiff(action)
+      if (model) model.move("row" in action ? model.top + action.row : model.cursor + action.scroll)
+    }))
+    this.diffView.visible = false
     this.mainPreview = previewView("main")
     this.mainPreview.visible = false
     this.sidePreview = previewView("side")
@@ -817,6 +830,7 @@ export class Workbench {
     mainColumn.add(this.breadcrumbs)
     mainColumn.add(this.editor)
     mainColumn.add(this.mainPreview)
+    mainColumn.add(this.diffView)
     mainColumn.add(this.findWidget)
     this.sideColumn = new BoxRenderable(renderer, { flexDirection: "column", flexGrow: 1, flexBasis: 0, border: ["left"], visible: false })
     this.sideColumn.add(this.sideTabBar)
@@ -931,6 +945,7 @@ export class Workbench {
         // A file that cannot be opened again does not keep the others closed.
         for (const file of open.files) await this.openFile(file).catch(() => {})
         if (open.active) await this.openFile(open.active).catch(() => {})
+        if (open.diff) this.compareFiles(open.diff.original, open.diff.modified)
       }
     })
     await this.queue
@@ -1093,6 +1108,16 @@ export class Workbench {
         return null
       case "workbench.action.reloadWindow":
         return null
+      case "vscode.diff": {
+        const path = (arg: unknown) => {
+          if (typeof arg === "string") return arg.startsWith("file://") ? fileURLToPath(arg) : resolve(this.root, arg)
+          const uri = arg as { scheme?: string; fsPath?: string } | null
+          if (uri?.scheme === "file" && uri.fsPath) return uri.fsPath
+          throw new Error("vscode.diff accepts file paths and file URIs only")
+        }
+        this.compareFiles(path(args[0]), path(args[1]), typeof args[2] === "string" ? args[2] : undefined)
+        return null
+      }
       case "vscode.open": {
         // A Uri, a file:// URI string, or a plain path, which is taken as it is.
         const target = args[0] as { fsPath?: string; scheme?: string } | string | undefined
@@ -1213,6 +1238,7 @@ export class Workbench {
     if (this.focus === "breadcrumbs") return
     const preview = this.activePreview()
     if (preview) return this.onPreviewKey(preview, k)
+    if (this.group().diff()) return this.diffView.key(k)
     const action = editorAction(k)
     if (action) await this.onEditor(action)
   }
@@ -1250,6 +1276,8 @@ export class Workbench {
       taskRunning: this.tasks.runner.running.size > 0,
       tab: this.activeTab() ?? null,
       preview: this.activePreview(),
+      diff: this.group().diff(),
+      selectedForCompare: !!this.selectedForCompare,
       editorOpen: this.main.entries.length > 0 || (this.side?.entries.length ?? 0) > 0,
       navigate: { back: this.back.length > 0, forward: this.forward.length > 0 },
       remote: this.remote !== null,
@@ -2256,12 +2284,28 @@ export class Workbench {
   private async refreshScm(): Promise<void> {
     if (this.scmTimer) clearTimeout(this.scmTimer)
     this.scmTimer = null
-    this.scmModel.setStatus(await this.rpc.call("scm/status", {}))
+    this.updateScm(await this.rpc.call("scm/status", {}))
+  }
+
+  /** Staging, restoring or committing can change the kind of an open
+   * comparison, including one that is currently behind another tab. */
+  private updateScm(status: ScmStatus): void {
+    this.scmModel.setStatus(status)
+    const repo = status.repo
+    for (const entry of this.main.entries) {
+      if (entry.kind !== "diff" || entry.tab.source.kind !== "git" || !repo) continue
+      const source = entry.tab.source
+      const matches = (c: ScmChange) => c.path === source.change.path
+      const change = source.staged ? repo.staged.find(matches) : repo.changes.find(matches) ?? repo.merge.find(matches)
+      entry.tab.clean = !change && !repo.truncated
+      if (change) source.change = change
+    }
+    if (this.main.diff()?.source.kind === "git") this.diffView.refresh()
   }
 
   /** Shows what a source control action did. */
   private applyScm(result: ScmResult): void {
-    this.scmModel.setStatus(result.status)
+    this.updateScm(result.status)
     for (const state of result.buffers) this.update(state)
     this.reportConflicts(result.conflicts)
     if (result.error) this.flash(result.error, true)
@@ -2315,13 +2359,93 @@ export class Workbench {
     this.flash(t("Committed to {0}.", result.status.repo?.branch ?? repo.branch), false)
   }
 
-  /** Opens the selected change's file. A deleted file has nothing to open. */
-  private async openChange(): Promise<void> {
+  private showDiff(tab: DiffTab): void {
+    this.lang.closeAll()
+    this.main.showDiff(tab)
+    this.activeGroup = "main"
+    this.focus = "editor"
+    this.message = null
+  }
+
+  private compareFiles(original: string, modified: string, title?: string): void {
+    this.showDiff({ source: { kind: "files", original, modified }, target: modified, title })
+  }
+
+  private compareGit(change: ScmChange, staged: boolean): void {
+    const repo = this.scmModel.status?.repo
+    if (!repo) return
+    this.showDiff({ source: { kind: "git", change, staged }, target: join(repo.root, change.path) })
+  }
+
+  private async openChange(openFile = this.settingsModel.state?.effective["git.openDiffOnClick"] === false): Promise<void> {
     const row = this.scmModel.current()
     const repo = this.scmModel.status?.repo
     if (row?.kind !== "file" || !repo) return
+    if (!openFile) return this.compareGit(row.change, row.group === "staged")
     if (row.change.kind === "deleted") return this.flash(t("{0} is deleted.", basename(row.change.path)), true)
     await this.openFile(join(repo.root, row.change.path))
+  }
+
+  private async onDiff(command: DiffCommand): Promise<void> {
+    const tab = this.activeTab()
+    const path = tab && !tab.isVirtual ? tab.path : null
+    const diff = this.group().diff()
+    const source = diff?.source
+    const scm = this.focus === "sidebar" && this.sidebarView === "scm"
+    switch (command) {
+      case "compare":
+        if (!path) return
+        await this.openPicker("")
+        this.picker.compareWith = path
+        return
+      case "select":
+      case "selected": {
+        const tree = this.focus === "sidebar" && this.sidebarView === "explorer"
+        const entry = tree ? this.tree.rows()[this.tree.selected]?.entry : undefined
+        const file = tree ? (entry?.isDir ? null : entry?.path) : path
+        if (!file) return this.flash(t("Select a file to compare"), false)
+        if (command === "select") {
+          this.selectedForCompare = file
+          return this.flash(t("Selected {0} for comparison.", plainName(basename(file))), false)
+        }
+        if (this.selectedForCompare) this.compareFiles(this.selectedForCompare, file)
+        return
+      }
+      case "saved":
+        if (path) this.showDiff({ source: { kind: "saved", path }, target: path })
+        return
+      case "git": {
+        if (scm) return this.openChange(false)
+        const repo = this.scmModel.status?.repo
+        if (repo && path) {
+          const match = (c: ScmChange) => join(repo.root, c.path) === path
+          const work = repo.changes.find(match) ?? repo.merge.find(match)
+          const found = work ?? repo.staged.find(match)
+          if (found) return this.compareGit(found, !work)
+        }
+        return this.flash(t("No changes"), false)
+      }
+      case "open":
+        if (scm) return this.openChange(true)
+        if (!diff) return
+        if (!diff.clean && source?.kind === "git" && source.change.kind === "deleted") {
+          return this.flash(t("{0} is deleted.", plainName(basename(diff.target))), false)
+        }
+        if (diff.clean && await this.isFile(diff.target)) return this.openFile(diff.target)
+        if (this.diffView.model) await this.openAt(diff.target, this.diffView.model.target(), 0, 0)
+        return
+      case "swap":
+        if (source?.kind === "files") {
+          this.main.remove(this.main.active)
+          this.showDiff({
+            source: { kind: "files", original: source.modified, modified: source.original }, target: source.original,
+            trim: diff?.trim, split: diff?.split,
+          })
+        }
+        return
+      default:
+        if (diff) this.diffView.command(command)
+    }
   }
 
   private async scmInit(): Promise<void> {
@@ -2562,6 +2686,8 @@ export class Workbench {
         this.focus = "editor"
         this.lang.closeAll()
         return
+      case "diff":
+        return this.onDiff(action.command)
       case "markdown":
         return this.onMarkdown(action.command)
       case "saveAll":
@@ -2753,7 +2879,11 @@ export class Workbench {
         picker.open = false
         this.asking = null
         if (mode === "prompt") return asking ? this.onAnswer(asking, item) : undefined
-        if (mode === "files") return this.openFile(join(this.root, item.id))
+        if (mode === "files") {
+          const file = join(this.root, item.id)
+          if (picker.compareWith) return this.compareFiles(file, picker.compareWith)
+          return this.openFile(file)
+        }
         if (mode === "list") return this.pickList?.(Number(item.id))
         if (mode === "workspaceSymbols" && this.workspaceResults) {
           const set = this.workspaceResults
@@ -2843,6 +2973,11 @@ export class Workbench {
     await this.tree.refresh(params.paths)
     for (const state of params.buffers) this.update(state)
     await this.markdown.filesChanged(params.paths)
+    const current = this.main.diff()
+    if (current && current.source.kind !== "git") {
+      const original = current.source.kind === "files" ? current.source.original : current.target
+      if (params.paths.some(p => [current.target, original].some(file => file === p || file.startsWith(p + "/")))) this.diffView.refresh()
+    }
     this.extensions?.filesChanged(params.paths)
     this.reportConflicts(params.conflicts)
     this.scheduleScm()
@@ -3142,6 +3277,11 @@ export class Workbench {
   private async closeTab(confirm: Confirm | null): Promise<void> {
     const preview = this.activePreview()
     if (preview) return this.closePreview(preview)
+    if (this.group().diff()) {
+      this.main.remove(this.main.active)
+      if (this.main.active >= 0) await this.activate(this.main.active)
+      return
+    }
     const tab = this.activeTab()
     if (!tab) return
     const confirmed = confirm?.kind === "close" && confirm.bufferId === tab.bufferId
@@ -3500,7 +3640,9 @@ export class Workbench {
     const mainPreview = this.main.preview()
     const groupFocused = (group: GroupName) => this.focus === "editor" && !this.picker.open && this.activeGroup === group
     this.editor.state = editorTab
-    this.editor.visible = mainPreview === null
+    const comparison = this.main.diff()
+    this.diffView.show(comparison, this.settingsModel.state?.effective ?? {})
+    this.editor.visible = mainPreview === null && !comparison
     this.syncDocument(editorTab)
     this.mainPreview.visible = mainPreview !== null
     this.mainPreview.preview = mainPreview
@@ -3511,6 +3653,7 @@ export class Workbench {
     this.sidePreview.hasFocus = groupFocused("side")
     const entries = (group: EditorGroup) =>
       group.entries.map((e) => {
+        if (e.kind === "diff") return { title: diffTitle(e.tab), dirty: false }
         if (e.kind === "preview") return { title: e.preview.title(), dirty: false }
         const t = this.buffer(e.bufferId)
         return { title: t ? basename(t.path) : "", dirty: t?.dirty ?? false }
@@ -3594,7 +3737,7 @@ export class Workbench {
     this.panel.visible = this.panelOpen
     this.panel.hasFocus = this.focus === "panel" && !this.picker.open
     if (this.focus === "panel" && !this.panelOpen) this.focus = "editor"
-    const editorFocused = groupFocused("main") && mainPreview === null
+    const editorFocused = groupFocused("main") && mainPreview === null && !comparison
     const gutter = this.editor.gutter()
     const area = { x: this.editor.x + gutter, y: this.editor.y, width: this.editor.textArea().width, height: this.editor.height }
     const primary = tab?.frame.cursors.find((c) => c.primary)

@@ -7,7 +7,7 @@ import { width, wrap } from "./draw"
 import { t } from "./l10n"
 
 /** What a window shows. A remote `path` is empty for the remote home folder. */
-export type LaunchTarget = { kind: "local"; path?: string } | { kind: "remote"; host: string; path: string }
+export type LaunchTarget = { kind: "local"; path?: string; original?: string } | { kind: "remote"; host: string; path: string }
 
 export type CliResult = { kind: "help" } | { kind: "error"; message: string } | { kind: "open"; target: LaunchTarget }
 
@@ -95,6 +95,7 @@ export function parseArgs(args: string[]): CliResult {
   const positional: string[] = []
   let result: CliResult | null = null
   let help = false
+  let diff = false
   for (let i = 0; i < args.length; ) {
     const arg = args[i]!
     if (arg === "-h" || arg === "--help") help = true
@@ -105,6 +106,11 @@ export function parseArgs(args: string[]): CliResult {
       continue
     }
     if (help) {
+      i++
+      continue
+    }
+    if (arg === "--diff" || arg === "-d") {
+      diff = true
       i++
       continue
     }
@@ -129,6 +135,10 @@ export function parseArgs(args: string[]): CliResult {
     i++
   }
   if (help) return { kind: "help" }
+  if (diff) {
+    if (result || positional.length !== 2 || !positional[0] || !positional[1]) return { kind: "error", message: t("--diff needs two local files.") }
+    return { kind: "open", target: { kind: "local", original: positional[0], path: positional[1] } }
+  }
   if (result) return result
   return { kind: "open", target: positional[0] === undefined ? { kind: "local" } : { kind: "local", path: positional[0] } }
 }
@@ -168,6 +178,7 @@ export function usage(): string {
     "",
     t("Options:"),
     ...entry(`--locale <${t("locale")}>`, t("The display language of this run, such as ko or zh-tw. Configure Display Language sets it for every run.")),
+    ...entry("-d, --diff A B", t("Compare two files.")),
     ...entry("-h, --help", t("Shows this help.")),
     "",
     t("Environment:"),

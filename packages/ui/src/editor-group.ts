@@ -1,11 +1,12 @@
 // An editor group: its tabs in tab bar order and the active one. A tab is
-// an open buffer or a Markdown preview. The window has one group for its
+// a buffer, a file comparison or a Markdown preview. The window has one group for its
 // editors, and a second at the side for previews (Markdown: Open Preview
 // to the Side); a general split editor can make more of the same.
 
+import type { DiffTab } from "./diff-editor"
 import type { MarkdownPreview } from "./markdown-preview"
 
-export type GroupEntry = { kind: "buffer"; bufferId: number } | { kind: "preview"; preview: MarkdownPreview }
+export type GroupEntry = { kind: "diff"; tab: DiffTab } | { kind: "buffer"; bufferId: number } | { kind: "preview"; preview: MarkdownPreview }
 
 export class EditorGroup {
   entries: GroupEntry[] = []
@@ -26,6 +27,28 @@ export class EditorGroup {
   preview(): MarkdownPreview | null {
     const e = this.current()
     return e?.kind === "preview" ? e.preview : null
+  }
+
+  diff(): DiffTab | null {
+    const e = this.current()
+    return e?.kind === "diff" ? e.tab : null
+  }
+
+  showDiff(tab: DiffTab): void {
+    const s = tab.source
+    const i = this.entries.findIndex(e => {
+      if (e.kind !== "diff" || e.tab.target !== tab.target) return false
+      const old = e.tab.source
+      if (s.kind === "files") return old.kind === "files" && old.original === s.original
+      if (s.kind === "git") return old.kind === "git" && old.staged === s.staged
+      return old.kind === "saved"
+    })
+    if (i >= 0) {
+      this.active = i
+      this.entries[i] = { kind: "diff", tab }
+    } else {
+      this.entries.splice(++this.active, 0, { kind: "diff", tab })
+    }
   }
 
   previews(): MarkdownPreview[] {

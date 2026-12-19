@@ -52,6 +52,7 @@ export type Prompt = {
 export class PickerModel {
   open = false
   readonly input = new LineInput()
+  compareWith: string | null = null
   items: PickerItem[] = []
   selected = 0
   /** A list given to pick from, which the picker filters itself. */
@@ -63,6 +64,7 @@ export class PickerModel {
 
   show(text: string): void {
     this.open = true
+    this.compareWith = null
     this.list = null
     this.custom = null
     this.prompt = null
@@ -149,6 +151,7 @@ export class PickerModel {
   }
 
   placeholder(): string {
+    if (this.compareWith) return t("Select a file to compare")
     if (this.prompt) return this.prompt.placeholder
     if (this.list) return this.list.placeholder
     if (this.mode === "workspaceSymbols") return t("Go to Symbol in Workspace...")
@@ -193,6 +196,7 @@ export class PickerModel {
   /** A query that starts with `>` lists commands, `@` the symbols of the
    * editor; any other lists files. */
   get mode(): "files" | "commands" | "symbols" | "workspaceSymbols" | "list" | "prompt" | "custom" {
+    if (this.compareWith) return "files"
     if (this.custom) return "custom"
     if (this.prompt) return "prompt"
     if (this.list) return "list"

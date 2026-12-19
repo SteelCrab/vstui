@@ -16,6 +16,7 @@ mod char_ranges;
 mod command_history;
 mod commands;
 mod debug;
+mod diff;
 mod documents;
 mod files;
 mod fs;
@@ -261,6 +262,7 @@ impl Server {
             Request::FilesSearch(p) => json(self.files.search(&p.query, p.limit as usize)),
             Request::WorkspaceSearch(p) => json(self.workspace_search(p)),
             Request::WorkspaceReplace(p) => self.workspace_replace(p).and_then(json),
+            Request::DiffCompare(p) => self.compare(p).and_then(json),
             Request::ScmStatus(_) => json(self.scm_status()),
             Request::ScmStage(p) => json(self.scm_action(|repo| repo.stage(&p.paths).map(|_| Vec::new()))),
             Request::ScmUnstage(p) => json(self.scm_action(|repo| repo.unstage(&p.paths).map(|_| Vec::new()))),
