@@ -282,8 +282,10 @@ describe("keys a focused terminal keeps", () => {
   test("a user key with a when clause that holds in the terminal, and the user's keys for kept commands", () => {
     expect(kept("ctrl+t")).toBe(true)
     expect(kept("ctrl+y")).toBe(true)
-    // Not in the editor: the clause does not hold there.
-    expect(bindings.filter((b) => keysString(b.keys) === "ctrl+t").some(bindingFilter(contextKeys(source()), false, false))).toBe(false)
+    // The terminal override leaves the editor's default binding intact.
+    const editor = bindingFilter(contextKeys(source()), false, false)
+    const commands = bindings.filter(b => keysString(b.keys) === "ctrl+t" && editor(b)).map(b => b.command)
+    expect(commands).toEqual(["workbench.action.showAllSymbols"])
   })
 })
 

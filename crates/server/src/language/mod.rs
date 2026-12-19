@@ -9,6 +9,7 @@
 mod client;
 mod convert;
 mod edits;
+mod features;
 mod framing;
 mod ids;
 mod position;
@@ -83,6 +84,23 @@ pub enum Ask {
         buffer: u32,
         settings: Box<Effective>,
     },
+    WorkspaceEdit(vstui_protocol::WorkspaceEditParams),
+    CodeActions(CodeActionsParams),
+    CodeActionApply(CodeActionApplyParams),
+    SignatureHelp(SignatureHelpParams),
+    DocumentHighlights(BufferRef),
+    WorkspaceSymbols(WorkspaceSymbolsParams),
+    WorkspaceSymbolResolve(WorkspaceSymbolResolveParams),
+    SelectionRanges(BufferRef),
+    /// `indent`: tab size and whether to indent with spaces.
+    FormatRange {
+        params: FormatRangeParams,
+        indent: (usize, bool),
+    },
+    FormatOnType {
+        params: FormatOnTypeParams,
+        indent: (usize, bool),
+    },
 }
 
 impl Ask {
@@ -93,9 +111,20 @@ impl Ask {
             Ask::Locations(p) => Some(p.buffer_id),
             Ask::Completion(p) => Some(p.buffer_id),
             Ask::PrepareRename(p) | Ask::Symbols(p) | Ask::FoldingRanges(p) => Some(p.buffer_id),
+            Ask::DocumentHighlights(p) | Ask::SelectionRanges(p) => Some(p.buffer_id),
             Ask::Rename(p) => Some(p.buffer_id),
             Ask::Format { buffer, .. } | Ask::Save { buffer, .. } => Some(*buffer),
-            Ask::Resolve(_) | Ask::Apply(_) | Ask::Restart(_) => None,
+            Ask::CodeActions(p) => Some(p.buffer_id),
+            Ask::SignatureHelp(p) => Some(p.buffer_id),
+            Ask::FormatRange { params, .. } => Some(params.buffer_id),
+            Ask::FormatOnType { params, .. } => Some(params.buffer_id),
+            Ask::Resolve(_)
+            | Ask::Apply(_)
+            | Ask::Restart(_)
+            | Ask::WorkspaceEdit(_)
+            | Ask::CodeActionApply(_)
+            | Ask::WorkspaceSymbols(_)
+            | Ask::WorkspaceSymbolResolve(_) => None,
         }
     }
 
@@ -103,17 +132,49 @@ impl Ask {
     /// one for the same document makes this one stale.
     fn gives_way_to(&self, newer: &Ask) -> bool {
         match (self, newer) {
-            (Ask::Symbols(a), Ask::Symbols(b)) | (Ask::FoldingRanges(a), Ask::FoldingRanges(b)) => a.buffer_id == b.buffer_id,
+            (Ask::Symbols(a), Ask::Symbols(b))
+            | (Ask::FoldingRanges(a), Ask::FoldingRanges(b))
+            | (Ask::DocumentHighlights(a), Ask::DocumentHighlights(b)) => a.buffer_id == b.buffer_id,
+            (Ask::SignatureHelp(a), Ask::SignatureHelp(b)) => a.buffer_id == b.buffer_id,
+            (Ask::CodeActions(a), Ask::CodeActions(b)) => a.buffer_id == b.buffer_id && a.trigger == b.trigger,
             _ => false,
         }
     }
 
     /// The UI waits on it, so it has a time limit.
     fn limited(&self) -> bool {
-        matches!(
-            self,
-            Ask::PrepareRename(_) | Ask::Rename(_) | Ask::Format { .. } | Ask::Symbols(_) | Ask::FoldingRanges(_) | Ask::Save { .. }
-        )
+        !matches!(self, Ask::Hover(_) | Ask::Locations(_) | Ask::Completion(_) | Ask::Resolve(_) | Ask::Apply(_) | Ask::Restart(_))
+    }
+
+    /// Nobody waits on it: running out of time is not told.
+    fn quiet(&self) -> bool {
+        match self {
+            Ask::FoldingRanges(_) | Ask::SignatureHelp(_) | Ask::DocumentHighlights(_) | Ask::FormatOnType { .. } => true,
+            Ask::CodeActions(p) => p.trigger == CodeActionTrigger::Auto,
+            _ => false,
+        }
+    }
+
+    /// The answer when no server gave one.
+    fn nothing(&self, docs: &HashMap<u32, Document>) -> Result<Value, RpcError> {
+        let buffer_state = |id: u32| docs.get(&id).map_or_else(|| Err(crate::unknown_buffer(id)), |d| json_ok(state(id, d)));
+        let not_formatted = |id: u32| {
+            docs.get(&id).map_or_else(|| Err(crate::unknown_buffer(id)), |d| json_ok(FormatResult { formatted: false, state: state(id, d) }))
+        };
+        match self {
+            Ask::FoldingRanges(_) => json_ok(FoldingRangesResult { ranges: None }),
+            Ask::Format { buffer, .. } => buffer_state(*buffer),
+            Ask::PrepareRename(_) => json_ok(PrepareRenameResult { placeholder: None, error: Some(TIMED_OUT.into()) }),
+            Ask::Rename(_) => json_ok(EditResult { errors: vec![TIMED_OUT.into()], ..Default::default() }),
+            Ask::Symbols(_) => json_ok(SymbolsResult { symbols: Vec::new() }),
+            Ask::CodeActions(_) => json_ok(CodeActionsResult { result_id: 0, actions: Vec::new() }),
+            Ask::SignatureHelp(_) => json_ok(SignatureHelpResult { signatures: Vec::new(), active_signature: 0, active_parameter: None }),
+            Ask::DocumentHighlights(_) => json_ok(HighlightsResult { highlights: None }),
+            Ask::SelectionRanges(_) => json_ok(SelectionRangesResult { selections: Vec::new(), ranges: None }),
+            Ask::FormatRange { params, .. } => not_formatted(params.buffer_id),
+            Ask::FormatOnType { params, .. } => not_formatted(params.buffer_id),
+            _ => Ok(Value::Null),
+        }
     }
 }
 
@@ -133,6 +194,7 @@ pub struct Languages {
     spawner: Box<dyn Spawner>,
     /// Where connections send what they read; `None`: no servers start.
     events: Option<Sender<Event>>,
+    deadlines: Option<Sender<(Instant, Incoming)>>,
     root: PathBuf,
     servers: BTreeMap<String, ServerConfig>,
     associations: Vec<(String, String)>,
@@ -158,6 +220,20 @@ pub struct Languages {
     trusted_folders: Vec<PathBuf>,
     /// The UI was told a server waits for trust.
     trust_asked: bool,
+    /// The last buffer id given out: buffers the server opens and those
+    /// edits open share the numbers.
+    last_buffer: u32,
+    /// The editor settings new documents take.
+    editor: Option<Box<Effective>>,
+    /// Buffers opened for an edit since the server last looked.
+    opened: Vec<u32>,
+    /// The latest code action lists, the newest last.
+    action_lists: Vec<features::ActionList>,
+    /// The last signature help, by buffer, for `activeSignatureHelp`.
+    signature: Option<(u32, Value)>,
+    /// Workspace symbol queries in flight.
+    gathers: HashMap<u32, features::Gather>,
+    symbol_list: Option<features::SymbolList>,
     changes: watchers::Changes,
     /// Ids for the diagnostics of other sources (extensions), by source;
     /// they share the numbers of servers, so they never collide.
@@ -169,6 +245,7 @@ impl Languages {
         Self {
             spawner,
             events: None,
+            deadlines: None,
             root: PathBuf::new(),
             servers: BTreeMap::new(),
             associations: Vec::new(),
@@ -186,6 +263,13 @@ impl Languages {
             trust: TrustState { enabled: true, trusted: false, folder: String::new(), trusted_by: None },
             trusted_folders: Vec::new(),
             trust_asked: false,
+            last_buffer: 0,
+            editor: None,
+            opened: Vec::new(),
+            action_lists: Vec::new(),
+            signature: None,
+            gathers: HashMap::new(),
+            symbol_list: None,
             changes: watchers::Changes::new(),
             external: HashMap::new(),
         }
@@ -244,6 +328,7 @@ impl Languages {
     }
 
     pub fn set_events(&mut self, events: Sender<Event>) {
+        self.deadlines = Some(transport::deadlines(events.clone()));
         self.events = Some(events);
     }
 
@@ -251,8 +336,20 @@ impl Languages {
         self.root = root;
     }
 
+    /// A new buffer id.
+    pub fn new_buffer_id(&mut self) -> u32 {
+        self.last_buffer += 1;
+        self.last_buffer
+    }
+
+    /// Buffers an edit opened since the last call.
+    pub fn take_opened(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.opened)
+    }
+
     /// Takes new settings. Returns whether language ids may have changed.
     pub fn configure(&mut self, effective: &Effective, user_settings: Option<PathBuf>) -> bool {
+        self.editor = Some(Box::new(effective.clone()));
         self.servers = effective.language_servers.clone();
         self.user_settings = user_settings;
         let changed = self.associations != effective.associations;
@@ -542,16 +639,15 @@ impl Languages {
                 .any(|c| c.docs.contains_key(&buffer) && c.state == LanguageServerState::Starting && c.transport.is_some())
         {
             if ask.limited()
-                && let Some(events) = &self.events
+                && let Some(timer) = &self.deadlines
             {
-                transport::after(events, deadline.saturating_duration_since(Instant::now()), Incoming::Waited { ui });
+                let _ = timer.send((deadline, Incoming::Waited { ui }));
             }
             // An older wait of the same kind for the document is answered empty now.
             let (stale, waiting) = std::mem::take(&mut self.waiting).into_iter().partition(|(_, w, _)| w.gives_way_to(&ask));
             self.waiting = waiting;
             for (id, older, _) in stale {
-                let kind = if matches!(older, Ask::Symbols(_)) { Asked::Symbols } else { Asked::FoldingRanges };
-                self.outbox.push(Out::Reply(id, Ok(empty(&kind))));
+                self.outbox.push(Out::Reply(id, older.nothing(docs)));
             }
             self.waiting.push((ui, ask, deadline));
             return None;
@@ -653,6 +749,16 @@ impl Languages {
                 }
                 Some(self.save_now(buffer, &settings, docs))
             }
+            Ask::WorkspaceEdit(p) => Some(json_ok(self.apply_workspace_edit(&p.edit, Encoding::Utf16, docs, p.allow_outside))),
+            Ask::CodeActions(p) => self.code_actions(ui, p, docs),
+            Ask::CodeActionApply(p) => self.apply_action(ui, p, true, docs),
+            Ask::SignatureHelp(p) => self.signature_help_ask(ui, p, docs),
+            Ask::DocumentHighlights(p) => self.highlights_ask(ui, p, docs),
+            Ask::WorkspaceSymbols(p) => self.workspace_symbols_ask(ui, p),
+            Ask::WorkspaceSymbolResolve(p) => self.workspace_symbol_resolve(ui, p, docs),
+            Ask::SelectionRanges(p) => self.selection_ranges_ask(ui, p, docs),
+            Ask::FormatRange { params, indent } => self.format_range_ask(ui, params, indent, docs),
+            Ask::FormatOnType { params, indent } => self.format_on_type_ask(ui, params, indent, docs),
             Ask::Restart(p) => {
                 let indexes: Vec<usize> =
                     (0..self.clients.len()).filter(|&i| p.buffer_id.is_none_or(|b| self.clients[i].docs.contains_key(&b))).collect();
@@ -709,28 +815,21 @@ impl Languages {
     /// Gives up on a request the UI waits on at the time limit of the UI
     /// request being handled.
     fn limit(&self, conn: u32, request: i64) {
-        if let Some(events) = &self.events {
-            transport::after(events, self.deadline.saturating_duration_since(Instant::now()), Incoming::Timeout { conn, request });
+        if let Some(timer) = &self.deadlines {
+            let _ = timer.send((self.deadline, Incoming::Timeout { conn, request }));
         }
     }
 
     /// Answers a UI request that waited too long for its server to start:
     /// empty, and a save happens without formatting.
     fn give_up(&mut self, ask: Ask, docs: &mut HashMap<u32, Document>) -> Result<Value, RpcError> {
-        // Nobody waits on folding ranges: no message for them.
-        if let Ask::FoldingRanges(_) = ask {
-            return json_ok(FoldingRangesResult { ranges: None });
+        // Nobody waits on folding ranges and the like: no message for them.
+        if !ask.quiet() {
+            self.tell(TIMED_OUT);
         }
-        self.tell(TIMED_OUT);
         match ask {
             Ask::Save { buffer, settings } => self.save_now(buffer, &settings, docs),
-            Ask::Format { buffer, .. } => {
-                docs.get(&buffer).map_or_else(|| Err(crate::unknown_buffer(buffer)), |d| json_ok(state(buffer, d)))
-            }
-            Ask::PrepareRename(_) => json_ok(PrepareRenameResult { placeholder: None, error: Some(TIMED_OUT.into()) }),
-            Ask::Rename(_) => json_ok(EditResult { buffers: Vec::new(), files: 0, errors: vec![TIMED_OUT.into()] }),
-            Ask::Symbols(_) => json_ok(SymbolsResult { symbols: Vec::new() }),
-            _ => Ok(Value::Null),
+            other => other.nothing(docs),
         }
     }
 
@@ -890,6 +989,17 @@ impl Languages {
             Pending::Shutdown => {}
             Pending::Ui { ui, buffer, ask } => {
                 let (conn, encoding) = (client.conn, client.encoding);
+                if let Asked::WorkspaceSymbols { gather } = ask {
+                    self.gathered(gather, result.ok(), (conn, encoding), docs);
+                    return;
+                }
+                if let Asked::CodeActionResolve { result_id, index, allow_outside } = ask {
+                    // A failed resolve applies the action as it was.
+                    if let Some(answer) = self.resolved_action(ui, (result_id, index, allow_outside), result.ok(), docs) {
+                        self.outbox.push(Out::Reply(ui, answer));
+                    }
+                    return;
+                }
                 let answer = match result {
                     Ok(result) => self.answer(buffer, &ask, result, (conn, encoding), docs),
                     Err(error) => failed(&ask, buffer, &error, docs),
@@ -956,13 +1066,34 @@ impl Languages {
                     Asked::Rename { .. } => "The document changed before the rename finished; nothing was renamed.",
                     _ => "The document changed before formatting finished; it was not formatted.",
                 };
-                self.tell(why);
+                if !ask.quiet() {
+                    self.tell(why);
+                }
                 failed(ask, buffer, why, docs)
             }
             Asked::Rename { .. } => match result {
-                Value::Null => json_ok(EditResult { buffers: Vec::new(), files: 0, errors: vec!["No result.".into()] }),
-                edit => json_ok(apply_workspace_edit(&edit, encoding, docs)),
+                Value::Null => json_ok(EditResult { errors: vec!["No result.".into()], ..Default::default() }),
+                edit => json_ok(self.apply_workspace_edit(&edit, encoding, docs, false)),
             },
+            Asked::RangeFormat { .. } | Asked::FormatOnType { .. } => {
+                let Some(doc) = docs.get_mut(&buffer) else { return Err(crate::unknown_buffer(buffer)) };
+                apply_text_edits(doc, &result, encoding);
+                json_ok(FormatResult { formatted: true, state: state(buffer, doc) })
+            }
+            Asked::CodeActions { only, .. } => json_ok(self.code_actions_answer(&result, only.as_deref(), (conn, encoding))),
+            // Its answer came through `response`.
+            Asked::CodeActionResolve { .. } | Asked::WorkspaceSymbols { .. } => Ok(empty(ask)),
+            Asked::ExecuteCommand { done } => json_ok(done.as_ref()),
+            Asked::SignatureHelp => json_ok(self.signature_help_answer(buffer, &result)),
+            Asked::DocumentHighlights => {
+                let Some(doc) = docs.get(&buffer) else { return Ok(empty(ask)) };
+                json_ok(Self::highlights_answer(&result, doc.buffer().text(), encoding))
+            }
+            Asked::WorkspaceSymbolResolve => json_ok(Self::workspace_symbol_resolved(&result, encoding, docs)),
+            Asked::SelectionRanges { selections } => {
+                let Some(doc) = docs.get(&buffer) else { return Ok(empty(ask)) };
+                json_ok(Self::selection_ranges_answer(&result, selections, doc.buffer().text(), encoding))
+            }
             Asked::Format { .. } => {
                 let Some(doc) = docs.get_mut(&buffer) else { return Err(crate::unknown_buffer(buffer)) };
                 apply_text_edits(doc, &result, encoding);
@@ -997,6 +1128,10 @@ impl Languages {
         let mut saves = Vec::new();
         for p in pending {
             let Pending::Ui { ui, buffer, ask } = p else { continue };
+            if let Asked::WorkspaceSymbols { gather } = ask {
+                self.gathered(gather, None, (0, Encoding::Utf16), docs);
+                continue;
+            }
             if matches!(ask, Asked::FormatOnSave { .. }) {
                 saves.push(buffer);
             }
@@ -1125,10 +1260,15 @@ impl Languages {
             "workspace/applyEdit" => {
                 let encoding = self.clients[index].encoding;
                 let edit = params.get("edit").cloned().unwrap_or(Value::Null);
-                let result = apply_workspace_edit(&edit, encoding, docs);
-                let answer = match result.errors.is_empty() {
-                    true => json!({"applied": true}),
-                    false => json!({"applied": false, "failureReason": result.errors.join("; ")}),
+                let result = self.apply_workspace_edit(&edit, encoding, docs, false);
+                let answer = match (result.errors.is_empty(), result.outside.is_empty()) {
+                    (true, true) => json!({"applied": true}),
+                    (_, false) => {
+                        let why = "vstui does not change files outside the workspace folder for a language server.";
+                        self.tell(why);
+                        json!({"applied": false, "failureReason": why})
+                    }
+                    (false, true) => json!({"applied": false, "failureReason": result.errors.join("; ")}),
                 };
                 if !result.buffers.is_empty() {
                     self.outbox.push(Out::Note(Notification::LanguageEdited(LanguageEditedParams { buffers: result.buffers })));
@@ -1282,10 +1422,21 @@ fn empty(ask: &Asked) -> Value {
         }
         Asked::Resolve { .. } => serde_json::to_value(CompletionResolveResult { detail: None, documentation: None }),
         Asked::PrepareRename { .. } => serde_json::to_value(PrepareRenameResult { placeholder: None, error: Some("No result.".into()) }),
-        Asked::Rename { .. } => serde_json::to_value(EditResult { buffers: Vec::new(), files: 0, errors: vec!["No result.".into()] }),
+        Asked::Rename { .. } => serde_json::to_value(EditResult { errors: vec!["No result.".into()], ..Default::default() }),
         Asked::Symbols => serde_json::to_value(SymbolsResult { symbols: Vec::new() }),
         Asked::FoldingRanges => serde_json::to_value(FoldingRangesResult { ranges: None }),
-        Asked::Format { .. } | Asked::FormatOnSave { .. } => Ok(Value::Null),
+        Asked::CodeActions { .. } => serde_json::to_value(CodeActionsResult { result_id: 0, actions: Vec::new() }),
+        Asked::CodeActionResolve { .. } => serde_json::to_value(CodeActionApplyResult {
+            edit: EditResult { errors: vec!["No result.".into()], ..Default::default() },
+            command: None,
+        }),
+        Asked::ExecuteCommand { done } => serde_json::to_value(done.as_ref()),
+        Asked::SignatureHelp => serde_json::to_value(SignatureHelpResult { signatures: Vec::new(), active_signature: 0, active_parameter: None }),
+        Asked::DocumentHighlights => serde_json::to_value(HighlightsResult { highlights: None }),
+        Asked::WorkspaceSymbols { .. } => serde_json::to_value(WorkspaceSymbolsResult { result_id: 0, symbols: Vec::new() }),
+        Asked::WorkspaceSymbolResolve => serde_json::to_value(WorkspaceSymbolResolveResult { symbol: None }),
+        Asked::SelectionRanges { .. } => serde_json::to_value(SelectionRangesResult { selections: Vec::new(), ranges: None }),
+        Asked::Format { .. } | Asked::FormatOnSave { .. } | Asked::RangeFormat { .. } | Asked::FormatOnType { .. } => Ok(Value::Null),
     };
     value.unwrap_or(Value::Null)
 }
@@ -1295,7 +1446,10 @@ fn empty(ask: &Asked) -> Value {
 fn failed(ask: &Asked, buffer: u32, error: &str, docs: &mut HashMap<u32, Document>) -> Result<Value, RpcError> {
     match ask {
         Asked::PrepareRename { .. } => json_ok(PrepareRenameResult { placeholder: None, error: Some(error.to_string()) }),
-        Asked::Rename { .. } => json_ok(EditResult { buffers: Vec::new(), files: 0, errors: vec![error.to_string()] }),
+        Asked::Rename { .. } => json_ok(EditResult { errors: vec![error.to_string()], ..Default::default() }),
+        Asked::RangeFormat { .. } | Asked::FormatOnType { .. } => docs
+            .get(&buffer)
+            .map_or_else(|| Err(crate::unknown_buffer(buffer)), |doc| json_ok(FormatResult { formatted: false, state: state(buffer, doc) })),
         Asked::Format { .. } => docs.get(&buffer).map_or_else(|| Err(crate::unknown_buffer(buffer)), |doc| json_ok(state(buffer, doc))),
         Asked::FormatOnSave { trim, final_newline, .. } => {
             let doc = docs.get_mut(&buffer).ok_or_else(|| crate::unknown_buffer(buffer))?;
@@ -1333,39 +1487,6 @@ fn apply_text_edits(doc: &mut Document, edits: &Value, encoding: Encoding) {
         Ok(_) => {}
         Err(e) => eprintln!("cannot apply edits: {e}"),
     }
-}
-
-/// Applies a `WorkspaceEdit`: open documents change and stay unsaved,
-/// other files change on disk.
-fn apply_workspace_edit(edit: &Value, encoding: Encoding, docs: &mut HashMap<u32, Document>) -> EditResult {
-    let mut result = EditResult { buffers: Vec::new(), files: 0, errors: Vec::new() };
-    let documents = match edits::by_document(edit) {
-        Ok(documents) => documents,
-        Err(e) => {
-            result.errors.push(e);
-            return result;
-        }
-    };
-    for (target, list) in documents {
-        let Some(path) = uri::to_path(&target).map(|p| real_path(&p)) else {
-            result.errors.push(format!("{target}: not a file"));
-            continue;
-        };
-        match docs.iter_mut().find(|(_, d)| d.path() == path) {
-            Some((&id, doc)) => match edits::ranges(doc.buffer().text(), &list, encoding) {
-                Ok(changes) => {
-                    doc.edit(|b| b.apply_edits(changes, None));
-                    result.buffers.push(state(id, doc));
-                }
-                Err(e) => result.errors.push(format!("{}: {e}", path.display())),
-            },
-            None => match edits::edit_file(&path, &list, encoding) {
-                Ok(()) => result.files += 1,
-                Err(e) => result.errors.push(e),
-            },
-        }
-    }
-    result
 }
 
 /// Where an extension's provider is asked, in VS Code's positions: the
@@ -1540,7 +1661,16 @@ fn initialize_params(root: &Path, options: Option<Value>) -> Value {
             "general": {"positionEncodings": ["utf-8", "utf-16"]},
             "workspace": {
                 "applyEdit": true,
-                "workspaceEdit": {"documentChanges": true},
+                "workspaceEdit": {
+                    "documentChanges": true,
+                    "resourceOperations": ["create", "rename", "delete"],
+                    "failureHandling": "abort",
+                },
+                "executeCommand": {"dynamicRegistration": false},
+                "symbol": {
+                    "symbolKind": {"valueSet": (1..=26).collect::<Vec<u32>>()},
+                    "resolveSupport": {"properties": ["location.range"]},
+                },
                 "configuration": true,
                 "workspaceFolders": true,
                 "didChangeConfiguration": {"dynamicRegistration": false},
@@ -1566,8 +1696,30 @@ fn initialize_params(root: &Path, options: Option<Value>) -> Value {
                 "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                 "foldingRange": {"lineFoldingOnly": true, "rangeLimit": 5000},
                 "formatting": {},
+                "rangeFormatting": {},
+                "onTypeFormatting": {},
                 "rename": {"prepareSupport": true},
                 "publishDiagnostics": {"relatedInformation": false},
+                "codeAction": {
+                    "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
+                        "", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite",
+                        "source", "source.organizeImports", "source.fixAll",
+                    ]}},
+                    "isPreferredSupport": true,
+                    "disabledSupport": true,
+                    "dataSupport": true,
+                    "resolveSupport": {"properties": ["edit"]},
+                },
+                "signatureHelp": {
+                    "signatureInformation": {
+                        "documentationFormat": ["markdown", "plaintext"],
+                        "parameterInformation": {"labelOffsetSupport": true},
+                        "activeParameterSupport": true,
+                    },
+                    "contextSupport": true,
+                },
+                "documentHighlight": {},
+                "selectionRange": {},
             },
             "window": {"workDoneProgress": true, "showMessage": {}},
         },

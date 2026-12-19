@@ -836,6 +836,16 @@ export function createVscodeApi(host: ExtensionHost) {
     match: matchScore,
     registerCompletionItemProvider: provider("completion"),
     registerHoverProvider: provider("hover"),
+    registerWorkspaceSymbolProvider: (p: unknown) => host.addProvider("workspacesymbol", "*", p),
+    registerCodeActionsProvider: (selector: DocumentSelector, p: unknown, metadata?: { providedCodeActionKinds?: types.CodeActionKind[] }) =>
+      host.addProvider("codeactions", selector, p, metadata?.providedCodeActionKinds?.map(k => k.value)),
+    registerSignatureHelpProvider: (selector: DocumentSelector, p: unknown, ...triggers: (string | { triggerCharacters: string[]; retriggerCharacters?: string[] })[]) => {
+      const meta = triggers[0]
+      const chars = typeof meta === "object" ? meta.triggerCharacters : triggers.filter((c): c is string => typeof c === "string")
+      return host.addProvider("signaturehelp", selector, p, chars)
+    },
+    registerOnTypeFormattingEditProvider: (selector: DocumentSelector, p: unknown, ...chars: string[]) =>
+      host.addProvider("ontypeformattingedit", selector, p, chars),
     registerDefinitionProvider: provider("definition"),
     createDiagnosticCollection,
     getDiagnostics(uri?: Uri) {
@@ -850,16 +860,12 @@ export function createVscodeApi(host: ExtensionHost) {
     createLanguageStatusItem: (id: string) => ({ id, text: "", severity: 0, dispose() {} }),
     ...Object.fromEntries(
       [
-        "registerCodeActionsProvider",
         "registerCodeLensProvider",
         "registerDocumentFormattingEditProvider",
         "registerDocumentRangeFormattingEditProvider",
-        "registerOnTypeFormattingEditProvider",
         "registerDocumentSymbolProvider",
-        "registerWorkspaceSymbolProvider",
         "registerReferenceProvider",
         "registerRenameProvider",
-        "registerSignatureHelpProvider",
         "registerDocumentHighlightProvider",
         "registerDocumentLinkProvider",
         "registerColorProvider",

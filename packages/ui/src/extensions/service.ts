@@ -3,7 +3,7 @@
 // through the workbench), and keeps what the workbench shows: the
 // installed extensions, status bar items and output channels.
 
-import type { BufferState, CellPosition, CompletionEntry, LocationKind, SettingsResult, SettingsState } from "@vstui/protocol"
+import type { BufferState, CellPosition, CharRange, CompletionEntry, LocationKind, SettingsResult, SettingsState } from "@vstui/protocol"
 import { readFileSync } from "node:fs"
 import { resolve as resolvePath } from "node:path"
 import type { RpcClient } from "../rpc"
@@ -16,6 +16,7 @@ import {
   type CompletionData,
   type DiagnosticData,
   type DocumentData,
+  type ProviderInfo,
   type HostMethods,
   type RunKind, type HostNotifications, type ExtensionInfo, type HostState, type QuickPickItemData, type StatusItemData,
 } from "./protocol"
@@ -117,6 +118,21 @@ export class ExtensionsService {
   private nextCompletion = 1
   /** The host's count of symbol and folding range provider changes. */
   private providerGeneration = 0
+  private providers: ProviderInfo[] = []
+
+  private matching(kind: string, tab: BufferState): ProviderInfo[] {
+    return this.providers.filter(p => p.kind === kind && (p.languages.includes("*") || p.languages.includes(tab.language ?? "plaintext")))
+  }
+
+  actionKinds(tab: BufferState): string[] | undefined {
+    const actions = this.matching("codeactions", tab)
+    if (!actions.length || !this.connection) return
+    return actions.some(p => !p.values.length) ? [] : actions.flatMap(p => p.values)
+  }
+
+  triggersSignature(tab: BufferState, ch: string): boolean {
+    return this.matching("signaturehelp", tab).some(p => p.values.includes(ch))
+  }
 
   constructor(
     private readonly rpc: RpcClient,
@@ -467,7 +483,56 @@ export class ExtensionsService {
         return symbols && symbols.length > 0 ? symbols : null
       },
       foldingRanges: (tab) => this.askDocument("languages/foldingRanges", tab),
+      codeActions: async (tab, ask) => {
+        if (!this.actionKinds(tab)) return null
+        const params = { ...await this.context(tab), ...ask }
+        return this.host().call("languages/codeActions", params, this.providerMs() + PING_MS)
+      },
+      applyCodeAction: async (resultId, index, allowOutside) => {
+        const action = await this.host().call("languages/resolveAction", { resultId, index }, this.providerMs() + PING_MS)
+        if (!action) throw new Error(t("No code actions available."))
+        const edit = action.edit ? await this.rpc.call("language/applyWorkspaceEdit", { edit: action.edit, allowOutside })
+          : { errors: [], buffers: [], files: 0 }
+        return { edit, command: action.command }
+      },
+      signatureHelp: async (tab, ask) => {
+        if (!this.matching("signaturehelp", tab).length) return null
+        return this.host().call("languages/signatureHelp", { ...await this.context(tab), ...ask }, this.providerMs() + PING_MS)
+      },
+      documentHighlights: async tab => {
+        if (!this.matching("documenthighlight", tab).length) return null
+        return this.host().call("languages/highlights", await this.context(tab), this.providerMs() + PING_MS)
+      },
+      selectionRanges: async tab => {
+        if (!this.matching("selectionrange", tab).length) return null
+        const result = await this.host().call("languages/selections", await this.context(tab), this.providerMs() + PING_MS)
+        return result?.ranges ? { selections: result.selections, ranges: result.ranges } : null
+      },
+      workspaceSymbols: async query => {
+        if (!this.providers.some(p => p.kind === "workspacesymbol")) return null
+        await this.outbox
+        return this.host().call("languages/workspaceSymbols", { query }, this.providerMs() + PING_MS)
+      },
+      resolveWorkspaceSymbol: async (resultId, index) =>
+        this.host().call("languages/resolveSymbol", { resultId, index }, this.providerMs() + PING_MS),
+      formatRange: (tab, range) => this.format(tab, { range: range ?? undefined }),
+      formatOnType: (tab, ch) => this.format(tab, { ch }),
     }
+  }
+
+  private async context(tab: BufferState) {
+    await this.outbox
+    const { selections } = await this.rpc.call("buffer/text", { bufferId: tab.bufferId, includeText: false })
+    return { uri: this.uri(tab), selections }
+  }
+
+  private async format(tab: BufferState, ask: { range?: CharRange; ch?: string }) {
+    const kind = ask.ch ? "ontypeformattingedit" : "documentrangeformattingedit"
+    if (!this.matching(kind, tab).some(p => !ask.ch || p.values.includes(ask.ch))) return null
+    const edits = await this.host().call("languages/format", { ...await this.context(tab), ...ask }, this.providerMs() + PING_MS)
+    if (!edits) return null
+    if (!edits.length) return tab
+    return this.rpc.call("buffer/edit", { bufferId: tab.bufferId, edits })
   }
 
   /** Changes when extensions register or dispose symbol and folding range
@@ -651,7 +716,13 @@ export class ExtensionsService {
         return { ...(await this.data(state, true)), language }
       }),
     )
-    peer.handle("documents/get", ({ uri, includeText }) => port.queue(async () => this.data(await this.buffer(uri), includeText)))
+    peer.handle("documents/get", ({ uri, includeText }) => {
+      // Providers can run during an editor command. A read of its open
+      // document must not wait for that same command to finish.
+      const open = port.tabs().find(t => this.uri(t) === uri)
+      if (open) return this.data(open, includeText)
+      return port.queue(async () => this.data(await this.buffer(uri), includeText))
+    })
     peer.handle("documents/edit", ({ uri, edits }) =>
       port.queue(async () => {
         const state = await this.rpc.call("buffer/edit", { bufferId: (await this.buffer(uri)).bufferId, edits })
@@ -730,8 +801,9 @@ export class ExtensionsService {
     peer.on("extensions/changed", (state) => void this.setState(state).catch((e: unknown) => port.flash(message(e), true)))
     peer.on("extensions/error", ({ message: text }) => port.flash(text, true))
     peer.on("extensions/running", (run) => this.onRunning(connection, run))
-    peer.on("languages/providers", ({ generation }) => {
+    peer.on("languages/providers", ({ generation, providers }) => {
       if (this.connection !== connection) return
+      this.providers = providers
       this.providerGeneration = generation
       port.changed()
     })

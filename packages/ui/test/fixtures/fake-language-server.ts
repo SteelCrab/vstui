@@ -108,6 +108,13 @@ function answer(m: Message): unknown {
           documentFormattingProvider: true,
           documentSymbolProvider: true,
           foldingRangeProvider: true,
+          codeActionProvider: { codeActionKinds: ["quickfix", "source.organizeImports"] },
+          signatureHelpProvider: { triggerCharacters: ["(", ","] },
+          documentHighlightProvider: true,
+          workspaceSymbolProvider: true,
+          selectionRangeProvider: true,
+          documentRangeFormattingProvider: true,
+          documentOnTypeFormattingProvider: { firstTriggerCharacter: ";" },
         },
       }
     case "textDocument/hover": {
@@ -138,6 +145,39 @@ function answer(m: Message): unknown {
       if (!w) return null
       return { changes: { [uri]: occurrences(text, w.word).map((r) => ({ range: r, newText: p.newName })) } }
     }
+    case "textDocument/codeAction": {
+      const change = (kind: string, title: string, r: Range, newText: string) => ({
+        title, kind, isPreferred: true, edit: { changes: { [uri]: [{ range: r, newText }] } },
+      })
+      if (p.context.only?.includes("source.organizeImports")) return [change("source.organizeImports", "Sort imports", range(0, 0, 0), "use  sorted;\n")]
+      return p.context.diagnostics.map((d: { range: Range }) => change("quickfix", "Replace bad word", d.range, "good"))
+    }
+    case "textDocument/signatureHelp": {
+      const before = lines(text)[p.position.line]!.slice(0, p.position.character)
+      if (before.lastIndexOf("(") <= before.lastIndexOf(")")) return null
+      const parameters = ["first", "second"].map((label) => ({ label, documentation: label + " argument" }))
+      return { signatures: [{ label: "add(first, second)", parameters }], activeParameter: before.includes(",") ? 1 : 0 }
+    }
+    case "textDocument/documentHighlight": {
+      const word = wordAt(text, p.position)
+      return word ? occurrences(text, word.word).map((range, i) => ({ range, kind: i ? 2 : 3 })) : []
+    }
+    case "workspace/symbol": {
+      const first = docs.keys().next().value
+      if (!first || !"external".includes(p.query)) return []
+      return [{ name: "external", kind: 12, containerName: "library", location: { uri: new URL("src/lib.rs", first).href, range: range(0, 7, 8) } }]
+    }
+    case "textDocument/selectionRange":
+      return p.positions.map((pos: Position) => ({
+        range: wordAt(text, pos)?.range ?? { start: pos, end: pos },
+        parent: { range: range(pos.line, 0, lines(text)[pos.line]!.length) },
+      }))
+    case "textDocument/rangeFormatting": {
+      const { start, end } = p.range
+      return [{ range: p.range, newText: lines(text)[start.line]!.slice(start.character, end.character).toUpperCase() }]
+    }
+    case "textDocument/onTypeFormatting":
+      return [{ range: { start: p.position, end: p.position }, newText: " formatted" }]
     case "textDocument/formatting": {
       const all = lines(text)
       const whole = { start: { line: 0, character: 0 }, end: { line: all.length - 1, character: all[all.length - 1]!.length } }

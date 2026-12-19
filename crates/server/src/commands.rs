@@ -39,6 +39,12 @@ pub fn apply(doc: &mut Document, command: EditorCommand) {
         EditorCommand::ScrollTo { line } => doc.scroll_to(line as usize),
         EditorCommand::Resize { width, height } => doc.resize(width as usize, height as usize),
         EditorCommand::Select { line, start, end } => doc.select_in_line(line as usize, start as usize, end as usize),
+        EditorCommand::MoveToHighlight { forward } => doc.move_to_highlight(forward),
+        EditorCommand::SelectRanges { ranges } => {
+            let text = doc.buffer().text().clone();
+            let ranges: Vec<_> = ranges.iter().take(crate::char_ranges::MAX_RANGES).map(|r| crate::char_ranges::to_chars(&text, r)).collect();
+            doc.select_char_ranges(&ranges);
+        }
         EditorCommand::NextTabstop => doc.next_tabstop(),
         EditorCommand::PrevTabstop => doc.prev_tabstop(),
         EditorCommand::LeaveSnippet => doc.leave_snippet(),

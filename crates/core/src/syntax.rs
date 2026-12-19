@@ -151,6 +151,20 @@ impl Syntax {
         self.tree = parse(&mut self.parser, text, self.tree.as_ref());
     }
 
+    /// The char ranges of the named nodes around a char range, from the
+    /// smallest out; none without a tree.
+    pub fn nodes_around(&self, text: &Rope, range: Range<usize>) -> Vec<Range<usize>> {
+        let Some(tree) = &self.tree else { return Vec::new() };
+        let (start, end) = (text.char_to_byte(range.start), text.char_to_byte(range.end));
+        let mut out = Vec::new();
+        let mut node = tree.root_node().named_descendant_for_byte_range(start, end);
+        while let Some(n) = node {
+            out.push(text.byte_to_char(n.start_byte())..text.byte_to_char(n.end_byte()));
+            node = n.parent();
+        }
+        out
+    }
+
     /// Style ranges for each line in `lines`.
     pub fn highlight(&self, text: &Rope, lines: Range<usize>) -> Vec<Vec<StyleRange>> {
         let lines = lines.start.min(text.len_lines())..lines.end.min(text.len_lines());

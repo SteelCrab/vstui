@@ -172,14 +172,21 @@ pub struct RenameParams {
 /// What applying a language server's edit across files did.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct EditResult {
-    /// Open buffers that changed. They keep the change unsaved.
+    /// Buffers that changed, opened for it when they were not open. They
+    /// keep the change unsaved.
     pub buffers: Vec<BufferState>,
-    /// Files that are not open and were changed on disk.
+    /// Files created, renamed or deleted on disk.
     pub files: u32,
     /// Files that could not be changed, as `path: reason`, or why there was
     /// no edit.
     pub errors: Vec<String>,
+    /// Files outside the workspace folder affected by this edit.
+    /// Nothing was changed. The person is asked first.
+    #[ts(as = "Option<Vec<String>>", optional)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -290,6 +297,18 @@ pub struct LanguageServerStatus {
     pub message: Option<String>,
     /// Work the server reports, such as `Indexing 40%`.
     pub progress: Option<String>,
+    /// The features it offers, by their capability names, such as
+    /// `codeActionProvider`.
+    #[ts(as = "Option<Vec<String>>", optional)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    /// The kinds of code actions it gives, such as `source.organizeImports`.
+    #[ts(as = "Option<Vec<String>>", optional)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code_action_kinds: Vec<String>,
+    #[ts(as = "Option<Vec<String>>", optional)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signature_triggers: Vec<String>,
 }
 
 /// Every language server and its state.

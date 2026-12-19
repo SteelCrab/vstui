@@ -4,7 +4,7 @@
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -200,18 +200,57 @@ pub fn kill_group(pid: u32) {
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
 }
 
-/// Sends `incoming` after `delay`.
-pub fn after(events: &Sender<Event>, delay: Duration, incoming: Incoming) {
-    let events = events.clone();
+/// Share one timer across requests. Typing in a call can generate a
+/// signature request per character, each with a multi-second deadline.
+pub fn deadlines(events: Sender<Event>) -> Sender<(Instant, Incoming)> {
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        thread::sleep(delay);
-        let _ = events.send(Event::Language(incoming));
+        let mut pending = std::collections::BTreeMap::<Instant, Vec<Incoming>>::new();
+        loop {
+            let next = match pending.first_key_value() {
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some((&at, _)) if at <= Instant::now() => Err(RecvTimeoutError::Timeout),
+                Some((&at, _)) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+            };
+            match next {
+                Ok((at, incoming)) => pending.entry(at).or_default().push(incoming),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some((_, due)) = pending.pop_first() {
+                        for incoming in due {
+                            if events.send(Event::Language(incoming)).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     });
+    tx
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_earlier_deadline_and_equal_deadlines_are_not_lost() -> Result<(), Box<dyn std::error::Error>> {
+        let (events, rx) = mpsc::channel();
+        let timer = deadlines(events);
+        let now = Instant::now();
+        timer.send((now + Duration::from_secs(30), Incoming::Waited { ui: 3 }))?;
+        for ui in [1, 2] {
+            timer.send((now + Duration::from_millis(10), Incoming::Waited { ui }))?;
+        }
+        for expected in [1, 2] {
+            let event = rx.recv_timeout(Duration::from_secs(2))?;
+            assert!(matches!(event, Event::Language(Incoming::Waited { ui }) if ui == expected));
+        }
+        drop(timer);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Err(RecvTimeoutError::Disconnected)));
+        Ok(())
+    }
 
     fn alive(pid: i32) -> bool {
         // SAFETY: signal 0 only checks that the process exists.

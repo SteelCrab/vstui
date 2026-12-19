@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 pub mod bindings;
+mod actions;
 mod debug;
 mod language;
 mod markdown;
@@ -16,6 +17,7 @@ mod terminal;
 mod trust;
 mod variables;
 
+pub use actions::*;
 pub use debug::*;
 pub use language::*;
 pub use markdown::*;
@@ -88,6 +90,16 @@ methods! {
     "language/symbols" => LanguageSymbols(BufferRef) -> SymbolsResult;
     "language/foldingRanges" => LanguageFoldingRanges(BufferRef) -> FoldingRangesResult;
     "language/restart" => LanguageRestart(LanguageRestartParams) -> Empty;
+    "language/applyWorkspaceEdit" => LanguageApplyWorkspaceEdit(WorkspaceEditParams) -> EditResult;
+    "language/codeActions" => LanguageCodeActions(CodeActionsParams) -> CodeActionsResult;
+    "language/codeActionApply" => LanguageCodeActionApply(CodeActionApplyParams) -> CodeActionApplyResult;
+    "language/signatureHelp" => LanguageSignatureHelp(SignatureHelpParams) -> SignatureHelpResult;
+    "language/documentHighlights" => LanguageDocumentHighlights(BufferRef) -> HighlightsResult;
+    "language/workspaceSymbols" => LanguageWorkspaceSymbols(WorkspaceSymbolsParams) -> WorkspaceSymbolsResult;
+    "language/workspaceSymbolResolve" => LanguageWorkspaceSymbolResolve(WorkspaceSymbolResolveParams) -> WorkspaceSymbolResolveResult;
+    "language/selectionRanges" => LanguageSelectionRanges(BufferRef) -> SelectionRangesResult;
+    "language/formatRange" => LanguageFormatRange(FormatRangeParams) -> FormatResult;
+    "language/formatOnType" => LanguageFormatOnType(FormatOnTypeParams) -> FormatResult;
     "terminal/create" => TerminalCreate(TerminalCreateParams) -> TerminalCreateResult;
     "terminal/input" => TerminalInput(TerminalInputParams) -> Empty;
     "terminal/resize" => TerminalResize(TerminalResizeParams) -> Empty;
@@ -107,6 +119,9 @@ methods! {
     "buffer/openVirtual" => BufferOpenVirtual(OpenVirtualParams) -> BufferState;
     "buffer/setText" => BufferSetText(SetTextParams) -> BufferState;
     "buffer/setFoldingRanges" => BufferSetFoldingRanges(SetFoldingRangesParams) -> BufferState;
+    "buffer/setHighlights" => BufferSetHighlights(SetHighlightsParams) -> BufferState;
+    "buffer/wordHighlights" => BufferWordHighlights(BufferRef) -> HighlightsResult;
+    "buffer/selectionRanges" => BufferSelectionRanges(BufferRef) -> SelectionRangesResult;
     "fs/stat" => FsStat(FsPath) -> FsStatResult;
     "fs/readFile" => FsReadFile(FsPath) -> FsReadFileResult;
     "fs/writeFile" => FsWriteFile(FsWriteFileParams) -> Empty;
@@ -769,6 +784,12 @@ pub enum EditorCommand {
     /// Selects chars `start..end` of a 0-based line, as a search result
     /// gives them, and scrolls it into view.
     Select { line: u32, start: u32, end: u32 },
+    /// Selects ranges, one selection each, from their start to their end;
+    /// the first is the primary one. Expand and Shrink Selection use it.
+    SelectRanges { ranges: Vec<CharRange> },
+    /// Selects the next (or the previous) of the highlights of the symbol
+    /// at the cursor, wrapping around (F7 and Shift+F7).
+    MoveToHighlight { forward: bool },
     /// Snippet mode: the next tab stop (Tab).
     NextTabstop,
     /// Snippet mode: the tab stop before (Shift+Tab).
@@ -965,6 +986,10 @@ pub struct BufferState {
     /// Primary cursor, 1-based, for the status bar.
     pub cursor_line: u32,
     pub cursor_col: u32,
+    /// Primary selection in characters, independent of tab and display widths.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<CharRange>,
     pub cursor_count: u32,
     /// Present while a find query is active.
     #[ts(optional)]
@@ -1208,6 +1233,10 @@ pub struct RenderLine {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fold: Option<FoldMark>,
+    /// Occurrences of the symbol at the cursor; left out when there are none.
+    #[ts(as = "Option<Vec<HighlightMark>>", optional)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<HighlightMark>,
 }
 
 /// A gutter fold marker: VS Code's ⌄ (expanded) or › (collapsed).

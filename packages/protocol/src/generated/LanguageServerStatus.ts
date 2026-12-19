@@ -17,4 +17,13 @@ message: string | null,
 /**
  * Work the server reports, such as `Indexing 40%`.
  */
-progress: string | null, };
+progress: string | null, 
+/**
+ * The features it offers, by their capability names, such as
+ * `codeActionProvider`.
+ */
+providers?: Array<string>, 
+/**
+ * The kinds of code actions it gives, such as `source.organizeImports`.
+ */
+codeActionKinds?: Array<string>, signatureTriggers?: Array<string>, };

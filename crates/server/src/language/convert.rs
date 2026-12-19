@@ -167,7 +167,13 @@ fn symbol(item: &Value, depth: u32, text: &Rope, encoding: Encoding, out: &mut V
 /// Text from a server for one row: control characters (escape sequences
 /// among them) become spaces, and it is at most 500 chars.
 pub fn plain_text(text: &str) -> String {
-    text.chars().take(500).map(|c| if c.is_control() { ' ' } else { c }).collect()
+    plain_text_of(text, 500)
+}
+
+/// Text for one line, at most `max` chars, with control characters (such
+/// as terminal escapes and line breaks) as spaces.
+pub fn plain_text_of(text: &str, max: usize) -> String {
+    text.chars().take(max).map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
 /// The most folding ranges taken from a server.

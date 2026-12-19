@@ -127,6 +127,13 @@ const FIELDS = [
   ["debugString", ["debugTokenExpression.string"], ["#CE9178", "#A31515", "#F48771"], "panel"],
   ["debugNumber", ["debugTokenExpression.number"], ["#B5CEA8", "#098658", "#89D185"], "panel"],
   ["debugBoolean", ["debugTokenExpression.boolean"], ["#4E94CE", "#0000FF", "#75BDFE"], "panel"],
+  // Document highlights (stage 13): occurrences of the symbol at the cursor; the light bulb.
+  // High contrast themes draw borders there, which a terminal cannot: a tint instead.
+  ["wordHighlightBg", ["editor.wordHighlightBackground"], ["#575757B8", "#57575740", "#FFFFFF33"]],
+  ["wordHighlightStrongBg", ["editor.wordHighlightStrongBackground"], ["#004972B8", "#0E639C40", "#F3851866"]],
+  ["wordHighlightTextBg", ["editor.wordHighlightTextBackground", "editor.wordHighlightBackground"], ["#575757B8", "#57575740", "#FFFFFF33"]],
+  ["lightBulb", ["editorLightBulb.foreground"], ["#FFCC00", "#DDB100", "#FFCC00"]],
+  ["lightBulbAutoFix", ["editorLightBulbAutoFix.foreground"], ["#75BEFF", "#007ACC", "#75BEFF"]],
   // The hover and the completion list.
   ["hoverBg", ["editorHoverWidget.background", "editorWidget.background"], ["#252526", "#F3F3F3", "#0C141F"]],
   ["hoverFg", ["editorHoverWidget.foreground", "editorWidget.foreground"], ["@fg", "@fg", "@fg"], "hoverBg"],
@@ -137,6 +144,8 @@ const FIELDS = [
   ["suggestSelectedBg", ["editorSuggestWidget.selectedBackground", "quickInputList.focusBackground", "list.activeSelectionBackground"], ["#04395E", "#0060C0", "#0F4A85"], "suggestBg"],
   ["suggestSelectedFg", ["editorSuggestWidget.selectedForeground", "quickInputList.focusForeground", "list.activeSelectionForeground"], ["#FFFFFF", "#FFFFFF", "#FFFFFF"], "suggestSelectedBg"],
   ["suggestHighlight", ["editorSuggestWidget.highlightForeground", "list.highlightForeground"], ["#2AAAFF", "#0066BF", "#F38518"], "suggestBg"],
+  // The active parameter of signature help.
+  ["hoverHighlight", ["editorHoverWidget.highlightForeground", "list.highlightForeground"], ["#2AAAFF", "#0066BF", "#F38518"], "hoverBg"],
   // The Markdown preview.
   ["textLink", ["textLink.foreground"], ["#3794FF", "#006AB1", "#21A6FF"]],
   ["textLinkActive", ["textLink.activeForeground"], ["#3794FF", "#006AB1", "#21A6FF"]],

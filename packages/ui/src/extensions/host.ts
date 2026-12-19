@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join, sep } from "node:path"
 import { currentLocale, loadLocale, t } from "../l10n"
 import { MAX_FOLDING_RANGES, MAX_SYMBOL_DEPTH, MAX_SYMBOLS } from "../symbols"
+import { EditorProviders } from "./editor-providers"
 import { Gallery, DEFAULT_GALLERY } from "./gallery"
 import { knownLanguages, languageIdOf } from "./languages"
 import { contributedSettings, runsUntrusted, type ExtensionManifest, type LanguageContribution } from "./manifest"
@@ -56,7 +57,7 @@ export type LoadedExtension = {
   owned: Set<Disposer>
 }
 
-export type Provider = { kind: string; selector: unknown; provider: unknown; owner: string | null }
+export type Provider = { kind: string; selector: unknown; provider: unknown; values: string[]; owner: string | null }
 
 /** How long `onStartupFinished` waits for `*` activations, and quitting for `deactivate`. */
 const ACTIVATE_WAIT_MS = 10_000
@@ -183,6 +184,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     ui.handle("languages/diagnostics", () => this.allDiagnostics())
     ui.handle("languages/documentSymbols", (p) => this.documentSymbols(p.uri))
     ui.handle("languages/foldingRanges", (p) => this.foldingRanges(p.uri))
+    new EditorProviders(this).register(ui)
     ui.handle("shutdown", async () => {
       await this.deactivateAll()
       return null
@@ -793,15 +795,21 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
 
   // Languages: the UI asks for results
 
-  addProvider(kind: string, selector: unknown, provider: unknown): Disposable {
-    const entry: Provider = { kind, selector, provider, owner: this.callerExtension()?.installed.manifest.key ?? null }
+  addProvider(kind: string, selector: unknown, provider: unknown, values: string[] = []): Disposable {
+    const entry: Provider = { kind, selector, provider, values, owner: this.callerExtension()?.installed.manifest.key ?? null }
     this.providers.add(entry)
-    // The UI asks for symbols and folding ranges as text changes: a new provider's come at once.
-    const told = kind === "documentsymbol" || kind === "foldingrange"
-    if (told) this.ui.notify("languages/providers", { generation: ++this.providerGeneration })
+    const notify = () => {
+      const providers = [...this.providers].map(({ kind, selector, values }) => {
+        const list = Array.isArray(selector) ? selector : [selector]
+        const languages = list.map(s => typeof s === "string" ? s : s?.language ?? "*")
+        return { kind, languages, values }
+      })
+      this.ui.notify("languages/providers", { generation: ++this.providerGeneration, providers })
+    }
+    notify()
     return this.track(
       new Disposable(() => {
-        if (this.providers.delete(entry) && told) this.ui.notify("languages/providers", { generation: ++this.providerGeneration })
+        if (this.providers.delete(entry)) notify()
       }),
     )
   }
@@ -809,6 +817,20 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
   /** Providers of `kind` whose selector matches the document, best first. */
   providersFor(kind: string, doc: HostDocument): Provider[] {
     return [...this.providers].filter((p) => p.kind === kind && this.api.languages.match(p.selector as never, doc as never) > 0)
+  }
+
+  /** Time one call and attribute a stalled provider to its extension. */
+  async runProvider<T>(p: Provider, call: () => T | Promise<T>): Promise<T | undefined> {
+    const ext = p.owner ? this.extensions.get(p.owner) : undefined
+    const done = ext ? await this.running(ext, "provider") : () => {}
+    try {
+      const result = await within(Promise.resolve().then(call), this.providerMs)
+      return result === TIMED_OUT ? undefined : result
+    } catch {
+      return undefined
+    } finally {
+      done()
+    }
   }
 
   /** Asks every provider of `kind` that matches the document, at once. The
@@ -820,16 +842,7 @@ export class ExtensionHost implements DocumentOwner, ConfigSource {
     if (!doc) return []
     const token = new this.api.CancellationTokenSource().token
     const answers = this.providersFor(kind, doc).map(async (p) => {
-      const ext = p.owner ? this.extensions.get(p.owner) : undefined
-      const done = ext ? await this.running(ext, "provider") : () => {}
-      try {
-        const result = await within(Promise.resolve().then(() => ask(p.provider as never, doc, token)), this.providerMs)
-        return result === TIMED_OUT ? [] : take(result)
-      } catch {
-        return []
-      } finally {
-        done()
-      }
+      return await this.runProvider(p, async () => take(await ask(p.provider as never, doc, token))) ?? []
     })
     return (await Promise.all(answers)).flat()
   }

@@ -199,8 +199,7 @@ impl Server {
         if doc.read_only {
             doc.edit(|b| b.move_cursors(vstui_core::buffer::Motion::DocEnd, false));
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.language.new_buffer_id();
         let result = state(id, &doc);
         self.docs.insert(id, doc);
         result
