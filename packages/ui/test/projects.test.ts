@@ -41,6 +41,41 @@ test("visiting a local directory records the canonical root only once and preser
   expect(store.list()[0]?.icon).toBe("")
 })
 
+test("per-project colors survive rename, icon changes and reopening without altering legacy records", () => {
+  const { create, store, file, settings } = fixture()
+  const client = store.visit(create("client"))
+  const server = store.visit(create("server"))
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([server, client])
+  store.iconColor(client.path, "#0aBC42")
+  store.rename(client.path, "Client UI")
+  store.icon(client.path, "API")
+  const reopened = new Projects(settings)
+  const updated = { ...client, icon: "API", name: "Client UI" }
+  expect(reopened.list()).toEqual([server, { ...updated, iconColor: "#0aBC42" }])
+  reopened.iconColor(client.path)
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([server, updated])
+  reopened.iconColor(client.path, "#000000")
+  reopened.iconColor(client.path, "")
+  expect(store.list()).toEqual([server, updated])
+})
+
+test("bad color input or malformed saved colors cannot overwrite the project list", () => {
+  const { create, store, file } = fixture()
+  const project = store.visit(create("client"))
+  store.iconColor(project.path, "#abcdef")
+  const before = readFileSync(file, "utf8")
+  for (const value of ["#fff", "abcdef", "#12345G", "#12345678", "#ffffff\n", "red"]) {
+    expect(() => store.iconColor(project.path, value)).toThrow("#RRGGBB")
+    expect(readFileSync(file, "utf8")).toBe(before)
+  }
+  for (const iconColor of ["", null, 123456, "blue", "#ffffgg"]) {
+    const bad = JSON.stringify([{ ...project, iconColor }])
+    writeFileSync(file, bad)
+    expect(() => store.visit(project.path)).toThrow("#RRGGBB")
+    expect(readFileSync(file, "utf8")).toBe(bad)
+  }
+})
+
 test("forgetting a project changes metadata only, even after the project has moved", () => {
   const { create, store } = fixture()
   const path = create("source")

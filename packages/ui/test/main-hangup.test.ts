@@ -110,6 +110,9 @@ async function startUi(fifo = false): Promise<Ui> {
   // Opening a named pipe to write waits for its reader, cat.
   const fd = fifo ? openSync(input, "w") : -1
   const send = (text: string) => (fifo ? writeSync(fd, text) : terminal.write(text))
+  const query = /\x1b_Gi=(\d+),s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\/
+  await until(() => query.test(screen), "the Kitty graphics query")
+  send("\x1b_Gi=" + query.exec(screen)![1] + ";OK\x1b\\")
   await until(() => screen.includes("Claude Code"), "the chat workspace")
   // The shell of the integrated terminal, /bin/sh (dash or bash), is a
   // child of a server.

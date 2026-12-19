@@ -1,7 +1,6 @@
 // The terminals' side of the workbench: creates and closes them on the
 // server, sends them keys, pastes and wheel steps, and applies their screens.
 
-import type { TerminalExitParams } from "@vstui/protocol"
 import { PANEL_HEIGHT } from "./panel"
 import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
@@ -13,8 +12,8 @@ export type TerminalHost = {
   /** Runs a task in the workbench's queue. */
   run: (task: () => Promise<void>) => void
   flash: (text: string, error: boolean) => void
-  /** The last terminal closed. */
-  empty: () => void
+  /** A shell exited or a terminal was explicitly closed. */
+  removed: (id: number) => void
 }
 
 /** What a new terminal runs: the shell, or a command (a task). */
@@ -37,15 +36,12 @@ export class TerminalUi {
   readonly content: TerminalContent
   /** The size of the content area; a guess until the panel is drawn. */
   private size = { cols: 80, rows: PANEL_HEIGHT - 1 }
+  /** A released split needs a panel resize even when its last screen update is still in flight. */
+  private readonly paneSizes = new WeakMap<TerminalEntry, { cols: number; rows: number } | null>()
   /** Who waits for a terminal's program to end. */
   private waiting = new Map<number, ((code: number | null) => void)[]>()
   /** Who gets a terminal's output. */
   private taps = new Map<number, (data: string) => void>()
-  /** Output that came before its terminal's tap was set: the server may
-   * send it right after the reply that creates the terminal. */
-  private early = new Map<number, string[]>()
-  /** Creations with a tap that wait for their reply. */
-  private tapping = 0
   /** The server or the window is gone: nothing more runs. */
   private gone = false
 
@@ -55,18 +51,23 @@ export class TerminalUi {
   ) {
     this.content = new TerminalContent(this.model, { resize: (cols, rows) => host.run(() => this.resize(cols, rows)) })
     rpc.on("terminal/screen", (params) =>
-      host.run(async () => {
-        this.model.find(params.id)?.screen.apply(params)
-      }),
+      host.run(async () => this.deliver(params.id, (entry) => entry.screen.apply(params))),
     )
     // Not queued: output comes in order, and before the queued exit.
-    rpc.on("terminal/output", (params) => {
-      const tap = this.taps.get(params.id)
-      if (tap) tap(params.data)
-      else if (this.tapping > 0) this.early.set(params.id, [...(this.early.get(params.id) ?? []), params.data])
-    })
-    rpc.on("terminal/exit", (params) => host.run(async () => this.onExit(params)))
+    rpc.on("terminal/output", ({ id, data }) => this.deliver(id, () => this.taps.get(id)?.(data)))
+    rpc.on("terminal/exit", ({ id, code }) => host.run(async () => this.deliver(id, (entry) => this.onExit(entry, code))))
     rpc.onClose(() => this.dispose())
+  }
+
+  /** Notifications in the same read as a create reply can arrive before
+   * its promise resumes. Retry once after that continuation registers the id. */
+  private deliver(id: number, apply: (entry: TerminalEntry) => void): void {
+    const entry = this.model.find(id)
+    if (entry) return apply(entry)
+    queueMicrotask(() => {
+      const created = this.model.find(id)
+      if (created) apply(created)
+    })
   }
 
   /** Sets the size new terminals get, before the panel is drawn. */
@@ -78,21 +79,13 @@ export class TerminalUi {
    * `activate` is false. */
   async create(spec: CreateSpec = {}): Promise<TerminalEntry> {
     const { onOutput, activate, replace, ...params } = spec
-    if (onOutput) this.tapping++
-    let created: { id: number; name: string }
-    try {
-      created = await this.rpc.call("terminal/create", { ...this.size, ...params, tap: onOutput !== undefined })
-    } finally {
-      if (onOutput && --this.tapping === 0) this.early.clear()
-    }
-    const { id, name } = created
-    if (onOutput) {
-      for (const data of this.early.get(id) ?? []) onOutput(data)
-      this.early.delete(id)
-      this.taps.set(id, onOutput)
-    }
-    if (replace !== undefined) await this.close(replace, false)
-    return this.model.add(id, name, spec.command !== undefined, activate ?? true, replace)
+    const { id, name } = await this.rpc.call("terminal/create", { ...this.size, ...params, tap: onOutput !== undefined })
+    if (onOutput) this.taps.set(id, onOutput)
+    // Register the new id before waiting for the old terminal's kill reply.
+    const closing = replace === undefined ? undefined : this.close(replace, false)
+    const entry = this.model.add(id, name, spec.command !== undefined, activate ?? true, replace)
+    if (closing) await closing
+    return entry
   }
 
   /** Resolves with the exit code when the terminal's program ends, at once
@@ -115,10 +108,9 @@ export class TerminalUi {
   async close(id: number, leave = true): Promise<void> {
     const entry = this.model.find(id)
     if (!entry) return
-    if (leave) this.model.remove(id)
     this.end(entry, null)
     this.taps.delete(id)
-    if (this.model.list.length === 0) this.host.empty()
+    if (leave) this.remove(id)
     await this.rpc.call("terminal/kill", { id }).catch(() => {})
   }
 
@@ -127,7 +119,6 @@ export class TerminalUi {
     this.gone = true
     for (const entry of this.model.list) this.end(entry, null)
     this.taps.clear()
-    this.early.clear()
   }
 
   /** Notes how a terminal's program ended, once, and tells who waits. */
@@ -145,16 +136,15 @@ export class TerminalUi {
     if (entry) await this.rpc.call("terminal/clear", { id: entry.id })
   }
 
-  /** Renames the active terminal; an empty name gives back its own. */
-  rename(name: string): void {
-    const entry = this.model.current()
+  /** Renames the given terminal or the active one; an empty name gives back its own. */
+  rename(name: string, id?: number): void {
+    const entry = id === undefined ? this.model.current() : this.model.find(id)
     if (entry) entry.name = name.trim() || entry.ownName
   }
 
   /** Activates a terminal by its id. */
   select(id: number): void {
-    const index = this.model.list.findIndex((t) => t.id === id)
-    if (index >= 0) this.model.active = index
+    this.model.select(id)
   }
 
   /** A key for the active terminal. After a task's command ended, any key
@@ -181,7 +171,16 @@ export class TerminalUi {
   /** A wheel step on a cell of the active terminal. */
   async wheel(direction: number, row: number, col: number): Promise<void> {
     const entry = this.model.current()
-    if (!entry || this.gone) return
+    if (entry) await this.scroll(entry, direction, row, col)
+  }
+
+  /** Scroll the session under the pointer without taking keyboard focus. */
+  wheelPane(entry: TerminalEntry, direction: number, row: number, col: number): void {
+    this.host.run(() => this.scroll(entry, direction, row, col))
+  }
+
+  private async scroll(entry: TerminalEntry, direction: number, row: number, col: number): Promise<void> {
+    if (this.gone || this.model.find(entry.id) !== entry) return
     const step = encodeWheel(direction, row, col, entry.screen.modes)
     if ("scroll" in step) await this.rpc.call("terminal/scroll", { id: entry.id, lines: step.scroll })
     else if (!entry.exited && step.input) await this.input(entry, step.input)
@@ -191,28 +190,52 @@ export class TerminalUi {
     await this.rpc.call("terminal/input", { id: entry.id, data }).catch(() => {})
   }
 
-  /** Every terminal takes the content area's size, as VS Code resizes them
-   * all with the panel. */
+  /** Coalesce intermediate layouts before issuing a resize for this session alone. */
+  resizePane(entry: TerminalEntry, cols: number, rows: number): void {
+    if (cols < 1 || rows < 1 || this.gone || entry.exited) return
+    const previous = this.paneSizes.get(entry)
+    if (previous?.cols === cols && previous.rows === rows) return
+    const size = { cols, rows }
+    this.paneSizes.set(entry, size)
+    queueMicrotask(() => this.host.run(async () => {
+      if (this.gone || entry.exited || this.paneSizes.get(entry) !== size || this.model.find(entry.id) !== entry) return
+      await this.rpc.call("terminal/resize", { id: entry.id, cols, rows }).catch(() => {})
+    }))
+  }
+
+  releasePane(entry: TerminalEntry): void {
+    if (!this.paneSizes.get(entry)) return
+    this.paneSizes.set(entry, null)
+    this.content.invalidateSize()
+  }
+
+  /** Sessions in splits keep their own sizes while the panel changes. */
   private async resize(cols: number, rows: number): Promise<void> {
     if (cols < 1 || rows < 1 || this.gone) return
     this.size = { cols, rows }
     for (const entry of this.model.list) {
-      if (!sized(entry, cols, rows)) await this.rpc.call("terminal/resize", { id: entry.id, cols, rows }).catch(() => {})
+      const pane = this.paneSizes.get(entry)
+      if (pane) continue
+      if (pane === null) this.paneSizes.delete(entry)
+      else if (sized(entry, cols, rows)) continue
+      await this.rpc.call("terminal/resize", { id: entry.id, cols, rows }).catch(() => {})
     }
   }
 
   /** A shell's terminal closes with it; a task's stays until a key. */
-  private onExit(params: TerminalExitParams): void {
-    const entry = this.model.find(params.id)
-    if (!entry) return
-    this.end(entry, params.code)
+  private onExit(entry: TerminalEntry, code: number | null): void {
+    this.end(entry, code)
     this.taps.delete(entry.id)
     if (entry.command) return
-    this.model.remove(entry.id)
-    if (this.model.list.length === 0) this.host.empty()
-    if (params.code !== 0 && params.code !== null) {
-      this.host.flash(t('The terminal process "{0}" terminated with exit code: {1}.', entry.name, params.code), true)
+    this.remove(entry.id)
+    if (code !== 0 && code !== null) {
+      this.host.flash(t('The terminal process "{0}" terminated with exit code: {1}.', entry.name, code), true)
     }
+  }
+
+  private remove(id: number): void {
+    this.model.remove(id)
+    this.host.removed(id)
   }
 }
 

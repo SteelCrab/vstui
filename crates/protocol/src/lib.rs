@@ -265,6 +265,59 @@ pub struct RemoteSshSettings {
     pub install_server: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentEffort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    Ultra,
+    Persistent,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentSpeed {
+    Standard,
+    Fast,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentApproval {
+    Ask,
+    Auto,
+    Full,
+}
+
+/// Explicit chat choices. Never take these from workspace settings or a restored layout.
+#[derive(Debug, Default, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentOptions {
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<AgentEffort>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<AgentSpeed>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<AgentApproval>,
+    // The user approved this turn. A subsequent send must ask again.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<bool>,
+    // Isolated, read-only investigation. Older servers reject this option.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<bool>,
+}
+
 /// A prompt for the agent. It starts a turn: the agent's process runs
 /// until it answers, fails or is stopped.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -283,6 +336,13 @@ pub struct AgentsSendParams {
     // A local account UUID. Omit to keep the CLI's default configuration.
     #[ts(optional)]
     pub account_id: Option<String>,
+    // Base64-encoded image contents. Never paths on the server.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<AgentOptions>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -307,8 +367,21 @@ pub enum AgentEvent {
         name: String,
         detail: String,
     },
+    /// A raster image from a tool result. The data is base64 without a URL prefix.
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
     Error {
         message: String,
+    },
+    /// Token counts for the latest context, or a turn total when the CLI reports only that.
+    Usage {
+        used: u32,
+        limit: Option<u32>,
+        #[serde(rename = "turnOnly")]
+        turn_only: bool,
     },
     /// The turn ended. `stopped`: by `agents/stop` or `agents/new`.
     Done {
@@ -1363,6 +1436,15 @@ mod tests {
     }
 
     #[test]
+    fn tool_image_event_on_the_wire() -> Result<(), serde_json::Error> {
+        let event = AgentEvent::Image { data: "YWJj".into(), mime_type: "image/png".into() };
+        let json = serde_json::to_value(&event)?;
+        assert_eq!(json, serde_json::json!({"type":"image","data":"YWJj","mimeType":"image/png"}));
+        assert_eq!(serde_json::from_value::<AgentEvent>(json)?, event);
+        Ok(())
+    }
+
+    #[test]
     fn agents_event_notification_on_the_wire() {
         let n = Notification::AgentsEvent(AgentsEventParams { turn: 2, event: AgentEvent::Tool { name: "Edit".into(), detail: "a.rs".into() } });
         let json = serde_json::to_value(&n).unwrap();
@@ -1373,8 +1455,25 @@ mod tests {
         let msg: Incoming = serde_json::from_str(line).unwrap();
         assert!(matches!(
             msg.request,
-            Request::AgentsSend(AgentsSendParams { ref prompt, buffer_id: None, chat_id: None, provider: None, account_id: None }) if prompt == "hi"
+            Request::AgentsSend(AgentsSendParams { ref prompt, buffer_id: None, chat_id: None, provider: None, account_id: None, images: None, options: None }) if prompt == "hi"
         ));
+    }
+
+    #[test]
+    fn agent_options_have_explicit_fields_and_closed_enums() -> Result<(), serde_json::Error> {
+        let options = serde_json::json!({"model":"opus","effort":"xhigh","speed":"fast","approval":"ask","confirmed":true});
+        let params: AgentsSendParams = serde_json::from_value(serde_json::json!({"prompt":"hello","options":options}))?;
+        assert_eq!(serde_json::to_value(params.options)?, options);
+        for invalid in [
+            serde_json::json!({"args":["--dangerously-skip-permissions"]}),
+            serde_json::json!({"approval":"bypassPermissions"}),
+            serde_json::json!({"effort":"--config"}),
+            serde_json::json!({"speed":"free"}),
+            serde_json::json!({"confirmed":"true"}),
+        ] {
+            assert!(serde_json::from_value::<AgentOptions>(invalid).is_err());
+        }
+        Ok(())
     }
 
     #[test]

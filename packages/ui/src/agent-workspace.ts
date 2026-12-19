@@ -1,31 +1,117 @@
 // The conversation and task list share a model with the editor's chat pane.
-import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
-import { AgentsModel, clean, providerName } from "./agents-view"
+import { THUMBNAIL_ROWS, type ChatFile } from "./chat-resources"
+import type { InlinePicture } from "./chat-artwork"
+import { ChatThumbnails, type ChatProject } from "./chat-thumbnails"
+import { ChatTypography } from "./chat-typography"
+import { Renderable, TextAttributes, type OptimizedBuffer, type RenderContext } from "@opentui/core"
+import { accountBadge } from "./account-badge"
+import { AgentsModel, clean, providerName, type AgentEntry, type AgentsIntent } from "./agents-view"
+import type { AgentOptions } from "@vstui/protocol"
+import { chatContext, restoreChatContext } from "./chat-context"
+import { contextPercent, contextRatio, drawContextRing } from "./context-gauge"
+import { glassWelcome } from "./glass-welcome"
+import { messageIcons, TranscriptSelection } from "./transcript-selection"
+import { paintChatMarkdown } from "./chat-markdown"
+import type { SavedLayout } from "./saved-layouts"
+import { ChatFiles } from "./chat-files"
+import { effortLabel } from "./model-options"
+import { ChatImages } from "./chat-images"
+import type { KeyInput } from "./keymap"
+import { ChatInput, isChatNewline } from "./line-input"
 import { accentColor, defaults } from "./chat-appearance"
 import { fill, fit, outline, text, width } from "./draw"
 import { t } from "./l10n"
 import type { ModelUsage } from "./model-usage"
 import type { Icons } from "./panels"
 import { color, currentTheme, theme } from "./theme"
-import { usageGlyphs, usageIcon, type UsageIcon } from "./usage-icons"
+import { usageGlyphs, usageIcon, usageInk, usageLogo, type UsageIcon } from "./usage-icons"
+import { drawProjectIcon } from "./project-icons"
 import { RoundedEnds } from "./rounded-ends"
-import { font, roundedBox, WorkspaceGraphic } from "./workspace-graphic"
+import { ComposerGlass, fitGraphicText, font, popupFont, surfaceBox, WorkspaceGraphic } from "./workspace-graphic"
 import { settingsIcon } from "./workspace-settings-icons"
+import { workspaceSymbol } from "./workspace-symbols"
 import { WorkspaceIcon } from "./workspace-icon"
+import { dockLayout, paintDock, type DockButton, type DockLayout } from "./workspace-dock"
 import { navActions, type NavAction } from "./workspace-layout"
 
 export class Chat extends AgentsModel {
+  override readonly input = new ChatInput()
+  /** A terminal tab keeps only a live process id. A restored slot starts empty. */
+  terminal?: { id?: number }
   accountId?: string
   accountLabel?: string
+  customTitle?: string
+  readonly images = new ChatImages()
+  readonly files = new ChatFiles()
+  readonly selection = new TranscriptSelection()
+  options: AgentOptions = {}
+  voiceLabel = ""
 
-  constructor(readonly id: number, public providerId: string) {
+  sessionId: number
+
+  constructor(readonly id: number, public providerId: string, readonly layoutId: string = crypto.randomUUID()) {
     super()
+    this.sessionId = id
+  }
+
+  get hasDraft(): boolean {
+    return !!this.voiceLabel || !this.input.empty || this.files.count > 0 || this.images.count > 0
+  }
+
+  get hasContent(): boolean {
+    return !!this.customTitle || !!this.entries.length || this.hasDraft
+  }
+
+  get attachments(): string[] {
+    return [...this.files.names, ...this.images.names]
+  }
+
+  defaultPrompt(): string {
+    if (this.files.count) return t("Review the attached files.")
+    return this.images.count ? t("Describe the attached image.") : ""
+  }
+
+  draftPrompt(): string {
+    const text = this.input.text
+    if (!text.trim()) return this.defaultPrompt()
+    return this.input.lineCount > 1 ? text : text.trim()
+  }
+
+  describe(prompt: string): string {
+    if (!this.files.count) return this.images.describe(prompt)
+    return ("[" + this.attachments.join(", ") + "]\n" + prompt).trimEnd()
+  }
+
+  override key(k: KeyInput): AgentsIntent | null {
+    if (isChatNewline(k)) {
+      this.input.insert("\n")
+      return null
+    }
+    if (k.name === "return" || k.name === "enter") {
+      const prompt = this.draftPrompt()
+      return prompt ? { kind: "send", prompt } : null
+    }
+    return super.key(k)
+  }
+
+  override clear(): void {
+    super.clear()
+    this.selection.clear()
+    this.customTitle = undefined
+    this.images.clear()
+    this.files.clear()
   }
 
   title(): string {
+    if (this.customTitle) return this.customTitle
+    if (this.terminal) return t("Terminal")
     const first = this.entries[0]
-    const prompt = first?.kind === "user" ? first.text : this.input.text
+    const prompt = first?.kind === "user" ? first.text : this.input.text.trim() || this.attachments.join(", ")
     return fit(clean(prompt.slice(0, 256)).replace(/\s+/g, " ").trim(), 80) || t("New Chat")
+  }
+
+  sidebarTitle(): string {
+    return this.customTitle || this.terminal || this.entries[0]?.kind === "user" ? this.title() : t("New Chat")
   }
 }
 
@@ -42,7 +128,8 @@ export class Conversations {
 
   configure(provider: string, custom: string[]): void {
     this.custom = custom
-    if (this.preferred !== provider && !this.active.accountId && !this.active.entries.length && !this.active.input.text) {
+    if (this.preferred !== provider && !this.active.accountId && !this.active.hasContent) {
+      this.active.options = {}
       this.active.providerId = provider
     }
     this.preferred = provider
@@ -59,20 +146,77 @@ export class Conversations {
   }
 
   start(provider = this.active.providerId, account?: { id: string; label: string }, force = false): void {
-    if (force || this.active.entries.length || this.active.input.text) {
+    if (force || this.active.terminal || this.active.hasContent) {
       // Keep at most 32 conversations in memory. Never drop an unfinished draft.
       const oldest = this.chats.at(-1)
       if (this.chats.length >= 32) {
-        if (oldest?.running || oldest?.input.text) throw new Error(t("Finish the oldest chat before starting another."))
+        if (oldest?.running || oldest?.hasDraft || oldest?.terminal?.id !== undefined) throw new Error(t("Finish the oldest chat before starting another."))
         this.chats.pop()
       }
       this.active = new Chat(this.nextId++, provider)
       this.chats.unshift(this.active)
     }
+    this.assignProvider(provider, account)
+  }
+
+  /** Keep the visible conversation, but a different CLI or account gets
+   * neither the previous session nor permission to send its messages. */
+  switchProvider(provider: string, account?: { id: string; label: string }): void {
+    const chat = this.active
+    if (chat.providerId === provider && chat.accountId === account?.id) return
+    if (chat.running) throw new Error(t("Wait for the agent to finish."))
+    chat.sessionId = this.nextId++
+    chat.contextUsage = undefined
+    restoreChatContext(chat)
+    this.assignProvider(provider, account)
+  }
+
+  private assignProvider(provider: string, account?: { id: string; label: string }): void {
+    if (this.active.providerId !== provider || this.active.accountId !== account?.id) this.active.options = {}
     this.active.providerId = provider
     this.active.accountId = account?.id
     this.active.accountLabel = account?.label
     this.active.provider = this.name(provider, account?.label)
+  }
+
+  /** The server keys CLI sessions by number. Layout and history use the stable layoutId. */
+  continueFromSummary(chat: Chat, text: string): void {
+    const summary = { kind: "agent", text, summary: true } as const
+    chat.entries.push({ kind: "note", text: t("Conversation Summary") }, summary)
+    chat.sessionId = this.nextId++
+    chat.selection.clear()
+    chat.contextUsage = undefined
+    chatContext(chat).useSummary(summary)
+  }
+
+  /** Reuse live conversations by identity. Never replace an unrelated draft with a saved slot. */
+  restore(tabs: Readonly<SavedLayout["tabs"]>, active: string,
+    accountFor: (provider: string) => { id: string; label: string } | undefined): void {
+    const byId = new Map(this.chats.map(chat => [chat.layoutId, chat]))
+    const restored = tabs.map(({ id, provider, terminal, terminalTitle }) => {
+      const chat = byId.get(id)
+      byId.delete(id)
+      if (chat && (chat.terminal || chat.providerId === provider || chat.hasContent || chat.running)) return chat
+      const agent = this.providers().includes(provider) ? provider : this.preferred
+      const blank = new Chat(this.nextId++, agent, id)
+      if (terminal) {
+        blank.terminal = {}
+        blank.customTitle = terminalTitle
+      }
+      const account = accountFor(agent)
+      blank.accountId = account?.id
+      blank.accountLabel = account?.label
+      blank.provider = this.name(agent, account?.label)
+      return blank
+    })
+    for (const chat of byId.values()) {
+      if (chat.running || chat.hasContent || chat.terminal?.id !== undefined) restored.push(chat)
+    }
+    if (restored.length > 32) throw new Error(t("Too many open chats to restore this layout."))
+    const selected = restored.find(chat => chat.layoutId === active)
+    if (!selected) throw new Error("Missing active tab in saved layout")
+    this.chats.splice(0, this.chats.length, ...restored)
+    this.active = selected
   }
 
   close(chat: Chat): boolean {
@@ -99,34 +243,99 @@ export class Conversations {
   }
 }
 
+type ResourceAction = { openFile: ChatFile } | { openSvg: string } | { openPicture: InlinePicture }
+
 export type WorkspaceAction =
-  | "details" | { projectPath: string } | "projects" | "accounts" | "themePresets" | "agentIcon" | "themeJson" | "computerUse" | "refreshUsage"
-  | "terminal" | "addTab" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit" | "focusLeft" | "focusRight"
-  | "settings" | "customize" | "theme" | "menu" | "commands" | "chat" | "git" | "new" | "chats" | "provider" | "files"
-  | "editor" | "send" | "stop" | "tools" | Chat | { usageProvider: string }
+  | ResourceAction
+  | "details" | { projectPath: string; chatId?: string; toggle?: boolean } | "projects" | "accounts" | "themeColors" | "themePresets" | "agentTheme" | "agentIcon" | "themeJson" | "computerUse" | "refreshUsage"
+  | "layouts" | "paneTerminal" | "terminal" | "addTab" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit" | "focusLeft" | "focusRight"
+  | "settings" | "dock" | "quit" | "theme" | "menu" | "commands" | "chat" | "git" | "new" | "chats" | "provider" | "files" | "tree" | "search"
+  | { message: "copy" | "add"; entry: AgentEntry }
+  | "parallel" | "orchestrate"
+  | "clearChat" | "compactChat" | "copyReply" | "renameChat" | "renameShell" | { renameChat: Chat }
+  | "modelOptions" | "approval" | "chatContext" | "host" | "voice" | "inputSource"
+  | "markdown" | "images" | "editor" | "send" | "stop" | "tools" | Chat | { usageProvider: string }
 type Hit = { x: number; y: number; cells: number; action: WorkspaceAction }
+
+function resource(action?: WorkspaceAction): action is ResourceAction {
+  return typeof action === "object" && ("openFile" in action || "openSvg" in action || "openPicture" in action)
+}
+
+function sameResource(a: ResourceAction, b: ResourceAction): boolean {
+  if ("openFile" in a) return "openFile" in b && a.openFile.path === b.openFile.path
+    && a.openFile.external === b.openFile.external && a.openFile.line === b.openFile.line
+  if ("openSvg" in a) return "openSvg" in b && a.openSvg === b.openSvg
+  return "openPicture" in b && a.openPicture === b.openPicture
+}
 
 export class WorkspaceSurface extends Renderable {
   appearance = defaults
   protected get accent(): string { return accentColor(this.appearance.accent) }
   // Terminal images can cover a picker even when it has a higher z-index.
   pickerBottom = 0
+  popup?: { left: number; top: number; width: number; height: number }
+
+  protected unobstructed(x: number, y: number, w: number, h: number): boolean {
+    if (y < this.pickerBottom) return false
+    const p = this.popup
+    return !p || x + w <= p.left || y + h <= p.top || x >= p.left + p.width || y >= p.top + p.height
+  }
+
   protected hits: Hit[] = []
-  private hover: { x: number; y: number } | null = null
+  protected startSelection?: (x: number, y: number) => void
+  protected dragSelection?: (x: number, y: number, finish: boolean) => void
+  protected hover: { x: number; y: number } | null = null
 
   constructor(ctx: RenderContext, options: { flexGrow?: number; flexShrink?: number; height?: number; width?: number }, action: (a: WorkspaceAction) => void) {
     super(ctx, { ...options, visible: false })
     const hit = (x: number, y: number) => this.hits.find((h) => h.y === y && x >= h.x && x < h.x + h.cells)
+    let pressed: { x: number; y: number; action: ResourceAction } | undefined
+    this.onMouseDrag = (e) => {
+      if (pressed && pressed.x === e.x && pressed.y === e.y) return
+      pressed = undefined
+      this.dragSelection?.(e.x, e.y, false)
+    }
+    this.onMouseDragEnd = (e) => {
+      if (!pressed) this.dragSelection?.(e.x, e.y, true)
+    }
+    this.onMouseUp = (e) => {
+      const click = pressed
+      pressed = undefined
+      if (!click || e.button !== 0 || click.y !== e.y) return
+      // A wide character spans two cells. Check the target again in case
+      // the reply streamed or scrolled between press and release.
+      const released = hit(e.x, e.y)?.action
+      if (resource(released) && sameResource(click.action, released)) action(released)
+    }
     this.onMouseDown = (e) => {
+      pressed = undefined
       const target = hit(e.x, e.y)
+      if (e.button === 0 && resource(target?.action)) {
+        pressed = { x: e.x, y: e.y, action: target.action }
+        this.startSelection?.(e.x, e.y)
+        return
+      }
+      if (e.button === 0 && (!target || target.action === "chat")) this.startSelection?.(e.x, e.y)
       if (target && e.button === 0) action(target.action)
+      if (e.button === 2 && (target?.action instanceof Chat || target?.action === "terminal")) {
+        e.stopPropagation()
+        action(target.action === "terminal" ? "renameShell" : { renameChat: target.action })
+      }
+    }
+    let pointing = false
+    const point = (overLink: boolean) => {
+      if (pointing === overLink) return
+      pointing = overLink
+      this._ctx.setMousePointer(pointing ? "pointer" : "auto")
     }
     this.onMouseMove = (e) => {
       if (this.hover?.x === e.x && this.hover.y === e.y) return
       this.hover = { x: e.x, y: e.y }
+      point(resource(hit(e.x, e.y)?.action))
       this.requestRender()
     }
     this.onMouseOut = () => {
+      point(false)
       this.hover = null
       this.requestRender()
     }
@@ -146,7 +355,11 @@ export class WorkspaceSurface extends Renderable {
 export class WorkspaceNav extends WorkspaceSurface {
   private readonly buttons = new Map<NavAction, WorkspaceIcon>()
   private readonly gear: WorkspaceGraphic
+  private readonly dockGraphic: WorkspaceGraphic
+  private dock?: DockLayout
+  get dockRows(): number { return this.visible ? this.dock?.rows ?? 0 : 0 }
   page: "chat" | "git" | "review" = "chat"
+  host?: string
   count = 0
   hint = ""
   columns = defaults.iconSize * 2 + 4
@@ -157,51 +370,129 @@ export class WorkspaceNav extends WorkspaceSurface {
     this.width = this.columns
     for (const name of navActions) this.buttons.set(name, new WorkspaceIcon(ctx, this, name, icons.images))
     this.gear = new WorkspaceGraphic(ctx, this, icons.images)
+    this.dockGraphic = new WorkspaceGraphic(ctx, this, icons.images)
   }
 
   layoutFor(width: number, height: number): void {
-    const size = this.size(width, height)
-    const auto = size === 1 ? 5 : size * 2 + (width < 64 ? 2 : 4)
-    // A narrow window keeps its sidebar and room for the composer.
-    this.columns = Math.min(this.appearance.sidebarWidth ?? auto, Math.max(5, width - 24))
-    this.iconSize = Math.min(size, Math.floor(this.columns / 2))
-    this.width = this.columns
+    const wasDocked = !!this.dock
+    this.dock = this.appearance.toolbar === "dock" ? dockLayout(width, height, this.appearance) : undefined
+    const size = this.dock?.size ?? this.size(width, height)
+    const fixed = size === 1 ? 5 : size * 2 + (width < 64 ? 2 : 4)
+    this.columns = this.dock ? 0 : Math.min(this.appearance.sidebarWidth ?? fixed, Math.max(5, width - 24))
+    this.iconSize = this.dock?.size ?? Math.min(size, Math.floor(this.columns / 2))
+    this.width = this.dock ? width : this.columns
+    if (this.dock) this.height = this.dock.rows
+    else if (wasDocked) this.height = "auto"
     for (const [action, icon] of this.buttons) {
       icon.resize(Math.max(2, this.iconSize))
-      icon.style(this.appearance.iconStyles?.[action] ?? this.appearance.iconStyle)
+      const style = this.appearance.iconStyles?.[action] ?? this.appearance.iconStyle
+      const portrait = action === "chat" && (style === "bear" || style === "sheep")
+      icon.style(portrait || style === "cat" || style === "folded" || style === "duo" || style === "solid" ? style : "line")
     }
   }
 
   private size(width: number, height: number): number {
     if (width < 40 || height < 15) return 1
-    return Math.min(this.appearance.iconSize, Math.floor((height - 1) / navActions.length))
+    const capacity = (height - 1) / navActions.length
+    return Math.min(this.appearance.iconSize, Math.floor(capacity))
   }
 
   protected override destroySelf(): void {
     this.gear.dispose()
+    this.dockGraphic.dispose()
     for (const icon of this.buttons.values()) icon.dispose()
     super.destroySelf()
+  }
+
+  /** Leave one cell for the menu, even when there isn't room for all the other actions. */
+  private visibleActions(capacity: number): readonly NavAction[] {
+    const order = this.appearance.iconOrder
+    if (capacity >= order.length) return order
+    const visible = order.filter(name => name !== "menu").slice(0, Math.max(0, capacity - 1))
+    for (const [name, icon] of this.buttons) if (name !== "menu" && !visible.includes(name)) icon.hide()
+    return [...visible, "menu"]
+  }
+
+  private drawDock(buf: OptimizedBuffer, dock: DockLayout, names: Record<NavAction, string>, glyphs: Record<NavAction, string>): void {
+    const p = currentTheme().workspace
+    const outside = p["chat.background"] ?? theme.bg
+    const background = p["sidebar.background"] ?? theme.panel
+    const x = this.x + dock.left
+    const y = this.y + Math.floor((this.height - dock.size) / 2)
+    const buttons: DockButton[] = []
+    this.gear.hide()
+    fill(buf, this.x, this.y, this.width, this.height, color(outside))
+    fill(buf, x, y, dock.cols, dock.size, color(background))
+    if (dock.rows >= 3 && dock.cols > 2) {
+      text(buf, x, this.y, "▗" + "▄".repeat(dock.cols - 2) + "▖", dock.cols, color(background), color(outside))
+      text(buf, x, this.y + dock.rows - 1, "▝" + "▀".repeat(dock.cols - 2) + "▘", dock.cols, color(background), color(outside))
+    }
+    const order: (NavAction | "settings")[] = [...this.visibleActions(dock.cols)]
+    if (dock.cols > order.length) order.splice(order.length - 1, 0, "settings")
+    let left = dock.pad
+    for (const [index, action] of order.entries()) {
+      if (index === order.length - 2 && dock.divider) {
+        text(buf, x + left, y + Math.floor(dock.size / 2), "│", 1, color(p.border ?? theme.border), color(background))
+        left += dock.divider
+      }
+      const icon = action === "settings" ? undefined : this.buttons.get(action)
+      if (left + dock.step > dock.cols) {
+        icon?.hide()
+        continue
+      }
+      const hover = this.button(x + left, this.y, dock.step, action, dock.rows)
+      if (hover) this.hint = action === "settings" ? t("Settings") + " · Ctrl+," : names[action]
+      const active = this.page === action || (this.page === "review" && action === "git")
+      const badge = action === "git" && this.appearance.showBadge ? Math.min(99, this.count) : 0
+      const ink = active ? p["sidebar.activeIcon"] ?? this.accent
+        : hover ? p["sidebar.hoverIcon"] ?? theme.bright : p["sidebar.icon"] ?? theme.fg
+      const surface = active ? p["chat.userBackground"] ?? theme.treeSelected
+        : hover ? p["sidebar.hoverBackground"] ?? theme.treeSelected : background
+      buttons.push({ action, left, icon, active, hover, ink, badge })
+      const center = x + left + Math.floor(dock.step / 2)
+      if (active || hover) fill(buf, x + left, y, dock.step, dock.size, color(surface))
+      if (icon && dock.size > 1) icon.draw(buf, center - dock.size, y, ink, surface, true)
+      else {
+        icon?.hide()
+        const glyph = action === "settings" ? "⚙" : glyphs[action]
+        const start = x + left + Math.max(0, Math.floor((dock.step - width(glyph)) / 2))
+        text(buf, start, y + Math.floor(dock.size / 2), glyph, dock.step, color(ink), color(surface), true)
+      }
+      if (badge && dock.step >= 5) {
+        text(buf, x + left + dock.step - 2, y, String(badge), 2, color(p["sidebar.badge"] ?? this.accent), color(surface), true)
+      }
+      if (active && dock.rows >= 3) text(buf, center, this.y + dock.rows - 1, "●", 1, color(ink), color(outside))
+      else if (active && dock.step > 2) text(buf, x + left, y, "●", 1, color(ink), color(surface))
+      left += dock.step
+    }
+    if (this.y >= this.pickerBottom && dock.size > 1 && this.dockGraphic.supported) {
+      paintDock(this.dockGraphic, x, this.y, dock, buttons, this.appearance)
+    } else this.dockGraphic.hide()
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     this.hits = []
     this.hint = ""
-    this._ctx.setCursorPosition(0, 0, false)
     const palette = currentTheme().workspace
     const background = palette["sidebar.background"] ?? theme.panel
-    fill(buf, this.x, this.y, this.width, this.height, color(background))
-    const names = { new: t("New Chat"), chats: t("Chats"), chat: t("Chat"), git: "Git", menu: t("Menu") + (this.page === "chat" ? " · Tab" : "") }
-    const glyphs = { new: "+", chats: "◷", chat: this.icons.glyph.agents, git: this.icons.glyph.scm, menu: "•••" }
+    const host = this.host ? t("Remote-SSH") + " · " + clean(this.host) : t("Host") + " · " + t("Remote-SSH")
+    const names = { new: t("New Chat"), chats: t("Chats"), chat: t("Chat"), git: "Git", host, menu: t("Menu") + (this.page === "chat" ? " · Tab" : "") }
+    const glyphs = { new: "+", chats: "◷", chat: this.icons.glyph.agents, git: this.icons.glyph.scm, host: "▣", menu: "•••" }
+    if (this.dock) return this.drawDock(buf, this.dock, names, glyphs)
+    this.dockGraphic.hide()
     const size = this.iconSize
-    const step = Math.min(size + this.appearance.iconGap, Math.max(1, Math.floor(this.height / navActions.length)))
-    const free = Math.max(0, this.height - step * navActions.length)
+    const slots = navActions.length
+    const step = Math.min(size + this.appearance.iconGap, Math.max(1, Math.floor(this.height / slots)))
+    const free = Math.max(0, this.height - step * slots)
     const settingsHeight = Math.min(3, free)
     const extra = free - settingsHeight
     const offset = this.appearance.toolbar === "bottom" ? extra : this.appearance.toolbar === "center" ? Math.floor(extra / 2) : Math.min(1, extra)
     let y = this.y + offset
+    const end = this.y + this.height
+    fill(buf, this.x, this.y, this.width, this.height, color(background))
     // Keep the user's last action pinned. Short windows still offer Settings via Tab.
     if (settingsHeight) {
-      const row = this.y + this.height - step - settingsHeight
+      const row = end - step - settingsHeight
       const over = this.button(this.x, row, this.width, "settings", settingsHeight)
       const surface = over ? palette["sidebar.hoverBackground"] ?? theme.treeSelected : background
       const ink = over ? this.accent : palette["sidebar.icon"] ?? theme.fg
@@ -214,15 +505,15 @@ export class WorkspaceNav extends WorkspaceSurface {
         ? this.gear.draw(x - 2, row, 4, 2, ink + surface, (ctx, w, h) => {
             ctx.fillStyle = surface
             ctx.fillRect(0, 0, w, h)
-            settingsIcon(ctx, "editorSettings", w / 2, h / 2, ink)
+            settingsIcon(ctx, "gear", w / 2, h / 2, ink)
           })
         : this.gear.hide()
       if (!graphic) text(buf, this.x + Math.floor((this.width - 1) / 2), row + Math.floor(settingsHeight / 2), "⚙", 1, color(ink), color(surface))
     } else this.gear.hide()
-    const order = this.appearance.iconOrder
+    const order = this.visibleActions(this.height)
     for (const action of order) {
       const icon = this.buttons.get(action)!
-      if (action === order.at(-1)) y = this.y + this.height - step
+      if (action === order.at(-1)) y = end - step
       if (y < this.y || y + step > this.y + this.height) {
         icon.hide()
         continue
@@ -236,16 +527,17 @@ export class WorkspaceNav extends WorkspaceSurface {
         : active ? palette["chat.userBackground"] ?? theme.treeSelected : background
       const center = this.x + Math.floor(this.width / 2)
       const top = y + Math.floor((step - size) / 2)
+      const badge = action === "git" && this.appearance.showBadge && this.count > 0 && this.width >= size * 2 + 4
       if (active || hovered) {
-        const inset = this.width >= size * 2 + 4 ? 1 : 0
-        fill(buf, this.x + inset, top, this.width - inset * 2, size, color(surface))
-        if (active && inset) {
+        const pad = this.width >= size * 2 + 4 ? 1 : 0
+        fill(buf, this.x + pad, top, this.width - pad * 2, size, color(surface))
+        if (active && pad) {
           for (let i = 0; i < size; i++) text(buf, this.x, top + i, "▎", 1, color(ink), color(background))
         }
       }
       if (size > 1) {
         icon.draw(buf, center - size, top, ink, surface, top < this.pickerBottom)
-        if (action === "git" && this.appearance.showBadge && this.count && this.width >= size * 2 + 4) {
+        if (badge) {
           text(buf, center + size, top, String(Math.min(99, this.count)), 2, color(palette["sidebar.badge"] ?? this.accent), color(surface), true)
         }
       } else {
@@ -261,12 +553,26 @@ export class WorkspaceNav extends WorkspaceSurface {
 export class ProjectHeader extends WorkspaceSurface {
   project = ""
   projectIcon = ""
+  iconColor?: string
+  private readonly projectLabel: WorkspaceGraphic
+  private readonly projectMark: WorkspaceGraphic
   projectsEnabled = true
   detailsOpen = false
   running = false
+  private readonly toggleIcon: WorkspaceGraphic
 
   constructor(ctx: RenderContext, private nav: WorkspaceNav, action: (a: WorkspaceAction) => void) {
     super(ctx, { height: 3, flexShrink: 0 }, action)
+    this.toggleIcon = new WorkspaceGraphic(ctx, this, nav.icons.images)
+    this.projectLabel = new WorkspaceGraphic(ctx, this, nav.icons.images)
+    this.projectMark = new WorkspaceGraphic(ctx, this, nav.icons.images)
+  }
+
+  protected override destroySelf(): void {
+    this.toggleIcon.dispose()
+    this.projectLabel.dispose()
+    this.projectMark.dispose()
+    super.destroySelf()
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
@@ -278,21 +584,48 @@ export class ProjectHeader extends WorkspaceSurface {
     const end = this.x + this.width - 2
     const toggle = this.button(this.x + 1, this.y, 3, "details", this.height)
     const toggleInk = toggle || this.detailsOpen ? this.accent : palette["header.branch"] ?? theme.dim
-    text(buf, this.x + 2, y, this.detailsOpen ? "◧" : "▤", 1, color(toggleInk), bg)
+    const graphic = this.height >= 2 && this.unobstructed(this.x + 1, this.y, 3, this.height)
+      ? this.toggleIcon.draw(this.x + 1, this.y, 3, this.height, toggleInk, (ctx, w, h) => {
+          workspaceSymbol(ctx, "details", w / 2, h / 2, toggleInk)
+        }, palette["header.background"] ?? theme.bg)
+      : this.toggleIcon.hide()
+    if (!graphic) text(buf, this.x + 2, y, this.detailsOpen ? "◧" : "▤", 1, color(toggleInk), bg)
     let at = this.x + 5
     const room = end - at - (this.running ? 3 : 0)
     const icon = this.projectIcon && fit(clean(this.projectIcon).replace(/\n/g, "").trim(), 4)
-    const name = icon ? icon + " " + this.project : this.project
+    const tint = this.iconColor
+    const mark = tint && room >= 8 && this.appearance.showProject && this.projectsEnabled && this.height >= 2 && this.unobstructed(at, this.y, 4, this.height)
+      ? this.projectMark.draw(at, this.y, 4, this.height, tint + icon, (ctx, w, h) => {
+          drawProjectIcon(ctx, icon, tint, w / 2, h / 2, 30)
+        }, palette["header.background"] ?? theme.bg)
+      : this.projectMark.hide()
+    const glyph = tint && room >= 8 ? icon || "◇" : icon
+    const name = mark ? "     " + this.project : glyph ? glyph + " " + this.project : this.project
     const marker = room >= 6 && name ? " ▾" : ""
     const label = this.appearance.showProject ? fit(name, Math.min(32, room - width(marker))) + marker : ""
     const hover = !!label && this.button(at, this.y, width(label), this.projectsEnabled ? "projects" : "files", this.height)
     const hint = toggle ? (this.detailsOpen ? t("Hide Sidebar") : t("Show Sidebar"))
       : hover ? (this.projectsEnabled ? t("Projects") : t("Files")) : this.nav.hint
     if (hint && width(label) + width(hint) + 3 > room) {
+      this.projectMark.hide()
+      this.projectLabel.hide()
       text(buf, at, y, hint, end - at, color(this.accent), bg)
       return
     }
-    at += text(buf, at, y, label, end - at, color(hover ? this.accent : palette["header.foreground"] ?? theme.bright), bg, true)
+    if (tint && glyph && label && !mark) text(buf, at, y, glyph, room, color(tint), bg)
+    const offset = tint && glyph && label && !mark ? width(glyph) : 0
+    const caption = mark ? label.slice(5) : offset ? label.slice(glyph.length) : label
+    const left = at + (mark ? 5 : offset)
+    const cols = Math.min(end - left, width(caption) + 2)
+    const ink = hover ? this.accent : palette["header.foreground"] ?? theme.bright
+    const painted = caption && cols > 0 && this.unobstructed(left, this.y, cols, this.height)
+      ? this.projectLabel.draw(left, this.y, cols, this.height, caption + ink, (ctx, w, h) => {
+          ctx.font = popupFont(this.height > 1 ? "label" : "detail", true)
+          ctx.fillStyle = ink
+          ctx.fillText(fitGraphicText(ctx, caption, w), 0, h / 2)
+        }, palette["header.background"] ?? theme.bg)
+      : this.projectLabel.hide()
+    at = left + (painted ? cols : text(buf, left, y, caption, end - left, color(ink), bg, true))
     if (this.running) at += text(buf, at, y, "  ●", end - at, color(palette["header.running"] ?? theme.ok), bg)
     if (hint) {
       if (label || this.running) at += 3
@@ -313,6 +646,8 @@ export class UsageBar extends WorkspaceSurface {
   branch = ""
   refreshing = false
   usageEnabled = true
+  private readonly refreshIcon: WorkspaceGraphic
+  private readonly branchIcon: WorkspaceGraphic
   private readonly badges = new Map<UsageIcon, WorkspaceIcon>()
   private providers: readonly ModelUsage[] = []
   private labels: ReturnType<typeof usageLabel>[] = []
@@ -338,11 +673,24 @@ export class UsageBar extends WorkspaceSurface {
 
   constructor(ctx: RenderContext, private nav: WorkspaceNav, action: (a: WorkspaceAction) => void) {
     super(ctx, { height: 1, flexShrink: 0 }, action)
+    this.refreshIcon = new WorkspaceGraphic(ctx, this, nav.icons.images)
+    this.branchIcon = new WorkspaceGraphic(ctx, this, nav.icons.images)
   }
 
   protected override destroySelf(): void {
+    this.refreshIcon.dispose()
+    this.branchIcon.dispose()
     for (const badge of this.badges.values()) badge.dispose()
     super.destroySelf()
+  }
+
+  private drawSymbol(icon: WorkspaceGraphic, name: "refresh" | "menu" | "git", x: number, ink: string, background: string): boolean {
+    return icon.draw(x, this.y, 3, this.height, name + ink, (ctx, w, h) => {
+      const scale = Math.min(1, h / 25)
+      ctx.translate(w / 2, h / 2)
+      ctx.scale(scale, scale)
+      workspaceSymbol(ctx, name, 0, 0, ink)
+    }, background)
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
@@ -355,6 +703,7 @@ export class UsageBar extends WorkspaceSurface {
     const right = this.x + this.width
     const end = right - (this.width >= 10 ? 2 : 0)
     const dim = palette["header.branch"] ?? theme.dim
+    const icons = this.height >= 2 || this.nav.dockRows > 0
     let left = end
     let hint = ""
     const visible = new Set<UsageIcon>()
@@ -364,8 +713,11 @@ export class UsageBar extends WorkspaceSurface {
       const refresh = end - refreshCells
       const hover = this.button(refresh, this.y, refreshCells, "refreshUsage", this.height)
       if (hover) hint = t("Refresh")
-      const refreshInk = color(hover ? this.accent : palette["header.refresh"] ?? dim)
-      text(buf, refresh + Math.floor(refreshCells / 2), y, this.refreshing ? "…" : "↻", 1, refreshInk, bg, true)
+      const refreshInk = hover ? this.accent : palette["header.refresh"] ?? dim
+      const graphic = icons && refreshCells >= 3
+        ? this.drawSymbol(this.refreshIcon, this.refreshing ? "menu" : "refresh", refresh, refreshInk, background)
+        : this.refreshIcon.hide()
+      if (!graphic) text(buf, refresh + Math.floor(refreshCells / 2), y, this.refreshing ? "…" : "↻", 1, color(refreshInk), bg, true)
 
       const label = t("Usage")
       const labelCells = width(label) + 2
@@ -388,7 +740,7 @@ export class UsageBar extends WorkspaceSurface {
         const over = this.button(x, this.y, cells - 1, action, this.height)
         if (over) hint = title
         if (kind) {
-          const tint = kind === "claude" ? accentColor("coral") : kind === "antigravity" ? accentColor("blue") : fg
+          const tint = usageInk(kind, fg, currentTheme().type === "light")
           const ink = over ? this.accent : palette["header.usage"] ?? tint
           this.badges.get(kind)!.draw(buf, x, y, ink, background)
           visible.add(kind)
@@ -396,7 +748,7 @@ export class UsageBar extends WorkspaceSurface {
         } else x += text(buf, x, y, symbol, refresh - x, color(over ? this.accent : fg), bg, true) + 1
         x += text(buf, x, y, value, refresh - x, color(over ? this.accent : fg), bg, true) + 2
       }
-    }
+    } else this.refreshIcon.hide()
     for (const [kind, badge] of this.badges) if (!visible.has(kind)) badge.hide()
 
     if (hint && left - this.x >= width(hint) + 2) {
@@ -406,10 +758,14 @@ export class UsageBar extends WorkspaceSurface {
     const start = this.x + 3
     const room = Math.min(32, left - start - 2)
     if (this.branch && this.appearance.showBranch && room >= 6) {
-      const label = fit(this.nav.icons.glyph.scm + " " + this.branch, room)
+      const icon = icons && this.y >= this.pickerBottom && this.branchIcon.supported
+      const label = fit((icon ? "    " : this.nav.icons.glyph.scm + " ") + this.branch, room)
       const hover = this.button(start, this.y, width(label), "git", this.height)
-      text(buf, start, y, label, room, color(hover ? this.accent : dim), bg)
-    }
+      const ink = hover ? this.accent : dim
+      if (icon) this.drawSymbol(this.branchIcon, "git", start, ink, background)
+      else this.branchIcon.hide()
+      text(buf, start, y, label, room, color(ink), bg)
+    } else this.branchIcon.hide()
   }
 }
 
@@ -418,30 +774,56 @@ export class ChatWorkspace extends WorkspaceSurface {
   hasFocus = false
   context = ""
 
-  popup?: { left: number; top: number; width: number; height: number }
-
-  private unobstructed(x: number, y: number, w: number, h: number): boolean {
-    if (y < this.pickerBottom) return false
-    const p = this.popup
-    return !p || x + w <= p.left || y + h <= p.top || x >= p.left + p.width || y >= p.top + p.height
-  }
-
   private readonly edges: RoundedEnds
+  private glass?: ComposerGlass
+  private readonly placeholder: WorkspaceGraphic
+  private readonly providerLabel: WorkspaceGraphic
+  private readonly approval: WorkspaceGraphic
+  private readonly controls: WorkspaceGraphic
+  private readonly attachment: WorkspaceGraphic
   private readonly headline: WorkspaceGraphic
+  private readonly glassMark: WorkspaceGraphic
+  private readonly messageTools: WorkspaceGraphic
+  private readonly speakerLabels: WorkspaceGraphic[] = []
   private readonly actions: WorkspaceGraphic
   private readonly mark: WorkspaceIcon
   private readonly providerIcons = new Map<UsageIcon, WorkspaceIcon>()
   private readonly send: WorkspaceIcon
   private readonly stop: WorkspaceIcon
 
-  constructor(ctx: RenderContext, readonly sessions: Conversations, private readonly icons: Icons, action: (a: WorkspaceAction) => void) {
+  private readonly thumbnails?: ChatThumbnails
+  private readonly typography: ChatTypography
+
+  releaseThumbnails(): void { this.thumbnails?.finish() }
+
+  constructor(ctx: RenderContext, readonly sessions: Conversations, private readonly icons: Icons, action: (a: WorkspaceAction) => void, project?: ChatProject) {
     super(ctx, { flexGrow: 1 }, action)
+    if (icons.images && project) this.thumbnails = new ChatThumbnails(ctx, this, project)
+    this.typography = new ChatTypography(ctx, this)
     this.edges = new RoundedEnds(ctx, this, icons.images)
+    this.placeholder = new WorkspaceGraphic(ctx, this, icons.images)
+    this.providerLabel = new WorkspaceGraphic(ctx, this, icons.images)
+    this.controls = new WorkspaceGraphic(ctx, this, icons.images)
+    this.messageTools = new WorkspaceGraphic(ctx, this, icons.images)
+    this.attachment = new WorkspaceGraphic(ctx, this, icons.images)
+    this.approval = new WorkspaceGraphic(ctx, this, icons.images)
     this.headline = new WorkspaceGraphic(ctx, this, icons.images)
+    this.glassMark = new WorkspaceGraphic(ctx, this, icons.images)
     this.actions = new WorkspaceGraphic(ctx, this, icons.images)
     this.mark = new WorkspaceIcon(ctx, this, "mark", icons.images)
     this.send = new WorkspaceIcon(ctx, this, "send", icons.images)
     this.stop = new WorkspaceIcon(ctx, this, "stop", icons.images)
+    this.startSelection = (x, y) => {
+      const chat = this.view ?? sessions.active
+      chat.selection.start(x, y)
+      this.requestRender()
+    }
+    this.dragSelection = (x, y, finish) => {
+      const chat = this.view ?? sessions.active
+      const scroll = chat.selection.drag(x, y, finish)
+      if (scroll) chat.scroll(scroll)
+      this.requestRender()
+    }
     this.onMouseScroll = (e) => {
       if (e.scroll?.direction !== "up" && e.scroll?.direction !== "down") return
       const chat = this.view ?? this.sessions.active
@@ -451,9 +833,20 @@ export class ChatWorkspace extends WorkspaceSurface {
   }
 
   protected override destroySelf(): void {
+    this.releaseThumbnails()
+    this.typography.dispose()
     for (const icon of this.providerIcons.values()) icon.dispose()
+    this.glass?.dispose()
     this.edges.dispose()
+    this.placeholder.dispose()
+    this.providerLabel.dispose()
+    this.attachment.dispose()
+    this.controls.dispose()
+    this.approval.dispose()
     this.headline.dispose()
+    this.glassMark.dispose()
+    this.messageTools.dispose()
+    for (const label of this.speakerLabels) label.dispose()
     this.actions.dispose()
     this.mark.dispose()
     this.send.dispose()
@@ -464,8 +857,19 @@ export class ChatWorkspace extends WorkspaceSurface {
   protected override renderSelf(buf: OptimizedBuffer): void {
     this.hits = []
     if (this.width < 4 || this.height < 1) {
+      this.releaseThumbnails()
+      this.typography.finish()
       this.edges.finish()
+      this.glass?.hide()
       this.headline.hide()
+      this.glassMark.hide()
+      this.messageTools.hide()
+      for (const label of this.speakerLabels) label.hide()
+      this.placeholder.hide()
+      this.providerLabel.hide()
+      this.attachment.hide()
+      this.controls.hide()
+      this.approval.hide()
       this.actions.hide()
       for (const icon of this.providerIcons.values()) icon.hide()
       this.mark.hide()
@@ -483,33 +887,53 @@ export class ChatWorkspace extends WorkspaceSurface {
     const offset = a.chatAlign === "left" ? margin : a.chatAlign === "right" ? this.width - w - margin : Math.floor((this.width - w) / 2)
     const x = this.x + offset
     const chat = this.view ?? this.sessions.active
-    const footer = this.height >= 10 ? 5 + Math.min(a.composerMargin, this.height - 8) : this.height >= 4 ? 2 : 1
-    const rows = this.height - footer
+    // Count the usage row and the Dock's own inset toward the bottom gap.
+    const aboveDock = a.toolbar === "dock" && this.parent && this.y + this.height === this.parent.y + this.parent.height
+    const gap = aboveDock ? Math.max(0, a.composerMargin - 2) : a.composerMargin
+    const panel = this.height >= 10 && w >= 18
+    const footer = panel ? 5 + Math.min(gap, this.height - 8) : this.height >= 4 ? 2 : 1
+    // Grow the field upward, keeping the controls and Dock fixed.
+    const inputRows = Math.min(chat.input.lineCount, 4, Math.max(1, this.height - footer - 1))
+    const rows = this.height - footer - (inputRows - 1)
     let top = this.y + rows
     const welcome = !chat.entries.length && a.showMascot && rows >= 10 && w >= 18
     if (!chat.entries.length && rows >= 6 && a.welcomePosition === "center") top = this.y + Math.floor(rows / 2) + (welcome ? 2 : 0)
     const title = t("What would you like to work on?")
     const titleInk = palette["chat.foreground"] ?? theme.bright
-    const hero = welcome && a.showPlaceholder && w >= 42 && top >= this.y + 11 && this.unobstructed(x, top - 10, w, 10)
-      ? this.headline.draw(x, top - 4, w, 3, [title, background, titleInk].join("|"), (ctx, width, height) => {
-          ctx.fillStyle = background
-          ctx.fillRect(0, 0, width, height)
-          ctx.textAlign = "center"
-          ctx.font = font(26, 700)
-          ctx.fillStyle = titleInk
-          ctx.fillText(title, width / 2, height / 2, width - 24)
-        })
-      : this.headline.hide()
-    const markY = top - (hero ? 10 : 7)
-    if (welcome && this.unobstructed(x + Math.floor(w / 2) - 6, markY, 12, 5)) {
-      const style = a.iconStyles?.mark ?? a.iconStyle
-      this.mark.style(style === "puppy" || style === "cat" || style === "folded" ? style : "line")
-      this.mark.draw(buf, x + Math.floor(w / 2) - 6, markY, palette["chat.mark"] ?? this.accent, background)
-    } else this.mark.hide()
+    const style = a.iconStyles?.mark ?? a.iconStyle
+    this.mark.style(style === "solid" || style === "duo" ? "line" : style)
+    const showTitle = welcome && a.showPlaceholder && w >= 42 && top >= this.y + 11
+    const glass = palette.glass
+    const titleWidth = Math.min(w, Math.max(42, width(title) * 2 + 4))
+    const titleX = x + Math.floor((w - titleWidth) / 2)
+    if (showTitle && this.unobstructed(titleX, top - 4, titleWidth, 3)) {
+      this.headline.draw(titleX, top - 4, titleWidth, 3, [title, titleInk].join("|"), (ctx, width, height) => {
+        ctx.textAlign = "center"
+        ctx.font = font(26, 700)
+        ctx.fillStyle = titleInk
+        ctx.fillText(title, width / 2, height / 2, width - 24)
+      }, background)
+    } else this.headline.hide()
+    const markX = x + Math.floor(w / 2) - 6
+    const markY = top - (showTitle ? 10 : 7)
+    const markInk = palette["chat.mark"] ?? this.accent
+    const visibleMark = welcome && this.unobstructed(markX, markY, 12, 5)
+    const glassIcon = visibleMark && glass && !currentTheme().icons.mark && !a.iconStyles?.mark && style === "line"
+      ? this.glassMark.draw(markX, markY, 12, 5, markInk + glass, (ctx, width, height) => {
+          glassWelcome(ctx, width, height, markInk, glass)
+        }, background)
+      : this.glassMark.hide()
+    if (visibleMark && !glassIcon) this.mark.draw(buf, markX, markY, markInk, background)
+    else this.mark.hide()
+    let speakers = 0
+    let toolsVisible = false
+    let messageHint = ""
     if (chat.entries.length) {
       const padding = rows > 10 ? 2 : 0
-      const pad = Math.min(a.messagePadding, Math.floor((w - 1) / 2))
-      const room = w - 2 * pad
+      const toolsX = Math.min(x + w, this.x + this.width - 6)
+      const body = w >= 18 ? toolsX - x : w
+      const pad = Math.min(a.messagePadding, Math.floor((body - 1) / 2))
+      const room = body - 2 * pad
       const ink = {
         user: palette["chat.userForeground"] ?? theme.bright,
         agent: palette["chat.foreground"] ?? theme.fg,
@@ -520,12 +944,20 @@ export class ChatWorkspace extends WorkspaceSurface {
         error: palette["chat.error"] ?? theme.error,
         hint: theme.dim,
       }
-      const lines = chat.visible(room, rows - padding, Date.now(), rows > 10, a)
+      const lines = chat.visible(room, rows - padding, Date.now(), rows > 10, {
+        ...a, workspace: true, preview: room >= 12 && this.headline.supported ? this.thumbnails?.available : undefined,
+      })
+      const firstY = this.y + Math.floor(padding / 2)
+      chat.selection.frame(chat.firstVisibleRow, firstY, room)
+      // Keep the buttons at the first visible row while the pointer moves
+      // anywhere in this message, including the path to the buttons.
+      const hoveredEntry = this.hover && w >= 18 && this.hovered(x, firstY, toolsX + 6 - x, lines.length)
+        ? lines[this.hover.y - firstY]?.entry : undefined
       // One bubble per prompt, including wrapped lines and intentional blank lines.
       let bubbleEnd = 0
       let bubbleWidth = 0
       lines.forEach((line, i) => {
-        const y = this.y + Math.floor(padding / 2) + i
+        const y = firstY + i
         const user = line.style === "user"
         const bubble = user && a.userBubble
         const back = bubble ? color(palette["chat.userBackground"] ?? theme.treeSelected) : bg
@@ -556,17 +988,79 @@ export class ChatWorkspace extends WorkspaceSurface {
           }
         }
         const at = x + indent + pad
+        const selected = chat.selection.row(at, line)
+        if (line.thumbnail) {
+          const { source, offset } = line.thumbnail
+          const count = Math.min(THUMBNAIL_ROWS - offset, lines.length - i)
+          if ((!i || !offset) && this.unobstructed(at, y, room, count)) {
+            const size = this.thumbnails?.show(source, at, y, room, offset, count)
+            if (size) {
+              const action = "path" in source ? { openFile: { path: source.path } }
+                : "svg" in source ? { openSvg: source.svg } : { openPicture: source }
+              this.button(at, y, size.cols, action, size.rows)
+            }
+          }
+          return
+        }
+        for (const { start, cells, file } of line.files ?? []) {
+          if (this.button(at + start, y, cells, { openFile: file })) messageHint = file.path
+        }
+        if (line.entry && line.entry === hoveredEntry && !toolsVisible && this.unobstructed(toolsX, y, 6, 1)) {
+          toolsVisible = true
+          const copy = this.button(toolsX, y, 3, { message: "copy", entry: line.entry })
+          const add = this.button(toolsX + 3, y, 3, { message: "add", entry: line.entry })
+          if (copy || add) messageHint = copy ? t("Copy") : t("Add to Chat")
+          const addInk = add ? this.accent : ink.note
+          const copyInk = copy ? this.accent : ink.note
+          if (!this.messageTools.draw(toolsX, y, 6, 1, copyInk + addInk, ctx => messageIcons(ctx, copyInk, addInk), background)) {
+            text(buf, toolsX + 1, y, "⧉", 2, color(copyInk), bg)
+            text(buf, toolsX + 4, y, "+", 1, color(addInk), bg, true)
+          }
+        }
         const hovered = line.style === "tool" && this.button(at, y, length, "tools")
+        const typography = !selected?.value && this.headline.supported && this.typography.applies(line.text, a)
+          && this.unobstructed(at, y, length, 1) ? this.typography : undefined
         if (line.style === "working" && line.text === chat.provider && room >= 12) {
           const provider = usageIcon(chat.provider)
+          const cells = Math.min(room, length + 5)
+          const mark = provider && usageInk(provider, ink.agent, currentTheme().type === "light")
+          const label = this.speakerLabels[speakers] ??= new WorkspaceGraphic(this._ctx, this, this.icons.images)
+          speakers++
+          if (!this.unobstructed(at, y, cells, 1)) label.hide()
+          else if (label.draw(at, y, cells, 1, [line.text, ink.working, mark].join("|"), (ctx, w) => {
+            if (provider && mark) usageLogo(ctx, provider, 9, 9, mark, 16)
+            ctx.fillStyle = ink.working
+            ctx.font = font(14, 650)
+            const left = provider ? 23 : 0
+            ctx.fillText(fitGraphicText(ctx, line.text, w - left), left, 9)
+          }, background)) return
           const prefix = provider ? usageGlyphs[provider][0]!.trim() : "●"
-          text(buf, at, y, prefix, 1, color(ink.working), bg)
+          text(buf, at, y, prefix, 1, color(mark ?? ink.working), bg)
           text(buf, at + 2, y, line.text, room - 2, color(ink.working), bg, true)
-        } else text(buf, at, y, line.text, room, color(hovered ? this.accent : ink[line.style]), back, line.style === "working")
+        } else if (line.markdown) {
+          paintChatMarkdown(buf, at, y, room, line.markdown, color(ink.agent), back, typography)
+        } else {
+          const foreground = color(hovered ? this.accent : ink[line.style])
+          const strong = line.style === "working"
+          text(buf, at, y, line.text, room, foreground, back, strong)
+          typography?.draw(at, y, fit(line.text, room), foreground, back, strong ? TextAttributes.BOLD : 0, { links: line.files })
+        }
+        if (selected?.value) {
+          text(buf, at + selected.left, y, selected.value, room - selected.left,
+            color(theme.listSelectionFg), color(theme.treeSelectedFocused))
+        }
       })
     }
-    this.composer(buf, x, top, w, footer, hero)
-    if (!chat.entries.length && !chat.input.text && a.showQuickActions && top + 7 < this.y + this.height) {
+    this.thumbnails?.finish()
+    for (let i = speakers; i < this.speakerLabels.length; i++) this.speakerLabels[i]!.hide()
+    if (!toolsVisible) this.messageTools.hide()
+    if (messageHint && rows > 10) {
+      const hint = fit(messageHint, w)
+      text(buf, x + w - width(hint), top - 1, hint, width(hint), color(this.accent), bg)
+    }
+    this.composer(buf, x, top, w, inputRows, panel, showTitle && this.headline.supported)
+    this.typography.finish()
+    if (!chat.entries.length && !chat.hasDraft && a.showQuickActions && top + 7 < this.y + this.height) {
       this.shortcuts(buf, x, top + 6, w)
     } else this.actions.hide()
     this.edges.finish()
@@ -599,18 +1093,21 @@ export class ChatWorkspace extends WorkspaceSurface {
       next += cells + 2
     }
     const graphic = this.unobstructed(at, y, total, 2)
-      ? this.actions.draw(at, y, total, 2, [items[0].name, items[2].name, surface, background, hovered, ink, this.accent, hover].join("|"), (ctx, width, height) => {
+      ? this.actions.draw(at, y, total, 2, [items[0].name, items[2].name, surface, background, hovered, ink, this.accent, hover, palette.glass].join("|"), (ctx, width, height) => {
           ctx.fillStyle = background
           ctx.fillRect(0, 0, width, height)
           let x = 0
-          ctx.textAlign = "center"
-          ctx.font = font(14, 550)
+          ctx.textAlign = "left"
+          ctx.font = font(15, 550)
           items.forEach((item, i) => {
             const button = lengths[i]! * 9
-            roundedBox(ctx, x, 1, button, height - 2, 16, i === hover ? hovered : surface)
-            ctx.fillStyle = i === hover ? this.accent : ink
-            const icon = i === 1 ? "⑂" : item.icon
-            ctx.fillText(icon + "  " + item.name, x + button / 2, height / 2, button - 18)
+            surfaceBox(ctx, x, 1, button, height - 2, 16, i === hover ? hovered : surface, palette.glass)
+            const tint = i === hover ? this.accent : ink
+            const textWidth = Math.min(button - 44, ctx.measureText(item.name).width)
+            const left = x + (button - textWidth - 28) / 2
+            workspaceSymbol(ctx, item.action, left + 10, height / 2, tint)
+            ctx.fillStyle = tint
+            ctx.fillText(item.name, left + 28, height / 2, textWidth)
             x += button + 18
           })
         })
@@ -627,64 +1124,233 @@ export class ChatWorkspace extends WorkspaceSurface {
     })
   }
 
-  private composer(buf: OptimizedBuffer, x: number, top: number, w: number, rows: number, hero: boolean): void {
+  anchor(action: WorkspaceAction) {
+    const hit = this.hits.find(item => item.action === action)
+    if (hit) {
+      const composer = this.hits.find(item => item.action === "chat")
+      return { x: hit.x, y: composer?.y ?? hit.y, width: hit.cells }
+    }
+    return { x: this.x, y: this.y + Math.max(0, this.height - 3), width: this.width }
+  }
+
+  private composerTools(buf: OptimizedBuffer, chat: Chat, end: number, y: number, room: number, panel: boolean, surface: string): number {
+    if (room < 5) {
+      this.controls.hide()
+      return 0
+    }
+    const ratio = contextRatio(chat.contextUsage)
+    const percent = contextPercent(ratio)
+    const voice = room >= 10
+    const contextWidth = percent && room >= 14 ? 9 : 5
+    const cols = contextWidth + (voice ? 5 : 0)
+    const x = end - cols
+    const top = panel ? y - 1 : y
+    const dim = currentTheme().workspace["composer.provider"] ?? theme.dim
+    const hover = this.button(x, top, contextWidth, "chatContext", panel ? 2 : 1)
+    const ink = ratio !== undefined && ratio >= 1 ? theme.error
+      : hover || ratio !== undefined || chatContext(chat).summary().enabled ? this.accent : dim
+    const voiceHover = voice && this.button(x + contextWidth, top, 5, "voice", panel ? 2 : 1)
+    const mic = chat.voiceLabel ? "recording" : "voice"
+    const micInk = chat.voiceLabel ? theme.error : voiceHover ? this.accent : dim
+    const painted = panel && this.unobstructed(x, top, cols, 2)
+      ? this.controls.draw(x, top, cols, 2, [ratio, ink, mic, micInk].join("|"), ctx => {
+          drawContextRing(ctx, contextWidth > 5 ? 17 : 22, 21, 10, ink, ratio)
+          if (contextWidth > 5) {
+            ctx.fillStyle = ink
+            ctx.font = font(14, 600)
+            ctx.fillText(percent, 34, 21, 44)
+          }
+          if (voice) workspaceSymbol(ctx, mic, contextWidth * 9 + 22, 21, micInk)
+        }, surface)
+      : this.controls.hide()
+    if (!painted) {
+      const label = contextWidth > 5 ? "◯ " + percent : percent || "◌"
+      const offset = Math.max(0, Math.floor((contextWidth - width(label)) / 2))
+      text(buf, x + offset, y, label, contextWidth - offset, color(ink), color(surface))
+      if (voice) text(buf, x + contextWidth + 2, y, chat.voiceLabel ? "■" : "◉", 2, color(micInk), color(surface))
+    }
+    return cols
+  }
+
+  private approvalButton(buf: OptimizedBuffer, chat: Chat, x: number, y: number, room: number, panel: boolean, surface: string): number {
+    if (room < 5 || chat.providerId === "custom") {
+      this.approval.hide()
+      return 0
+    }
+    const top = panel ? y - 1 : y
+    const over = this.button(x, top, 5, "approval", panel ? 2 : 1)
+    const mode = chat.options.approval
+    const ink = mode === "full" ? theme.error : over || mode === "auto" ? this.accent : currentTheme().workspace["composer.provider"] ?? theme.dim
+    const painted = panel && this.unobstructed(x, top, 5, 2)
+      ? this.approval.draw(x, top, 5, 2, ink, ctx => workspaceSymbol(ctx, "approval", 22, 21, ink), surface)
+      : this.approval.hide()
+    if (!painted) text(buf, x + 2, y, mode === "full" ? "!" : "⬡", 2, color(ink), color(surface))
+    return 5
+  }
+
+  private attachmentButton(buf: OptimizedBuffer, chat: Chat, x: number, y: number, room: number, panel: boolean, surface: string): number {
+    if (room < 3) {
+      this.attachment.hide()
+      return 0
+    }
+    const count = chat.files.count + chat.images.count
+    const photo = !!chat.images.count && !chat.files.count
+    const label = count ? count + " " + chat.attachments.join(", ") : ""
+    const cols = Math.min(room, count ? Math.min(24, width(label) + 5) : 5)
+    const top = panel ? y - 1 : y
+    const over = this.button(x, top, cols, "images", panel ? 2 : 1)
+    const ink = over || count ? this.accent : currentTheme().workspace["composer.provider"] ?? theme.dim
+    const caption = count && cols < 8 ? String(count) : fit(label, cols - 5)
+    const painted = panel && cols >= 5 && this.unobstructed(x, top, cols, 2)
+      ? this.attachment.draw(x, top, cols, 2, [ink, caption, photo].join("|"), (ctx, w) => {
+          ctx.strokeStyle = ctx.fillStyle = ink
+          ctx.lineWidth = 2
+          ctx.lineCap = ctx.lineJoin = "round"
+          ctx.beginPath()
+          if (photo) {
+            ctx.roundRect(10, 11, 22, 19, 4)
+            ctx.moveTo(11, 26)
+            ctx.lineTo(17, 20)
+            ctx.lineTo(21, 24)
+            ctx.lineTo(25, 20)
+            ctx.lineTo(31, 26)
+            ctx.stroke()
+            ctx.beginPath()
+            ctx.arc(25, 16, 1.8, 0, 2 * Math.PI)
+            ctx.fill()
+          } else {
+            ctx.lineWidth = 2.4
+            ctx.moveTo(30, 18)
+            ctx.lineTo(19, 29)
+            ctx.bezierCurveTo(12, 36, 3, 26, 10, 19)
+            ctx.lineTo(21, 8)
+            ctx.bezierCurveTo(26, 3, 33, 10, 28, 15)
+            ctx.lineTo(17, 26)
+            ctx.bezierCurveTo(14.5, 28.5, 11.5, 25, 14, 22.5)
+            ctx.lineTo(24, 12.5)
+            ctx.stroke()
+          }
+          if (caption) {
+            ctx.font = font(14, 600)
+            ctx.fillText(caption, 37, 21, w - 38)
+          }
+        }, surface)
+      : this.attachment.hide()
+    if (!painted) text(buf, x + 1, y, (chat.files.count ? "▤" : "▧") + (count ? " " + caption : ""), cols - 1, color(ink), color(surface))
+    return cols
+  }
+
+  private composer(buf: OptimizedBuffer, x: number, top: number, w: number, inputRows: number, panel: boolean, hero: boolean): void {
     const chat = this.view ?? this.sessions.active
     const a = this.appearance
     const palette = currentTheme().workspace
-    const panel = rows >= 5 && w >= 18
+    const rows = inputRows + (panel ? 4 : this.height >= 4 ? 1 : 0)
     const y = top + (panel ? 1 : 0)
     const n = a.showSendButton ? (panel ? 9 : Math.min(5, w)) : 0
     const pad = panel ? Math.min(a.composerPadding, Math.floor((w - n - 1) / 2)) : 0
     const inside = w - pad - (panel ? Math.max(pad, n) : 0)
     const surface = palette["composer.background"] ?? (currentTheme().type === "dark" ? theme.input : theme.panel)
     const bg = color(surface)
-    fill(buf, x, top, w, panel ? 5 : rows, bg)
-    const rounded = panel && pad >= 2 && this.unobstructed(x, top, w, 5) && this.edges.draw(x, top, w, 5, surface, palette["chat.background"] ?? theme.bg)
-    if (!rounded && panel && pad > 0 && this.hasFocus) outline(buf, x, top, w, 5, color(palette.border ?? theme.border), bg)
-    const view = chat.input.view(inside)
+    fill(buf, x, top, w, rows, bg)
+    const outside = palette["chat.background"] ?? theme.bg
+    const canFrame = panel && pad >= 2 && this.unobstructed(x, top, w, rows)
+    const sendX = x + w - (panel ? Math.max(pad, n) : n)
+    const sendHover = panel && a.showSendButton && this.hovered(sendX, top, n, rows)
+    const help = sendHover ? (chat.running ? t("Stop") : t("Send")) : ""
+    const glass = canFrame && palette.glass && this.placeholder.supported
+      ? (this.glass ??= new ComposerGlass(this._ctx, this)).draw(x, top, w, surface, outside, palette.glass, help, palette["composer.foreground"] ?? theme.bright, rows)
+      : this.glass?.hide()
+    const rounded = glass || (canFrame && this.edges.draw(x, top, w, rows, surface, outside))
+    if (!rounded && panel && pad > 0 && this.hasFocus) outline(buf, x, top, w, rows, color(palette.border ?? theme.border), bg)
+    const view = chat.input.visible(inside, inputRows)
     const askAgent = a.showProvider && (!panel || hero)
-    const placeholder = !a.showPlaceholder ? "" : askAgent ? t("Ask {0}", chat.provider) : t("What would you like to work on?")
-    const inputInk = view.text ? palette["composer.foreground"] ?? theme.bright : palette["composer.placeholder"] ?? theme.dim
-    text(buf, x + pad, y, view.text || placeholder, inside, color(inputInk), bg)
-    if (this.hasFocus) this._ctx.setCursorPosition(x + pad + view.cursor + 1, y + 1, true)
-    const largeSend = a.showSendButton && panel && this.unobstructed(x + w - n + 1, top + 1, 6, 3)
+    const placeholder = !a.showPlaceholder || !chat.input.empty ? "" : askAgent ? t("Ask {0}", chat.provider) : t("What would you like to work on?")
+    const inputInk = !chat.input.empty ? palette["composer.foreground"] ?? theme.bright : palette["composer.placeholder"] ?? theme.dim
+    const captions = panel && pad >= 2 && inside >= 18 && (this._ctx.terminalHeight ?? this.height) >= 15
+    const hint = captions && placeholder && this.unobstructed(x + pad, top, inside, 2)
+      ? this.placeholder.draw(x + pad + 1, glass ? y : top, inside - 1, glass ? 1 : 2, placeholder + inputInk, (ctx, width) => {
+          ctx.font = font(glass ? 15 : 16)
+          ctx.fillStyle = inputInk
+          ctx.fillText(placeholder, 0, glass ? 9 : 24, width)
+        }, surface)
+      : this.placeholder.hide()
+    if (!hint) view.lines.forEach((line, i) => {
+      const foreground = color(inputInk)
+      const cells = text(buf, x + pad, y + i, line || placeholder, inside, foreground, bg)
+      if (this.headline.supported && this.typography.applies(line, a) && this.unobstructed(x + pad, y + i, cells, 1)) {
+        const cursor = this.hasFocus && i === view.row ? view.cursor : undefined
+        this.typography.draw(x + pad, y + i, fit(line, inside), foreground, bg, 0, { cursor })
+      }
+    })
+    if (this.hasFocus) this._ctx.setCursorPosition(x + pad + view.cursor + 1, y + view.row + 1, true)
+    const sendY = top + Math.floor((rows - 3) / 2)
+    const largeSend = a.showSendButton && panel && this.unobstructed(sendX + 1, sendY, 6, 3)
     if (!largeSend || chat.running) this.send.hide()
     if (!largeSend || !chat.running) this.stop.hide()
-    const kind = a.showProvider && panel && inside >= 18 && this.unobstructed(x + pad, top + 3, 2, 1) ? usageIcon(chat.provider) : undefined
+    if (rows < 2) {
+      this.providerLabel.hide()
+      this.attachment.hide()
+      this.controls.hide()
+      this.approval.hide()
+    }
+    const kind = a.showProvider && panel && inside >= 18 ? usageIcon(chat.providerId) : undefined
     for (const [key, icon] of this.providerIcons) if (key !== kind) icon.hide()
     if (rows < 2) {
       this.button(x, top, w, "chat")
       return
     }
-    const base = top + (panel ? 3 : 1)
-    const sendX = x + w - (panel ? Math.max(pad, n) : n)
-    const overSend = a.showSendButton && this.button(sendX, panel ? top : base, n, chat.running ? "stop" : "send", panel ? 5 : 1)
+    const base = top + rows - (panel ? 2 : 1)
+    const overSend = a.showSendButton && this.button(sendX, panel ? top : base, n, chat.running ? "stop" : "send", panel ? rows : 1)
     const ink = chat.running ? palette["composer.stop"] ?? theme.error : overSend ? theme.bright : palette["composer.send"] ?? this.accent
     const icon = chat.running ? this.stop : this.send
-    if (largeSend) icon.draw(buf, sendX + 1, top + 1, ink, surface)
+    if (largeSend) icon.draw(buf, sendX + 1, sendY, ink, surface)
     else if (a.showSendButton) text(buf, sendX, base, chat.running ? "  ■  " : "  ↑  ", n, color(ink), bg, true)
-    const lead = kind ? 3 : 0
-    const providerRoom = sendX - x - pad - lead
-    const label = a.showProvider ? fit(chat.provider + "  ▾", providerRoom) : ""
-    const over = !!label && this.button(x + pad, base - (panel ? 1 : 0), width(label) + lead, "provider", panel ? 2 : 1)
-    this.button(x, top, w, "chat", panel ? 5 : rows)
+    const toolRoom = Math.max(0, sendX - x - pad - (a.showProvider ? Math.min(18, Math.ceil((sendX - x - pad) / 2)) : 0))
+    const tools = this.composerTools(buf, chat, sendX, base, toolRoom - 10, panel, surface)
+    const fileRoom = toolRoom - tools
+    const files = this.attachmentButton(buf, chat, x + pad, base, fileRoom >= 10 ? fileRoom - 5 : fileRoom, panel, surface)
+    const shield = this.approvalButton(buf, chat, x + pad + files, base, fileRoom - files, panel, surface)
+    const left = x + pad + files + shield
+    const right = sendX - tools
+    const graphic = captions && a.showProvider && this.providerLabel.supported
+    const lead = kind ? (graphic ? (chat.accountId ? 5 : 4) : 3) : 0
+    const providerRoom = Math.max(0, right - left - lead)
+    const name = chat.options.model ?? chat.provider
+    const effort = chat.options.effort ? " " + effortLabel(chat.options.effort) : ""
+    const speed = chat.options.speed === "fast" ? " ⚡" : ""
+    const label = a.showProvider ? fit(name + effort + speed + "  ▾", providerRoom) : ""
+    const cells = Math.min(right - left, width(label) + lead)
+    const start = right - cells
+    const over = !!label && this.button(start, base - (panel ? 1 : 0), cells, "modelOptions", panel ? 2 : 1)
+    this.button(x, top, w, "chat", rows)
     const providerInk = over ? this.accent : palette["composer.provider"] ?? theme.fg
-    if (kind) {
+    const painted = graphic && this.unobstructed(start, base - 1, cells, 2)
+      ? this.providerLabel.draw(start, base - 1, cells, 2, [kind, label, providerInk, chat.accountId, chat.accountLabel].join("|"), (ctx, width) => {
+          if (kind) {
+            const logoInk = usageInk(kind, palette["composer.foreground"] ?? theme.bright, currentTheme().type === "light")
+            usageLogo(ctx, kind, 13, 21, logoInk, 24)
+            if (chat.accountId) accountBadge(ctx, 25, 27, chat.accountId, chat.accountLabel ?? "", surface, 14)
+          }
+          ctx.fillStyle = providerInk
+          ctx.font = font(16, 600)
+          ctx.fillText(label, lead * 9, 22, width - lead * 9)
+        }, surface)
+      : this.providerLabel.hide()
+    if (kind && painted) this.providerIcons.get(kind)?.hide()
+    if (kind && !painted) {
       let badge = this.providerIcons.get(kind)
       if (!badge) {
         badge = new WorkspaceIcon(this._ctx, this, kind, this.icons.images)
         this.providerIcons.set(kind, badge)
       }
-      badge.draw(buf, x + pad, base, providerInk, surface)
+      badge.draw(buf, start, base, providerInk, surface, !this.unobstructed(start, base, 2, 1))
     }
-    const provider = lead + text(buf, x + pad + lead, base, label, providerRoom, color(providerInk), bg)
-    if (this.context && a.showContext) {
-      const at = x + pad + (provider ? provider + 2 : 0)
-      text(buf, at, base, "@ " + this.context, sendX - at - 1, color(palette["composer.context"] ?? theme.dim), bg)
+    if (!painted) text(buf, start + lead, base, label, providerRoom, color(providerInk), bg)
+    if (this.context && a.showContext && chatContext(chat).includeFile && start - left > 4) {
+      text(buf, left + 1, base, "@ " + this.context, start - left - 2, color(palette["composer.context"] ?? theme.dim), bg)
     }
-    if (panel && overSend) {
-      const help = chat.running ? t("Stop") : t("Send")
+    if (help) {
       text(buf, x + w - pad - Math.min(inside, width(help)), base + 1, help, inside, color(ink), bg)
-    } else if (panel && over) text(buf, x + pad, base + 1, t("Agents"), inside, color(theme.dim), bg)
+    }
   }
 }

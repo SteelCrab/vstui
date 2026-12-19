@@ -4,7 +4,7 @@ import type { ModelUsage } from "./model-usage"
 import { pickMenu, type MenuHost, type Item } from "./menu-host"
 import type { AccountProvider, ProviderAccount, ProviderAccounts } from "./provider-accounts"
 import type { TaskTerminalSpec } from "./task-runner"
-import { usageIcon } from "./usage-icons"
+import { usageIcon, type UsageIcon } from "./usage-icons"
 
 interface AccountHost extends MenuHost {
   signIn(account: ProviderAccount): Promise<void>
@@ -16,16 +16,15 @@ interface AccountHost extends MenuHost {
 }
 
 const providers = { codex: "Codex", claude: "Claude" }
-const usageOnly = ["Antigravity", "Grok (xAI)", "OpenCode Go", "MiniMax", "Cursor", "GitHub Copilot", "GLM Coding Plan", "DeepSeek API"]
+const providerNames: Record<UsageIcon, string> = {
+  openai: providers.codex, claude: providers.claude, antigravity: "Antigravity", grok: "Grok (xAI)",
+  opencode: "OpenCode Go", minimax: "MiniMax", cursor: "Cursor", copilot: "GitHub Copilot",
+  glm: "GLM Coding Plan", deepseek: "DeepSeek API",
+}
 
 export function providerName(name: string): string {
-  switch (usageIcon(name)) {
-    case "openai": return "Codex"
-    case "claude": return "Claude"
-    case "copilot": return "GitHub Copilot"
-    case "antigravity": return "Antigravity"
-    default: return name
-  }
+  const kind = usageIcon(name)
+  return kind ? providerNames[kind] : name
 }
 
 /** The usage strip shows the primary window for each selected account. The account list shows every window. */
@@ -40,8 +39,12 @@ export function activeUsage(items: ModelUsage[], selected: Partial<Record<Accoun
   })
 }
 
+function quota(row: ModelUsage) {
+  return { window: row.window === "weekly" ? t("Weekly") : row.window ?? "", percent: row.percent }
+}
+
 function meter(row: ModelUsage): string {
-  const label = row.window === "weekly" ? t("Weekly") : row.window ?? ""
+  const label = quota(row).window
   const value = row.percent
   if (value === null) return (label + "  —").trim()
   const filled = Math.round(value / 12.5)
@@ -72,11 +75,14 @@ export function signInCommand(account: ProviderAccount, directory: string, setti
 
 export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: ModelUsage[]): void {
   const pick = (title: string, items: Item[]) => pickMenu(host, title, items)
+  const manage = (title: string, items: Item[], icon: UsageIcon, profile?: ProviderAccount) =>
+    pick(title, items.map(item => ({ ...item, account: { kind: "action", icon, profile } })))
   const open = () => showAccounts(host, store, usage)
   const accounts = store.list()
   const rows: Item[] = []
   for (const provider of ["codex", "claude"] as const) {
     const name = providers[provider]
+    const icon = provider === "codex" ? "openai" : "claude"
     const current = store.active(provider)
     const profiles = accounts.filter(account => account.provider === provider)
     const add = () => host.input(t("Account name"), async label => {
@@ -100,21 +106,21 @@ export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: 
           { label: t("Remove Account"), run: () => { store.remove(account.id); host.changed(); open() } },
         ]) })
       }
-      pick(label, items)
+      manage(label, items, icon, account)
     }
     for (const account of [undefined, ...profiles]) {
       const active = account?.id === current?.id
       const quotas = usage.filter(item => providerName(item.name) === name && item.accountId === account?.id)
       const label = account?.label ?? t("System default")
-      rows.push({
-        label: (active ? "●  " : "   ") + name + "  ·  " + label,
-        detail: active ? t("Active") : undefined, keys: quotas[0] && meter(quotas[0]), run: () => actions(account),
+      for (const row of quotas.length ? quotas : [null]) rows.push({
+        label: name + "  ·  " + label, detail: active ? t("Active") : undefined,
+        account: { kind: "profile", icon, profile: account, active, quota: row ? quota(row) : undefined },
+        keys: row ? meter(row) : undefined, run: () => actions(account),
       })
-      for (const row of quotas.slice(1)) rows.push({ label: "    " + name, keys: meter(row), run: () => actions(account) })
     }
-    rows.push({ label: "+  " + name + "  ·  " + t("Add Account"), detail: String(profiles.length), run: add })
+    rows.push({ label: name + "  ·  + " + t("Add Account"), account: { kind: "add", icon }, detail: String(profiles.length), run: add })
   }
-  const names = new Set([...usageOnly, ...usage.filter(row => !row.accountId).map(row => providerName(row.name))])
+  const names = new Set([...Object.values(providerNames), ...usage.filter(row => !row.accountId).map(row => providerName(row.name))])
   for (const name of names) {
     if (name === "Codex" || name === "Claude") continue
     const quotas = usage.filter(item => providerName(item.name) === name && !item.accountId)
@@ -122,13 +128,14 @@ export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: 
       const agy = name === "Antigravity"
       rows.push({
         label: name, detail: agy ? t("System default") : t("Usage only"), keys: row ? meter(row) : "—",
-        run: agy ? () => pick("Antigravity", [
+        account: { kind: "usage", icon: usageIcon(name), quota: row ? quota(row) : undefined },
+        run: agy ? () => manage("Antigravity", [
           { label: t("Refresh"), run: host.antigravityUsage },
           { label: t("Sign In"), detail: t("System default"), run: host.antigravityLogin },
-        ]) : host.refresh,
+        ], "antigravity") : host.refresh,
       })
     }
   }
-  rows.push({ label: "↻  " + t("Refresh"), run: host.refresh })
+  rows.push({ label: t("Refresh"), account: { kind: "refresh" }, run: host.refresh })
   pick(t("Search providers and accounts"), rows)
 }

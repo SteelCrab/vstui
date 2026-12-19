@@ -4,15 +4,19 @@
 
 | 메뉴 | 사용 방법 |
 | --- | --- |
-| Theme Presets | 아래의 12개 조합 중 하나를 고르면 편집 가능한 사용자 JSON을 만들고 적용합니다. |
+| Theme Presets | 아래의 26개 조합 중 하나를 고르면 편집 가능한 사용자 JSON을 만들고 적용합니다. |
 | Theme JSON | 사용자 테마를 열거나 밝은 기본 테마와 어두운 기본 테마 중 하나로 새 파일을 만듭니다. |
 | Color Theme | 기본 테마 또는 만든 테마를 선택합니다. `Ctrl+K` 다음 `Ctrl+T`로도 열 수 있습니다. |
-| Customize Chat | 아이콘 크기, 위치, 스타일, 강조색과 채팅 폭을 개인 설정에 저장합니다. |
+| Theme Colors | 테마 모양을 유지하면서 14가지 색 조합 중 하나를 미리 보고 복사본을 저장합니다. |
+| Dock | 설정에서 하단 Dock의 크기, 아이콘 간격, 정렬을 조절합니다. |
+| Create Theme with Agent | 설명을 입력하고 생성된 테마를 미리 본 뒤 선택한 경우에만 저장합니다. |
 | Create Icon with Agent | 아이콘을 설명하고 결과를 미리 봅니다. 적용을 선택하면 새 테마 파일에 아이콘을 저장합니다. |
 
 ## 원하는 스타일로 시작하기
 
 각 스타일에는 `Light`와 `Dark` 버전이 있습니다. 예를 들어 `Cat Light`와 `Cat Dark`는 같은 배치에 다른 색을 사용합니다.
+
+**설정 > 테마 색상**에서 **Gray**를 선택하면 회색 바탕에 명도 차이로 입력창과 말풍선을 구분합니다. **Black**은 밝은 테마에서 검정 강조색을 쓰고, 어두운 테마에서 순수 검정 배경(`#000000`)에 밝은 글자를 표시합니다.
 
 | 스타일 | 색과 배치 |
 | --- | --- |
@@ -22,6 +26,13 @@
 | Line | 차분한 회색과 청회색, 96칸 왼쪽 정렬 채팅과 말풍선 없는 메시지 |
 | Duo | 청록색과 산호색, 넓은 아이콘 간격과 90칸 채팅 |
 | Solid | 코발트색과 보라색, 가운데 도구 모음과 80칸 채팅 |
+| Coffee | 커피색과 민트색, 가운데 도구 모음과 입력 여백이 넓은 86칸 채팅 |
+| Penguin | 빙하색과 주황색, 위쪽 도구 모음과 100칸 채팅 |
+| Crab | 산호색과 청록색, 아래쪽 도구 모음과 82칸 채팅 |
+| Monkey | 초록색과 바나나색, 가운데 도구 모음과 78칸 채팅 |
+| Bear | 동그란 귀와 볼터치가 있는 곰, 꿀색과 장밋빛 포인트, 하단 Dock |
+| Sheep | 크림색 양털과 검은 얼굴의 양, 초록색과 연보라색 포인트, 하단 Dock |
+| Liquid Glass | 옅은 푸른색과 유리 표면을 표현한 테두리와 반사광 |
 
 직접 파일을 만들 때는 [밝은 예제 Daylight](daylight.json)나 [어두운 예제 Midnight](midnight.json)를 복사해도 됩니다. 두 파일 모두 색마다 별도 항목이 있습니다.
 
@@ -38,7 +49,11 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 
 배치마다 이름이 다른 테마 JSON을 만드세요. 예를 들어 대화용 테마에는 `"chatWidth": 76`과 `"chatAlign": "center"`를, 검토용 테마에는 `"chatWidth": 112`와 `"chatAlign": "left"`를 각각 `appearance`에 넣습니다. 채팅에서 사이드바 톱니바퀴를 누르고 **색 테마**에서 원하는 배치를 선택하세요. **테마 JSON**에서 각 파일을 수정할 수 있습니다.
 
-테마에 저장할 수 있는 항목은 아래 표에 있습니다. 현재 열린 두 대화의 분할 방향과 상세 사이드바 열림 상태는 테마를 저장해도 파일에 포함되지 않습니다.
+테마에 저장할 수 있는 항목은 아래 표에 있습니다. 대화의 분할 방향과 상세 사이드바 열림 상태는 테마 파일에 포함되지 않습니다.
+
+분할 화면은 **설정 > 레이아웃**에서 이름을 붙여 저장하세요. 현재 프로젝트의 탭, 분할 방향과 비율, 선택된 탭, 상세 사이드바 상태를 함께 복원합니다.
+
+`appearance.toolbar`를 `"dock"`으로 지정하면 본문 하단에 가로형 Dock이 표시됩니다. `colors`에서 `"vstui.glass": "#ffffff66"`을 지정하면 유리 표면처럼 빛이 반사되는 효과를 냅니다. 이 키를 지우면 효과가 꺼집니다.
 
 ## 작은 테마부터 만들기
 
@@ -54,6 +69,8 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
     "vstui.chat.userForeground": "#33201d"
   },
   "appearance": {
+    "fontFamily": "Apple SD Gothic Neo",
+    "fontScale": 110,
     "iconStyle": "cat",
     "iconStyles": { "git": "line", "mark": "folded" },
     "iconSize": 4,
@@ -94,19 +111,31 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 }
 ```
 
+## 글꼴 바꾸기
+
+**설정 > 글꼴**에서 첫 화면 제목, 탭, 설정 팝업과 에이전트 선택창의 그래픽 글꼴을 바꿀 수 있습니다. 위 예시는 이 컴퓨터에 설치된 `Apple SD Gothic Neo`로 글자를 원래 크기의 110%로 표시합니다. 한글과 영문을 함께 지원하는 글꼴을 고르면 두 언어의 모양을 맞추기 쉽습니다.
+
+글꼴 이름은 한 개만 입력하세요. 해당 글꼴이 없거나 일부 글자를 지원하지 않으면 시스템 글꼴을 함께 사용합니다. 글꼴 파일을 내려받지 않습니다. 채팅 본문과 입력창에도 지정한 글꼴과 크기를 적용합니다. 마크다운 코드, 선택한 줄, 커서 아래 글자와 일반 텍스트 화면은 터미널 글꼴을 따릅니다.
+
 ## 배치와 표시 항목
 
 `appearance` 안에 넣습니다. 크기는 터미널의 열과 행 단위이며, 화면이 작으면 공간에 맞춰 줄어듭니다. 사이드바는 항상 표시합니다.
 
 | 항목 | 허용값 | 기본값 |
 | --- | --- | --- |
-| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid` | `cat` |
+| `fontFamily` | 설치된 글꼴 이름 하나, 최대 96자 | 시스템 글꼴 |
+| `fontScale` | 85에서 120 사이의 정수, 퍼센트 단위 | 100 |
+| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `coffee`, `penguin`, `crab`, `monkey`, `bear`, `sheep` | `cat` |
 | `iconStyles` | `new`, `chats`, `chat`, `git`, `menu`, `mark` 중 원하는 항목을 위 스타일에 연결한 객체 | 공통 스타일 |
 | `iconOrder` | 다음 다섯 동작을 한 번씩 넣은 배열 | `["new","chats","chat","git","menu"]` |
-| `iconSize` | 2에서 4 | 2 |
+| `iconSize` | 2에서 4 | 160칸 40줄 이상이면 3, 그 외에는 2 |
 | `iconGap` | 0에서 5 | 1 |
 | `sidebarWidth` | 5에서 32 | 자동 |
-| `toolbar` | `top`, `center`, `bottom` | `top` |
+| `toolbar` | `top`, `center`, `bottom`, `dock` | `top` |
+| `dockSize` | 2에서 4 | `iconSize` |
+| `dockGap` | 0에서 5 | `iconGap` |
+| `dockAlign` | `left`, `center`, `right` | `center` |
+| `sidebarPosition` | Dock을 끌 때 복원할 위치 | 사용자 지정 위치 |
 | `accent` | `coral`, `blue`, `green`, `violet`, `gold`, `#rrggbb` | `vstui.accent` 또는 `coral` |
 | `headerHeight` | 1에서 5 | 3 |
 | `chatWidth` | 40에서 160 | 84 |
@@ -114,17 +143,19 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | `chatPadding` | 0에서 12 | 4 |
 | `messagePadding` | 0에서 8 | 2 |
 | `userAlign` | `left`, `right` | `right` |
+| `groupChatsByProject` | 프로젝트별 대화 묶기 | `true` |
+| `showAgentName` | 답변 위에 에이전트 이름과 아이콘 표시 | `false` |
 | `userBubble` | `true`, `false` | `true` |
 | `composerPadding` | 0에서 8 | 3 |
 | `composerMargin` | 0에서 6 | 1 |
 | `welcomePosition` | `center`, `bottom` | `center` |
 
-`iconOrder`의 마지막 동작은 아래쪽에 고정됩니다. `new`는 새 채팅, `chats`는 대화 목록, `chat`은 현재 대화, `git`은 변경 사항, `menu`는 메뉴입니다. `mark`는 빈 채팅의 첫 화면 아이콘입니다.
+세로 사이드바에서는 `iconOrder`의 마지막 동작이 아래쪽에 고정됩니다. `cat`과 `folded`는 탐색 버튼에 캐릭터를 표시합니다. 다른 동물과 커피는 첫 화면에만 표시합니다. `new`는 새 채팅, `chats`는 대화 목록, `chat`은 현재 대화, `git`은 변경 사항, `menu`는 메뉴입니다. `mark`는 빈 채팅의 첫 화면 아이콘입니다.
 
 다음 항목은 모두 기본값이 `true`입니다. 숨길 항목만 `false`로 바꾸세요.
 
 - 사이드바와 상단에는 `showBadge` 변경 개수, `showProject` 프로젝트, `showBranch` 브랜치가 있습니다.
-- 대화에는 `showMascot` 첫 화면 아이콘, `showQuickActions` 첫 화면 바로 가기, `showAgentName` 에이전트 이름이 있습니다.
+- 대화에는 `showMascot` 첫 화면 아이콘, `showQuickActions` 첫 화면 바로 가기가 있습니다.
 - 입력창에는 `showPlaceholder` 입력 안내, `showProvider` 제공자, `showContext` 첨부 정보, `showSendButton` 보내기 버튼이 있습니다.
 
 ## 아이콘 직접 그리기

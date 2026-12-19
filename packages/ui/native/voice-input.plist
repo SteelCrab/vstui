@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>dev.vstui.voice-input</string>
+  <key>CFBundleName</key>
+  <string>vstui Voice Input</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Capture your voice for a chat draft when you start recording.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Transcribe speech on this Mac into an editable chat draft.</string>
+</dict>
+</plist>

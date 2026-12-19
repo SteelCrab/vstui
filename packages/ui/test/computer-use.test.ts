@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { runComputerUse, type ComputerUseHost } from "../src/computer-use"
-import type { PickerItem } from "../src/picker"
+import { PickerModel, type PickerItem } from "../src/picker"
 import { tempDir } from "./temp"
 
 const browser = { name: "Safari", pid: 173, bundleId: "com.apple.Safari" }
@@ -45,7 +45,10 @@ class Picker implements ComputerUseHost {
       'appendFileSync(import.meta.dir + "/calls", JSON.stringify({args, stdin}) + "\\n")',
       'const data = await Bun.file(import.meta.dir + "/responses").json()',
       'if (!(args[1] in data)) process.exit(1)',
-      'console.log(JSON.stringify({ result: data[args[1]] }))',
+      'const response = data[args[1]]',
+      'if (response.stderr) console.error(response.stderr)',
+      'console.log(JSON.stringify(response.body))',
+      'process.exitCode = response.code',
     ].join("\n"))
     chmodSync(this.cli, 0o755)
     this.reply("list-apps", { apps: [editor, browser] })
@@ -54,7 +57,11 @@ class Picker implements ComputerUseHost {
   }
 
   reply(command: string, result: unknown): void {
-    this.replies.set(command, result)
+    this.respond(command, { ok: true, result })
+  }
+
+  respond(command: string, body: unknown, code = 0, stderr = ""): void {
+    this.replies.set(command, { body, code, stderr })
     writeFileSync(join(this.dir, "responses"), JSON.stringify(Object.fromEntries(this.replies)))
   }
 
@@ -127,6 +134,120 @@ describe("Computer Use", () => {
     await ui.choose(0)
     await ui.choose(1)
     expect(ui.calls).toHaveLength(3)
+  })
+
+  test("an approved browser click rechecks the window and sends the selected sparse index only once", async () => {
+    const ui = new Picker()
+    ui.reply("click", { action: { delivery: "background", verification: { state: "verified" } } })
+    await ui.inspect()
+    await ui.select("#102 ")
+    await ui.select("Click")
+    expect(ui.calls).toHaveLength(3)
+    await Promise.all([ui.choose(1), ui.choose(1)])
+    const calls = ui.calls
+    expect(calls.map(call => call.args[1])).toEqual(["list-apps", "list-windows", "get-app-state", "get-app-state", "click"])
+    expect(calls[3]!.args).toEqual(calls[2]!.args)
+    expect(calls[4]!.args).toEqual(["computer", "click", "--app", "pid:173", "--window-id", "29", "--session",
+      calls[2]!.args[7]!, "--no-screenshot", "--element-index", "102", "--environment", "local", "--json"])
+    expect(calls.every(call => !call.stdin)).toBe(true)
+    expect(ui.notice).toEqual(["Action verified.", false])
+  })
+
+  test("a cancelled native text edit sends neither an action nor the preview text", async () => {
+    const ui = new Picker(editor)
+    await ui.inspect()
+    await ui.select("#21 ")
+    await ui.select("Set Value")
+    await ui.enter("sample  text")
+    expect(ui.labels.join(" ")).toContain("sample  text")
+    await ui.select("Cancel")
+    await ui.choose(1)
+    expect(ui.calls.map(call => call.args[1])).toEqual(["list-apps", "list-windows", "get-app-state"])
+    expect(ui.calls.every(call => !call.stdin)).toBe(true)
+    expect(ui.drafts).toEqual([])
+  })
+
+  test("filtering the browser menus keeps the original window and text field IDs", async () => {
+    const ui = new Picker()
+    const picker = new PickerModel()
+    const select = async (query: string) => {
+      picker.showList(ui.title, ui.items)
+      picker.input.set(query)
+      picker.setItems(picker.filterList())
+      const item = picker.current()
+      if (!item) throw new Error("Missing match for " + query)
+      await ui.choose(Number(item.id))
+    }
+    ui.reply("set-value", { action: { verification: { state: "verified" } } })
+    await runComputerUse(ui, ui.cli)
+    await select("Safari")
+    await select("Private Doc")
+    await select("Search")
+    await select("Set Value")
+    picker.showInput({ title: null, placeholder: ui.title, prompt: null, value: "", password: false, message: null })
+    picker.input.insert("테스트  search")
+    const answer = picker.answer()
+    if (typeof answer !== "string") throw new Error("Missing typed text")
+    await ui.enter(answer)
+    picker.showList(ui.title, ui.items)
+    expect(picker.current()?.label).toBe("Cancel")
+    await ui.choose(1)
+    const call = ui.calls.at(-1)!
+    expect(call.args.slice(1, 6)).toEqual(["set-value", "--app", "pid:173", "--window-id", "29"])
+    expect(call.args.slice(9, 12)).toEqual(["--element-index", "21", "--value-stdin"])
+    expect(call.stdin).toBe("테스트  search")
+    expect(ui.notice).toEqual(["Action verified.", false])
+  })
+
+  test("disabled panels and their descendants are not available for a click or a draft", async () => {
+    const ui = new Picker()
+    const treeText = "0 group\n\t3 group disabled\n\t\t4 button Remove\n\t5 button Keep"
+    ui.reply("get-app-state", { snapshot: { app: browser, window, treeText } })
+    await ui.inspect()
+    expect(ui.labels).not.toContain("#4  button Remove")
+    expect(ui.labels).toContain("#5  button Keep")
+    await ui.select("Attach to Chat")
+    await ui.choose(1)
+    expect(ui.drafts[0]).toContain("Keep")
+    expect(ui.drafts[0]).not.toContain("Remove")
+  })
+
+  test("a control moved under a different document cannot reuse a prior approval", async () => {
+    const ui = new Picker(editor)
+    await ui.inspect()
+    await ui.select("#7 ")
+    await ui.select("Click")
+    ui.reply("get-app-state", { snapshot: { app: editor, window, treeText: "67 group Other document\n\t7 button Save" } })
+    await ui.choose(1)
+    expect(ui.calls.map(call => call.args[1])).toEqual(["list-apps", "list-windows", "get-app-state", "get-app-state"])
+    expect(ui.notice).toEqual(["The target changed. Select it again.", true])
+  })
+
+  for (const app of [browser, editor]) {
+    test(app.name + " permission denial stops inspection without showing private output", async () => {
+      const ui = new Picker(app)
+      ui.respond("get-app-state", { ok: false, error: { code: "accessibility_error", message: "private title" } },
+        app === browser ? 1 : 0, "private stderr")
+      await ui.inspect()
+      expect(ui.calls.map(call => call.args[1])).toEqual(["list-apps", "list-windows", "get-app-state"])
+      expect(ui.notice).toEqual(["Check Orca and its Accessibility permission.", true])
+      expect(ui.labels).not.toContain("Attach to Chat")
+      expect(ui.drafts).toEqual([])
+    })
+  }
+
+  test("a failed native edit is never retried, verified, or copied into the draft", async () => {
+    const ui = new Picker(editor)
+    ui.respond("type-text", { error: { code: "action_timeout", message: "private title" } }, 1, "private stderr")
+    await ui.inspect()
+    await ui.select("#904 ")
+    await ui.select("Insert Text")
+    await ui.enter("message")
+    await ui.choose(1)
+    await ui.choose(1)
+    expect(ui.calls.filter(call => call.args[1] === "type-text")).toHaveLength(1)
+    expect(ui.notice).toEqual(["Action unverified. Check the window before retrying.", true])
+    expect(ui.drafts).toEqual([])
   })
 
   test("refreshes the selection and refuses to click a changed control", async () => {

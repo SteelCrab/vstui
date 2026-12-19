@@ -5,9 +5,9 @@ export interface MenuHost {
   input(title: string, accept: (value: string) => Promise<void>): void
 }
 
-export type Item = { label: string; detail?: string; keys?: string; run(): void | Promise<void> }
+export type Item = Pick<PickerItem, "label" | "detail" | "keys" | "account" | "projectMark" | "projectLabel" | "projectColumns"> & { run(): void | Promise<void> }
 
 export function pickMenu(host: MenuHost, title: string, items: Item[]): void {
-  const choices = items.map(({ label, detail, keys }, i) => ({ id: String(i), label, detail, keys, labelMatches: [] }))
+  const choices = items.map(({ run, ...item }, i) => ({ ...item, id: String(i), labelMatches: [] }))
   host.pick(title, choices, async index => { await items[index]?.run() })
 }

@@ -18,7 +18,7 @@ export interface ComputerUseHost {
 
 type App = { name: string; pid: number; bundle: string }
 type Target = { app: App; id: number; title: string }
-type Control = { index: number; raw: string; label: string; editable: boolean }
+type Control = { index: number; raw: string; label: string; editable: boolean; depth: number; parent?: Control }
 type Action = "click" | "type-text" | "set-value"
 type Item = { label: string; detail?: string }
 
@@ -96,11 +96,12 @@ function sameApp(app: App, value: unknown): boolean {
 }
 
 // Orca's treeText labels are sparse. Use only the numeric labels supplied
-// by the provider, excluding secure controls and their descendants.
+// by the provider, excluding secure or disabled controls and their descendants.
 function controls(tree: string): Control[] {
   const rows: Control[] = []
   const indices = new Set<number>()
   let hiddenDepth = Infinity
+  let parent: Control | undefined
   for (const line of tree.split("\n")) {
     const match = /^(\t*)(\d+) (.+)$/.exec(line)
     if (!match) continue
@@ -110,13 +111,25 @@ function controls(tree: string): Control[] {
     if (!Number.isSafeInteger(index) || indices.has(index)) throw new Error("Invalid control index")
     indices.add(index)
     if (depth > hiddenDepth) continue
-    hiddenDepth = SENSITIVE.test(raw) ? depth : Infinity
-    if (hiddenDepth === depth || /\bdisabled\b/i.test(raw)) continue
+    hiddenDepth = SENSITIVE.test(raw) || /\bdisabled\b/i.test(raw) ? depth : Infinity
+    if (hiddenDepth === depth) continue
     const label = display(raw)
     const editable = /^(?:AX)?(?:text\s*(?:field|area|box)|search\s*field|combo\s*box|editable\s*text)\b/i.test(label)
-    rows.push({ index, raw, label, editable })
+    while (parent && parent.depth >= depth) parent = parent.parent
+    parent = { index, raw, label, editable, depth, parent }
+    rows.push(parent)
   }
   return rows
+}
+
+// A reused index and label may refer to the same button on another tab or document.
+function sameControl(previous?: Control, current?: Control): boolean {
+  while (previous && current) {
+    if (previous.index !== current.index || previous.raw !== current.raw || previous.depth !== current.depth) return false
+    previous = previous.parent
+    current = current.parent
+  }
+  return !previous && !current
 }
 
 /** Only a short list of named controls, never the raw tree, title or field contents. */
@@ -221,7 +234,7 @@ export async function runComputerUse(host: ComputerUseHost, cli = installedOrca(
       // Re-read only after approval. Never apply a stale selection, or
       // retry a click or text insertion whose effect is unknown.
       const fresh = await read(target)
-      if (!fresh?.some(item => item.index === row.index && item.raw === row.raw)) return stale()
+      if (!fresh?.some(item => sameControl(row, item))) return stale()
       const args = [action, ...selector(target), "--element-index", String(row.index)]
       if (action !== "click") args.push(action === "set-value" ? "--value-stdin" : "--text-stdin")
       try {

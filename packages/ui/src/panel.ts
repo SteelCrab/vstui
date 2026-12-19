@@ -40,6 +40,9 @@ export class PanelView extends Renderable {
   tabs: PanelContent[] = []
   activeId = ""
   hasFocus = false
+  /** A standalone terminal group shares the screen renderer with the editor
+   * panel, but has its own session list instead of the editor's tab row. */
+  sessionStrip?: () => PanelAction[]
   private hits: Hit[] = []
   private actionHits: Hit[] = []
 
@@ -49,15 +52,18 @@ export class PanelView extends Renderable {
       const row = e.y - this.y - 1
       if (row >= 0) return events.click(row)
       const x = e.x - this.x
-      if (x >= this.width - 3) return events.close()
       const action = this.actionHits.find((h) => h.start <= x && x < h.end)
       if (action) return events.action(action.id)
+      if (x >= this.width - 3) return events.close()
       const hit = this.hits.find((h) => h.start <= x && x < h.end)
       if (hit) events.select(hit.id)
     }
     this.onMouseScroll = (e) => {
       const dir = e.scroll?.direction
       const row = e.y - this.y - 1
+      if (row < 0 && this.sessionStrip && (dir === "up" || dir === "down")) {
+        return events.action(dir === "up" ? "previous" : "next")
+      }
       if ((dir === "up" || dir === "down") && row >= 0) events.scroll(dir === "up" ? -1 : 1, row, e.x - this.x)
     }
   }
@@ -73,6 +79,17 @@ export class PanelView extends Renderable {
     fill(buf, this.x, this.y, this.width, this.height, bg)
     const active = this.active()
     this.hits = []
+    if (this.sessionStrip) this.drawSessions(buf, active?.title ?? "", this.sessionStrip())
+    else this.drawTabs(buf, active)
+    if (this.width >= 4) buf.drawText("×", this.x + this.width - 2, this.y, color(theme.panelTitleInactive), bg)
+    const cursor = active?.draw(buf, this.x, this.y + 1, this.width, this.height - 1, this.hasFocus) ?? null
+    if (!this.hasFocus) return
+    if (cursor) this._ctx.setCursorPosition(cursor.x + 1, cursor.y + 1, true)
+    else this._ctx.setCursorPosition(0, 0, false)
+  }
+
+  private drawTabs(buf: OptimizedBuffer, active?: PanelContent): void {
+    const bg = color(theme.panelBg)
     let x = 1
     for (const tab of this.tabs) {
       const badge = tab.badge()
@@ -83,11 +100,46 @@ export class PanelView extends Renderable {
       x += width(label) + 3
     }
     this.drawActions(buf, active?.actions?.() ?? [], x)
-    buf.drawText("×", this.x + this.width - 2, this.y, color(theme.panelTitleInactive), bg)
-    const cursor = active?.draw(buf, this.x, this.y + 1, this.width, this.height - 1, this.hasFocus) ?? null
-    if (!this.hasFocus) return
-    if (cursor) this._ctx.setCursorPosition(cursor.x + 1, cursor.y + 1, true)
-    else this._ctx.setCursorPosition(0, 0, false)
+  }
+
+  private drawSessions(buf: OptimizedBuffer, title: string, sessions: PanelAction[]): void {
+    this.actionHits = []
+    const bg = color(theme.panelBg)
+    const ink = color(theme.panelTitleActive)
+    const muted = color(theme.panelTitleInactive)
+    const action = (id: string, start: number, size: number) => this.actionHits.push({ id, start, end: start + size })
+    const available = this.width >= 4 ? this.width - 3 : this.width
+    const cell = available >= 20 ? 3 : available >= 10 ? 2 : 1
+    const tools = [["new", "+"], ["list", "▾"], ["rename", "✎"], ["kill", "⊗"]] as const
+    const buttons = available === 1 ? [tools[1]] : tools.slice(0, Math.floor(available / cell))
+    const right = available - buttons.length * cell
+    buttons.forEach(([id, glyph], i) => {
+      const start = right + i * cell
+      action(id, start, cell)
+      text(buf, this.x + start + Math.floor(cell / 2), this.y, glyph, 1, id === "new" ? color(theme.accent) : ink, bg, true)
+    })
+    let x = 0
+    if (right >= width(title) + 11) {
+      x = width(title) + 3
+      text(buf, this.x + 1, this.y, title, x - 2, muted, bg, true)
+      action("list", 0, x)
+    }
+    if (!sessions.length || x >= right) return
+    // Keep the active shell on screen as the group grows. The picker always
+    // includes all sessions, even when only the active label fits.
+    const count = Math.min(sessions.length, Math.max(1, Math.floor((right - x) / 10)))
+    const active = sessions.findIndex(item => item.active)
+    const first = Math.max(0, Math.min(active - Math.floor(count / 2), sessions.length - count))
+    const slot = Math.floor((right - x) / count)
+    for (const item of sessions.slice(first, first + count)) {
+      const size = Math.min(width(item.label) + 3, slot)
+      const pad = size >= 3 ? 1 : 0
+      const back = item.active ? color(theme.treeSelected) : bg
+      if (item.active) fill(buf, this.x + x, this.y, size, 1, back)
+      text(buf, this.x + x + pad, this.y, item.label, size - pad * 2, item.active ? ink : muted, back, item.active)
+      action(item.id, x, size)
+      x += size
+    }
   }
 
   /** Draws the actions right-aligned before ×, if they fit after the tabs. */

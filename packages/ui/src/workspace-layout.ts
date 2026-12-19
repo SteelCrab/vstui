@@ -1,15 +1,21 @@
 // Shared by theme files and workbench.chatAppearance. Keep these limits in
 // sync with the server's settings schema; themes can also be loaded locally.
-export const navActions = ["new", "chats", "chat", "git", "menu"] as const
+export const navActions = ["new", "chats", "chat", "git", "host", "menu"] as const
 export type NavAction = typeof navActions[number]
 
-const styles = ["line", "solid", "duo", "puppy", "cat", "folded"] as const
+const styles = ["line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear", "sheep"] as const
 export type IconStyle = typeof styles[number]
 export type Appearance = {
+  fontFamily?: string
+  fontScale?: number
   iconSize: number
   iconStyle: IconStyle
   iconStyles?: Partial<Record<NavAction | "mark", IconStyle>>
-  toolbar: "top" | "center" | "bottom"
+  toolbar: "top" | "center" | "bottom" | "dock"
+  sidebarPosition?: "top" | "center" | "bottom"
+  dockSize?: number
+  dockGap?: number
+  dockAlign?: "left" | "center" | "right"
   accent: string
   chatWidth: number
   sidebarWidth?: number
@@ -18,6 +24,7 @@ export type Appearance = {
   showBadge: boolean
   showBranch: boolean
   showProject: boolean
+  groupChatsByProject: boolean
   showMascot: boolean
   showQuickActions: boolean
   showAgentName: boolean
@@ -47,9 +54,10 @@ export const defaults: Appearance = {
   showBadge: true,
   showBranch: true,
   showProject: true,
+  groupChatsByProject: true,
   showMascot: true,
   showQuickActions: true,
-  showAgentName: true,
+  showAgentName: false,
   showPlaceholder: true,
   showProvider: true,
   showContext: true,
@@ -72,12 +80,23 @@ const oneOf = (...options: string[]) => (value: unknown) => typeof value === "st
 const boolean = (value: unknown) => typeof value === "boolean"
 const iconStyle = oneOf(...styles)
 const iconName = oneOf(...navActions, "mark")
+
+export function isFontFamily(value: unknown): value is string {
+  return typeof value === "string" && value === value.trim() && /^[\p{Alphabetic}\p{N}][\p{Alphabetic}\p{N} ._-]{0,95}$/u.test(value)
+}
+
 const checks: Record<keyof Appearance, (value: unknown) => boolean> = {
+  fontFamily: isFontFamily,
+  fontScale: integer(85, 120),
   iconSize: integer(2, 4),
   iconStyle,
   iconStyles: value => !!value && typeof value === "object" && !Array.isArray(value)
     && Object.entries(value).every(([name, style]) => iconName(name) && iconStyle(style)),
-  toolbar: oneOf("top", "center", "bottom"),
+  toolbar: oneOf("top", "center", "bottom", "dock"),
+  sidebarPosition: oneOf("top", "center", "bottom"),
+  dockSize: integer(2, 4),
+  dockGap: integer(0, 5),
+  dockAlign: oneOf("left", "center", "right"),
   accent: value => typeof value === "string" && /^(?:coral|blue|green|violet|gold|#[\da-fA-F]{6})$/.test(value),
   chatWidth: integer(40, 160),
   sidebarWidth: integer(5, 32),
@@ -86,6 +105,7 @@ const checks: Record<keyof Appearance, (value: unknown) => boolean> = {
   showBadge: boolean,
   showBranch: boolean,
   showProject: boolean,
+  groupChatsByProject: boolean,
   showMascot: boolean,
   showQuickActions: boolean,
   showAgentName: boolean,
@@ -111,7 +131,10 @@ export function parseAppearance(value: unknown, invalid?: (key: string) => void)
     return {}
   }
   const result: Record<string, unknown> = {}
-  for (const [key, item] of Object.entries(value)) {
+  for (const [key, raw] of Object.entries(value)) {
+    // Preserve older five-button orders, including the user's pinned last action.
+    const item = key === "iconOrder" && Array.isArray(raw) && raw.length === navActions.length - 1
+      ? [...raw.slice(0, -1), "host", raw.at(-1)] : raw
     if (Object.hasOwn(checks, key) && checks[key as keyof Appearance](item)) result[key] = item
     else invalid?.(key)
   }

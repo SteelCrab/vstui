@@ -239,6 +239,8 @@ export class MarkdownPreview {
 }
 
 export type PreviewEvents = {
+  /** Optional workspace styling using the same row and link coordinates. */
+  drawDocument?: (buf: OptimizedBuffer, preview: MarkdownPreview, columns: number) => void
   /** A click at a cell of the text (row from the top of the view). */
   click: (row: number, col: number, ctrl: boolean) => void
   /** A second click on a row soon after the first, at a column of the text. */
@@ -384,9 +386,13 @@ export class PreviewView extends Renderable {
       this.reported = area
       queueMicrotask(() => this.events.resize(area.width, area.height))
     }
+    const p = this.preview
+    if (p && !p.error && this.events.drawDocument) {
+      this.events.drawDocument(buf, p, area.width)
+      return this.placeImages(p)
+    }
     const bg = color(theme.bg)
     fill(buf, this.x, this.y, this.width, this.height, bg)
-    const p = this.preview
     if (!p) return this.placeImages(null)
     if (p.error) {
       // Wrapped, so the cause at its end shows too.

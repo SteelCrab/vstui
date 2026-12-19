@@ -59,7 +59,7 @@ fn ok(server: &mut Server, request: Request) -> Value {
 }
 
 fn send(f: &mut Fixture, prompt: &str, buffer_id: Option<u32>) -> AgentsSendResult {
-    let params = AgentsSendParams { prompt: prompt.into(), buffer_id, chat_id: None, provider: None, account_id: None };
+    let params = AgentsSendParams { prompt: prompt.into(), buffer_id, chat_id: None, provider: None, account_id: None, images: None, options: None };
     let v = ok(&mut f.server, Request::AgentsSend(params));
     serde_json::from_value(v).unwrap()
 }
@@ -189,6 +189,8 @@ fn sessions_are_isolated_by_chat_and_provider() {
             chat_id: Some(chat),
             provider: Some(provider.into()),
             account_id: None,
+            images: None,
+            options: None,
         };
         ok(&mut f.server, Request::AgentsSend(params));
         turn(&mut f, (i + 1) as u32);
@@ -210,6 +212,8 @@ fn account_request(provider: &str, id: Option<&str>) -> Request {
         chat_id: Some(1),
         provider: Some(provider.into()),
         account_id: id.map(str::to_owned),
+        images: None,
+        options: None,
     })
 }
 
@@ -351,11 +355,63 @@ fn stop_kills_the_agent_and_its_child() {
     }
 }
 
+fn worker_request(provider: &str) -> Request {
+    Request::AgentsSend(AgentsSendParams {
+        prompt: "inspect".into(), provider: Some(provider.into()), buffer_id: None, chat_id: None, account_id: None, images: None,
+        options: Some(AgentOptions { worker: Some(true), ..Default::default() }),
+    })
+}
+
+#[test]
+fn workers_are_bounded_stop_together_and_cannot_overlap_normal_turns() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.codex.path":"{bin}/wait"}"#);
+    script(f.bin.path(), "wait", "cat >/dev/null; sleep 30");
+    for turn_id in 1..=4 {
+        assert_eq!(ok(&mut f.server, worker_request("codex"))["turn"], turn_id);
+    }
+    let full = f.server.handle(worker_request("codex")).0.expect_err("the fifth worker exceeds the limit");
+    assert!(full.message.contains("four workers"));
+    let busy = f.server.handle(account_request("claude", None)).0.expect_err("normal send must wait for the group");
+    assert!(busy.message.contains("still working"));
+    ok(&mut f.server, Request::AgentsStop(Empty {}));
+    let mut stopped = std::collections::BTreeSet::new();
+    while stopped.len() < 4 {
+        let events = pump(&mut f, |v| v["params"]["event"]["type"] == "done");
+        let last = events.last().ok_or("missing worker completion")?;
+        assert_eq!(last["params"]["event"]["stopped"], true);
+        assert!(stopped.insert(last["params"]["turn"].as_u64().ok_or("missing worker turn")?));
+    }
+    assert_eq!(stopped, [1, 2, 3, 4].into());
+    Ok(())
+}
+
+#[test]
+fn workers_are_read_only_and_do_not_replace_the_live_session() {
+    let mut f = fixture(r#"{"agents.claude.path":"{bin}/claude"}"#);
+    fake_claude(&f);
+    send(&mut f, "first", None);
+    turn(&mut f, 1);
+    ok(&mut f.server, worker_request("claude"));
+    turn(&mut f, 2);
+    send(&mut f, "next", None);
+    turn(&mut f, 3);
+    let args = recorded_args(&f);
+    assert!(!args[1].iter().any(|arg| arg == "--resume"));
+    assert!(args[1].ends_with(&["--permission-mode", "plan", "--strict-mcp-config", "--tools", "Read,Glob,Grep"].map(String::from)));
+    assert!(args[2].ends_with(&["--resume", "sess-1"].map(String::from)));
+    let mut request = worker_request("codex");
+    if let Request::AgentsSend(params) = &mut request {
+        params.options = Some(AgentOptions { worker: Some(true), approval: Some(AgentApproval::Full), confirmed: Some(true), ..Default::default() });
+    }
+    let error = f.server.handle(request).0.expect_err("workers cannot request unrestricted access");
+    assert!(error.message.contains("isolated"));
+}
+
 #[test]
 fn a_second_prompt_while_a_turn_runs_is_refused() {
     let mut f = fixture(&custom(&["sleep", "30"]));
     send(&mut f, "one", None);
-    let params = AgentsSendParams { prompt: "two".into(), buffer_id: None, chat_id: None, provider: None, account_id: None };
+    let params = AgentsSendParams { prompt: "two".into(), buffer_id: None, chat_id: None, provider: None, account_id: None, images: None, options: None };
     let error = f.server.handle(Request::AgentsSend(params)).0.expect_err("the running agent has not stopped");
     assert_eq!(error.message, "The agent is still working. Stop it first with Escape or Agents: Stop.");
     ok(&mut f.server, Request::AgentsStop(Empty {}));
@@ -497,10 +553,10 @@ fn agent_settings(provider: &str) -> crate::settings::AgentSettings {
 #[test]
 fn codex_runs_in_its_sandbox_outside_git_too_and_resumes() {
     let settings = agent_settings("codex");
-    let new = super::launch(&settings, None).unwrap();
+    let new = super::launch(&settings, None, &AgentOptions::default()).unwrap();
     assert_eq!(new.args, ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-"]);
     // `exec resume` has no --sandbox flag.
-    let resumed = super::launch(&settings, Some("0199-a")).unwrap();
+    let resumed = super::launch(&settings, Some("0199-a"), &AgentOptions::default()).unwrap();
     assert_eq!(
         resumed.args,
         ["exec", "resume", "--json", "--skip-git-repo-check", "-c", "sandbox_mode=\"workspace-write\"", "0199-a", "-"]
@@ -510,7 +566,302 @@ fn codex_runs_in_its_sandbox_outside_git_too_and_resumes() {
 #[test]
 fn an_empty_program_path_names_its_setting() {
     let settings = crate::settings::AgentSettings { claude_path: String::new(), ..agent_settings("claude") };
-    assert_eq!(super::launch(&settings, None).err().as_deref(), Some("agents.claude.path is empty. Set it to the Claude Code program."));
+    assert_eq!(super::launch(&settings, None, &AgentOptions::default()).err().as_deref(), Some("agents.claude.path is empty. Set it to the Claude Code program."));
     let settings = crate::settings::AgentSettings { codex_path: " ".into(), ..agent_settings("codex") };
-    assert_eq!(super::launch(&settings, None).err().as_deref(), Some("agents.codex.path is empty. Set it to the Codex program."));
+    assert_eq!(super::launch(&settings, None, &AgentOptions::default()).err().as_deref(), Some("agents.codex.path is empty. Set it to the Codex program."));
+}
+
+#[test]
+fn selected_codex_options_precede_the_prompt_and_survive_resume() -> Result<(), String> {
+    let choices = AgentOptions {
+        model: Some("model-v1".into()), effort: Some(AgentEffort::High), speed: Some(AgentSpeed::Fast),
+        approval: Some(AgentApproval::Auto), confirmed: None, worker: None,
+    };
+    super::options::validate("codex", &choices)?;
+    let settings = agent_settings("codex");
+    let launch = super::launch(&settings, Some("id-2"), &choices)?;
+    assert_eq!(launch.args, [
+        "exec", "--approve-for-me", "resume", "--json", "--skip-git-repo-check", "--model", "model-v1",
+        "-c", "model_reasoning_effort=\"high\"", "-c", "service_tier=\"fast\"", "id-2", "-",
+    ]);
+    let mut launch = super::launch(&settings, None, &choices)?;
+    let (_, files) = super::images::attach(&mut launch, "test".into(), vec![GIF.into()])?;
+    assert_eq!(files.len(), 1);
+    assert_eq!(&launch.args[..3], ["exec", "--approve-for-me", "-i"]);
+    assert_eq!(launch.args[4], "--json");
+    Ok(())
+}
+
+#[test]
+fn codex_extended_efforts_reach_new_and_resumed_turns() -> Result<(), Box<dyn std::error::Error>> {
+    let settings = agent_settings("codex");
+    for level in ["max", "ultra", "persistent"] {
+        let options: AgentOptions = serde_json::from_value(serde_json::json!({
+            "model": "gpt-6.3-astra", "effort": level, "speed": "fast",
+        }))?;
+        super::options::validate("codex", &options)?;
+        for session in [None, Some("id-2")] {
+            let args = super::launch(&settings, session, &options)?.args;
+            let option = format!("model_reasoning_effort=\"{level}\"");
+            assert!(args.windows(2).any(|pair| pair == ["-c", option.as_str()]));
+            assert!(args.windows(2).any(|pair| pair == ["-c", "service_tier=\"fast\""]));
+        }
+    }
+    assert!(serde_json::from_value::<AgentOptions>(serde_json::json!({"effort":"future"})).is_err());
+    Ok(())
+}
+
+#[test]
+fn claude_speed_supports_current_model_ids_and_aliases() -> Result<(), String> {
+    for id in ["opus", "fable", "claude-opus-5", "claude-opus-5-5", "claude-fable-5-2"] {
+        let options = AgentOptions { model: Some(id.into()), speed: Some(AgentSpeed::Fast), ..Default::default() };
+        super::options::validate("claude", &options)?;
+        let args = super::launch(&agent_settings("claude"), None, &options)?.args;
+        assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"fastMode":true}"#]));
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_model_options_are_separate_flags_on_an_existing_session() -> Result<(), String> {
+    let choices = AgentOptions {
+        model: Some("opus".into()), effort: Some(AgentEffort::Max), speed: Some(AgentSpeed::Standard),
+        approval: Some(AgentApproval::Auto), confirmed: None, worker: None,
+    };
+    super::options::validate("claude", &choices)?;
+    let launch = super::launch(&agent_settings("claude"), Some("id-2"), &choices)?;
+    assert_eq!(&launch.args[5..], [
+        "--model", "opus", "--effort", "max", "--settings", r#"{"fastMode":false}"#,
+        "--permission-mode", "auto", "--permission-prompts", "none", "--resume", "id-2",
+    ]);
+    Ok(())
+}
+
+#[test]
+fn limited_turns_cannot_silently_request_approval_or_reuse_unrestricted_settings() -> Result<(), String> {
+    let options = AgentOptions { approval: Some(AgentApproval::Ask), confirmed: Some(true), ..Default::default() };
+    let mut codex = agent_settings("codex");
+    codex.codex_sandbox = "danger-full-access".into();
+    let mut claude = agent_settings("claude");
+    claude.permission_mode = "bypassPermissions".into();
+    assert_eq!(&super::launch(&codex, None, &AgentOptions::default())?.args[3..], ["--sandbox", "workspace-write", "-"]);
+    assert_eq!(&super::launch(&claude, None, &AgentOptions::default())?.args[5..], ["--permission-mode", "acceptEdits"]);
+    assert_eq!(&super::launch(&codex, None, &options)?.args[3..], ["--sandbox", "read-only", "-c", "approval_policy=\"never\"", "-"]);
+    assert_eq!(&super::launch(&claude, None, &options)?.args[5..], ["--permission-mode", "manual", "--permission-prompts", "none"]);
+    Ok(())
+}
+
+#[test]
+fn unconfirmed_access_and_untrusted_model_ids_never_start_a_process() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.claude.path": "{bin}/claude","agents.codex.path":"{bin}/claude"}"#);
+    fake_claude(&f);
+    for choice in [
+        serde_json::json!({"approval": "full"}),
+        serde_json::json!({"approval": "full","confirmed":false}),
+        serde_json::json!({"approval": "ask"}),
+        serde_json::json!({"confirmed":true}),
+        serde_json::json!({"model":"--dangerously-skip-permissions"}),
+        serde_json::json!({"model":"a\n--model"}),
+        serde_json::json!({"model":"a".repeat(129)}),
+    ] {
+        for provider in ["codex", "claude", "custom"] {
+            let params = serde_json::from_value(serde_json::json!({"prompt":"test","provider":provider,"options":choice}))?;
+            assert!(f.server.handle(Request::AgentsSend(params)).0.is_err(), "{provider}: {choice}");
+        }
+    }
+    for invalid in [
+        serde_json::json!({"prompt":"test","options":{"approval":"full","confirmed":true}}),
+        serde_json::json!({"prompt":"test","provider":"custom","options":{"approval":"full","confirmed":true}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"sonnet","speed":"fast"}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-opus-4-8","speed":"fast"}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-sonnet-4-6","effort":"xhigh"}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"effort":"ultra"}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"effort":"persistent"}}),
+        serde_json::json!({"prompt":"test","provider":"codex","options":{"speed":"standard"}}),
+    ] {
+        let params = serde_json::from_value(invalid)?;
+        assert!(f.server.handle(Request::AgentsSend(params)).0.is_err());
+    }
+    assert!(!f.bin.path().join("args.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn explicit_full_access_never_carries_into_a_later_unconfirmed_turn() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.claude.path": "{bin}/claude"}"#);
+    fake_claude(&f);
+    let options = AgentOptions { approval: Some(AgentApproval::Full), confirmed: Some(true), ..Default::default() };
+    let args = super::launch(&agent_settings("codex"), None, &options)?.args;
+    assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+    assert!(!args.contains(&"--sandbox".to_string()));
+    for (index, value) in [Some(options), None].into_iter().enumerate() {
+        let params = serde_json::from_value(serde_json::json!({"prompt":"test","provider":"claude","options":value}))?;
+        ok(&mut f.server, Request::AgentsSend(params));
+        assert_eq!(turn(&mut f, index as u32 + 1).last(), Some(&done(true, false)));
+    }
+    let calls = recorded_args(&f);
+    assert_eq!(&calls[0][5..], ["--permission-mode", "bypassPermissions"]);
+    assert_eq!(&calls[1][5..], ["--permission-mode", "acceptEdits"]);
+    Ok(())
+}
+
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAALSURBVAiZY2BABwAAEgABb/pjtwAAAABJRU5ErkJggg==";
+const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+#[test]
+fn codex_mcp_screenshots_arrive_in_order_between_the_tool_and_reply() {
+    let mut f = fixture(r#"{"agents.provider":"codex","agents.codex.path":"{bin}/codex"}"#);
+    let lines = r#"
+{"type":"item.started","item":{"type":"mcp_tool_call","server":"browser","tool":"capture"}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","result":{"content":[{"type":"text","text":"not a chat message"},{"type":"image","data":"PNG_BYTES","mimeType":"image/png"},{"type":"image","data":"GIF_BYTES","mimeType":"image/gif"}]}}}
+{"type":"item.completed","item":{"type":"agent_message","text":"Screenshot ready."}}
+"#.replace("PNG_BYTES", PNG).replace("GIF_BYTES", GIF);
+    script(f.bin.path(), "codex", &format!("cat >/dev/null\ncat <<'EOF'\n{lines}EOF\n"));
+    send(&mut f, "Show the browser", None);
+    assert_eq!(
+        turn(&mut f, 1),
+        [
+            AgentEvent::Tool { name: "MCP".into(), detail: "browser.capture".into() },
+            AgentEvent::Image { data: PNG.into(), mime_type: "image/png".into() },
+            AgentEvent::Image { data: GIF.into(), mime_type: "image/gif".into() },
+            AgentEvent::Text { text: "Screenshot ready.".into() },
+            done(true, false),
+        ]
+    );
+}
+
+#[test]
+fn claude_sends_tool_images_once_without_echoing_a_user_attachment() {
+    let mut f = fixture(r#"{"agents.claude.path":"{bin}/claude"}"#);
+    let lines = r#"
+{"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/gif","data":"GIF_BYTES"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"PNG_BYTES"}}]}]},"tool_use_result":{"content":[{"type":"image","mimeType":"image/png","data":"PNG_BYTES"}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"Captured"}]},"tool_use_result":{"content":[{"type":"image","mimeType":"image/gif","data":"GIF_BYTES"}]}}
+{"type":"assistant","message":{"id":"msg","content":[{"type":"text","text":"Done."}]}}
+"#.replace("PNG_BYTES", PNG).replace("GIF_BYTES", GIF);
+    script(f.bin.path(), "claude", &format!("cat >/dev/null\ncat <<'EOF'\n{lines}EOF\n"));
+    send(&mut f, "Show the browser", None);
+    assert_eq!(
+        turn(&mut f, 1),
+        [
+            AgentEvent::Image { data: PNG.into(), mime_type: "image/png".into() },
+            AgentEvent::Image { data: GIF.into(), mime_type: "image/gif".into() },
+            AgentEvent::Text { text: "Done.".into() },
+            done(true, false),
+        ]
+    );
+}
+
+fn image_request(provider: &str, images: &[&str]) -> Request {
+    Request::AgentsSend(AgentsSendParams {
+        prompt: "review\nthese".into(),
+        buffer_id: None,
+        chat_id: Some(1),
+        provider: Some(provider.into()),
+        account_id: None,
+        options: None,
+        images: Some(images.iter().map(|s| s.to_string()).collect()),
+    })
+}
+
+#[test]
+fn claude_images_are_ordered_content_blocks_followed_by_text()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.claude.path": "{bin}/claude"}"#);
+    fake_claude(&f);
+    ok(&mut f.server, image_request("claude", &[PNG, GIF]));
+    assert_eq!(turn(&mut f, 1).last(), Some(&done(true, false)));
+    assert!(
+        recorded_args(&f)[0]
+            .windows(2)
+            .any(|pair| pair == ["--input-format", "stream-json"])
+    );
+    let input = std::fs::read_to_string(f.bin.path().join("stdin.txt"))?;
+    assert!(input.ends_with('\n'));
+    assert_eq!(input.lines().count(), 1);
+    let message: Value = serde_json::from_str(&input)?;
+    assert_eq!(message["type"], "user");
+    assert_eq!(message["message"]["role"], "user");
+    assert_eq!(
+        message["message"]["content"],
+        serde_json::json!([
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG}},
+            {"type":"image","source":{"type":"base64","media_type":"image/gif","data":GIF}},
+            {"type":"text","text":"review\nthese"}
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn codex_images_are_private_files_for_only_their_turn_including_resume()
+-> Result<(), Box<dyn std::error::Error>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut f = fixture(r#"{"agents.codex.path": "{bin}/codex"}"#);
+    let bin = f.bin.path().display();
+    let body = format!(
+        r#"
+set -e
+{{ printf '%s\n' "$@"; echo ==; }} >> "{bin}/args.txt"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-i" ]; then
+        shift
+        cp "$1" "{bin}/copy.${{1##*.}}"
+    fi
+    shift
+done
+cat > "{bin}/stdin.txt"
+echo '{{"type":"thread.started","thread_id":"thread-1"}}'
+echo '{{"type":"turn.completed"}}'
+"#
+    );
+    script(f.bin.path(), "codex", &body);
+    for n in 1..=2 {
+        ok(&mut f.server, image_request("codex", &[PNG, GIF]));
+        assert_eq!(turn(&mut f, n).last(), Some(&done(true, false)));
+        let args = recorded_args(&f);
+        let latest = args.last().ok_or("missing arguments")?;
+        let paths: Vec<_> = latest
+            .windows(2)
+            .filter_map(|pair| (pair[0] == "-i").then_some(Path::new(&pair[1])))
+            .collect();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|p| p.is_absolute() && !p.exists()));
+        assert_eq!(latest[1] == "resume", n == 2);
+        assert_eq!(
+            std::fs::read_to_string(f.bin.path().join("stdin.txt"))?,
+            "review\nthese"
+        );
+        assert_eq!(
+            std::fs::read(f.bin.path().join("copy.png"))?,
+            STANDARD.decode(PNG)?
+        );
+        assert_eq!(
+            std::fs::read(f.bin.path().join("copy.gif"))?,
+            STANDARD.decode(GIF)?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn bad_image_requests_are_rejected_before_starting_a_process() {
+    let mut f = fixture(&custom(&["sh", "-c", "exit 1"]));
+    for request in [
+        image_request("custom", &[PNG]),
+        image_request("claude", &[PNG; 5]),
+        image_request("codex", &["/etc/file.png"]),
+        image_request("codex", &["bm90IGFuIGltYWdl"]),
+        image_request("claude", &[&"A".repeat(7 * 1024 * 1024)]),
+    ] {
+        let err = f
+            .server
+            .handle(request)
+            .0
+            .expect_err("invalid image request must fail");
+        assert!(
+            err.message.contains("image") || err.message.contains("Images"),
+            "{err:?}"
+        );
+    }
 }

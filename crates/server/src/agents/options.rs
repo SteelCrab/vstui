@@ -1,0 +1,121 @@
+//! Typed, per-turn choices. Config files cannot opt a turn into full access.
+use vstui_protocol::{AgentApproval, AgentEffort, AgentOptions, AgentSpeed};
+
+pub(super) fn valid_id(id: &str) -> bool {
+    id.len() <= 128
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || b".-_:".contains(&ch))
+}
+
+pub(super) fn validate(provider: &str, options: &AgentOptions) -> Result<(), String> {
+    if options == &AgentOptions::default() {
+        return Ok(());
+    }
+    if !matches!(provider, "claude" | "codex") {
+        return Err("Model options require Claude Code or Codex.".into());
+    }
+    if options.model.as_deref().is_some_and(|model| !valid_id(model)) {
+        return Err("Invalid model ID.".into());
+    }
+    let confirm = matches!(options.approval, Some(AgentApproval::Ask | AgentApproval::Full));
+    if confirm != options.confirmed.unwrap_or(false) {
+        return Err("Confirm the selected approval mode for this turn.".into());
+    }
+    if provider == "codex" && options.speed == Some(AgentSpeed::Standard) {
+        return Err("Unsupported Codex model option.".into());
+    }
+    if provider == "claude" {
+        let model = options.model.as_deref();
+        let legacy = matches!(model, Some("claude-opus-4-6" | "claude-sonnet-4-6"));
+        if matches!(options.effort, Some(AgentEffort::Ultra | AgentEffort::Persistent))
+            || (legacy && options.effort == Some(AgentEffort::Xhigh))
+        {
+            return Err("Unsupported Claude effort.".into());
+        }
+        let fast = matches!(model, Some("opus" | "fable" | "claude-opus-5" | "claude-opus-5-5" | "claude-fable-5-2"));
+        if options.speed.is_some() && !fast {
+            return Err("Select Opus or Fable to change speed.".into());
+        }
+    }
+    Ok(())
+}
+
+fn effort_name(effort: AgentEffort) -> &'static str {
+    match effort {
+        AgentEffort::Low => "low",
+        AgentEffort::Medium => "medium",
+        AgentEffort::High => "high",
+        AgentEffort::Xhigh => "xhigh",
+        AgentEffort::Max => "max",
+        AgentEffort::Ultra => "ultra",
+        AgentEffort::Persistent => "persistent",
+    }
+}
+
+pub(super) fn codex_args(options: &AgentOptions, session: Option<&str>, configured: &str) -> Vec<String> {
+    let mut args = vec!["exec".into()];
+    if options.approval == Some(AgentApproval::Auto) {
+        // An exec option, not a resume option. It selects its own workspace-write sandbox.
+        args.push("--approve-for-me".into());
+    }
+    if session.is_some() {
+        args.push("resume".into());
+    }
+    args.extend(["--json".into(), "--skip-git-repo-check".into()]);
+    if let Some(model) = &options.model {
+        args.extend(["--model".into(), model.clone()]);
+    }
+    if let Some(effort) = options.effort {
+        args.extend(["-c".into(), format!("model_reasoning_effort=\"{}\"", effort_name(effort))]);
+    }
+    if options.speed == Some(AgentSpeed::Fast) {
+        args.extend(["-c".into(), "service_tier=\"fast\"".into()]);
+    }
+    match options.approval {
+        Some(AgentApproval::Full) => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
+        Some(AgentApproval::Auto) => {}
+        mode => {
+            let sandbox = if mode == Some(AgentApproval::Ask) || configured == "read-only" { "read-only" } else { "workspace-write" };
+            // The resume subcommand does not accept --sandbox.
+            if session.is_some() {
+                args.extend(["-c".into(), format!("sandbox_mode=\"{sandbox}\"")]);
+            } else {
+                args.extend(["--sandbox".into(), sandbox.into()]);
+            }
+            if mode == Some(AgentApproval::Ask) {
+                // This client confirms the turn, not individual tools.
+                args.extend(["-c".into(), "approval_policy=\"never\"".into()]);
+            }
+        }
+    }
+    if let Some(id) = session {
+        args.push(id.to_string());
+    }
+    args.push("-".into());
+    args
+}
+
+pub(super) fn claude_args(args: &mut Vec<String>, options: &AgentOptions, configured: &str) {
+    if let Some(model) = &options.model {
+        args.extend(["--model".into(), model.clone()]);
+    }
+    if let Some(effort) = options.effort {
+        args.extend(["--effort".into(), effort_name(effort).into()]);
+    }
+    if let Some(speed) = options.speed {
+        let fast = speed == AgentSpeed::Fast;
+        args.extend(["--settings".into(), format!("{{\"fastMode\":{fast}}}")]);
+    }
+    let mode = match options.approval {
+        Some(AgentApproval::Full) => "bypassPermissions",
+        Some(AgentApproval::Auto) => "auto",
+        Some(AgentApproval::Ask) => "manual",
+        None if configured == "default" => return,
+        None if configured == "plan" => "plan",
+        None => "acceptEdits",
+    };
+    args.extend(["--permission-mode".into(), mode.into()]);
+    if matches!(options.approval, Some(AgentApproval::Auto | AgentApproval::Ask)) {
+        args.extend(["--permission-prompts".into(), "none".into()]);
+    }
+}

@@ -6,6 +6,7 @@
 
 import { imageInfo, NativeImage } from "@opentui/core"
 import type { BufferState, SettingValue, StyleSpan } from "@vstui/protocol"
+import { previewImage } from "./chat-artwork"
 import { t } from "./l10n"
 import { imagePath } from "./markdown-links"
 import { MarkdownPreview } from "./markdown-preview"
@@ -329,8 +330,14 @@ export class MarkdownUi {
     void this.host.rpc
       .call("markdown/image", { path: pathOfKey(key), document })
       .then(
-        ({ data }) => {
-          const cached = decodeImage(Buffer.from(data, "base64"))
+        async ({ data }) => {
+          if (this.images.get(key) !== entry) return
+          const bytes = Buffer.from(data, "base64")
+          let cached: CachedImage
+          if (/\.svg$/i.test(pathOfKey(key))) {
+            const image = await previewImage(bytes, ".svg", MAX_DRAWN_SIZE)
+            cached = image ? { kind: "ready", image, width: image.width, height: image.height } : { kind: "failed" }
+          } else cached = decodeImage(bytes)
           if (this.images.get(key) !== entry) {
             if (cached.kind === "ready") cached.image.dispose()
             return

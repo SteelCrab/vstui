@@ -1,12 +1,89 @@
 import type { OptimizedBuffer, RenderContext } from "@opentui/core"
-import { WorkspaceSurface, type Chat, type WorkspaceAction } from "./agent-workspace"
+import type { SKRSContext2D } from "@napi-rs/canvas"
+import { WorkspaceSurface, Chat, type WorkspaceAction } from "./agent-workspace"
 import { fill, text, width } from "./draw"
 import { t } from "./l10n"
-import { RoundedEnds } from "./rounded-ends"
 import { color, currentTheme, theme } from "./theme"
+import { fitGraphicText, font, surfaceBox, WorkspaceGraphic } from "./workspace-graphic"
 
-type Control = { glyph: string; hint: string; action: WorkspaceAction }
-type Tab = { chat: Chat; label: string; cells: number }
+type Tool = "addTab" | "splitMenu" | "terminal" | "tabs"
+type Control = { glyph: string; hint: string; action: Tool }
+type Tab = { chat: Chat; title: string; marker: string; cells: number }
+type TabImage = Omit<Tab, "chat"> & { ink: string; paint: string; focused: boolean; close: number; closeInk: string }
+
+function icon(ctx: SKRSContext2D, action: Tool | "closeChat", x: number, y: number, ink: string, split = false): void {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.strokeStyle = ink
+  ctx.lineWidth = 3
+  ctx.lineCap = "round"
+  ctx.lineJoin = "round"
+  ctx.beginPath()
+  switch (action) {
+    case "addTab":
+      ctx.moveTo(-10, 0)
+      ctx.lineTo(10, 0)
+      ctx.moveTo(0, -10)
+      ctx.lineTo(0, 10)
+      break
+    case "splitMenu":
+      ctx.lineWidth = 2.5
+      ctx.roundRect(-11, -9, 22, 18, 3)
+      ctx.moveTo(0, -9)
+      ctx.lineTo(0, 9)
+      if (split) {
+        ctx.fillStyle = ink
+        ctx.fillRect(1, -8, 9, 16)
+      }
+      break
+    case "terminal":
+      ctx.moveTo(-10, -7)
+      ctx.lineTo(-3, 0)
+      ctx.lineTo(-10, 7)
+      ctx.moveTo(1, 7)
+      ctx.lineTo(10, 7)
+      break
+    case "tabs":
+      ctx.moveTo(-9, -4)
+      ctx.lineTo(0, 5)
+      ctx.lineTo(9, -4)
+      break
+    case "closeChat":
+      ctx.lineWidth = 2.5
+      ctx.moveTo(-6, -6)
+      ctx.lineTo(6, 6)
+      ctx.moveTo(6, -6)
+      ctx.lineTo(-6, 6)
+      break
+  }
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawTitle(ctx: SKRSContext2D, x: number, y: number, tab: TabImage, glass?: string): void {
+  const w = tab.cells * 9
+  const body = w - tab.close * 9
+  surfaceBox(ctx, x, y - 20, w, 40, 16, tab.paint, glass)
+  ctx.font = font(17, tab.focused ? 650 : 500)
+  ctx.fillStyle = tab.ink
+  const marker = tab.marker ? 24 : 0
+  const room = body - marker - 18
+  const title = fitGraphicText(ctx, tab.title, room * 1.12)
+  const start = x + (body - marker - Math.min(room, ctx.measureText(title).width)) / 2 + (tab.close ? 4 : 0)
+  if (tab.marker === "● ") {
+    ctx.beginPath()
+    ctx.arc(start + 8, y, 5, 0, 2 * Math.PI)
+    ctx.fill()
+  } else if (tab.marker) {
+    ctx.save()
+    ctx.translate(start + 8, y)
+    ctx.scale(0.72, 0.72)
+    icon(ctx, "splitMenu", 0, 0, tab.ink)
+    ctx.restore()
+  }
+  ctx.fillText(title, start + marker, y, room)
+  if (tab.close) icon(ctx, "closeChat", x + body + tab.close * 4.5, y, tab.closeInk)
+}
 
 /** Give the active title first choice, then share leftover space among
  * longer titles once the short ones have their natural width. */
@@ -25,15 +102,17 @@ function fitTabs(tabs: Tab[], active: Chat, room: number): void {
 
 /** Shares the project header on wide screens and fits a single row on compact ones. */
 export class ChatTabs extends WorkspaceSurface {
-  private readonly edges: RoundedEnds
+  private readonly toolbar: WorkspaceGraphic
+  private readonly titles: WorkspaceGraphic
   private chats: readonly Chat[] = []
   private active?: Chat
-  private other?: Chat
+  private others: readonly Chat[] = []
   terminal: "active" | "hidden" | undefined
 
-  constructor(ctx: RenderContext, action: (a: WorkspaceAction) => void, images = false) {
+  constructor(ctx: RenderContext, action: (a: WorkspaceAction) => void, private readonly images = false) {
     super(ctx, { height: 1, flexShrink: 0 }, action)
-    this.edges = new RoundedEnds(ctx, this, images)
+    this.toolbar = new WorkspaceGraphic(ctx, this, images)
+    this.titles = new WorkspaceGraphic(ctx, this, images)
     this.visible = true
     this.onMouseScroll = e => {
       if (this.chats.length < 2) return
@@ -43,14 +122,15 @@ export class ChatTabs extends WorkspaceSurface {
   }
 
   protected override destroySelf(): void {
-    this.edges.dispose()
+    this.toolbar.dispose()
+    this.titles.dispose()
     super.destroySelf()
   }
 
-  sync(chats: readonly Chat[], active: Chat, other?: Chat): void {
+  sync(chats: readonly Chat[], active: Chat, other?: Chat | readonly Chat[]): void {
     this.chats = chats
     this.active = active
-    this.other = other
+    this.others = other instanceof Chat ? [other] : other ?? []
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
@@ -58,44 +138,39 @@ export class ChatTabs extends WorkspaceSurface {
     const palette = currentTheme().workspace
     const background = palette["header.background"] ?? theme.bg
     const bg = color(background)
-    const fg = color(palette["header.foreground"] ?? theme.fg)
-    const dim = color(palette["header.branch"] ?? theme.dim)
-    const accent = color(this.accent)
+    const fg = palette["header.foreground"] ?? theme.fg
+    const dim = palette["header.branch"] ?? theme.dim
+    const accent = this.accent
     const selected = palette["chat.userBackground"] ?? theme.treeSelected
-    const selectedInk = color(palette["chat.userForeground"] ?? theme.bright)
+    const selectedInk = palette["chat.userForeground"] ?? theme.bright
     const hovered = palette["sidebar.hoverBackground"] ?? palette["composer.background"] ?? theme.panel
     const buttonSurface = palette["composer.background"] ?? theme.input
-    const hoverInk = color(palette["sidebar.hoverIcon"] ?? palette["header.foreground"] ?? theme.bright)
+    const hoverInk = palette["sidebar.hoverIcon"] ?? palette["header.foreground"] ?? theme.bright
     const y = this.y + Math.floor(this.height / 2)
     fill(buf, this.x, this.y, this.width, this.height, bg)
     const active = this.active
-    if (!active || !this.chats.length || this.width < 1 || this.height < 1) return this.edges.finish()
+    if (!active || !this.chats.length || this.width < 1 || this.height < 1) {
+      this.toolbar.hide()
+      this.titles.hide()
+      return
+    }
 
+    const split = this.others.length > 0
     const controls: Control[] = [
       { glyph: "+", hint: t("Open"), action: "addTab" },
-      { glyph: this.other ? "▣" : "◫", hint: t("Split Chat"), action: "splitMenu" },
+      { glyph: split ? "▣" : "◫", hint: t("Split Chat"), action: "splitMenu" },
     ]
     if (this.terminal) controls.unshift({ glyph: ">_", hint: t("Terminal"), action: "terminal" })
     if (this.chats.length > 1) controls.push({ glyph: "▾", hint: t("Tabs"), action: "tabs" })
     const roomy = this.height >= 3 && this.width >= 32
-    // Only the ends are images. Leave the middle cells free for text and icons.
-    const surface = (x: number, cells: number, paint: string) => {
-      const back = color(paint)
-      fill(buf, x, y, cells, 1, back)
-      if (roomy && cells >= 5 && this.y >= this.pickerBottom &&
-          this.edges.draw(x, y - 1, cells, 3, paint, background, true)) {
-        const inside = cells - 4
-        text(buf, x + 2, y - 1, "▄".repeat(inside), inside, back, bg)
-        text(buf, x + 2, y + 1, "▀".repeat(inside), inside, back, bg)
-      }
-    }
-
     const margin = roomy ? 2 : 0
     const gap = roomy ? 1 : 0
     const count = Math.min(controls.length, this.width - 1)
     const buttonWidth = roomy && this.width >= 48 ? (this.terminal ? 6 : 5) : this.width >= count * 3 + 6 ? 3 : 1
     const buttonGap = buttonWidth >= 5 ? 1 : 0
     const tools = this.x + this.width - margin - count * buttonWidth - (count - 1) * buttonGap
+    const graphics = this.images && roomy && this.y >= this.pickerBottom
+    const buttons: { action: Tool; ink: string; paint: string }[] = []
     let hint = ""
     for (let i = 0; i < count; i++) {
       const x = tools + i * (buttonWidth + buttonGap)
@@ -104,13 +179,27 @@ export class ChatTabs extends WorkspaceSurface {
       if (hover) hint = control.hint
       const on = control.action === "terminal" && this.terminal === "active"
       const paint = on ? selected : hover ? hovered : buttonWidth >= 5 ? buttonSurface : background
-      if (paint !== background) surface(x, buttonWidth, paint)
+      if (paint !== background) fill(buf, x, y, buttonWidth, 1, color(paint))
       const ink = on ? selectedInk : hover ? hoverInk : roomy && control.action === "addTab" ? accent : fg
+      if (graphics) buttons.push({ action: control.action, ink, paint })
       const glyph = control.glyph.slice(0, buttonWidth)
-      text(buf, x + Math.floor((buttonWidth - glyph.length) / 2), y, glyph, glyph.length, ink, color(paint), true)
+      text(buf, x + Math.floor((buttonWidth - glyph.length) / 2), y, glyph, glyph.length, color(ink), color(paint), true)
     }
+    if (graphics && buttonWidth >= 5) {
+      const key = JSON.stringify([background, split, buttons, palette.glass])
+      this.toolbar.draw(tools, y - 1, this.x + this.width - margin - tools, 3, key, (ctx, w, h) => {
+        ctx.fillStyle = background
+        ctx.fillRect(0, 0, w, h)
+        for (const [i, button] of buttons.entries()) {
+          const left = i * (buttonWidth + buttonGap) * 9
+          const size = buttonWidth * 9
+          surfaceBox(ctx, left, h / 2 - 20, size, 40, 14, button.paint, palette.glass)
+          icon(ctx, button.action, left + size / 2, h / 2, button.ink, split)
+        }
+      })
+    } else this.toolbar.hide()
 
-    const blank = this.chats.length === 1 && !active.entries.length && !active.input.text
+    const blank = this.chats.length === 1 && !active.terminal && !active.hasContent
     let x = this.x + margin
     const room = tools - x
     const visible = Math.min(this.chats.length, Math.max(1, Math.floor(room / (12 + gap))))
@@ -120,35 +209,49 @@ export class ChatTabs extends WorkspaceSurface {
     const tabs: Tab[] = []
     for (let i = 0; !blank && i < visible; i++) {
       const chat = this.chats[first + i]!
-      const title = chat.entries.length ? chat.title() : t("New Chat")
-      const marker = limit >= 10 ? (chat.running ? "● " : chat === this.other ? "◫ " : "") : ""
-      const label = marker + title
+      const title = chat.customTitle || chat.terminal || chat.entries.length ? chat.title() : t("New Chat")
+      const marker = limit >= 10 ? (chat.running ? "● " : this.others.includes(chat) ? "◫ " : "") : ""
       const padding = chat === active ? 8 : 4
-      const cells = roomy ? Math.min(48, Math.max(12, width(label) + padding)) : Math.min(24, limit)
-      tabs.push({ chat, label, cells })
+      const cells = roomy ? Math.min(48, Math.max(12, width(marker + title) + padding)) : Math.min(24, limit)
+      tabs.push({ chat, title, marker, cells })
     }
     if (roomy) fitTabs(tabs, active, room - tabs.length * gap)
-    for (const { chat, label, cells } of tabs) {
+    const titles: TabImage[] = []
+    for (const { chat, title, marker, cells } of tabs) {
       const focused = chat === active && this.terminal !== "active"
       const close = focused && !chat.running && cells >= 3 ? (roomy ? 4 : cells >= 8 ? 3 : 1) : 0
       const body = cells - close
       const hover = this.button(x, this.y, body, chat, this.height)
       const closing = !!close && this.button(x + body, this.y, close, "closeChat", this.height)
       const paint = focused ? selected : hover ? hovered : background
-      if (paint !== background) surface(x, cells, paint)
       const back = color(paint)
-      const ink = focused ? selectedInk : hover ? hoverInk : chat === this.other ? accent : dim
+      if (paint !== background) fill(buf, x, y, cells, 1, back)
+      const ink = focused ? selectedInk : hover ? hoverInk : this.others.includes(chat) ? accent : dim
       const inset = roomy ? 2 : body >= 8 ? 1 : 0
       const left = roomy && focused ? 3 : inset
       const right = roomy && close ? 1 : left
-      text(buf, x + left, y, label, body - left - right, ink, back, focused)
+      const closeInk = closing ? theme.error : selectedInk
+      if (graphics) titles.push({ title, marker, cells, ink, paint, focused, close, closeInk })
+      text(buf, x + left, y, marker + title, body - left - right, color(ink), back, focused)
       if (close) {
         if (closing) hint = t("Close tab")
-        text(buf, x + body + Math.floor((close - 1) / 2), y, "×", 1, closing ? color(theme.error) : selectedInk, back)
+        text(buf, x + body + Math.floor((close - 1) / 2), y, "×", 1, color(closeInk), back)
       }
       x += cells + gap
     }
-    this.edges.finish()
-    if (hint && tools - x > width(hint)) text(buf, tools - width(hint) - 1, y, hint, width(hint), dim, bg)
+    if (titles.length) {
+      const start = this.x + margin
+      const key = JSON.stringify([background, titles, palette.glass])
+      this.titles.draw(start, y - 1, x - start - gap, 3, key, (ctx, w, h) => {
+        ctx.fillStyle = background
+        ctx.fillRect(0, 0, w, h)
+        let left = 0
+        for (const tab of titles) {
+          drawTitle(ctx, left, h / 2, tab, tab.paint !== background ? palette.glass : undefined)
+          left += (tab.cells + gap) * 9
+        }
+      })
+    } else this.titles.hide()
+    if (hint && tools - x > width(hint)) text(buf, tools - width(hint) - 1, y, hint, width(hint), color(dim), bg)
   }
 }

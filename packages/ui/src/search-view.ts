@@ -225,6 +225,7 @@ export type SearchEvents = {
 }
 
 export class SearchView extends Renderable {
+  closeBrowser?: () => void
   hasFocus = false
   private scrollTop = 0
   /** The selection and result the scroll last followed. The wheel scrolls
@@ -265,8 +266,10 @@ export class SearchView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, upper(t("Search")), w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, upper(t("Search")), this.closeBrowser ? w - 4 : w - 1, color(theme.fg), bg, true)
+    if (this.closeBrowser && w >= 4) text(buf, this.x + w - 2, this.y, "×", 1, color(theme.fg), bg, true)
     this.hits = []
+    if (this.closeBrowser) this.hits.push({ row: 0, start: w - 3, end: w, act: this.closeBrowser })
 
     const togglesWidth = TOGGLES.reduce((n, toggle) => n + width(toggle.label) + 1, 0)
     const short = Math.max(6, w - 2 - togglesWidth)

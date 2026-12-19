@@ -102,6 +102,10 @@ export type PreviewDoc = {
 
 export type LayoutOptions = {
   width: number
+  /** Rows starting with an automatic wrap, for copying text without introducing newlines. */
+  onWrap?: (row: number, droppedSpace?: boolean) => void
+  /** Optional link for an inline code span, resolved before wrapping. */
+  inlineCodeLink?: (code: string) => string | undefined
   /** The style spans of each line of a fenced block, once known. */
   highlight?: (language: string, code: string) => StyleSpan[][] | undefined
   /** The size in pixels of an image that can draw inline; undefined: its
@@ -157,6 +161,12 @@ function engine(settings: MarkdownSettings): MarkdownIt {
   if (settings.math) md.use(mathPlugin)
   engines.set(key, md)
   return md
+}
+
+/** The same URL boundaries as the preview, without formatting the source text. */
+export function rawMarkdownLinks(text: string) {
+  const md = engine(DEFAULT_MARKDOWN_SETTINGS)
+  return (md.linkify.match(text) ?? []).map(({ index, lastIndex, url }) => ({ index, lastIndex, href: md.normalizeLink(url) }))
 }
 
 export type ParsedMarkdown = {
@@ -309,7 +319,7 @@ export function cutToCells(s: string, max: number): string {
 
 /** Rows of at most `width` cells, broken at white space; a word too long
  * for a row is cut. `null` breaks the row. */
-export function wrapRuns(runs: (Segment | null)[], width: number): Segment[][] {
+export function wrapRuns(runs: (Segment | null)[], width: number, onWrap?: (row: number, droppedSpace?: boolean) => void): Segment[][] {
   const max = Math.max(1, width)
   const out: Segment[][] = []
   let line: Segment[] = []
@@ -327,6 +337,7 @@ export function wrapRuns(runs: (Segment | null)[], width: number): Segment[][] {
     let gap = used > 0 && space ? 1 : 0
     if (used > 0 && used + gap + wordWidth > max) {
       newLine()
+      onWrap?.(out.length, gap > 0)
       gap = 0
     }
     if (gap && space) {
@@ -343,6 +354,7 @@ export function wrapRuns(runs: (Segment | null)[], width: number): Segment[][] {
           const [text, w] = cut.next(max - used, used === 0)
           if (!text) {
             newLine()
+            onWrap?.(out.length)
             continue
           }
           append(line, { ...s, text })
@@ -675,7 +687,10 @@ class Layout {
     const inner = Math.max(1, this.content() - 2)
     lines.forEach((text, n) => {
       const row = this.doc.lines.length
-      for (const wrapped of cutRuns(expandTabs(this.styled(text, spans?.[n])), inner)) this.emit([plain(" ", "codeBlock"), ...wrapped], "codeBlock")
+      for (const wrapped of cutRuns(expandTabs(this.styled(text, spans?.[n])), inner)) {
+        if (this.doc.lines.length > row) this.options.onWrap?.(this.doc.lines.length)
+        this.emit([plain(" ", "codeBlock"), ...wrapped], "codeBlock")
+      }
       if (map) this.block([map[0] + skip + n, map[0] + skip + n + 1], row)
     })
     this.needBlank = true
@@ -746,6 +761,10 @@ class Layout {
       // linkify's: control characters they give are dropped.
       const seg: Segment = { text: printable(s), role: r, attrs: attrs() | extra }
       if (link !== undefined) seg.link = link
+      else if (r === "code") {
+        const href = this.options.inlineCodeLink?.(seg.text)
+        if (href) seg.link = this.link(href)
+      }
       out.push({ kind: "text", seg })
     }
     for (const c of children ?? []) {
@@ -827,7 +846,9 @@ class Layout {
   private inline(runs: Run[]): void {
     let pending: (Segment | null)[] = []
     const flush = () => {
-      for (const line of wrapRuns(pending, this.content())) this.emit(line)
+      const { onWrap } = this.options
+      const first = this.doc.lines.length
+      for (const line of wrapRuns(pending, this.content(), onWrap && ((row, space) => onWrap(first + row, space)))) this.emit(line)
       pending = []
     }
     for (const run of runs) {

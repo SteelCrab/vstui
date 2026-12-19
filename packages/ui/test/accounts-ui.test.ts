@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test"
+import { createCanvas } from "@napi-rs/canvas"
+import { ImageRenderable } from "@opentui/core"
+import { createTestRenderer, setRendererCapabilities } from "@opentui/core/testing"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
-import { activeUsage, showAccounts, signInCommand } from "../src/accounts-ui"
+import { accountBadge, accountInitial } from "../src/account-badge"
+import { accountGlyph } from "../src/account-picker"
+import { activeUsage, providerName, showAccounts, signInCommand } from "../src/accounts-ui"
 import type { MenuHost } from "../src/menu-host"
 import type { ModelUsage } from "../src/model-usage"
-import type { PickerItem } from "../src/picker"
+import { PickerModel, PickerView, type PickerItem } from "../src/picker"
 import { ProviderAccounts, type AccountProvider, type ProviderAccount } from "../src/provider-accounts"
 import { tempDir } from "./temp"
 
@@ -163,4 +168,88 @@ test("the header filters account IDs while the picker shows every window for eac
   await host.choose("Refresh")
   expect(host.refreshes).toBe(2)
   expect(host.signedIn).toEqual([])
+})
+
+test("all canonical provider rows carry their own logo and aliases reuse the existing item", () => {
+  const host = new AccountsMenu()
+  const aliases = ["OpenAI", "Anthropic", "Gemini", "xAI", "OpenCode", "MiniMax", "Cursor", "Copilot", "GLM", "DeepSeek"]
+  host.open(aliases.map((name, i) => ({ name, percent: i })))
+  const rows = host.items.filter(row => row.account?.kind === "usage" || row.account?.kind === "profile")
+  expect(rows.map(row => row.account?.icon)).toEqual([
+    "openai", "claude", "antigravity", "grok", "opencode", "minimax", "cursor", "copilot", "glm", "deepseek",
+  ])
+  expect(rows.map(row => row.account?.quota?.percent)).toEqual(aliases.map((_, i) => i))
+  expect(new Set(rows.map(row => accountGlyph(row.account!))).size).toBe(10)
+  expect(providerName("Grok")).toBe("Grok (xAI)")
+  expect(providerName("OpenCode")).toBe("OpenCode Go")
+  expect(providerName("DeepSeek")).toBe("DeepSeek API")
+  expect(host.items.filter(row => row.account?.kind === "add").map(row => row.account?.icon)).toEqual(["openai", "claude"])
+  expect(activeUsage([{ name: "Grok", percent: 8 }, { name: "xAI", percent: 8 }], {})).toHaveLength(1)
+})
+
+test("account names containing another provider never change the logo in quota or account management rows", async () => {
+  const host = new AccountsMenu()
+  const account = host.store.add("codex", "Claude Studio")
+  host.store.select("codex", account.id)
+  host.open(["weekly", "5h"].map(window => ({ name: "OpenAI", window, accountId: account.id, percent: 13 })))
+  const rows = host.items.filter(row => row.account?.profile?.id === account.id)
+  expect(rows).toHaveLength(2)
+  for (const row of rows) {
+    expect(row.label).toContain("Claude Studio")
+    expect(row.account).toMatchObject({ icon: "openai", active: true, profile: account })
+  }
+  expect(host.row("Codex", "System default").account).toMatchObject({ icon: "openai", active: false })
+  await host.choose("Codex", "Claude Studio")
+  expect(host.row("Use for New Chats").account).toMatchObject({ kind: "action", icon: "openai", profile: account })
+})
+
+test("profile initials follow renames while the color stays with the profile and system defaults remain unmarked", () => {
+  const render = (id: string, name: string) => {
+    const canvas = createCanvas(48, 48)
+    const ctx = canvas.getContext("2d")
+    ctx.textBaseline = "middle"
+    accountBadge(ctx, 24, 24, id, name, "#111111", 32)
+    return ctx.getImageData(10, 24, 1, 1).data
+  }
+  expect(accountInitial(" studio")).toBe("S")
+  expect(accountInitial("개인")).toBe("개")
+  expect(render("", "System default")[3]).toBe(0)
+  expect(render("A", "Studio")).toEqual(render("A", "Office"))
+  expect(render("A", "Studio")).not.toEqual(render("B", "Studio"))
+})
+
+test("the text picker and the graphical card both open the chosen profile via its logo", async () => {
+  const host = new AccountsMenu()
+  const profile = host.store.add("codex", "Studio")
+  const t = await createTestRenderer({ width: 90, height: 26 })
+  try {
+    const model = new PickerModel()
+    const clicks: string[] = []
+    const view = new PickerView(t.renderer, model, { accept: i => clicks.push(model.items[i]!.id) }, true)
+    view.visible = true
+    view.width = 80
+    t.renderer.root.add(view)
+    for (const graphics of [false, true]) {
+      setRendererCapabilities(t.renderer, { kitty_graphics: graphics })
+      host.open()
+      model.showList(host.title, host.items)
+      view.layoutFor(true, 26)
+      view.height = view.rows()
+      await t.renderOnce()
+      await t.renderOnce()
+      if (graphics) {
+        const card = view.getChildren().find(child => child instanceof ImageRenderable)
+        expect(card?.source).toBeDefined()
+      } else {
+        const text = t.captureCharFrame()
+        expect(text).toContain("◎  Codex  ·  Studio")
+        expect(text).toContain("✳  Claude  ·  System default")
+      }
+      await t.mockMouse.click(view.x + 4, view.y + (graphics ? 6 : 4))
+      expect(clicks.pop()).toBe(host.row("Codex", "Studio").id)
+      expect(model.items[1]?.account?.profile?.id).toBe(profile.id)
+    }
+  } finally {
+    await t.dispose()
+  }
 })

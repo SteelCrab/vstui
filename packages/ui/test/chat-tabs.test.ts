@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { BoxRenderable, ImageRenderable, type Renderable } from "@opentui/core"
+import { BoxRenderable, ImageRenderable, type NativeImage, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { Conversations, type Chat, type WorkspaceAction } from "../src/agent-workspace"
 import { ChatTabs } from "../src/chat-tabs"
@@ -29,9 +29,10 @@ async function setup(wide = false, images = false) {
     t.renderer.root.add(new BoxRenderable(t.renderer, { height: 1 }))
     t.renderer.root.add(header)
   } else t.renderer.root.add(tabs)
-  async function render(other?: Chat) {
+  async function render(other?: Chat | readonly Chat[]) {
     tabs.sync(sessions.chats, sessions.active, other)
     await t.renderOnce()
+    if (images) await t.renderOnce()
     return t.captureCharFrame().split("\n")[tabs.y + Math.floor(tabs.height / 2)]!
   }
   return { t, tabs, sessions, actions, render }
@@ -133,36 +134,127 @@ test("wide tabs use free space for the active title and short neighbors before t
   expect(narrow).toContain("▾")
 })
 
-test("rounded tab and icon button ends leave text uncovered and clear when a picker or compact header takes over", async () => {
-  const { t, tabs, sessions, render, actions } = await setup(true, true)
-  finish(sessions.active, "Previous")
-  sessions.start()
-  finish(sessions.active, "Review the changes in the branch")
-  const edges = () => (tabs.getChildren() as Renderable[])
+function graphics(tabs: ChatTabs) {
+  return (tabs.getChildren() as Renderable[])
     .filter((view): view is ImageRenderable => view instanceof ImageRenderable && !!view.source)
-  await render()
-  const line = await render()
-  expect(line).toContain("Review the changes in the branch")
-  expect(edges()).toHaveLength(8)
-  expect(edges().every(edge => edge.width === 2 && edge.height === 3)).toBe(true)
-  for (const glyph of ["×", "+", "◫", "▾"]) {
-    const x = line.indexOf(glyph)
-    expect(x).toBeGreaterThan(tabs.x)
-    expect(edges().some(edge => x >= edge.x && x < edge.x + edge.width)).toBe(false)
+    .sort((a, b) => a.x - b.x)
+}
+
+function inkWidth(image: ImageRenderable, start: number, cells: number, ink: string): number {
+  const raw = (image.source as NativeImage).raw("rgba8")
+  const [r, g, b] = color(ink).toInts()
+  let left = raw.width
+  let right = -1
+  for (let y = 0; y < raw.height; y++) {
+    for (let x = start * 18; x < (start + cells) * 18; x++) {
+      const offset = (y * raw.width + x) * 4
+      if (raw.data[offset] === r && raw.data[offset + 1] === g && raw.data[offset + 2] === b) {
+        left = Math.min(left, x)
+        right = Math.max(right, x)
+      }
+    }
   }
-  const plus = line.indexOf("+")
-  expect(t.captureCharFrame().split("\n")[tabs.y]![plus]).toBe("▄")
-  await t.mockMouse.click(plus - 1, tabs.y)
-  expect(actions).toEqual(["addTab"])
+  return right - left + 1
+}
+
+test("a 230-column header renders large toolbar and close icons and reuses both images", async () => {
+  const { t, tabs, sessions, render, actions } = await setup(true, true)
+  t.resize(230, 58)
+  applyTheme({ ...initial, workspace: {
+    "header.background": "#eeedf3", "header.foreground": "#392c4c",
+    "chat.userForeground": "#3d2555", "chat.userBackground": "#d6c5ee",
+    "sidebar.hoverIcon": "#801fc9", "composer.background": "#e9def7",
+  } })
+  tabs.appearance = { ...tabs.appearance, accent: "#7435a7" }
+  const first = sessions.active
+  finish(first, "Previous")
+  sessions.start()
+  finish(sessions.active, "새 채팅")
+  await render()
+  const [titles, tools] = graphics(tabs)
+  if (!titles || !tools) throw new Error("Missing title or toolbar image")
+  expect([titles.x, tools.x, tools.width, tools.height]).toEqual([22, 211, 17, 3])
+  expect(inkWidth(titles, 11, 4, "#3d2555")).toBeGreaterThanOrEqual(26)
+  expect(inkWidth(tools, 0, 5, "#7435a7")).toBeGreaterThanOrEqual(42)
+  expect(inkWidth(tools, 6, 5, "#392c4c")).toBeGreaterThanOrEqual(44)
+  expect(inkWidth(tools, 12, 5, "#392c4c")).toBeGreaterThanOrEqual(38)
+  const titleSource = titles.source
+  const toolSource = tools.source
+  await render()
+  expect(titles.source).toBe(titleSource)
+  expect(tools.source).toBe(toolSource)
+  await t.mockMouse.moveTo(213, tabs.y + 1)
+  await render()
+  expect(titles.source).toBe(titleSource)
+  expect(tools.source).not.toBe(toolSource)
+  expect(inkWidth(tools, 0, 5, "#801fc9")).toBeGreaterThanOrEqual(42)
+
+  await t.mockMouse.click(35, tabs.y)
+  await t.mockMouse.click(40, tabs.y + 2)
+  await t.mockMouse.click(213, tabs.y)
+  await t.mockMouse.click(216, tabs.y + 1) // gap
+  await t.mockMouse.click(219, tabs.y + 1)
+  await t.mockMouse.click(225, tabs.y + 2)
+  expect(actions).toEqual(["closeChat", first, "addTab", "splitMenu", "tabs"])
+  tabs.terminal = "active"
+  await render()
+  expect([tools.x, tools.width]).toEqual([201, 27])
+  expect(inkWidth(tools, 0, 6, "#3d2555")).toBeGreaterThanOrEqual(42)
+  await t.mockMouse.click(35, tabs.y + 1)
+  await t.mockMouse.click(203, tabs.y + 1)
+  await t.mockMouse.click(210, tabs.y + 1)
+  await t.mockMouse.click(217, tabs.y + 1)
+  await t.mockMouse.click(224, tabs.y + 1)
+  expect(actions.slice(5)).toEqual([sessions.active, "terminal", "addTab", "splitMenu", "tabs"])
+})
+
+test("picker, protocol and compact header changes restore the cell controls and hide title images", async () => {
+  const { t, tabs, sessions, render, actions } = await setup(true, true)
+  await render()
+  expect(graphics(tabs)).toHaveLength(1)
+  finish(sessions.active, "Review the changes")
+  await render()
+  expect(graphics(tabs)).toHaveLength(2)
   tabs.pickerBottom = tabs.y + 1
-  expect(await render()).toContain("Review the changes in the branch")
-  expect(edges()).toHaveLength(0)
+  expect(await render()).toContain("Review the changes")
+  expect(graphics(tabs)).toHaveLength(0)
   tabs.pickerBottom = 0
   await render()
-  expect(edges()).toHaveLength(8)
+  expect(graphics(tabs)).toHaveLength(2)
+  setRendererCapabilities(t.renderer, { kitty_graphics: false })
+  const fallback = await render()
+  expect(graphics(tabs)).toHaveLength(0)
+  await t.mockMouse.click(fallback.indexOf("+"), tabs.y)
+  setRendererCapabilities(t.renderer, { kitty_graphics: true })
+  await render()
+  expect(graphics(tabs)).toHaveLength(2)
   tabs.height = 1
-  expect(await render()).toContain("×")
-  expect(edges()).toHaveLength(0)
+  const compact = await render()
+  expect(graphics(tabs)).toHaveLength(0)
+  await t.mockMouse.click(compact.indexOf("×"), tabs.y)
+  expect(actions).toEqual(["addTab", "closeChat"])
+})
+
+test("all other panes have a split marker and keep separate selection targets", async () => {
+  const { t, tabs, sessions, render, actions } = await setup(true)
+  const a = sessions.active
+  finish(a, "First")
+  sessions.start()
+  const b = sessions.active
+  finish(b, "Second")
+  sessions.start()
+  finish(sessions.active, "Focus")
+  const line = await render([a, b])
+  expect(line).toContain("◫ First")
+  expect(line).toContain("◫ Second")
+  expect(line).not.toContain("◫ Focus")
+  expect(line).toContain("▣")
+  await t.mockMouse.click(line.indexOf("First"), tabs.y)
+  await t.mockMouse.click(line.indexOf("Second"), tabs.y + 2)
+  expect(actions).toEqual([a, b])
+  const single = await render([])
+  expect(single).not.toContain("▣")
+  expect(single).not.toContain("◫ First")
 })
 
 test("a one-row blank strip offers add and split menus with no extra title", async () => {

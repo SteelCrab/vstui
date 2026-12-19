@@ -1,13 +1,14 @@
 import type { SKRSContext2D } from "@napi-rs/canvas"
 import type { SettingsAction } from "./workspace-settings"
 
-/** Settings pictograms share a 24 px grid. Draw them into the card itself
- * so they stay sharp at the card's resolution and reuse its image cache. */
-export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next", x: number, y: number, ink: string): void {
+/** The paths use a 24 unit grid, scaled to fill a 36 px settings row. */
+export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next" | "gear", x: number, y: number, ink: string): void {
+  const size = action === "next" ? 28 : 34
   ctx.save()
-  ctx.translate(x - 12, y - 12)
+  ctx.translate(x - size / 2, y - size / 2)
+  ctx.scale(size / 24, size / 24)
   ctx.strokeStyle = ink
-  ctx.lineWidth = 1.8
+  ctx.lineWidth = action === "close" || action === "next" ? 1.9 : 1.65
   ctx.lineJoin = "round"
   ctx.lineCap = "round"
   ctx.beginPath()
@@ -20,12 +21,33 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
     ctx.arc(cx, cy, radius, 0, 2 * Math.PI)
   }
   switch (action) {
-    case "customize":
-      for (const [knob, row] of [[8, 5], [16, 12], [10, 19]] as const) {
-        line(2.5, row, knob - 2.5, row)
-        circle(knob, row, 2.5)
-        line(knob + 2.5, row, 21.5, row)
-      }
+    case "context":
+      circle(12, 12, 9)
+      line(12, 3, 12, 12)
+      line(12, 12, 21, 12)
+      break
+    case "groupChats":
+      ctx.roundRect(2, 2.5, 11, 5, 1.5)
+      line(5, 7.5, 5, 19)
+      line(5, 13, 10, 13)
+      line(5, 19, 10, 19)
+      ctx.roundRect(10, 11, 12, 4, 1.5)
+      ctx.roundRect(10, 17, 12, 4, 1.5)
+      break
+    case "dock":
+      ctx.roundRect(1.5, 5.5, 21, 13, 5)
+      ctx.roundRect(5, 10, 2.5, 4, 1)
+      ctx.roundRect(10.5, 9, 2.5, 5, 1)
+      line(16.25, 9, 16.25, 15)
+      circle(19, 12, 0.6)
+      break
+    case "font":
+      line(2, 20, 8, 4)
+      line(8, 4, 14, 20)
+      line(4, 15, 12, 15)
+      line(14, 10, 22, 10)
+      line(18, 10, 18, 20)
+      line(16, 20, 20, 20)
       break
     case "theme":
       ctx.moveTo(12, 2.5)
@@ -43,6 +65,17 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
       ctx.roundRect(14, 3, 7, 6, 1.6)
       ctx.roundRect(3, 17, 7, 4, 1.6)
       ctx.roundRect(14, 12.5, 7, 8.5, 1.6)
+      break
+    case "themeColors":
+      circle(12, 8, 5.8)
+      circle(7.8, 15.5, 5.8)
+      circle(16.2, 15.5, 5.8)
+      break
+    case "agentTheme":
+      ctx.moveTo(12, 2)
+      for (const [x, y] of [[22, 12], [12, 22], [2, 12], [12, 2]] as const) ctx.quadraticCurveTo(12, 12, x, y)
+      line(19, 2, 19, 7)
+      line(16.5, 4.5, 21.5, 4.5)
       break
     case "agentIcon":
       ctx.moveTo(3, 18)
@@ -100,7 +133,13 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
       circle(12, 9.5, 0.6)
       circle(12, 14.5, 0.6)
       break
-    case "editorSettings":
+    case "layouts":
+      ctx.roundRect(2, 3.5, 20, 17, 2.5)
+      line(9, 3.5, 9, 20.5)
+      line(9, 12, 22, 12)
+      break
+    case "gear":
+    case "advanced":
       for (let i = 0; i < 8; i++) {
         const a = i * Math.PI / 4
         for (const [angle, radius] of [[-0.27, 7.6], [-0.16, 10], [0.16, 10], [0.27, 7.6]] as const) {
@@ -111,8 +150,8 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
       circle(12, 12, 3.2)
       break
     case "close":
-      line(7.5, 7.5, 16.5, 16.5)
-      line(7.5, 16.5, 16.5, 7.5)
+      line(6.5, 6.5, 17.5, 17.5)
+      line(6.5, 17.5, 17.5, 6.5)
       break
     case "next":
       ctx.moveTo(10, 8)
