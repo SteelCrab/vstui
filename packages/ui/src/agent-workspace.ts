@@ -11,6 +11,7 @@ import type { AgentOptions } from "@vstui/protocol"
 import { chatContext, restoreChatContext } from "./chat-context"
 import { contextLabel, contextRatio, drawContextRing } from "./context-gauge"
 import { glassWelcome } from "./glass-welcome"
+import { controller, Pixels } from "./arcade/art"
 import { catMotions, catSprite } from "./pixel-cat"
 import { puppyMotions, puppySprite } from "./pixel-puppy"
 import { mascotFps, mascotFrames, mascotRows, mascotWidth, motionPicker, drawPixelMascot, paintPixelMascot } from "./pixel-mascot"
@@ -274,7 +275,7 @@ type ClickAction = { openFile: ChatFile } | { openSvg: string } | { openPicture:
 
 export type WorkspaceAction =
   | ClickAction
-  | "details" | "addProject" | { projectPath: string; chatId?: string; toggle?: boolean; newChat?: true }
+  | "games" | "details" | "addProject" | { projectPath: string; chatId?: string; toggle?: boolean; newChat?: true }
   | "projects" | "accounts" | "themeColors" | "themePresets" | "agentTheme" | "agentIcon" | "themeJson" | "computerUse" | "refreshUsage"
   | "layouts" | "paneTerminal" | "terminal" | "addTab" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit"
   | "settings" | "dock" | "quit" | "theme" | "menu" | "commands" | "chat" | "git" | "new" | "chats" | "provider" | "files" | "tree" | "search"
@@ -365,7 +366,7 @@ export class WorkspaceSurface extends Renderable {
       if (this.hover?.x === e.x && this.hover.y === e.y) return
       this.hover = { x: e.x, y: e.y }
       const target = hit(e.x, e.y)?.action
-      point(onRelease(target) || target === "answerQuestion" || target === "chatHistory" || target === "messageQueue" ||
+      point(onRelease(target) || target === "games" || target === "answerQuestion" || target === "chatHistory" || target === "messageQueue" ||
         (typeof target === "string" && target.startsWith("guide")))
       this.requestRender()
     }
@@ -818,6 +819,7 @@ export class ChatWorkspace extends WorkspaceSurface {
   private readonly headline: WorkspaceGraphic
   private readonly welcomeArt: WorkspaceGraphic
   private mascotFrame = 0
+  private gamepad?: Pixels
   private readonly messageTools: WorkspaceGraphic
   private readonly timeline: WorkspaceGraphic
   private readonly speakerLabels: WorkspaceGraphic[] = []
@@ -958,7 +960,8 @@ export class ChatWorkspace extends WorkspaceSurface {
     const titleInk = palette["chat.foreground"] ?? theme.bright
     const style = a.iconStyles?.mark ?? a.iconStyle
     this.mark.style(style === "solid" || style === "duo" ? "line" : style)
-    const showTitle = welcome && a.showPlaceholder && w >= 42 && top >= this.y + 11
+    const games = welcome && a.showGames && !currentTheme().icons.mark && !a.iconStyles?.mark
+    const showTitle = !games && welcome && a.showPlaceholder && w >= 42 && top >= this.y + 11
     const glass = palette.glass
     const titleWidth = Math.min(w, Math.max(42, width(title) * 2 + 4))
     const titleX = x + Math.floor((w - titleWidth) / 2)
@@ -977,10 +980,29 @@ export class ChatWorkspace extends WorkspaceSurface {
     const glassTile = glass && !currentTheme().icons.mark && !a.iconStyles?.mark && style === "line"
     const mascotX = x + Math.floor((w - mascotWidth) / 2)
     const mascotY = Math.max(this.y, markY - 1)
-    const animate = visibleMark && a.animateMascot && (style === "cat" || style === "puppy") && !currentTheme().icons.mark
+    const animate = visibleMark && !games && a.animateMascot && (style === "cat" || style === "puppy") && !currentTheme().icons.mark
       && currentTheme().type !== "hc" && w >= mascotWidth && this.unobstructed(mascotX, mascotY, mascotWidth, mascotRows)
     this.animationFps = animate ? mascotFps : undefined
-    if (animate) {
+    if (games) {
+      this.mark.hide()
+      this.welcomeArt.hide()
+      const cells = Math.min(w, 24)
+      const left = x + Math.floor((w - cells) / 2)
+      const height = top - this.y >= 9 ? 9 : 3
+      if (this.unobstructed(left, top - height, cells, height)) {
+        const hovered = this.button(left, top - height, cells, "games", height - 1)
+        if (height === 9) {
+          const pad = this.gamepad ??= new Pixels(16, 12)
+          pad.clear(bg)
+          pad.sprite(0, 0, controller)
+          pad.draw(buf, left + Math.floor((cells - 16) / 2), top - height)
+        }
+        const ink = color(hovered ? palette["chat.tool"] ?? this.accent : this.accent)
+        const label = fit(t("Mini Games") + "   F2", cells - 2)
+        fill(buf, left, top - 2, cells, 1, ink)
+        text(buf, left + Math.floor((cells - width(label)) / 2), top - 2, label, cells, bg, ink, true)
+      }
+    } else if (animate) {
       const sprite = style === "puppy"
         ? puppySprite(this.sessions.puppyMotion(chat), this.mascotFrame)
         : catSprite(this.sessions.catMotion(chat), this.mascotFrame)

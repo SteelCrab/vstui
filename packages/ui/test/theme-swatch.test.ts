@@ -31,7 +31,7 @@ for (const type of ["light", "dark"] as const) {
         }
         expect(outside).toBe(0)
         expect(form.length).toBeGreaterThan(0)
-        forms.set(swatch.style, form.join(","))
+        forms.set(preset.name, form.join(","))
         for (const color of swatch.colors) expect(colors.has(color.toLowerCase())).toBe(true)
       }
       expect(new Set(forms.values()).size).toBe(forms.size)

@@ -617,3 +617,24 @@ test("Dock follows the active palette including grayscale glass, shadows, glyphs
     }
   }
 })
+
+test("the Game launcher respects user overrides and keeps custom welcome artwork", async () => {
+  const { render, chat, t, actions } = await setup(true)
+  expect(appearance().showGames).toBe(false)
+  expect(parseAppearance({ showGames: "true" })).toEqual({})
+  const preset = themePresets("light").find(p => p.appearance.showGames)!
+  applyTheme(loadTheme(userTheme("", preset)))
+  const frame = await render()
+  const lines = frame.split("\n")
+  const y = lines.findIndex(row => row.includes("Mini Games   F2"))
+  expect(y).toBeGreaterThan(6)
+  const x = lines[y]!.indexOf("Mini Games")
+  await t.mockMouse.click(x + 5, y - 4)
+  expect(actions).toEqual(["games"])
+  expect(chat.animationFps).toBeUndefined()
+  expect(await render({ showGames: false })).not.toContain("Mini Games")
+  expect(await render({ iconStyles: { mark: "puppy" } })).not.toContain("Mini Games")
+  expect(chat.animationFps).toBeDefined()
+  expect(await render()).toContain("Mini Games")
+  expect(chat.animationFps).toBeUndefined()
+})

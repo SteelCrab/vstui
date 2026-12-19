@@ -28,6 +28,7 @@ export type Appearance = {
   showMachines: boolean
   showMascot: boolean
   animateMascot: boolean
+  showGames: boolean
   showQuickActions: boolean
   showAgentName: boolean
   showPlaceholder: boolean
@@ -60,6 +61,7 @@ export const defaults: Appearance = {
   showMachines: true,
   showMascot: true,
   animateMascot: true,
+  showGames: false,
   showQuickActions: true,
   showAgentName: false,
   showPlaceholder: true,
@@ -113,6 +115,7 @@ const checks: Record<keyof Appearance, (value: unknown) => boolean> = {
   showMachines: boolean,
   showMascot: boolean,
   animateMascot: boolean,
+  showGames: boolean,
   showQuickActions: boolean,
   showAgentName: boolean,
   showPlaceholder: boolean,
