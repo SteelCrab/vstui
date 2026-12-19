@@ -7,8 +7,9 @@ import { appearance } from "../src/chat-appearance"
 import { loadTheme, userTheme } from "../src/color-theme"
 import { iconSet } from "../src/panels"
 import { catMotions, catSprite } from "../src/pixel-cat"
-import { mascotFps, mascotFrames, mascotPalette, mascotRows, mascotWidth, paintPixelMascot } from "../src/pixel-mascot"
-import { puppyMotions, puppySprite } from "../src/pixel-puppy"
+import { mascotFps, mascotFrames, mascotPalette, mascotRows, mascotWidth, paintSprite } from "../src/pixel-mascot"
+import { puppyAction, puppyCycle, puppyFps, puppyFrame, puppyFrames, puppyHeight, puppyMotions, puppyWidth } from "../src/pixel-puppy"
+import { puppyCells } from "../src/puppy-composer"
 import { applyTheme, currentTheme } from "../src/theme"
 import { themePresets } from "../src/theme-presets"
 
@@ -34,54 +35,88 @@ test("new chats cycle through both sets of motions independently and keep their 
   expect(chats.puppyMotion(chats.active)).toBe(puppies[0]!)
 })
 
-function checkCycles<T extends string>(
-  motions: readonly T[],
-  sprite: (motion: T, frame: number, density: 1 | 2) => string,
-  outline: string,
-  density: 1 | 2 = 1,
-) {
+function checkSprite(sprite: string, size: number, outline: string) {
+  expect(sprite).toHaveLength(size)
+  expect([...new Set(sprite)].every(key => key === " " || Object.hasOwn(mascotPalette, key))).toBe(true)
+  expect(sprite).toContain(" ")
+  expect(sprite).toContain(outline)
+}
+
+test("each cat has a distinct transparent animation that repeats at the same phase", () => {
   const cycles = new Set<string>()
-  for (const motion of motions) {
-    const frames = Array.from({ length: mascotFrames }, (_, i) => sprite(motion, i, density))
+  for (const motion of catMotions) {
+    const frames = Array.from({ length: mascotFrames }, (_, i) => catSprite(motion, i))
     for (const [i, pixels] of frames.entries()) {
-      expect(pixels).toHaveLength(mascotWidth * mascotRows * 2 * density * density)
-      expect([...new Set(pixels)].every(key => key === " " || Object.hasOwn(mascotPalette, key))).toBe(true)
-      expect(pixels).toContain(" ")
-      expect(pixels).toContain(outline)
-      expect(sprite(motion, i + mascotFrames, density)).toBe(pixels)
+      checkSprite(pixels, mascotWidth * mascotRows * 2, "#")
+      expect(catSprite(motion, i + mascotFrames)).toBe(pixels)
     }
     expect(new Set(frames).size).toBeGreaterThan(1)
     cycles.add(frames.join(""))
   }
   expect(cycles.size).toBe(25)
-}
+})
 
-test("each mascot has 25 distinct transparent animations that repeat at the same phase", () => {
-  checkCycles(catMotions, catSprite, "#")
-  checkCycles(puppyMotions, puppySprite, "u")
-  checkCycles(puppyMotions, puppySprite, "u", 2)
+test("all 25 puppy loops meet at the same resting pose with no jump in position", () => {
+  const resting = puppyFrame("wag", 0)
+  const cycles = { 1: new Set<string>(), 2: new Set<string>(), 3: new Set<string>() }
+  for (const motion of puppyMotions) {
+    const frames = Array.from({ length: puppyFrames }, (_, i) => puppyFrame(motion, i))
+    expect(frames[0]).toEqual(resting)
+    expect(frames.at(-1)).toEqual(resting)
+    for (const [i, frame] of frames.entries()) {
+      expect(Math.abs(frame.travel)).toBeLessThanOrEqual(1)
+      expect(puppyFrame(motion, i + puppyFrames)).toEqual(frame)
+    }
+    const sprites = frames.map(frame => frame.sprite)
+    for (const block of [1, 2, 3] as const) {
+      const cells = block === 1 ? sprites : sprites.map(sprite => puppyCells(sprite, block))
+      for (const cell of cells) checkSprite(cell, puppyWidth * puppyHeight / (block * block), "u")
+      expect(new Set(cells).size).toBeGreaterThan(1)
+      cycles[block].add(cells.join(""))
+    }
+  }
+  for (const set of Object.values(cycles)) expect(set.size).toBe(25)
+})
+
+test("any starting motion leads through all 25 activities and returns at the same phase", () => {
+  for (const first of puppyMotions) {
+    const start = puppyAction(first, 0)
+    expect(start.motion).toBe(first)
+    const sequence = puppyMotions.map((_, i) => puppyAction(first, i * puppyFrames).motion)
+    expect(new Set(sequence)).toEqual(new Set(puppyMotions))
+    expect(puppyAction(first, puppyCycle)).toEqual(start)
+    const before = puppyAction(first, puppyCycle - 1)
+    expect(before.motion).toBe(first)
+    expect(before.frame + 1).toBe(start.frame)
+  }
 })
 
 test("the graphics tile preserves every dot of the detailed coat and its transparent edges", () => {
-  const sprite = puppySprite("nap", 0, 2)
-  const canvas = createCanvas(mascotWidth * 2, mascotRows * 4)
-  paintPixelMascot(canvas.getContext("2d"), canvas.width, canvas.height, sprite, 2)
+  const { sprite } = puppyFrame("nap", 44)
+  const canvas = createCanvas(puppyWidth, puppyHeight)
+  paintSprite(canvas.getContext("2d"), sprite, puppyWidth, 1, 0, 0)
   const rgba = Array.from(sprite, ink => ink === " " ? "00000000" : mascotPalette[ink]!.slice(1) + "ff")
   expect(canvas.data()).toEqual(Buffer.from(rgba.join(""), "hex"))
 })
 
 test("the reclining Pomeranian closes its eye and breathes while its nose and paws stay put", () => {
-  for (const density of [1, 2] as const) {
-    const awake = puppySprite("nap", 0, density)
-    const asleep = puppySprite("nap", 10, density)
-    const logicalRow = mascotWidth * density * density
-    expect(awake.slice(0, 5 * logicalRow)).not.toBe(asleep.slice(0, 5 * logicalRow))
-    expect(awake.slice(6 * logicalRow, 9 * logicalRow)).toContain("k")
-    expect(asleep.slice(6 * logicalRow, 9 * logicalRow)).not.toContain("k")
-    expect(awake.slice(10 * logicalRow)).toContain("k")
+  for (const block of [1, 2, 3] as const) {
+    const at = (frame: number) => {
+      const { sprite } = puppyFrame("nap", frame)
+      return block === 1 ? sprite : puppyCells(sprite, block)
+    }
+    const awake = at(22)
+    const asleep = at(38)
+    const row = puppyWidth / block
+    const eye = (sprite: string) => sprite.slice(Math.floor(21 / block) * row, Math.floor(27 / block) * row)
+    expect(eye(awake)).toContain("k")
+    expect(eye(asleep)).not.toContain("k")
+    expect(asleep).toContain("k")
     expect(asleep.lastIndexOf("k")).toBe(awake.lastIndexOf("k"))
-    expect(asleep.slice(-2 * logicalRow)).toBe(awake.slice(-2 * logicalRow))
-    expect(puppySprite("nap", mascotFrames - 1, density)).toBe(awake)
+    expect(asleep.slice(-row)).toBe(awake.slice(-row))
+    const coat = (sprite: string) => [...sprite].filter((_, index) => index % row > row / 2)
+    expect(coat(at(44))).not.toEqual(coat(asleep))
+    expect(coat(at(44))).toEqual(coat(awake))
   }
 })
 
@@ -108,19 +143,22 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       const pixels = () => Buffer.from((image()?.source as NativeImage).raw("rgba8").data)
       setRendererCapabilities(t.renderer, { kitty_graphics: true })
       await render()
-      expect(chat.animationFps).toBe(mascotFps)
+      const fps = style === "puppy" ? puppyFps : mascotFps
+      const cycle = style === "puppy" ? puppyCycle : mascotFrames
+      expect(chat.animationFps).toBe(fps)
       const start = pixels()
       const other = style === "cat" ? "puppy" : "cat"
       chat.appearance = appearance({ iconStyles: { mark: other } })
       await render()
-      expect(chat.animationFps).toBe(mascotFps)
+      expect(chat.animationFps).toBe(other === "puppy" ? puppyFps : mascotFps)
       expect(pixels().equals(start)).toBe(false)
       chat.appearance = appearance()
       await render()
       expect(pixels()).toEqual(start)
       let moved = false
-      for (let i = 1; i <= mascotFrames; i++) {
-        clock.setTime(i * 1000 / mascotFps)
+      const step = style === "puppy" ? puppyFrames : 1
+      for (let i = step; i <= cycle; i += step) {
+        clock.setTime(i * 1000 / fps)
         await t.renderOnce()
         if (!start.equals(pixels())) moved = true
       }
@@ -131,8 +169,8 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       expect(image()).toBeUndefined()
       const text = JSON.stringify(t.captureSpans().lines)
       let changed = false
-      for (let i = 1; i <= mascotFrames; i++) {
-        clock.setTime((i + mascotFrames) * 1000 / mascotFps)
+      for (let i = step; i <= cycle; i += step) {
+        clock.setTime((i + cycle) * 1000 / fps)
         await t.renderOnce()
         if (JSON.stringify(t.captureSpans().lines) !== text) changed = true
       }
@@ -153,7 +191,7 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       expect(chat.animationFps).toBeUndefined()
       t.resize(84, 26)
       await render()
-      expect(chat.animationFps).toBe(mascotFps)
+      expect(chat.animationFps).toBe(fps)
       const presetTheme = currentTheme()
       applyTheme({ ...presetTheme, type: "hc" })
       await render()
@@ -164,11 +202,115 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       applyTheme(presetTheme)
       await render()
       sessions.active.begin(1, "hello", null, 0)
-      expect(await render()).toContain("hello")
-      expect(chat.animationFps).toBeUndefined()
+      const conversation = await render()
+      expect(conversation).toContain("hello")
+      expect(chat.animationFps).toBe(style === "puppy" ? puppyFps : undefined)
+      if (style === "puppy") expect(conversation).toContain("▀")
     } finally {
       await t.dispose()
       applyTheme(previous)
     }
   })
 }
+
+test("the puppy walks on the input edge, shrinks during chat and yields to controls", async () => {
+  const previous = currentTheme()
+  const clock = new ManualClock()
+  const t = await createTestRenderer({ width: 88, height: 32, clock })
+  try {
+    const preset = themePresets("dark").find(p => p.appearance.iconStyle === "puppy")!
+    applyTheme(loadTheme(userTheme("", preset)))
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    const sessions = new Conversations()
+    const chat = new ChatWorkspace(t.renderer, sessions, iconSet(undefined), () => {})
+    chat.visible = true
+    chat.appearance = appearance()
+    t.renderer.root.add(chat)
+    for (let i = 0; i < puppyMotions.length && sessions.puppyMotion(sessions.active) !== "walk"; i++) {
+      sessions.start("claude", undefined, true)
+    }
+    const first = sessions.active
+    const render = async () => {
+      await t.renderOnce()
+      await t.renderOnce()
+    }
+    const puppy = () => chat.getChildren().find((child): child is ImageRenderable =>
+      child instanceof ImageRenderable && child.width === 12 && !!child.source)
+    const onRim = (height: number) => {
+      const art = puppy()!
+      const input = chat.anchor("chat")
+      expect(art.height).toBe(height)
+      expect(art.y + art.height).toBe(input.y)
+      expect(art.x).toBeGreaterThanOrEqual(input.x)
+      expect(art.x + art.width).toBeLessThanOrEqual(input.x + input.width)
+      const band = t.captureCharFrame().split("\n").slice(art.y, art.y + height)
+      for (const row of band) {
+        // The native terminal's preview and image must move on the same tick.
+        expect(row.slice(0, art.x).trim()).toBe("")
+        expect(row.slice(art.x + art.width).trim()).toBe("")
+      }
+      return art.x
+    }
+    await render()
+    const origin = onRim(4)
+    for (let i = 1; i <= 18; i++) {
+      clock.setTime(i * 1000 / puppyFps)
+      await t.renderOnce()
+      onRim(4)
+    }
+    expect(onRim(4)).toBeLessThan(origin)
+    const before = chat.anchor("chat").y
+    first.input.set("one\ntwo\nthree\nfour")
+    await render()
+    expect(chat.anchor("chat").y).toBeLessThan(before)
+    onRim(4)
+    first.input.set("")
+    first.begin(1, "hello", null, Date.now())
+    await render()
+    onRim(3)
+    expect(chat.animationFps).toBe(puppyFps)
+    const pixels = () => Buffer.from((puppy()!.source as NativeImage).raw("rgba8").data)
+    const saved = pixels()
+    chat.popup = { left: chat.x, top: chat.anchor("chat").y - 1, width: chat.width, height: 2 }
+    await render()
+    expect(puppy()).toBeUndefined()
+    expect(chat.animationFps).toBeUndefined()
+    clock.setTime(5000)
+    await render()
+    expect(puppy()).toBeUndefined()
+    chat.popup = undefined
+    first.input.set("queue next")
+    await render()
+    expect(puppy()).toBeUndefined()
+    first.input.set("")
+    first.question = { question: "Continue?", options: ["Yes", "No"] }
+    await render()
+    expect(puppy()).toBeUndefined()
+    first.question = undefined
+    await render()
+    onRim(3)
+    expect(pixels()).toEqual(saved)
+    sessions.start("claude", undefined, true)
+    await render()
+    onRim(4)
+    clock.setTime(6000)
+    await render()
+    sessions.active = first
+    await render()
+    onRim(3)
+    expect(pixels()).toEqual(saved)
+    clock.setTime(7000)
+    await render()
+    expect(pixels().equals(saved)).toBe(false)
+    t.resize(42, 18)
+    await render()
+    onRim(3)
+    t.resize(42, 15)
+    await render()
+    expect(puppy()).toBeUndefined()
+    expect(chat.animationFps).toBeUndefined()
+  } finally {
+    await t.dispose()
+    applyTheme(previous)
+  }
+})

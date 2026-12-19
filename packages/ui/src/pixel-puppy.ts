@@ -1,622 +1,318 @@
-import { mascotFrames, mascotRows, mascotWidth, spriteGrid } from "./pixel-mascot"
+import { chew, lie, peep, roll, scratch, sit, stand } from "./puppy-art"
+import { spriteGrid } from "./pixel-mascot"
+
+export const puppyFps = 16
+export const puppyFrames = 6 * puppyFps
+export const puppyWidth = 48
+export const puppyHeight = 36
 
 export const puppyMotions = [
-  "wag", "tilt", "pant", "bark", "listen",
-  "paw", "beg", "shake", "peek", "lick",
-  "hop", "dance", "spin", "fetch", "chew",
-  "walk", "run", "sniff", "bow", "dig",
-  "howl", "scratch", "belly", "nap", "yawn",
+  "wag", "walk", "sniff", "tilt", "fetch",
+  "pant", "paw", "beg", "chew", "lick",
+  "listen", "hop", "run", "shake", "scratch",
+  "spin", "dance", "bark", "howl", "dig",
+  "peek", "belly", "yawn", "nap", "bow",
 ] as const
 export type PuppyMotion = typeof puppyMotions[number]
+export const puppyCycle = puppyFrames * puppyMotions.length
+
+/** New chats open in the middle of their first activity. Hidden chats keep their place. */
+export function puppyAction(first: PuppyMotion, ticks: number) {
+  const time = ticks + 30
+  const index = puppyMotions.indexOf(first) + Math.floor(time / puppyFrames)
+  return { motion: puppyMotions[index % puppyMotions.length]!, frame: time % puppyFrames }
+}
 
 type Stamp = ReturnType<typeof spriteGrid>["stamp"]
-
-function mirror(rows: string[]) {
-  return rows.map(row => [...row].reverse().join(""))
-}
-
-function paired(left: string[]) {
-  return left.map(row => row + [...row].slice(0, -1).reverse().join(""))
-}
-
-const forehead = [
-  "           uu",
-  "       uuuuhi",
-  "     uughhiii",
-  "    uighihhhh",
-  "   uigghhhhhh",
+const heart = [" rr rr ", "rprrrpr", "rrrrrrr", " rrrrr ", "  rrr  ", "   r   "]
+const note = ["  qqq", "  q q", "  q  ", "qqq  ", "qq   "]
+const sleep = ["lllll", "   l ", "  l  ", " l   ", "lllll"]
+const glint = ["  y  ", "  w  ", "ywywy", "  w  ", "  y  "]
+const bubble = ["  jjj ", " jvv j", "j v   j", "j     j", " j   l", "  jll "]
+const wings = [
+  ["l   q", "jj qj", " jjq ", " l q "],
+  [" j q ", " j q ", "  l  ", "  q  "],
+  ["     ", "  l  ", "jjlqq", "jq qj"],
 ]
-const face = paired([
-  ...forehead,
-  "  uihggggghhg",
-  " uihgdgddghhh",
-  " uhggdhihhghi",
-  "uwhhgdahghhiw",
-  " ihhgaddhiwww",
-  "uiihhdgiiwwvv",
-  " uwiihhiwwvvv",
-  "uiwwiiwwwwvvv",
-  " uiwwwvvvvwvv",
-  "  uiwwvvviwww",
-  "  uitwwwwwwwi",
-  "    itwwwwwww",
-  "       iittii",
-])
-const nape = paired([
-  ...forehead,
-  "  uihggghhhih",
-  " uihghhihhhhh",
-  " uhggghhhgghh",
-  "uwhihhhghhhgh",
-  " ihihihgghghh",
-  "uiiihhhhihhhh",
-  " uwhiihhhhghh",
-  "uiwiiihhiihih",
-  " uiiihihihhih",
-  "  uiihhihihhi",
-  "  uitihhiihih",
-  "    ithhihhhi",
-  "       iihhii",
-])
-const ears = [
-  [
-    "   uu   ",
-    "  uiwu  ",
-    "  uwihu ",
-    " uwiiehi",
-    " uiieegh",
-    " uihedgh",
-    "uihhddhh",
-    "uighghhi",
-    " hihhhgg",
-  ],
-  [
-    " uu     ",
-    " uiwu   ",
-    " uwiwu  ",
-    "uiweitwu",
-    "uiieedih",
-    "uihedggh",
-    "uihhhdhh",
-    " uighhhi",
-    " hihhhgg",
-  ],
-  [
-    "        ",
-    "        ",
-    "   uuu  ",
-    " uuhiwu ",
-    "uiwwwiih",
-    "uihieegh",
-    "uigdedhh",
-    "uhihghhi",
-    " hihhhgg",
-  ],
-]
-const rightEars = ears.map(mirror)
-const eyeShapes = {
-  open: [[" nkn", "kvkk", "nkkk"], ["nkn ", "kvkk", "kkkn"]],
-  happy: [[" nnn", "n  n"], ["nnn ", "n  n"]],
-  closed: [["n  n", " nnn"], ["n  n", "nnn "]],
-} as const
-const mouths = {
-  smile: ["    k    ", " n  n  n ", "  uu uu  "],
-  tongue: ["n   k   n", " nk#k#kn ", "  #ppp#  ", "   #p#   "],
-  pant: ["n   k   n", " nk#k#kn ", "  #ppp#  ", "  #prp#  ", "   pp#   "],
-  open: ["   kn    ", "  nkkkn  ", " n#kkk#  ", "  #rpp#  ", "   #p#   "],
-}
-const tail = [
-  "      uuuu    ",
-  "    uuihiiu   ",
-  "   uiiwwiiuu  ",
-  "  uiwwwiihwiu ",
-  " uiwwhhgddhiuu",
-  " uwwhgddghhiwu",
-  "uiwhgdugihhiwu",
-  "uhhhgu uwiihiu",
-  "uiggu  iwwiiwu",
-  "uihhuwwvwiihiu",
-  " uiiwwwwwihhtu",
-  " ugihwwiihhtu ",
-  "  uhhiihgttu  ",
-  "   uittttuu   ",
-  "     uuuu     ",
-]
-const chest = paired([
-  "    uiiwwwww",
-  "   uiiwwwwww",
-  "  uiwwwvvwvv",
-  " uiiwvvvwvvv",
-  "uhwwvivvvvvv",
-  " uiwwwvvivvv",
-  "uighwivvvvwv",
-  "uhghiwvwvwwv",
-  "uhhhiwwviwvw",
-  " ughhiwiwwvw",
-  " ughhhitiwwi",
-  "  udghttitit",
-  "   uaahtdtdt",
-  "      uauuuu",
-])
-const paw = [" uiwiu ", "uwwvwwu", "uwvwvwu", " uititu", "  uuuu "]
-const rightPaw = mirror(paw)
-const pads = [
-  "  uuu  ",
-  " uwiwu ",
-  "uwewewu",
-  "uiwpwiu",
-  "uwpepwu",
-  "uiipiiu",
-  " uiiiu ",
-  "  uuu  ",
-]
-
-type Expression = {
-  x?: number
-  drop?: number
-  tilt?: number
-  leftEar?: number
-  rightEar?: number
-  eyes?: keyof typeof eyeShapes
-  mouth?: keyof typeof mouths
-  back?: boolean
-}
-
-function head(stamp: Stamp, expression: Expression) {
-  const { x: lean = 0, drop = 0, tilt = 0, leftEar = 0, rightEar = 0 } = expression
-  const x = lean * 2
-  const top = -27 + 2 * drop
-  stamp(x - 12, top + 2, expression.back ? nape : face, tilt)
-  stamp(x - 10, top, ears[leftEar]!, tilt)
-  stamp(x + 3, top, rightEars[rightEar]!, tilt)
-  if (expression.back) return
-  const [left, right] = eyeShapes[expression.eyes ?? "open"]
-  stamp(x - 8, top + 10, left, tilt)
-  stamp(x + 4, top + 10, right, tilt)
-  stamp(x - 2, top + 13, ["nkkk", "kkkk", " kk "], tilt)
-  stamp(x - 4, top + 15, mouths[expression.mouth ?? "smile"], tilt)
-}
-
-function sitting(stamp: Stamp, wag: number, expression: Expression, left = 0, right = 0) {
-  stamp(5 + Math.min(2, wag), -18 + wag, tail, (wag - 1.5) * 0.18)
-  stamp(-11, -13, chest)
-  head(stamp, expression)
-  for (const side of [-1, 1]) {
-    const lift = side < 0 ? left : right
-    const x = side < 0 ? -7 : 1
-    if (!lift) {
-      stamp(x, -4, side < 0 ? paw : rightPaw)
-      continue
-    }
-    const at = x + (lift >= 5 ? 1 : 2) * side
-    for (let y = -lift * 2; y < -4; y++) {
-      const elbow = Math.min(2, y + lift * 2, -y - 4)
-      stamp(at + side * elbow, y, [side < 0 ? "ughiwiu" : "uiwihgu"])
-    }
-    stamp(at, -6 - lift * 2, pads)
-  }
-}
-
-const sideBody = [
-  "    uuihihuhuuuuuuuu    ",
-  "  uuiiwiihhhhgghgghhuu  ",
-  " uihwwhihhhhghhhggggghu ",
-  "uiwwihihhhihhhhhhhihggdu",
-  "uihwiihihhhhhhhhhiihhghu",
-  "uiiwiiihiihihhhghhhhhghu",
-  "uiiwiwwiwihiiihiiihhihhu",
-  "uiiwwvwwiiihhiiiiihihgdu",
-  "uiwwwiwwiiihiiiiiiihhhtu",
-  "uiwwvvwiwiitihhtiiiihdu ",
-  " uiwvwwwtiwiithtihihgtu ",
-  " uiiwwviitiiitthhtggdu  ",
-  "  utiiwwititttddtgtau   ",
-  "    uttuuuttduuuuuuu    ",
-]
-const ruff = [
-  "  iiwwiiwiihhii  ",
-  " uiwwvvwiiwwwihi ",
-  " uwwvvvwwwiwwiih ",
-  "uiwwvvvwvwwihwhh ",
-  " uiwvvvvwvwwiihih",
-  "uiwwvvwviwwvwhii ",
-  " uiwwvvwwwvwwiht ",
-  " uiwivvvwvwiwiht ",
-  "  uiwvwvwiwiiit  ",
-  "   uiwiwwiwtiu   ",
-  "     uitwitau    ",
-  "       utuu      ",
-]
-const profile = [
-  "               uu     ",
-  "              uiwu    ",
-  "         uu  uiwiu    ",
-  "        uihwuuiwieiu  ",
-  "        uiihiiwiheiu  ",
-  "      uuhiihhgddhiihu ",
-  "     uiihhhgghagggghu ",
-  "    uiihhgghhhhghhhiiu",
-  "    uihhghhggghhhhiihu",
-  "   uihhigggdddhhiiiwii",
-  "   uiihihddddghhiiwiwi",
-  "  uihhiighgiihhiwwiivw",
-  " uiwiiiiiiiiwwwwiivvww",
-  "nniwwwwwwwwwvvwiwwvvwi",
-  "kkkwwwwvwwvvwvwwivwwwi",
-  "kkkwiwiwwiwwwwvvwiiwih",
-  " unhttiwiihtwwwwiwiiii",
-  "  uuaaiiiwwwvvvwwiihhi",
-  "    uiwwwwwvvvvwwiihhi",
-  "     uttiwwwvwwiihiit ",
-]
-const plume = [
-  "     uuu uuu     ",
-  "   uuivwuiiiu    ",
-  "  uiwiwwwwwiiuu  ",
-  " uihiwiiihiwwiiu ",
-  "uiwiihhtthhhwwiu ",
-  "uiihtgdaaiihhhiiu",
-  "uitgaauuiwihighiu",
-  "uitgu  uiwwhiwiuu",
-  " utu   uwvwwwwiu ",
-  "  u   uiwwwvwiuu ",
-  "       uiwvwwiu  ",
-  "       uwwiwiu   ",
-  "       uiwiih    ",
-  "        uiiih    ",
-]
-const foot = ["  uiii ", " uwiwtu", "uwwvwtu", "uwwiitu", " uuuuu "]
-const flatFoot = foot.slice(1)
-const farFoot = ["  udttu", " udtttu", "udtttau", " uuuuu "]
-const raised = [
-  "            uu       ",
-  "          uuiuu uu   ",
-  "         uihhhuuiwu  ",
-  "       uuhghhhiitwiu ",
-  "  nkkiihhggghgihteiu ",
-  "  kkkiiiihhgggghdeiu ",
-  "  nkiwwiihgddghhihhwu",
-  "   uiwwwiihhhddghiihu",
-  "    nnnwiiihgdddghihu",
-  "    u#knwinnihihhihii",
-  "   uin#knwwinnnghiwiu",
-  "  uiwiuuiwwiihihhiwii",
-  "   uiwwwwwwwihhiwiwwi",
-  "  uwiwwvvwwwiwwiwwiwi",
-  "  uiwwvvvwwiiwiwwiwwi",
-  " uwiwwvwvvwwwiwivwwii",
-  "  uwiwvvwwwwiwiwwiwhi",
-  " uwiwwwwvvwwwiwiihii ",
-  " uiiwwivwwwiwwihith  ",
-  "  uiiwviwiiwiwiitu   ",
-  "   utiwwiwiwitiiu    ",
-]
-const tongue = ["      n", "   n## ", "nn#ppp ", "  #pp# ", "   pp  "]
 const ball = ["  ####  ", " #rmrr# ", "#rvvmrr#", "#rmrrrr#", "#rrrrrr#", "#rrrrrr#", " #rrrr# ", "  ####  "]
 
-function leg(stamp: Stamp, x: number, floor: number, reach: number, lift: number, far = false) {
-  for (let y = 0; y <= 4; y++) {
-    stamp(x + Math.round(reach * y / 4), floor - 8 + y - lift, [far ? " udttu" : " uiihu"])
-  }
-  stamp(x + reach, floor - (far ? 3 : 4) - lift, far ? farFoot : foot)
+const wave = (t: number, period: number) => Math.sin(t * 2 * Math.PI / period)
+
+function ease(t: number, from: number, to: number) {
+  const u = Math.max(0, Math.min(1, (t - from) / (to - from)))
+  return u * u * (3 - 2 * u)
 }
 
-function standing(stamp: Stamp, motion: PuppyMotion, t: number, wag: number) {
-  const step = t % 8
-  const walk = motion === "walk" || motion === "fetch"
-  const run = motion === "run"
-  const dig = motion === "dig"
-  const bow = motion === "bow" ? Math.round(2 - 2 * Math.cos(t * Math.PI / 16)) : 0
-  const sniff = motion === "sniff" ? [1, 2, 3, 3, 2, 3, 3, 2][step]! : 0
-  const bounce = run ? [0, 1, 2, 2, 1, 0, 0, 0][step]! : walk && step % 4 === 2 ? 1 : 0
-  const stride = run ? [2, -1, -4, -5, -3, 1, 3, 4][step]! : walk ? Math.round((2 - Math.abs(step - 4)) * 1.5) : 0
-  const floor = run ? -bounce : 0
-  if (walk || run) {
-    leg(stamp, 8, floor - 1, stride, step > 4 ? 1 : 0, true)
-    leg(stamp, -8, floor - 1, -stride, step > 0 && step < 4 ? 1 : 0, true)
-  }
-  stamp(-6, -18 - bounce, sideBody, -bow / 6)
-  stamp(3, -26 + Math.max(-1, wag - 2 - bounce), plume)
-  leg(stamp, 9, floor, -stride, walk && step > 0 && step < 4 ? 1 : 0)
-  leg(stamp, -9, floor, stride - bow, walk && step > 4 ? 1 : 0)
-  stamp(-13, -15 - bounce + Math.min(bow, 2), ruff)
-  if (motion === "howl" && t >= 6 && t < 25) {
-    stamp(-17, -27, raised)
-    if (step < 4) stamp(-13, -18, ["#kn", "p#kn", "wp#u"])
-    return
-  }
-  const drop = dig ? [1, 2, 3, 2][step % 4]! : Math.min(3, bow + sniff)
-  const lift = motion === "howl" ? Math.max(0, Math.min(t - 2, 28 - t)) : 0
-  const y = -25 - bounce + drop - Math.round(lift / 3)
-  const x = sniff && t % 16 < 8 ? -18 : -19
-  const tilt = lift / 2 - drop / 4
-  stamp(x, y, profile, tilt)
-  stamp(x + 7, y + 10, bow > 2 || sniff === 3 ? ["    n", " nnn "] : [" nkn", "kvkk", "nkkk", " nng"], tilt)
-  if (motion === "fetch") stamp(x, y + 15, ball)
-  else stamp(x + 3, y + 15, walk || run ? tongue : ["      n", "   uun ", "nnn    "], tilt)
-  if (bow > 1) stamp(-11 - bow, -3, flatFoot)
-  if (dig) {
-    const reach = [-4, -6, -3, 0][step % 4]!
-    stamp(-17 - reach, -3, farFoot)
-    stamp(-11 + reach, -3 - (step % 4 === 0 ? 1 : 0), flatFoot)
-  }
+function pose(t: number, start: number, up: number, down: number, end: number) {
+  return ease(t, start, up) - ease(t, down, end)
 }
 
-const restingCoat = [
-  "                 uuuuuu       ",
-  "             uuuuiiuuuiiuu    ",
-  "          uuuhiwihhiihiiiwu   ",
-  "        uuihhiihhiihhhihhiiu  ",
-  "     uuuhhiiihhhiiihhhhhhhiiu ",
-  "    uhhiiwiihhhihhhhhhhhhhiiu ",
-  "   uihhiihihihhhggggggghhihiwu",
-  "  uihhiiihhhhhiihhhigggghihiiu",
-  " uihihhihhiihhhihhhhhgghhhiiu ",
-  "uhihhhhiiihhihhhhhhihggghhiiu ",
-  "uiiihhhihihhhihhhhhhhggghgggu ",
-  "uiwiihhihihhihihhggghhhhggghu ",
-  "uiwwiiihiiihhhhhgdgghhiihhggu ",
-  "uiiwwwiiiiihhihigggghiiihhggu ",
-  "uiwwwvwiwihttthhhhihiiihhgdu  ",
-  "uiwwvwvwwihtgghihiiiiiihhgdu  ",
-  "uiwvvwwwihtigggihihiiihggdau  ",
-  "uwwwvvwiihtdhghttiihhhgdauu   ",
-  "uiwwwwiithgdhittdhhddauuu     ",
-  " utiiiittddgdtddauauuu        ",
-  "   utttatahhgttuu             ",
-]
-const restingLeg = ["uihhitu", "uiihitiu", "uiiwwiu", " uttiwu", "   uuu "]
-const restingChest = [
-  "  hihiiiihi    ",
-  " ihiiwiwiihi   ",
-  "hiwiwiwivwiih  ",
-  "iwwwviwwwvwiih ",
-  "ivwviwwvwwiwiht",
-  "wvvwwivwvwiwiti",
-  "wvvvvwwwvwwiith",
-  "wiwwwvwvwwitht ",
-  "iwvwwvwwiwtti  ",
-  " iwiwwiwitutu  ",
-  "  itiittuu     ",
-]
-const restingHead = [
-  "     uu             ",
-  "    uiwu uuuuu      ",
-  "    uwiuuwwiwiiii   ",
-  "   uwiiteahhhihii   ",
-  "   uwiheagghhihihi  ",
-  "  uiiwihhhggghghhi  ",
-  " uiiihhhiiihhgddgii ",
-  " uiihhhhhhgggadghhi ",
-  "uihiihhhgdaddghiwiwi",
-  "uiihihgdaddgihiwiwww",
-  "uiihhihtghhiwiwwwvvv",
-  " uihhiwihiwwwwwwvvww",
-  " uihtiwwiiwwvwvvwwiw",
-  " uagiiwwwwvvvwwvwwiw",
-  " unhiwwwwwviwwvwvwii",
-  " uiwwwwwiiwiiiwwwwvw",
-  "  nkkniwiiitnhtwwwwv",
-  " unkkkiittanuiwwvwiw",
-  "  ukkkknaauiiwwwwvww",
-  "   unknuuuiwwvwiiwiw",
-  "        utiiiwiittti",
-  "          uuttiittui",
-]
-const foldedPaws = [
-  "  uiiiwwiu     ",
-  " uiwwvvvwiu    ",
-  "uiwwvwwvwiitu  ",
-  "uiwtwwtwitiiiut",
-  " utttttttiiuitu",
-  "   uuuuuu  uu  ",
-]
-const sleepyEyes = [
-  ["   nn", " nkkk", "kvkk ", "nkkg"],
-  ["    n", "  kkn", " kkkg", " nng "],
-  ["    n", "  nku", "nkkd "],
-  ["    n", " nnn ", "nn   "],
-]
-
-function resting(stamp: Stamp, t: number) {
-  const breath = t >= 6 && t < 20 ? 0 : 1
-  stamp(10, 2 + breath, restingCoat)
-  stamp(12, 15 + breath, restingChest)
-  stamp(19, 23, restingLeg)
-  stamp(6, 22, foldedPaws)
-  stamp(1, 5, restingHead)
-  const lid = [0, 0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1, 0][Math.floor(t / 2)]!
-  stamp(7, 13, sleepyEyes[lid]!)
-  if (lid >= 2) stamp(2, 18, ["unt"])
-  if (t === 14 || t === 15) stamp(5, 4, [" uu", "uiwu", "uiiiu"])
+function arc(t: number, start: number, end: number) {
+  if (t <= start || t >= end) return 0
+  const u = (t - start) / (end - start)
+  return 4 * u * (1 - u)
 }
 
-const biscuit = [
-  "  uuu           uuu  ",
-  " ugihu         uhigu ",
-  "ughgguuuuuuuuuuugghgu",
-  " udhhhhhghhhhghhhhdu ",
-  "uggdddddddddddddddggu",
-  " ugdduuuuuuuuuuudggu ",
-  "  uuu           uuu  ",
-]
-const belly = [
-  "    uuuuuuuuuuuuuuuuuu  ",
-  "  uuiwwwwwvvvvvvvvvwwiu ",
-  " uiwwwvvvvvwvvvvvvvvwwiu",
-  "uiwwvvvviwvvvwvvwwvvwwiu",
-  "uiwwwwwwvvvvvvvvvvwwiwhu",
-  "uiiwvvvwwwwvvvwwwwwiiihu",
-  " uhhiiwwwvwwwwwwwiiihhgu",
-  " uhgghiiiiiiiiiiiihhhgu ",
-  "  ughhhhggghghhhhhhggdu ",
-  "   uddgdgddddggddgdduu  ",
-  "     uuuuuuuuuuuuuuu    ",
-]
-
-function onBack(stamp: Stamp, step: number, calm: number) {
-  stamp(7, -17 + calm, tail)
-  stamp(-5, -11, belly)
-  stamp(5, -14 - step, [" uhiwu", " uiwiwu", " uwwiiu", " uiwwiu", " uititu"])
-  stamp(5, -19 - step, pads)
-  stamp(12, -16 + step, pads)
-  const inverted: Stamp = (x, y, art) => stamp(x - 5, -26 - y - art.length, [...art].reverse())
-  head(inverted, { mouth: "tongue", eyes: step < 0 ? "happy" : "open" })
+function float(stamp: Stamp, x: number, y: number, age: number, art: string[]) {
+  if (age < 0 || age >= 24) return
+  const drift = Math.sign(x) * (2 * wave(age, 24) + age / 8)
+  const ink = art[0]!.trim()[0]!
+  const shape = age < 2 || age > 20 ? [" " + ink + " ", ink.repeat(3), " " + ink + " "] : art
+  stamp(x + drift - shape[0]!.length / 2, y - age / 2, shape)
 }
 
-/** Reduce four dots to one text pixel, keeping fine eyelids and the gap above the nose. */
-function cellInk(a: string, b: string, c: string, d: string): string {
-  if (a === b && a === c && a === d) return a
-  const block = a + b + c + d
-  const dark = block.replace(/[^nk#]/g, "")
-  if (dark.length >= 3 || dark === "nn") return dark.includes("k") ? "k" : dark[0]!
-  if (block.includes("p")) return "p"
-  if (block.includes(" ") && block.includes("u")) return "u"
-  if (dark) return block.replace(/[nk#]/g, "")[0]!
-  if (a === b || a === c || a === d) return a
-  return b === c || b === d ? b : d
+function scatter(stamp: Stamp, from: number, y: number, age: number, ink: string) {
+  if (age < 0 || age >= 12) return
+  const direction = Math.sign(from)
+  const lift = arc(age, -1, 12)
+  stamp(from + direction * age * 0.75, y - 6 * lift, age < 7 ? [ink + ink, ink] : [ink])
+  stamp(from + direction * age * 0.48, y - 3 * lift, [ink])
 }
 
-function cellSprite(pixels: string[]) {
-  const width = mascotWidth * 2
-  let sprite = ""
-  for (let y = 0; y < mascotRows * 4; y += 2) {
-    for (let x = 0; x < width; x += 2) {
-      const i = y * width + x
-      sprite += cellInk(pixels[i]!, pixels[i + 1]!, pixels[i + width]!, pixels[i + width + 1]!)
+function trip(stamp: Stamp, motion: "walk" | "run" | "fetch", t: number, flipped: boolean) {
+  const running = motion !== "walk"
+  const leg = Math.min(t, puppyFrames - t)
+  const turn = pose(leg, 6, 16, 39, 48)
+  const tuck = pose(t, 38, 45, 51, 60) + (motion === "run" ? pose(t, 0, 5, 9, 18) : pose(t, 78, 87, 90, 95))
+  const distance = ease(leg, 14, 42)
+  const pace = pose(leg, 12, 20, 36, 44)
+  const gait = (t >= 48 ? 1 - distance : distance) * (running ? 4 : 3)
+  const wag = pose(t, 2, 12, 84, 94) * wave(t, running ? 11 : 20)
+  const fetch = motion === "fetch"
+  const leap = Math.round(3 * Math.max(0, -Math.cos(gait * 2 * Math.PI)) * pace)
+  stand(stamp, { turn, tuck, wag, gait, pace, leap: running ? leap : undefined, pant: !fetch && pace > 0.3 })
+  if (fetch) {
+    if (t >= 14 && t < 39) {
+      // Toss from the rim, catch at muzzle height, then carry it home.
+      const flight = (t - 14) / 25
+      stamp(13 - 32 * flight, 1 - 11 * flight - 28 * arc(t, 14, 39), ball)
+    } else if (t >= 39 && t < 81) {
+      stamp(-4 - 15 * turn, -12 + 2 * turn - leap, ball)
+    } else if (t >= 81 && t <= 92) {
+      // The dog turns back to face us while the ball keeps rolling right.
+      const x = 12 + (t - 81) / 3
+      stamp(flipped ? -x - 7 : x, -10 + 11 * ((t - 81) / 11) ** 2, ball)
     }
-  }
-  return sprite
+  } else if (running && pace > 0.7) scatter(stamp, 15, -2, t % 12, "t")
+  return distance * (motion === "walk" ? -0.64 : motion === "run" ? 0.95 : -0.95)
 }
 
-const profiles: readonly PuppyMotion[] = ["run", "walk", "spin", "fetch", "sniff", "bow", "dig", "howl"]
+function spin(t: number) {
+  return (ease(t, 3, 44) + ease(t, 51, 92)) % 1
+}
 
-/** Double-density artwork keeps the small face legible in a 12 by 5 cell welcome tile. */
-export function puppySprite(motion: PuppyMotion, frame: number, density: 1 | 2 = 1): string {
-  const t = frame % mascotFrames
-  const beat = Math.floor(t / 2)
-  const sway = Math.sin(t * Math.PI / 16)
-  const stride = Math.sin(t * Math.PI / 4)
-  const step = Math.round(stride)
-  const wag = Math.round(1.5 + 1.5 * stride)
-  const calm = Math.round(1 + sway)
-  const flip = motion === "run" || (motion === "spin" && t >= 16 && t < 26) || (motion === "walk" && t >= 18 && t < 30)
-  const jump = motion === "hop" ? Math.max(0, Math.min(2, 3 - Math.abs(t % 16 - 8))) : 0
-  const side = profiles.includes(motion)
-  const x = motion === "nap" ? 0 : flip ? 20 : side ? 19 : 17
-  const y = motion === "nap" ? 0 : 27 - 2 * jump
-  const { pixels, stamp } = spriteGrid({ x, y, flip, density: 2 })
-  const eyes = t === 26 || t === 27 ? "closed" : "open"
+/** All paths begin and end sitting at the center of the composer. Travel is
+ * expressed as a fraction of the available space on each side, never in cells. */
+export function puppyFrame(motion: PuppyMotion, frame: number) {
+  const t = frame % puppyFrames
+  const flipped = motion === "run" ? t >= 6 && t < 48
+    : motion === "walk" || motion === "fetch" ? t >= 48 && t < 90
+    : motion === "spin" && spin(t) >= 0.5
+  const grid = spriteGrid({ x: puppyWidth / 2 - 1, y: puppyHeight - 1, flip: flipped, width: puppyWidth, height: puppyHeight })
+  const stamp: Stamp = (x, y, art, tilt = 0) => {
+    grid.stamp(Math.round(x), Math.round(y), art, flipped ? -tilt : tilt)
+  }
+  const strength = pose(t, 2, 14, 81, 94)
+  const sway = wave(t, 48) * strength
+  const wag = wave(t, 22) * strength * 0.42
+  const blink = (t >= 17 && t < 20) || (t >= 74 && t < 76)
+  const base = { drop: 1 + 0.7 * sway, wag, eyes: blink ? "closed" : "open" } as const
+  let travel = 0
 
   switch (motion) {
-    case "wag":
-      sitting(stamp, wag, { eyes, mouth: "tongue", x: Math.round(sway) })
-      break
-    case "tilt":
-      sitting(stamp, calm, { eyes, drop: 1, tilt: sway * 1.15 })
-      break
-    case "pant":
-      sitting(stamp, calm, {
-        eyes: beat % 8 < 4 ? "happy" : "open", mouth: step > 0 ? "pant" : "tongue", drop: step < 0 ? 1 : 0,
-      })
-      break
-    case "bark": {
-      const bark = [2, 4, 10, 11].includes(beat)
-      const ear = bark ? 2 : 0
-      sitting(stamp, wag, { eyes, mouth: bark ? "open" : "smile", drop: bark ? 0 : 1, leftEar: ear, rightEar: ear })
+    case "wag": {
+      const wag = wave(t, 12) * strength
+      sit(stamp, { ...base, wag, lean: -2 * sway, tilt: -0.35 * sway, mouth: strength > 0.5 ? "tongue" : "smile" })
       break
     }
-    case "listen": {
-      const lift = [0, 1, 2, 2, 1, 0, 1, 0][beat % 8]!
-      sitting(stamp, calm, { eyes, leftEar: beat < 8 ? lift : 0, rightEar: beat < 8 ? 0 : lift, x: Math.round(-sway) })
-      break
-    }
-    case "paw": {
-      const lift = [0, 0, 1, 2, 3, 4, 4, 4, 3, 4, 3, 2, 1, 0, 0, 0][beat]!
-      sitting(stamp, wag, { x: lift ? 1 : 0, eyes, mouth: "tongue" }, lift)
-      break
-    }
-    case "beg": {
-      const lift = Math.round(2 - 2 * Math.cos(t * Math.PI / 8))
-      sitting(stamp, calm, { eyes: "happy", drop: lift ? 0 : 1, mouth: "tongue" }, lift, lift)
-      break
-    }
-    case "shake": {
-      const shaking = t >= 4 && t < 24
-      const shake = shaking ? [0, 1, 0, -1][t % 4]! : 0
-      sitting(stamp, calm, {
-        x: shake, drop: 1, tilt: -shake, eyes: shaking ? "closed" : "open",
-        leftEar: shaking ? 1 - shake : 0, rightEar: shaking ? 1 + shake : 0,
-      })
-      break
-    }
-    case "peek": {
-      const lift = [0, 0, 1, 3, 5, 6, 6, 6, 6, 6, 6, 6, 5, 3, 1, 0][beat]!
-      const peek = beat === 8 || beat === 9
-      sitting(stamp, calm, { eyes: lift === 6 && !peek ? "closed" : "open", drop: 1 }, lift, peek ? 2 : lift)
-      break
-    }
-    case "lick": {
-      sitting(stamp, calm, { eyes: beat % 8 > 2 && beat % 8 < 6 ? "happy" : "open" })
-      const tongue = ["", "", "   pp", "   pp", "  pp ", " pp  ", "pp   ", ""][beat % 8]!
-      if (tongue) stamp(-2, -13, [tongue, tongue, " pp ", " pp "], sway)
-      break
-    }
-    case "hop": {
-      const drop = [0, 0, 0, 1, 2, 3, 2, 2, 2, 2, 2, 3, 2, 1, 0, 0][t % 16]!
-      const lift = jump ? 2 : 0
-      sitting(stamp, wag, { eyes: jump ? "happy" : "open", mouth: "tongue", drop, leftEar: lift, rightEar: lift })
-      break
-    }
-    case "dance":
-      sitting(stamp, wag, { x: step, drop: 1, eyes: "happy", mouth: "tongue" }, 2 + 2 * step, 2 - 2 * step)
-      break
-    case "spin":
-      if (beat >= 6 && beat <= 9) {
-        stamp(-11, -13, chest)
-        head(stamp, { back: true, drop: 1 })
-        stamp(-7 + step, -15, tail)
-      } else if (beat >= 3 && beat <= 12) standing(stamp, motion, t, wag)
-      else sitting(stamp, wag, { eyes, mouth: "tongue" })
-      break
     case "walk":
-      if (t % 16 < 2 || t % 16 >= 14) {
-        sitting(stamp, wag, { eyes, mouth: "tongue" }, step < 0 ? 1 : 0, step > 0 ? 1 : 0)
-      } else standing(stamp, motion, t, wag)
-      break
-    case "fetch":
     case "run":
-    case "sniff":
-    case "bow":
-    case "dig":
-    case "howl":
-      standing(stamp, motion, t, wag)
+    case "fetch":
+      travel = trip(stamp, motion, t, flipped)
       break
-    case "chew":
-      sitting(stamp, calm, { eyes: step > 0 ? "closed" : "open", drop: 1 + step })
-      stamp(-10, -11 + 2 * step, biscuit, sway * 0.6)
-      break
-    case "scratch": {
-      const scratch = t >= 4 && t < 26
-      sitting(stamp, wag, { x: -1, eyes: scratch ? "closed" : "open", rightEar: scratch && step > 0 ? 2 : 0 })
-      if (scratch) {
-        stamp(8, -9, [" ughiu", "uiwhiu", "uiwhiu", "uiihhu", " ugdu "])
-        stamp(8, -15 - 2 * step, pads)
+    case "sniff": {
+      const sniff = pose(t, 17, 27, 67, 77)
+      const step = pose(t, 22, 39, 56, 73)
+      travel = -0.14 * step
+      stand(stamp, { wag, turn: pose(t, 3, 15, 80, 92), sniff: (0.72 + 0.28 * wave(t, 13)) * sniff,
+        gait: step, pace: 0.55 * (arc(t, 22, 39) + arc(t, 56, 73)),
+        eyes: sniff > 0.6 && wave(t, 13) > 0 ? "closed" : "open" })
+      if (sniff > 0.6) {
+        const pulse = (t - 23) % 14
+        if (pulse > 0 && pulse < 9) stamp(-23 + pulse / 3, -2 - pulse / 3, ["ll", "j"])
       }
       break
     }
-    case "belly":
-      onBack(stamp, step, calm)
+    case "tilt": {
+      const drift = Math.cos((t - 12) * Math.PI / 35)
+      sit(stamp, { ...base, lean: 2 * drift * strength, tilt: 1.6 * drift * strength, drop: 1 + strength })
+      if (t >= 8 && t < 86) {
+        const flap = Math.abs(2 - t % 4)
+        const wing = t < 10 || t >= 84 ? [" l ", " j "] : wings[flap]!
+        stamp(-2 + 18 * drift, -32 + drift ** 2 * 15 + 2 * wave(t, 13), wing)
+      }
       break
-    case "nap":
-      resting(stamp, t)
+    }
+    case "pant": {
+      const breath = wave(t, 15)
+      sit(stamp, { ...base, drop: 1 + strength * (1.2 - breath),
+        mouth: strength < 0.25 ? "smile" : breath > 0 ? "pant" : "tongue",
+        eyes: t >= 30 && t <= 63 ? "happy" : base.eyes })
       break
+    }
+    case "paw": {
+      const wavePaw = pose(t, 8, 22, 67, 82)
+      sit(stamp, { ...base, lean: 2 * wavePaw, tilt: 0.6 * wavePaw,
+        left: wavePaw * (9 + 1.5 * wave(t, 18)), reach: 3 + 1.6 * wave(t + 4, 18),
+        mouth: wavePaw > 0.4 ? "tongue" : "smile" })
+      float(stamp, -16, -21, t - 25, heart)
+      float(stamp, -16, -21, t - 51, heart)
+      break
+    }
+    case "beg": {
+      const lift = pose(t, 6, 20, 77, 90) * (7 + 2 * wave(t, 19))
+      sit(stamp, { ...base, left: lift, right: lift, drop: 1 + strength - lift / 5,
+        eyes: lift > 7 ? "happy" : base.eyes, mouth: lift > 2 ? "tongue" : "smile" })
+      break
+    }
+    case "chew": {
+      const bite = pose(t, 9, 22, 72, 86)
+      const jaw = wave(t, 12) * bite
+      sit(stamp, { ...base, drop: 1 + bite * 2 + jaw, lean: sway, eyes: jaw > 0.4 ? "happy" : base.eyes })
+      if (bite) chew(stamp, 1 - 11 * bite + jaw, sway * 0.62)
+      break
+    }
+    case "lick": {
+      const age = (t - 10) % 22
+      const lick = t < 76 ? pose(age, 0, 5, 10, 15) : 0
+      sit(stamp, { ...base, eyes: lick > 0.5 ? "happy" : base.eyes })
+      if (lick) {
+        const tip = 3 * Math.sin((age - 7) * Math.PI / 12)
+        const y = -9 + base.drop
+        stamp(-1, y - 2, [" pp ", "ppp ", "pp "])
+        stamp(tip * lick - 1, y - 5 * lick, ["pp", "pp", "pp"])
+      }
+      break
+    }
+    case "listen": {
+      const left = pose(t, 6, 13, 30, 38)
+      const right = pose(t, 44, 51, 72, 82)
+      sit(stamp, { ...base, lean: 2 * (right - left), tilt: 0.7 * (right - left),
+        rightEar: Math.round(2 * left), leftEar: Math.round(2 * right) })
+      float(stamp, -16, -20, t - 5, note)
+      float(stamp, 16, -20, t - 43, note)
+      break
+    }
+    case "hop": {
+      const spring = arc(t, 19, 35) + arc(t, 54, 72)
+      const squat = arc(t, 7, 19) + arc(t, 35, 45) + arc(t, 46, 54) + arc(t, 72, 85)
+      const airborne: Stamp = (x, y, art, slope) => stamp(x, y - 8 * spring, art, slope)
+      sit(airborne, { ...base, drop: 1 + 4 * squat, left: 3 * spring, right: 3 * spring,
+        eyes: spring > 0.2 ? "happy" : base.eyes, mouth: spring ? "tongue" : "smile",
+        leftEar: Math.round(2 * squat), rightEar: Math.round(2 * squat) })
+      const age = t < 43 ? t - 7 : t - 43
+      if (age >= 0 && age < 18) stamp(-18 + age / 3, -34 + age / 4, bubble)
+      if (age >= 18 && age < 24) stamp(-13, -34, glint)
+      break
+    }
+    case "shake": {
+      const shake = pose(t, 9, 17, 34, 42) + pose(t, 49, 57, 70, 80)
+      const turn = wave(t, 8) * shake
+      sit(stamp, { ...base, lean: 3 * turn, tilt: -1.2 * turn, eyes: shake > 0.4 ? "closed" : base.eyes,
+        leftEar: Math.round(shake - turn), rightEar: Math.round(shake + turn) })
+      if (shake > 0.4) scatter(stamp, t % 16 < 8 ? -14 : 14, -18, t % 8, "j")
+      break
+    }
+    case "scratch": {
+      const raise = pose(t, 7, 22, 68, 83)
+      const kick = wave(t, 9) * raise
+      sit(stamp, { ...base, lean: -1.5 * raise, tilt: 0.8 * raise, drop: 1 + raise + kick,
+        eyes: raise > 0.5 ? "closed" : base.eyes, rightEar: Math.round(raise + kick) })
+      if (raise) scratch(stamp, 9 * raise + 2 * kick)
+      break
+    }
+    case "spin": {
+      const angle = spin(t) * Math.PI * 2
+      const away = Math.max(0, -Math.cos(angle))
+      const turn = Math.min(1, 1 - Math.cos(angle) + 0.65 * Math.abs(Math.sin(angle)))
+      const tuck = pose(t, 35, 41, 44, 50) + pose(t, 83, 89, 92, 95)
+      stand(stamp, { turn, away, wag, tuck,
+        gait: angle / Math.PI, pace: turn * 0.6 })
+      travel = -0.12 * Math.sin(angle)
+      break
+    }
+    case "dance": {
+      const step = wave(t, 24) * strength
+      const lift = strength * 4
+      sit(stamp, { ...base, lean: 2 * step, tilt: -0.8 * step, left: lift + step * 4, right: lift - step * 4,
+        eyes: strength > 0.5 ? "happy" : base.eyes, mouth: strength > 0.3 ? "tongue" : "smile" })
+      float(stamp, -16, -18, t - 11, note)
+      float(stamp, 16, -21, t - 35, note)
+      float(stamp, -16, -18, t - 59, note)
+      travel = step * 0.075
+      break
+    }
+    case "bark": {
+      const bark = arc(t, 14, 23) + arc(t, 29, 38) + arc(t, 62, 75)
+      const ear = Math.round(2 * bark)
+      sit(stamp, { ...base, leftEar: ear, rightEar: ear, drop: 1 - 2 * bark,
+        mouth: bark > 0.45 ? "open" : "smile", eyes: bark > 0.8 ? "happy" : base.eyes })
+      if (bark > 0.3) {
+        const x = Math.round(12 + 3 * bark)
+        stamp(x, -17, ["  yy", "yy  ", "    ", "yy  ", "  yy"])
+        stamp(-x - 4, -17, ["yy  ", "  yy", "    ", "  yy", "yy  "])
+      }
+      break
+    }
+    case "howl": {
+      const howl = pose(t, 17, 30, 66, 79) * (0.93 + 0.07 * wave(t, 20))
+      stand(stamp, { turn: pose(t, 3, 16, 80, 93), wag, howl })
+      float(stamp, -17, -23, t - 28, note)
+      float(stamp, -12, -23, t - 47, note)
+      break
+    }
+    case "dig": {
+      const lower = pose(t, 13, 24, 70, 80)
+      const dig = 2 * Math.PI * t / 9
+      stand(stamp, { turn: pose(t, 4, 16, 79, 92), wag, bow: lower * (0.52 + 0.13 * Math.sin(dig)),
+        dig: lower > 0.5 ? dig : undefined })
+      if (lower > 0.5) scatter(stamp, -15, -1, t % 9, "d")
+      break
+    }
+    case "peek": {
+      const dip = pose(t, 7, 24, 68, 88)
+      const look = pose(t, 28, 37, 58, 67)
+      if (dip) peep(stamp, dip * 21 - look * 11, look * 3 * wave(t, 26), base.eyes)
+      else sit(stamp, base)
+      break
+    }
+    case "belly": {
+      const progress = pose(t, 6, 31, 65, 90)
+      const kick = Math.round(pose(t, 28, 36, 60, 68) * 2 * wave(t, 11))
+      roll(stamp, progress, kick, wag, progress > 0.15 && (progress < 1 || kick < 0) ? "happy" : base.eyes)
+      break
+    }
     case "yawn": {
-      const wide = beat >= 5 && beat <= 10
-      const drop = Math.round(1 + Math.cos(t * Math.PI / 16))
-      sitting(stamp, calm, { eyes: beat >= 3 && beat <= 12 ? "closed" : "open", mouth: wide ? "open" : "smile", drop })
+      const yawn = pose(t, 17, 36, 51, 68)
+      const nod = pose(t, 11, 25, 68, 89)
+      sit(stamp, { ...base, drop: 1 + nod * 4 - yawn * 5, tilt: nod * 0.42,
+        eyes: nod > 0.46 ? "closed" : nod > 0.18 ? "sleepy" : base.eyes,
+        mouth: yawn > 0.45 ? "open" : yawn > 0.12 ? "tongue" : "smile" })
+      break
+    }
+    case "nap": {
+      const down = pose(t, 2, 22, 74, 94)
+      const lid = Math.round(3 * pose(t, 20, 32, 66, 76))
+      lie(stamp, down, lid, Math.round(0.5 + 0.5 * wave(t - 7, 32)), t === 52 || t === 53)
+      float(stamp, -9, -23, t - 29, sleep)
+      float(stamp, -5, -23, t - 49, sleep)
+      break
+    }
+    case "bow": {
+      const bow = pose(t, 15, 33, 62, 80) - 0.25 * arc(t, 35, 49)
+      stand(stamp, { wag: strength * wave(t, 14), turn: pose(t, 3, 15, 81, 93), bow })
       break
     }
   }
-  return density === 2 ? pixels.join("") : cellSprite(pixels)
+  return { sprite: grid.pixels.join(""), travel: travel || 0 }
 }

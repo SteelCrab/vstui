@@ -34,17 +34,18 @@ export const mascotPalette: Record<string, string> = {
   f: "#ffe1a9", v: "#fffef1", m: "#ffb096", r: "#f55464", b: "#c48248",
   k: "#201b20", n: "#614a43", u: "#80604e", a: "#b37d57", d: "#d5a477",
   g: "#edc593", h: "#f7dcb5", i: "#ffebd0", t: "#e7ceb4", e: "#d49980",
+  y: "#ffc653", l: "#3eaea2", j: "#89dcdf", q: "#8974cb",
 }
 
 /** The origin is between the feet. Flip and rotate the entire pose, and
  * tilt the head layers about their shared center. A space leaves the previous
  * layer untouched, a dot removes a pixel (for example a folded ear tip). */
-export function spriteGrid({ x, y, flip = false, turns = 0, headX = 0, density = 1 }: {
-  x: number; y: number; flip?: boolean; turns?: number; headX?: number; density?: 1 | 2
+export function spriteGrid({
+  x, y, flip = false, turns = 0, headX = 0, width = mascotWidth, height = mascotRows * 2,
+}: {
+  x: number; y: number; flip?: boolean; turns?: number; headX?: number; width?: number; height?: number
 }) {
-  const width = mascotWidth * density
-  const height = mascotRows * 2 * density
-  const pivot = 6 * density
+  const pivot = 6
   const pixels = Array<string>(width * height).fill(" ")
   function stamp(dx: number, dy: number, art: readonly string[], slope = 0) {
     for (let row = 0; row < art.length; row++) {
@@ -65,12 +66,16 @@ export function spriteGrid({ x, y, flip = false, turns = 0, headX = 0, density =
   return { stamp, pixels }
 }
 
-export function paintPixelMascot(ctx: SKRSContext2D, width: number, height: number, sprite: string, density: 1 | 2 = 1): void {
+export function paintPixelMascot(ctx: SKRSContext2D, width: number, height: number, sprite: string): void {
   const scale = Math.floor(Math.min(width / mascotWidth, height / (2 * mascotRows)))
   const left = Math.floor((width - mascotWidth * scale) / 2)
   const top = Math.floor(height / 2) - mascotRows * scale
-  const stride = mascotWidth * density
-  const dot = scale / density
+  paintSprite(ctx, sprite, mascotWidth, scale, left, top)
+}
+
+export function paintSprite(
+  ctx: SKRSContext2D, sprite: string, stride: number, dot: number, left: number, top: number,
+): void {
   for (let i = 0; i < sprite.length; i++) {
     const key = sprite[i]!
     const ink = mascotPalette[key]
@@ -84,12 +89,14 @@ export function paintPixelMascot(ctx: SKRSContext2D, width: number, height: numb
   }
 }
 
-export function drawPixelMascot(buf: OptimizedBuffer, left: number, top: number, bg: RGBA, sprite: string): void {
-  for (let row = 0; row < mascotRows; row++) {
-    for (let col = 0; col < mascotWidth; col++) {
-      const i = row * mascotWidth * 2 + col
+export function drawPixelMascot(
+  buf: OptimizedBuffer, left: number, top: number, bg: RGBA, sprite: string, stride = mascotWidth,
+): void {
+  for (let row = 0; row * 2 * stride < sprite.length; row++) {
+    for (let col = 0; col < stride; col++) {
+      const i = row * stride * 2 + col
       const upper = mascotPalette[sprite[i]!]
-      const lower = mascotPalette[sprite[i + mascotWidth]!]
+      const lower = mascotPalette[sprite[i + stride]!]
       if (upper || lower) buf.setCell(left + col, top + row, "▀", upper ? color(upper) : bg, lower ? color(lower) : bg)
     }
   }

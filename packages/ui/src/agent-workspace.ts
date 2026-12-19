@@ -13,7 +13,8 @@ import { contextLabel, contextRatio, drawContextRing } from "./context-gauge"
 import { glassWelcome } from "./glass-welcome"
 import { controller, Pixels } from "./arcade/art"
 import { catMotions, catSprite } from "./pixel-cat"
-import { puppyMotions, puppySprite } from "./pixel-puppy"
+import { puppyFps, puppyMotions } from "./pixel-puppy"
+import { ComposerPuppy, puppyLayout } from "./puppy-composer"
 import { mascotFps, mascotFrames, mascotRows, mascotWidth, motionPicker, drawPixelMascot, paintPixelMascot } from "./pixel-mascot"
 import { messageIcons, TranscriptSelection } from "./transcript-selection"
 import { paintChatMarkdown } from "./chat-markdown"
@@ -58,6 +59,7 @@ export class Chat extends AgentsModel {
   readonly queue = new ChatQueue()
   question?: ChatQuestion
   readonly selection = new TranscriptSelection()
+  puppy?: ComposerPuppy
   planning = false
   options: AgentOptions = {}
   voiceLabel = ""
@@ -819,6 +821,7 @@ export class ChatWorkspace extends WorkspaceSurface {
   private readonly headline: WorkspaceGraphic
   private readonly welcomeArt: WorkspaceGraphic
   private mascotFrame = 0
+  private animatedPuppy?: ComposerPuppy
   private gamepad?: Pixels
   private readonly messageTools: WorkspaceGraphic
   private readonly timeline: WorkspaceGraphic
@@ -897,13 +900,18 @@ export class ChatWorkspace extends WorkspaceSurface {
   }
 
   protected override onAnimationTick(_deltaTime: number, ticks: number): void {
-    this.mascotFrame = (this.mascotFrame + ticks) % mascotFrames
+    if (!this.animatedPuppy) {
+      this.mascotFrame = (this.mascotFrame + ticks) % mascotFrames
+    } else if (this.animatedPuppy === (this.view ?? this.sessions.active).puppy) {
+      this.animatedPuppy.tick(ticks, this.welcomeArt)
+    }
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     this.hits = []
     if (this.width < 4 || this.height < 1) {
       this.animationFps = undefined
+      this.animatedPuppy = undefined
       this.releaseThumbnails()
       this.typography.finish()
       this.edges.finish()
@@ -951,7 +959,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     const empty = !chat.entries.length && !queueRows
     const guide = chat === this.sessions.active && !chat.question && !chat.hasDraft && !chat.running && w >= 26 && available >= 3
       ? this.sessions.onboarding?.item(chat.provider, empty) : undefined
-    const rows = available - queueRows - questionRows - (guide && !empty ? 2 : 0)
+    let rows = available - queueRows - questionRows - (guide && !empty ? 2 : 0)
     let top = this.y + available
     const welcome = empty && a.showMascot && rows >= 10 && w >= 18
     if (empty && rows >= 6 && a.welcomePosition === "center") top = this.y + Math.floor(rows / 2) + (welcome ? 2 : 0)
@@ -961,12 +969,20 @@ export class ChatWorkspace extends WorkspaceSurface {
     const style = a.iconStyles?.mark ?? a.iconStyle
     this.mark.style(style === "solid" || style === "duo" ? "line" : style)
     const games = welcome && a.showGames && !currentTheme().icons.mark && !a.iconStyles?.mark
+    const motionEnabled = a.showMascot && a.animateMascot && !games && !currentTheme().icons.mark
+      && currentTheme().type !== "hc" && w >= mascotWidth
+    const guideAbove = guide && (!empty || top + 7 >= this.y + this.height)
+    const puppy = motionEnabled && style === "puppy" && !questionRows && !queueRows && !guideAbove
+      && (!empty || welcome) ? puppyLayout(this.welcomeArt, !empty, w, top - this.y) : undefined
+    // Leave the transcript stationary when a menu temporarily covers the puppy.
+    if (puppy && !empty) rows -= puppy.rows
     const showTitle = !games && welcome && a.showPlaceholder && w >= 42 && top >= this.y + 11
     const glass = palette.glass
     const titleWidth = Math.min(w, Math.max(42, width(title) * 2 + 4))
     const titleX = x + Math.floor((w - titleWidth) / 2)
-    if (showTitle && this.unobstructed(titleX, top - 4, titleWidth, 3)) {
-      this.headline.draw(titleX, top - 4, titleWidth, 3, [title, titleInk].join("|"), (ctx, width, height) => {
+    const titleY = top - 4 - (puppy?.rows ?? 0)
+    if (showTitle && this.unobstructed(titleX, titleY, titleWidth, 3)) {
+      this.headline.draw(titleX, titleY, titleWidth, 3, [title, titleInk].join("|"), (ctx, width, height) => {
         ctx.textAlign = "center"
         ctx.font = font(26, 700)
         ctx.fillStyle = titleInk
@@ -976,13 +992,15 @@ export class ChatWorkspace extends WorkspaceSurface {
     const markX = x + Math.floor(w / 2) - 6
     const markY = top - (showTitle ? 10 : 7)
     const markInk = palette["chat.mark"] ?? this.accent
-    const visibleMark = welcome && this.unobstructed(markX, markY, 12, 5)
+    const visibleMark = welcome && !puppy && this.unobstructed(markX, markY, 12, 5)
     const glassTile = glass && !currentTheme().icons.mark && !a.iconStyles?.mark && style === "line"
     const mascotX = x + Math.floor((w - mascotWidth) / 2)
     const mascotY = Math.max(this.y, markY - 1)
-    const animate = visibleMark && !games && a.animateMascot && (style === "cat" || style === "puppy") && !currentTheme().icons.mark
-      && currentTheme().type !== "hc" && w >= mascotWidth && this.unobstructed(mascotX, mascotY, mascotWidth, mascotRows)
-    this.animationFps = animate ? mascotFps : undefined
+    const animateCat = motionEnabled && style === "cat" && visibleMark
+      && this.unobstructed(mascotX, mascotY, mascotWidth, mascotRows)
+    const showPuppy = puppy && this.unobstructed(x, top - puppy.rows, w, puppy.rows)
+    if (!showPuppy) this.animatedPuppy = undefined
+    this.animationFps = showPuppy ? puppyFps : animateCat ? mascotFps : undefined
     if (games) {
       this.mark.hide()
       this.welcomeArt.hide()
@@ -1002,19 +1020,17 @@ export class ChatWorkspace extends WorkspaceSurface {
         fill(buf, left, top - 2, cells, 1, ink)
         text(buf, left + Math.floor((cells - width(label)) / 2), top - 2, label, cells, bg, ink, true)
       }
-    } else if (animate) {
-      const puppy = style === "puppy" ? this.sessions.puppyMotion(chat) : undefined
-      const density = puppy && this.welcomeArt.supported ? 2 : 1
-      const sprite = puppy
-        ? puppySprite(puppy, this.mascotFrame, density)
-        : catSprite(this.sessions.catMotion(chat), this.mascotFrame)
+    } else if (showPuppy) {
+      chat.puppy ??= new ComposerPuppy(this.sessions.puppyMotion(chat))
+      this.animatedPuppy = chat.puppy
+      chat.puppy.draw(buf, this.welcomeArt, background, x, top, w, puppy)
+      this.mark.hide()
+    } else if (animateCat) {
+      const sprite = catSprite(this.sessions.catMotion(chat), this.mascotFrame)
       const painted = this.welcomeArt.draw(markX, markY, 12, 5, sprite, (ctx, width, height) => {
-        paintPixelMascot(ctx, width, height, sprite, density)
+        paintPixelMascot(ctx, width, height, sprite)
       }, background)
-      if (!painted) {
-        const cells = puppy && density === 2 ? puppySprite(puppy, this.mascotFrame) : sprite
-        drawPixelMascot(buf, mascotX, mascotY, bg, cells)
-      }
+      if (!painted) drawPixelMascot(buf, mascotX, mascotY, bg, sprite)
       this.mark.hide()
     } else {
       const glassIcon = visibleMark && glassTile
@@ -1200,7 +1216,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     } else this.timeline.hide()
     if (messageHint && rows > 10 && !guide) {
       const hint = fit(messageHint, w)
-      text(buf, x + w - width(hint), top - 1 - queueRows - questionRows, hint, width(hint), color(this.accent), bg)
+      text(buf, x + w - width(hint), top - 1 - queueRows - questionRows - (puppy?.rows ?? 0), hint, width(hint), color(this.accent), bg)
     }
     if (questionRows && chat.question) {
       const y = top - 1 - queueRows

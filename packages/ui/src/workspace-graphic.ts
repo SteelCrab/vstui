@@ -36,15 +36,22 @@ export class WorkspaceGraphic {
     return !!this.view && this.view.effectiveProtocol !== "blocks"
   }
 
+  /** Set animated image positions before OpenTUI lays out the next frame. */
+  move(x: number, y: number): void {
+    const view = this.view
+    if (!view) return
+    const left = x - this.parent.x
+    const top = y - this.parent.y
+    if (view.left !== left) view.left = left
+    if (view.top !== top) view.top = top
+  }
+
   draw(x: number, y: number, cols: number, rows: number, content: string, paint: Drawing, background?: string): boolean {
     const view = this.view
     if (!view || !this.supported || cols < 1 || rows < 1) return this.hide()
     const mod = graphics()
     if (!mod) return this.hide()
-    const left = x - this.parent.x
-    const top = y - this.parent.y
-    if (view.left !== left) view.left = left
-    if (view.top !== top) view.top = top
+    this.move(x, y)
     if (view.width !== cols) view.width = cols
     if (view.height !== rows) view.height = rows
     const key = cols + "/" + rows + "/" + fontRevision + "/" + (background ?? "") + "/" + content
