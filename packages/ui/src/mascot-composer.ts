@@ -1,36 +1,36 @@
 import type { OptimizedBuffer } from "@opentui/core"
 import { color } from "./theme"
-import { drawPixelMascot, paintSprite } from "./pixel-mascot"
-import { puppyAction, puppyCycle, puppyFrame, puppyHeight, puppyWidth, type PuppyMotion } from "./pixel-puppy"
+import { drawPixelMascot, mascotFrames, mascotHeight, mascotWidth, paintSprite, type MascotFrame } from "./pixel-mascot"
+import { mascotAction } from "./mascot-motion"
 import { graphics, type WorkspaceGraphic } from "./workspace-graphic"
 
-type PuppyLayout = { cols: number; rows: number; block: 0 | 3 | 4 }
+type MascotLayout = { cols: number; rows: number; block: 0 | 3 | 4 }
 
-export function puppyLayout(art: WorkspaceGraphic, compact: boolean, room: number): PuppyLayout | undefined {
+export function mascotLayout(art: WorkspaceGraphic, compact: boolean, room: number): MascotLayout | undefined {
   const block = art.supported && graphics() ? 0 : compact ? 4 : 3
-  const cols = block ? puppyWidth / block : compact ? 8 : 10
-  const rows = block ? Math.ceil(puppyHeight / (2 * block)) : compact ? 2 : 3
+  const cols = block ? mascotWidth / block : compact ? 8 : 10
+  const rows = block ? Math.ceil(mascotHeight / (2 * block)) : compact ? 2 : 3
   // Leave at least eight rows to read the conversation in a short split pane.
   if (compact && room - rows < 8) return
   return { cols, rows, block }
 }
 
 /** Pool into half cells. Each open eye and the nose have a dark anchor ("k")
- * that stays visible even when the cream coat fills the rest of the cell. */
-export function puppyCells(sprite: string, block: 3 | 4) {
+ * that stays visible even when the coat fills the rest of the cell. */
+export function mascotCells(sprite: string, block: 3 | 4) {
   const counts = new Uint8Array(128)
   const count = (ink: string) => counts[ink.charCodeAt(0)]!
   // Pad above the ears so an odd number of half cells still lands on the rim.
-  let result = (puppyHeight / block) % 2 ? " ".repeat(puppyWidth / block) : ""
-  for (let y = 0; y < puppyHeight; y += block) {
-    for (let x = 0; x < puppyWidth; x += block) {
+  let result = (mascotHeight / block) % 2 ? " ".repeat(mascotWidth / block) : ""
+  for (let y = 0; y < mascotHeight; y += block) {
+    for (let x = 0; x < mascotWidth; x += block) {
       counts.fill(0)
       let ink = " "
       let most = 0
       let accent = ""
       for (let j = y; j < y + block; j++) {
         for (let i = x; i < x + block; i++) {
-          const at = j * puppyWidth + i
+          const at = j * mascotWidth + i
           const color = sprite[at]!
           const frequency = ++counts[sprite.charCodeAt(at)]!
           if (color === "n" || color === "k" || color === "#") continue
@@ -52,27 +52,31 @@ export function puppyCells(sprite: string, block: 3 | 4) {
   return result
 }
 
-function pose(first: PuppyMotion, ticks: number) {
-  const action = puppyAction(first, ticks)
-  return puppyFrame(action.motion, action.frame)
-}
-
 function offset(center: number, travel: number) {
   return center + travel * Math.min(32, Math.max(0, center - 2))
 }
 
-export class ComposerPuppy {
+export class ComposerMascot<Motion extends string> {
   private ticks = 0
-  private frame: ReturnType<typeof puppyFrame>
+  private frame: MascotFrame
   private lane?: { x: number; y: number; center: number }
 
-  constructor(private readonly first: PuppyMotion) {
-    this.frame = pose(first, 0)
+  constructor(
+    private readonly motions: readonly Motion[],
+    private readonly first: Motion,
+    private readonly render: (motion: Motion, frame: number) => MascotFrame,
+  ) {
+    this.frame = this.pose()
+  }
+
+  private pose() {
+    const { motion, frame } = mascotAction(this.motions, this.first, this.ticks)
+    return this.render(motion, frame)
   }
 
   tick(ticks: number, art: WorkspaceGraphic) {
-    this.ticks = (this.ticks + ticks) % puppyCycle
-    this.frame = pose(this.first, this.ticks)
+    this.ticks = (this.ticks + ticks) % (mascotFrames * this.motions.length)
+    this.frame = this.pose()
     // Moving during paint leaves the old cell preview underneath the new image.
     if (this.lane) {
       const { x, y, center } = this.lane
@@ -81,7 +85,7 @@ export class ComposerPuppy {
   }
 
   draw(
-    buf: OptimizedBuffer, art: WorkspaceGraphic, background: string, x: number, top: number, width: number, layout: PuppyLayout,
+    buf: OptimizedBuffer, art: WorkspaceGraphic, background: string, x: number, top: number, width: number, layout: MascotLayout,
   ) {
     const { sprite, travel } = this.frame
     const { cols, rows, block } = layout
@@ -92,15 +96,15 @@ export class ComposerPuppy {
     if (block) {
       this.lane = undefined
       art.hide()
-      drawPixelMascot(buf, x + col, y, color(background), puppyCells(sprite, block), cols)
+      drawPixelMascot(buf, x + col, y, color(background), mascotCells(sprite, block), cols)
       return
     }
     this.lane = { x, y, center }
     // Carry the subcell part of a slow walk inside the image at half-pixel resolution.
     const shift = Math.round((position - col) * 18) / 2
     art.draw(x + col, y, cols, rows, sprite + shift, (ctx, w, h) => {
-      const dot = h / puppyHeight
-      paintSprite(ctx, sprite, puppyWidth, dot, (w - puppyWidth * dot) / 2 + shift, 0)
+      const dot = h / mascotHeight
+      paintSprite(ctx, sprite, mascotWidth, dot, (w - mascotWidth * dot) / 2 + shift, 0)
     }, background)
   }
 }

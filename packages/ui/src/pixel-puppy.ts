@@ -1,10 +1,6 @@
 import { chew, lie, peep, roll, scratch, sit, stand } from "./puppy-art"
-import { spriteGrid } from "./pixel-mascot"
-
-export const puppyFps = 16
-export const puppyFrames = 6 * puppyFps
-export const puppyWidth = 48
-export const puppyHeight = 36
+import { mascotFrames, spriteGrid, type Stamp } from "./pixel-mascot"
+import { arc, bubble, ease, float, glint, heart, note, pose, scatter, sleep, wave, wings } from "./mascot-motion"
 
 export const puppyMotions = [
   "wag", "walk", "sniff", "tilt", "fetch",
@@ -14,64 +10,12 @@ export const puppyMotions = [
   "peek", "belly", "yawn", "nap", "bow",
 ] as const
 export type PuppyMotion = typeof puppyMotions[number]
-export const puppyCycle = puppyFrames * puppyMotions.length
 
-/** New chats open in the middle of their first activity. Hidden chats keep their place. */
-export function puppyAction(first: PuppyMotion, ticks: number) {
-  const time = ticks + 30
-  const index = puppyMotions.indexOf(first) + Math.floor(time / puppyFrames)
-  return { motion: puppyMotions[index % puppyMotions.length]!, frame: time % puppyFrames }
-}
-
-type Stamp = ReturnType<typeof spriteGrid>["stamp"]
-const heart = [" rr rr ", "rprrrpr", "rrrrrrr", " rrrrr ", "  rrr  ", "   r   "]
-const note = ["  qqq", "  q q", "  q  ", "qqq  ", "qq   "]
-const sleep = ["lllll", "   l ", "  l  ", " l   ", "lllll"]
-const glint = ["  y  ", "  w  ", "ywywy", "  w  ", "  y  "]
-const bubble = ["  jjj ", " jvv j", "j v   j", "j     j", " j   l", "  jll "]
-const wings = [
-  ["l   q", "jj qj", " jjq ", " l q "],
-  [" j q ", " j q ", "  l  ", "  q  "],
-  ["     ", "  l  ", "jjlqq", "jq qj"],
-]
 const ball = ["  ####  ", " #rmrr# ", "#rvvmrr#", "#rmrrrr#", "#rrrrrr#", "#rrrrrr#", " #rrrr# ", "  ####  "]
-
-const wave = (t: number, period: number) => Math.sin(t * 2 * Math.PI / period)
-
-function ease(t: number, from: number, to: number) {
-  const u = Math.max(0, Math.min(1, (t - from) / (to - from)))
-  return u * u * (3 - 2 * u)
-}
-
-function pose(t: number, start: number, up: number, down: number, end: number) {
-  return ease(t, start, up) - ease(t, down, end)
-}
-
-function arc(t: number, start: number, end: number) {
-  if (t <= start || t >= end) return 0
-  const u = (t - start) / (end - start)
-  return 4 * u * (1 - u)
-}
-
-function float(stamp: Stamp, x: number, y: number, age: number, art: string[]) {
-  if (age < 0 || age >= 24) return
-  const drift = Math.sign(x) * (2 * wave(age, 24) + age / 8)
-  const ink = art[0]!.trim()[0]!
-  const shape = age < 2 || age > 20 ? [" " + ink + " ", ink.repeat(3), " " + ink + " "] : art
-  stamp(x + drift - shape[0]!.length / 2, y - age / 2, shape)
-}
-
-function scatter(stamp: Stamp, from: number, y: number, age: number, ink: string) {
-  if (age < 0 || age >= 12) return
-  const direction = Math.sign(from)
-  const lift = arc(age, -1, 12)
-  stamp(from + direction * age * 0.75, y - 6 * lift, age < 7 ? [ink + ink, ink] : [ink])
-  stamp(from + direction * age * 0.48, y - 3 * lift, [ink])
-}
 
 function trip(stamp: Stamp, motion: "walk" | "run" | "fetch", t: number, flipped: boolean) {
   const running = motion !== "walk"
-  const leg = Math.min(t, puppyFrames - t)
+  const leg = Math.min(t, mascotFrames - t)
   const turn = pose(leg, 6, 16, 39, 48)
   const tuck = pose(t, 38, 45, 51, 60) + (motion === "run" ? pose(t, 0, 5, 9, 18) : pose(t, 78, 87, 90, 95))
   const distance = ease(leg, 14, 42)
@@ -104,14 +48,11 @@ function spin(t: number) {
 /** All paths begin and end sitting at the center of the composer. Travel is
  * expressed as a fraction of the available space on each side, never in cells. */
 export function puppyFrame(motion: PuppyMotion, frame: number) {
-  const t = frame % puppyFrames
+  const t = frame % mascotFrames
   const flipped = motion === "run" ? t >= 6 && t < 48
     : motion === "walk" || motion === "fetch" ? t >= 48 && t < 90
     : motion === "spin" && spin(t) >= 0.5
-  const grid = spriteGrid({ x: puppyWidth / 2 - 1, y: puppyHeight - 1, flip: flipped, width: puppyWidth, height: puppyHeight })
-  const stamp: Stamp = (x, y, art, tilt = 0) => {
-    grid.stamp(Math.round(x), Math.round(y), art, flipped ? -tilt : tilt)
-  }
+  const { stamp, pixels } = spriteGrid({ flip: flipped })
   const strength = pose(t, 2, 14, 81, 94)
   const sway = wave(t, 48) * strength
   const wag = wave(t, 22) * strength * 0.42
@@ -314,5 +255,5 @@ export function puppyFrame(motion: PuppyMotion, frame: number) {
       break
     }
   }
-  return { sprite: grid.pixels.join(""), travel: travel || 0 }
+  return { sprite: pixels.join(""), travel: travel || 0 }
 }

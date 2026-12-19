@@ -2,10 +2,13 @@ import type { SKRSContext2D } from "@napi-rs/canvas"
 import type { OptimizedBuffer, RGBA } from "@opentui/core"
 import { color } from "./theme"
 
-export const mascotFps = 8
-export const mascotFrames = 32
-export const mascotWidth = 20
-export const mascotRows = 7
+export const mascotFps = 16
+export const mascotFrames = 6 * mascotFps
+export const mascotWidth = 48
+export const mascotHeight = 36
+
+export type MascotFrame = { sprite: string; travel: number }
+export type Stamp = (x: number, y: number, art: readonly string[], slope?: number) => void
 
 /** Shuffle once per window. Pick on first display so terminal tabs don't consume a turn. */
 export function motionPicker<T extends string>(motions: readonly [T, ...T[]]) {
@@ -37,28 +40,23 @@ export const mascotPalette: Record<string, string> = {
   y: "#ffc653", l: "#3eaea2", j: "#89dcdf", q: "#8974cb", x: "#ffb1a6",
 }
 
-/** The origin is between the feet. Flip and rotate the entire pose, and
- * tilt the head layers about their shared center. A space leaves the previous
- * layer untouched, a dot removes a pixel (for example a folded ear tip). */
+/** Coordinates are relative to the feet. Tilt layers together before mirroring
+ * the pose. A space keeps the previous layer and a dot erases a pixel. */
 export function spriteGrid({
-  x, y, flip = false, turns = 0, headX = 0, width = mascotWidth, height = mascotRows * 2,
-}: {
-  x: number; y: number; flip?: boolean; turns?: number; headX?: number; width?: number; height?: number
-}) {
-  const pivot = 6
+  x = mascotWidth / 2 - 1, y = mascotHeight - 1, flip = false, width = mascotWidth, height = mascotHeight,
+}: { x?: number; y?: number; flip?: boolean; width?: number; height?: number } = {}) {
   const pixels = Array<string>(width * height).fill(" ")
-  function stamp(dx: number, dy: number, art: readonly string[], slope = 0) {
+  const stamp: Stamp = (dx, dy, art, slope = 0) => {
+    const left = Math.round(dx)
+    const top = y + Math.round(dy)
     for (let row = 0; row < art.length; row++) {
       const line = art[row]!
       for (let col = 0; col < line.length; col++) {
         const ink = line[col]!
         if (ink === " ") continue
-        let u = flip ? -dx - col : dx + col
-        let v = dy + row + pivot
-        if (slope) v += Math.round(slope * (u - headX) / 5)
-        for (let i = 0; i < turns; i++) [u, v] = [-v, u]
-        const px = x + u
-        const py = y + v - pivot
+        const u = left + col
+        const px = x + (flip ? -u : u)
+        const py = top + row + Math.round(slope * u / 5)
         if (px >= 0 && px < width && py >= 0 && py < height) pixels[py * width + px] = ink === "." ? " " : ink
       }
     }
@@ -66,11 +64,24 @@ export function spriteGrid({
   return { stamp, pixels }
 }
 
-export function paintPixelMascot(ctx: SKRSContext2D, width: number, height: number, sprite: string): void {
-  const scale = Math.floor(Math.min(width / mascotWidth, height / (2 * mascotRows)))
-  const left = Math.floor((width - mascotWidth * scale) / 2)
-  const top = Math.floor(height / 2) - mascotRows * scale
-  paintSprite(ctx, sprite, mascotWidth, scale, left, top)
+/** Sample a half turn once per face. The paws can keep moving while the head rolls. */
+export function headTurns(pixels: string[], width: number, height: number, radius: number) {
+  return Array.from({ length: 16 }, (_, frame) => {
+    const angle = (frame + 1) * Math.PI / 16
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    const rows: string[] = []
+    for (let y = -radius; y <= radius; y++) {
+      let row = ""
+      for (let x = -radius; x <= radius; x++) {
+        const u = Math.round((width - 1) / 2 + x * cos - y * sin)
+        const v = Math.round((height - 1) / 2 + x * sin + y * cos)
+        row += u < 0 || u >= width ? " " : pixels[v * width + u] ?? " "
+      }
+      rows.push(row)
+    }
+    return rows
+  })
 }
 
 export function paintSprite(
@@ -90,7 +101,7 @@ export function paintSprite(
 }
 
 export function drawPixelMascot(
-  buf: OptimizedBuffer, left: number, top: number, bg: RGBA, sprite: string, stride = mascotWidth,
+  buf: OptimizedBuffer, left: number, top: number, bg: RGBA, sprite: string, stride: number,
 ): void {
   for (let row = 0; row * 2 * stride < sprite.length; row++) {
     for (let col = 0; col < stride; col++) {

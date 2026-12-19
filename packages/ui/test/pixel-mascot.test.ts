@@ -6,10 +6,11 @@ import { ChatWorkspace, Conversations } from "../src/agent-workspace"
 import { appearance } from "../src/chat-appearance"
 import { loadTheme, userTheme } from "../src/color-theme"
 import { iconSet } from "../src/panels"
-import { catMotions, catSprite } from "../src/pixel-cat"
-import { mascotFps, mascotFrames, mascotPalette, mascotRows, mascotWidth, paintSprite } from "../src/pixel-mascot"
-import { puppyAction, puppyCycle, puppyFps, puppyFrame, puppyFrames, puppyHeight, puppyMotions, puppyWidth } from "../src/pixel-puppy"
-import { puppyCells } from "../src/puppy-composer"
+import { catFrame, catMotions } from "../src/pixel-cat"
+import { mascotFps, mascotFrames, mascotHeight, mascotPalette, mascotWidth, paintSprite, type MascotFrame } from "../src/pixel-mascot"
+import { puppyFrame, puppyMotions } from "../src/pixel-puppy"
+import { mascotAction } from "../src/mascot-motion"
+import { mascotCells } from "../src/mascot-composer"
 import { applyTheme, currentTheme } from "../src/theme"
 import { themePresets } from "../src/theme-presets"
 
@@ -35,83 +36,111 @@ test("new chats cycle through both sets of motions independently and keep their 
   expect(chats.puppyMotion(chats.active)).toBe(puppies[0]!)
 })
 
-function checkSprite(sprite: string, size: number, outline: string) {
+function checkSprite(sprite: string, size: number) {
   expect(sprite).toHaveLength(size)
   expect([...new Set(sprite)].every(key => key === " " || Object.hasOwn(mascotPalette, key))).toBe(true)
   expect(sprite).toContain(" ")
-  expect(sprite).toContain(outline)
+  expect(sprite).toContain("u")
 }
 
-test("each cat has a distinct transparent animation that repeats at the same phase", () => {
-  const cycles = new Set<string>()
-  for (const motion of catMotions) {
-    const frames = Array.from({ length: mascotFrames }, (_, i) => catSprite(motion, i))
-    for (const [i, pixels] of frames.entries()) {
-      checkSprite(pixels, mascotWidth * mascotRows * 2, "#")
-      expect(catSprite(motion, i + mascotFrames)).toBe(pixels)
-    }
-    expect(new Set(frames).size).toBeGreaterThan(1)
-    cycles.add(frames.join(""))
-  }
-  expect(cycles.size).toBe(25)
-})
-
-test("all 25 puppy loops meet at the same resting pose with no jump in position", () => {
-  const resting = puppyFrame("wag", 0)
-  const cycles = { 1: new Set<string>(), 3: new Set<string>(), 4: new Set<string>() }
-  for (const motion of puppyMotions) {
-    const frames = Array.from({ length: puppyFrames }, (_, i) => puppyFrame(motion, i))
+function checkLoops<T extends string>(motions: readonly T[], render: (motion: T, frame: number) => MascotFrame) {
+  const resting = render(motions[0]!, 0)
+  expect(resting.travel).toBe(0)
+  const openingPoses = { 1: new Set<string>(), 3: new Set<string>(), 4: new Set<string>() }
+  for (const motion of motions) {
+    const opening = mascotAction(motions, motion, 0)
+    const frames = Array.from({ length: mascotFrames }, (_, i) => render(motion, i))
     expect(frames[0]).toEqual(resting)
     expect(frames.at(-1)).toEqual(resting)
     for (const [i, frame] of frames.entries()) {
       expect(Math.abs(frame.travel)).toBeLessThanOrEqual(1)
-      expect(puppyFrame(motion, i + puppyFrames)).toEqual(frame)
+      expect(render(motion, i + mascotFrames)).toEqual(frame)
     }
     const sprites = frames.map(frame => frame.sprite)
     for (const block of [1, 3, 4] as const) {
-      const cells = block === 1 ? sprites : sprites.map(sprite => puppyCells(sprite, block))
-      const cols = puppyWidth / block
-      const rows = Math.ceil(puppyHeight / (block * 2))
-      for (const cell of cells) checkSprite(cell, cols * rows * 2, "u")
+      const cells = block === 1 ? sprites : sprites.map(sprite => mascotCells(sprite, block))
+      const cols = mascotWidth / block
+      const rows = Math.ceil(mascotHeight / (block * 2))
+      for (const cell of cells) checkSprite(cell, cols * rows * 2)
       expect(new Set(cells).size).toBeGreaterThan(1)
-      cycles[block].add(cells.join(""))
+      openingPoses[block].add(cells[opening.frame]!)
     }
   }
-  for (const set of Object.values(cycles)) expect(set.size).toBe(25)
+  for (const poses of Object.values(openingPoses)) expect(poses.size).toBe(25)
+}
+
+test("25 cat loops open on distinct poses and meet at rest in graphics and both text sizes", () => {
+  checkLoops(catMotions, catFrame)
 })
 
-test("any starting motion leads through all 25 activities and returns at the same phase", () => {
-  for (const first of puppyMotions) {
-    const start = puppyAction(first, 0)
+test("25 puppy loops open on distinct poses and meet at rest in graphics and both text sizes", () => {
+  checkLoops(puppyMotions, puppyFrame)
+})
+
+for (const style of ["cat", "puppy"] as const) test(`every ${style} starting pose cycles through 25 activities`, () => {
+  const motions = style === "cat" ? catMotions : puppyMotions
+  const cycle = motions.length * mascotFrames
+  for (const first of motions) {
+    const start = mascotAction(motions, first, 0)
     expect(start.motion).toBe(first)
-    const sequence = puppyMotions.map((_, i) => puppyAction(first, i * puppyFrames).motion)
-    expect(new Set(sequence)).toEqual(new Set(puppyMotions))
-    expect(puppyAction(first, puppyCycle)).toEqual(start)
-    const before = puppyAction(first, puppyCycle - 1)
+    const sequence = motions.map((_, i) => mascotAction(motions, first, i * mascotFrames).motion)
+    expect(new Set(sequence)).toEqual(new Set(motions))
+    expect(mascotAction(motions, first, cycle)).toEqual(start)
+    const before = mascotAction(motions, first, cycle - 1)
     expect(before.motion).toBe(first)
     expect(before.frame + 1).toBe(start.frame)
   }
 })
 
 test("the graphics tile preserves every dot of the detailed coat and its transparent edges", () => {
-  const { sprite } = puppyFrame("nap", 44)
-  const canvas = createCanvas(puppyWidth, puppyHeight)
-  paintSprite(canvas.getContext("2d"), sprite, puppyWidth, 1, 0, 0)
-  const rgba = Array.from(sprite, ink => ink === " " ? "00000000" : mascotPalette[ink]!.slice(1) + "ff")
-  expect(canvas.data()).toEqual(Buffer.from(rgba.join(""), "hex"))
+  for (const { sprite } of [catFrame("nap", 44), puppyFrame("nap", 44)]) {
+    const canvas = createCanvas(mascotWidth, mascotHeight)
+    paintSprite(canvas.getContext("2d"), sprite, mascotWidth, 1, 0, 0)
+    const rgba = Array.from(sprite, ink => ink === " " ? "00000000" : mascotPalette[ink]!.slice(1) + "ff")
+    expect(canvas.data()).toEqual(Buffer.from(rgba.join(""), "hex"))
+  }
 })
 
-test("the raised paw leaves both eyes visible above the nose in both text sizes", () => {
+for (const style of ["cat", "puppy"] as const) test(`the ${style}'s raised paw leaves both eyes visible above the nose in both text sizes`, () => {
   for (const block of [3, 4] as const) {
-    const cols = puppyWidth / block
+    const cols = mascotWidth / block
     for (let i = 22; i <= 67; i++) {
-      const cells = puppyCells(puppyFrame("paw", i).sprite, block)
+      const frame = style === "cat" ? catFrame("wave", i) : puppyFrame("paw", i)
+      const cells = mascotCells(frame.sprite, block)
       const dots = [...cells.matchAll(/k/g)].map(match => match.index)
       expect(dots).toHaveLength(3)
-      const [left, right, nose] = dots
-      expect(left! % cols).toBeLessThan(nose! % cols)
-      expect(right! % cols).toBeGreaterThan(nose! % cols)
-      expect(Math.floor(right! / cols)).toBeLessThan(Math.floor(nose! / cols))
+      const [first, second, nose] = dots
+      expect(Math.min(first! % cols, second! % cols)).toBeLessThan(nose! % cols)
+      expect(Math.max(first! % cols, second! % cols)).toBeGreaterThan(nose! % cols)
+      expect(Math.floor(second! / cols)).toBeLessThan(Math.floor(nose! / cols))
+    }
+  }
+})
+
+test("the sleeping kitten closes both eyes and breathes without sliding its nose or front paws", () => {
+  for (const block of [1, 3, 4] as const) {
+    const at = (frame: number) => {
+      const { sprite } = catFrame("nap", frame)
+      return block === 1 ? sprite : mascotCells(sprite, block)
+    }
+    const row = mascotWidth / block
+    const coat = (sprite: string) => [...sprite.slice(sprite.length / 2)].filter((_, index) => index % row >= row * 2 / 3)
+    const exhale = at(30)
+    const inhale = at(40)
+    expect(at(14).match(/k/g)).toHaveLength(3)
+    expect(exhale.match(/k/g)).toHaveLength(1)
+    expect(inhale.indexOf("k")).toBe(exhale.indexOf("k"))
+    expect(exhale.slice(-row)).toContain("u")
+    expect(inhale.slice(-row)).toBe(exhale.slice(-row))
+    expect(coat(inhale)).not.toEqual(coat(exhale))
+    expect(coat(at(62))).toEqual(coat(exhale))
+  }
+})
+
+test("the kitten keeps a paw on the rim through a walk, a stalk and a turn", () => {
+  for (const motion of ["walk", "sneak", "spin"] as const) {
+    for (let t = 0; t < mascotFrames; t++) {
+      expect(catFrame(motion, t).sprite.slice(-mascotWidth).trim()).not.toBe("")
     }
   }
 })
@@ -120,12 +149,12 @@ test("the reclining Pomeranian closes its eye and breathes while its nose and pa
   for (const block of [1, 3, 4] as const) {
     const at = (frame: number) => {
       const { sprite } = puppyFrame("nap", frame)
-      return block === 1 ? sprite : puppyCells(sprite, block)
+      return block === 1 ? sprite : mascotCells(sprite, block)
     }
     const awake = at(22)
     const asleep = at(38)
-    const row = puppyWidth / block
-    const padding = (puppyHeight / block) % 2
+    const row = mascotWidth / block
+    const padding = (mascotHeight / block) % 2
     const start = (padding + Math.floor(21 / block)) * row
     const end = (padding + Math.floor(27 / block)) * row
     const eye = (sprite: string) => sprite.slice(start, end)
@@ -160,27 +189,24 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
         return t.captureCharFrame()
       }
       const image = () => chat.getChildren().find((child): child is ImageRenderable =>
-        child instanceof ImageRenderable && !!child.source &&
-        ((child.width === 12 && child.height === 5) || (child.width === 10 && child.height === 3)))
+        child instanceof ImageRenderable && !!child.source && child.width === 10 && child.height === 3)
       const pixels = () => Buffer.from((image()?.source as NativeImage).raw("rgba8").data)
       setRendererCapabilities(t.renderer, { kitty_graphics: true })
       await render()
-      const fps = style === "puppy" ? puppyFps : mascotFps
-      const cycle = style === "puppy" ? puppyCycle : mascotFrames
-      expect(chat.animationFps).toBe(fps)
+      const cycle = 25 * mascotFrames
+      expect(chat.animationFps).toBe(mascotFps)
       const start = pixels()
       const other = style === "cat" ? "puppy" : "cat"
       chat.appearance = appearance({ iconStyles: { mark: other } })
       await render()
-      expect(chat.animationFps).toBe(other === "puppy" ? puppyFps : mascotFps)
+      expect(chat.animationFps).toBe(mascotFps)
       expect(pixels().equals(start)).toBe(false)
       chat.appearance = appearance()
       await render()
       expect(pixels()).toEqual(start)
       let moved = false
-      const step = style === "puppy" ? puppyFrames : 1
-      for (let i = step; i <= cycle; i += step) {
-        clock.setTime(i * 1000 / fps)
+      for (let i = mascotFrames; i <= cycle; i += mascotFrames) {
+        clock.setTime(i * 1000 / mascotFps)
         await t.renderOnce()
         if (!start.equals(pixels())) moved = true
       }
@@ -191,8 +217,8 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       expect(image()).toBeUndefined()
       const text = JSON.stringify(t.captureSpans().lines)
       let changed = false
-      for (let i = step; i <= cycle; i += step) {
-        clock.setTime((i + cycle) * 1000 / fps)
+      for (let i = mascotFrames; i <= cycle; i += mascotFrames) {
+        clock.setTime((i + cycle) * 1000 / mascotFps)
         await t.renderOnce()
         if (JSON.stringify(t.captureSpans().lines) !== text) changed = true
       }
@@ -213,7 +239,7 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       expect(chat.animationFps).toBeUndefined()
       t.resize(84, 26)
       await render()
-      expect(chat.animationFps).toBe(fps)
+      expect(chat.animationFps).toBe(mascotFps)
       const presetTheme = currentTheme()
       applyTheme({ ...presetTheme, type: "hc" })
       await render()
@@ -226,8 +252,8 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       sessions.active.begin(1, "hello", null, 0)
       const conversation = await render()
       expect(conversation).toContain("hello")
-      expect(chat.animationFps).toBe(style === "puppy" ? puppyFps : undefined)
-      if (style === "puppy") expect(conversation).toContain("▀")
+      expect(chat.animationFps).toBe(mascotFps)
+      expect(conversation).toContain("▀")
     } finally {
       await t.dispose()
       applyTheme(previous)
@@ -235,12 +261,12 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
   })
 }
 
-test("the puppy walks on the input edge, shrinks during chat and yields to controls", async () => {
+for (const style of ["cat", "puppy"] as const) test(`the ${style} walks on the input edge, shrinks during chat and yields to controls`, async () => {
   const previous = currentTheme()
   const clock = new ManualClock()
   const t = await createTestRenderer({ width: 88, height: 32, clock })
   try {
-    const preset = themePresets("dark").find(p => p.appearance.iconStyle === "puppy")!
+    const preset = themePresets("dark").find(p => p.appearance.iconStyle === style)!
     applyTheme(loadTheme(userTheme("", preset)))
     setRendererCapabilities(t.renderer, { kitty_graphics: true })
     const sessions = new Conversations()
@@ -248,7 +274,8 @@ test("the puppy walks on the input edge, shrinks during chat and yields to contr
     chat.visible = true
     chat.appearance = appearance()
     t.renderer.root.add(chat)
-    for (let i = 0; i < puppyMotions.length && sessions.puppyMotion(sessions.active) !== "walk"; i++) {
+    const pick = style === "cat" ? sessions.catMotion : sessions.puppyMotion
+    for (let i = 0; i < 25 && pick(sessions.active) !== "walk"; i++) {
       sessions.start("claude", undefined, true)
     }
     const first = sessions.active
@@ -256,11 +283,11 @@ test("the puppy walks on the input edge, shrinks during chat and yields to contr
       await t.renderOnce()
       await t.renderOnce()
     }
-    const puppy = () => chat.getChildren().find((child): child is ImageRenderable =>
+    const pet = () => chat.getChildren().find((child): child is ImageRenderable =>
       child instanceof ImageRenderable && !!child.source &&
       ((child.width === 10 && child.height === 3) || (child.width === 8 && child.height === 2)))
     const onRim = (height: number) => {
-      const art = puppy()!
+      const art = pet()!
       const input = chat.anchor("chat")
       expect(art.width).toBe(height === 3 ? 10 : 8)
       expect(art.height).toBe(height)
@@ -278,7 +305,7 @@ test("the puppy walks on the input edge, shrinks during chat and yields to contr
     await render()
     const origin = onRim(3)
     for (let i = 1; i <= 18; i++) {
-      clock.setTime(i * 1000 / puppyFps)
+      clock.setTime(i * 1000 / mascotFps)
       await t.renderOnce()
       onRim(3)
     }
@@ -292,24 +319,24 @@ test("the puppy walks on the input edge, shrinks during chat and yields to contr
     first.begin(1, "hello", null, Date.now())
     await render()
     onRim(2)
-    expect(chat.animationFps).toBe(puppyFps)
-    const pixels = () => Buffer.from((puppy()!.source as NativeImage).raw("rgba8").data)
+    expect(chat.animationFps).toBe(mascotFps)
+    const pixels = () => Buffer.from((pet()!.source as NativeImage).raw("rgba8").data)
     const saved = pixels()
     chat.popup = { left: chat.x, top: chat.anchor("chat").y - 1, width: chat.width, height: 2 }
     await render()
-    expect(puppy()).toBeUndefined()
+    expect(pet()).toBeUndefined()
     expect(chat.animationFps).toBeUndefined()
     clock.setTime(5000)
     await render()
-    expect(puppy()).toBeUndefined()
+    expect(pet()).toBeUndefined()
     chat.popup = undefined
     first.input.set("queue next")
     await render()
-    expect(puppy()).toBeUndefined()
+    expect(pet()).toBeUndefined()
     first.input.set("")
     first.question = { question: "Continue?", options: ["Yes", "No"] }
     await render()
-    expect(puppy()).toBeUndefined()
+    expect(pet()).toBeUndefined()
     first.question = undefined
     await render()
     onRim(2)
@@ -331,7 +358,7 @@ test("the puppy walks on the input edge, shrinks during chat and yields to contr
     onRim(2)
     t.resize(42, 15)
     await render()
-    expect(puppy()).toBeUndefined()
+    expect(pet()).toBeUndefined()
     expect(chat.animationFps).toBeUndefined()
   } finally {
     await t.dispose()

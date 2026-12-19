@@ -347,7 +347,7 @@ test("Kitty masks change for only the selected action and welcome mascot, with g
   await render()
   const original = images(nav).map(pixels)
   expect(original).toHaveLength(7)
-  const mascot = pixels(images(chat).find(image => image.width === 12)!)
+  const mascot = pixels(images(chat).find(image => image.width === 10 && image.height === 3)!)
   const mixed = { iconStyles: { chat: "puppy", git: "line", mark: "puppy" } }
   await render(mixed)
   expect(images(nav).map((image, i) => pixels(image).equals(original[i]!))).toEqual([true, true, false, false, true, true, true])

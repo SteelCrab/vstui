@@ -1,14 +1,5 @@
-import { spriteGrid } from "./pixel-mascot"
-
-type Stamp = ReturnType<typeof spriteGrid>["stamp"]
-
-function mirror(rows: string[]) {
-  return rows.map(row => [...row].reverse().join(""))
-}
-
-function paired(left: string[]) {
-  return left.map(row => row + [...row].slice(0, -1).reverse().join(""))
-}
+import { headTurns, spriteGrid, type Stamp } from "./pixel-mascot"
+import { blush, brightEye, eyeShapes, mirror, mouths, pads, paired, paw, raisedPaw, rightPaw } from "./mascot-art"
 
 const forehead = [
   "        uuu  ",
@@ -85,20 +76,6 @@ const ears = [
   ],
 ]
 const rightEars = ears.map(mirror)
-const blush = ["xxx", "xxx"]
-const brightEye = [" k#u ", "#vv##", "#v###", "u###u", " unu "]
-const eyeShapes = {
-  open: [brightEye, brightEye],
-  sleepy: [["     ", "nn   ", " nnnn"], ["     ", "   nn", "nnnn "]],
-  happy: [["     ", " nnn ", "n   n"], ["     ", " nnn ", "n   n"]],
-  closed: [["     ", "n   n", " nnn "], ["     ", "n   n", " nnn "]],
-} as const
-const mouths = {
-  smile: [" n  #  n ", "  ## ##  "],
-  tongue: [" n  #  n ", "  n###n  ", "  uppru  ", "   ppr   "],
-  pant: [" n  #  n ", "  n###n  ", "  uppru  ", "  upppu  ", "   pp    "],
-  open: ["    v    ", "   n#n   ", "  n###n  ", "  npppn  ", "   upp   "],
-}
 const tail = [
   "      uuuu    ",
   "    uuiwwiuu  ",
@@ -131,19 +108,6 @@ const chest = paired([
   "   uuttgdtdu",
   "      uuuuuu",
 ])
-const paw = ["  uiwu ", " uiwvwu", "uwwvvwu", "uwwiwiu", " uuuuu "]
-const rightPaw = mirror(paw)
-const pads = [
-  "  uuu  ",
-  " uiwiu ",
-  "uwxwxwu",
-  "uwvxvwu",
-  "uixpxiu",
-  "uixpxiu",
-  " uiwiu ",
-  "  uuu  ",
-]
-
 const sideBody = [
   "    uuihihuhuuuuuuuu    ",
   "  uuiiwiihhhhgghgghhuu  ",
@@ -407,11 +371,7 @@ function frontLeg(stamp: Stamp, side: -1 | 1, height: number, reach: number) {
     return
   }
   const at = x + side * (1 + Math.round(reach))
-  for (let y = -lift; y < -4; y++) {
-    const elbow = Math.min(2, y + lift, -y - 4)
-    stamp(at + side * elbow, y, [side < 0 ? "ughiwiu" : "uiwihgu"])
-  }
-  stamp(at, -7 - lift, pads)
+  raisedPaw(stamp, side, at, lift)
 }
 
 function swish(stamp: Stamp, wag: number, tuck = 0, rise = 0) {
@@ -595,22 +555,7 @@ export function lie(stamp: Stamp, down: number, lid: number, breath: number, twi
 function rollHeads() {
   const grid = spriteGrid({ x: 12, y: 26, width: 25, height: 20 })
   head(grid.stamp, { eyes: "happy", mouth: "tongue", drop: 0 })
-  return Array.from({ length: 15 }, (_, frame) => {
-    const angle = (frame + 1) * Math.PI / 16
-    const cos = Math.cos(angle)
-    const sin = Math.sin(angle)
-    const rows: string[] = []
-    for (let y = -16; y <= 16; y++) {
-      let row = ""
-      for (let x = -16; x <= 16; x++) {
-        const u = Math.round(12 + x * cos - y * sin)
-        const v = Math.round(9.5 + x * sin + y * cos)
-        row += u < 0 || u >= 25 ? " " : grid.pixels[v * 25 + u] ?? " "
-      }
-      rows.push(row)
-    }
-    return rows
-  })
+  return headTurns(grid.pixels, 25, 20, 16)
 }
 let rolling: string[][] | undefined
 

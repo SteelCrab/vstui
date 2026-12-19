@@ -89,7 +89,7 @@ test("one themed reply icon per turn follows live appearance changes and stays o
   chat.apply(1, { type: "done", ok: true, stopped: false })
   chat.begin(2, "again", null, 2)
   chat.apply(2, { type: "text", text: "# Second answer" })
-  const frame = await render(false)
+  const frame = await render()
   const replies = ["First answer", "Second answer"].map(value => locate(frame, value))
   expect(frame).not.toContain("Claude Code\n")
   const badges = () => runs().filter(child => child.width === 3 && replies.some(p => p.x === child.x + 4 && p.y === child.y))
