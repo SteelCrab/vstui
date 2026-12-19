@@ -878,6 +878,8 @@
 	"Previous Tab": "Előző lap",
 	"Left": "Bal",
 	"Right": "Jobb",
+	"Up": "Fel",
+	"Down": "Le",
 	"Show Sidebar": "Oldalsáv megjelenítése",
 	"Hide Sidebar": "Oldalsáv elrejtése",
 	"Resets {0}": "Visszaállítás: {0}",

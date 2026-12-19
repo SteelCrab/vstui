@@ -878,6 +878,8 @@
 	"Previous Tab": "上一个选项卡",
 	"Left": "左侧",
 	"Right": "右侧",
+	"Up": "上方",
+	"Down": "下方",
 	"Show Sidebar": "显示侧栏",
 	"Hide Sidebar": "隐藏侧栏",
 	"Resets {0}": "{0} 重置",

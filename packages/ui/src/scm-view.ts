@@ -1,8 +1,9 @@
 // The source control view in the sidebar: changes, staging and commit.
 
-import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
+import { Renderable, RGBA, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { ChangeKind, ScmChange, ScmRepo, ScmStatus } from "@vstui/protocol"
-import { fill, text, width } from "./draw"
+import { accentColor } from "./chat-appearance"
+import { fill, fit, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { plural, t, upper } from "./l10n"
 import { LineInput } from "./line-input"
@@ -234,9 +235,11 @@ export function discardQuestion(changes: ScmChange[]): string {
 }
 
 /** The branch for the status bar; behind and ahead when either is not 0. */
-export function branchLabel(repo: ScmRepo, icon: string): string {
+export function branchLabel(repo: ScmRepo, icon: string, room?: number): string {
   const sync = repo.ahead || repo.behind ? ` ↓${repo.behind} ↑${repo.ahead}` : ""
-  return `${icon} ${repo.branch}${sync}`
+  const name = `${icon} ${repo.branch}`
+  if (room !== undefined && room >= width(sync) + 5) return fit(name, room - width(sync)) + sync
+  return name + sync
 }
 
 /** Entries over all groups; a file in two groups counts twice (VS Code). */
@@ -280,12 +283,31 @@ export type ScmEvents = {
   row: (index: number) => void
 }
 
+/** A low-contrast hover fill derived from the surface and its own text. */
+function hoverFill(bg: RGBA, fg: RGBA): RGBA {
+  return RGBA.fromValues(bg.r * 0.92 + fg.r * 0.08, bg.g * 0.92 + fg.g * 0.08, bg.b * 0.92 + fg.b * 0.08)
+}
+
 export class ScmView extends Renderable {
   hasFocus = false
   workspace = false
+  accent?: string
+
+  private get workspaceAccent(): string {
+    return accentColor(this.accent ?? currentTheme().appearance.accent ?? this.colors.accent ?? "coral")
+  }
 
   private get colors() {
     return this.workspace ? currentTheme().workspace : {}
+  }
+
+  private get inset(): number {
+    if (!this.workspace || this.width < 32) return 1
+    return this.width < 60 ? 2 : 4
+  }
+
+  private get controlWidth(): number {
+    return this.width - this.inset * 2 - (this.workspace ? 0 : 1)
   }
 
   private get docked(): boolean {
@@ -296,20 +318,37 @@ export class ScmView extends Renderable {
     return this.docked ? 4 : 3
   }
 
+  private get controlPadding(): number {
+    return this.workspace && this.height >= 22 && this.width >= 20 ? 1 : 0
+  }
+
   private get messageRow(): number {
-    return this.docked ? this.height - 4 : 1
+    return this.docked ? this.height - 4 - this.controlPadding * 3 : 1
   }
 
   private get commitRow(): number {
-    return this.docked ? this.height - 2 : 2
+    return this.docked ? this.height - 2 - this.controlPadding : 2
+  }
+
+  /** Leave air between files only when every change still fits. Rendering,
+   * scrolling and pointer hit testing must all use the same row positions. */
+  private listLayout(count: number): { step: number; visible: number } {
+    const bottom = this.docked ? this.messageRow - this.controlPadding - 1 : this.height
+    const height = Math.max(0, bottom - this.listTop)
+    const step = this.controlPadding && count * 2 - 1 <= height ? 2 : 1
+    return { step, visible: Math.ceil(height / step) }
+  }
+
+  private insidePanel(x: number): boolean {
+    return !this.workspace || (x >= this.inset && x < this.width - this.inset)
   }
 
   private scrollTop = 0
-  /** Row under the mouse, or -1. */
-  private hovered = -1
+  /** View-relative so the hover follows the pointer as the list scrolls. */
+  private hoverRow = -1
   /** The selection and status the scroll last followed. The wheel scrolls
    * freely until either changes. */
-  private followed: { selected: number; status: ScmStatus | null } = { selected: -1, status: null }
+  private followed: { selected: number; status: ScmStatus | null; visible: number } = { selected: -1, status: null, visible: 0 }
 
   constructor(
     ctx: RenderContext,
@@ -322,37 +361,40 @@ export class ScmView extends Renderable {
       this.click(e.y - this.y, e.x - this.x)
     }
     this.onMouseMove = (e) => {
-      const row = e.y - this.y
-      const hovered = row >= this.listTop ? this.scrollTop + row - this.listTop : -1
-      if (hovered !== this.hovered) {
-        this.hovered = hovered
+      const row = this.insidePanel(e.x - this.x) ? e.y - this.y : -1
+      if (row !== this.hoverRow) {
+        this.hoverRow = row
         this.requestRender()
       }
     }
     this.onMouseOut = () => {
-      this.hovered = -1
+      this.hoverRow = -1
       this.requestRender()
     }
     this.onMouseScroll = (e) => {
       const rows = this.model.rows().length
       const step = e.scroll?.direction === "up" ? -3 : 3
-      this.scrollTop = Math.max(0, Math.min(Math.max(0, rows - 1), this.scrollTop + step))
+      const { visible } = this.listLayout(rows)
+      this.scrollTop = Math.max(0, Math.min(rows - visible, this.scrollTop + step))
       this.requestRender()
     }
   }
 
   private click(row: number, x: number): void {
     const status = this.model.status
-    if (!status) return
+    if (!status || !this.insidePanel(x)) return
     if (!status.repo) {
       if (row === this.listTop && !status.gitMissing) this.events.init()
       return
     }
-    if (row === this.messageRow) return this.events.focus()
-    if (row === this.commitRow) return this.events.commit()
-    if (row < this.listTop || (this.docked && row >= this.messageRow - 1)) return
-    const index = this.scrollTop + row - this.listTop
-    const target = this.model.rows()[index]
+    if (Math.abs(row - this.messageRow) <= this.controlPadding) return this.events.focus()
+    if (Math.abs(row - this.commitRow) <= this.controlPadding) return this.events.commit()
+    const rows = this.model.rows()
+    const { step, visible } = this.listLayout(rows.length)
+    const offset = row - this.listTop
+    if (offset < 0 || offset % step !== 0 || offset >= visible * step) return
+    const index = this.scrollTop + offset / step
+    const target = rows[index]
     if (!target) return
     const hit = this.actionCells(target).find((a) => a.x === x)
     if (hit) this.events.action(index, hit.action)
@@ -363,8 +405,14 @@ export class ScmView extends Renderable {
    * aligned before the count or letter. Clickable on every row. */
   private actionCells(row: ScmRow): { action: ScmAction; x: number }[] {
     const actions = this.model.actions(row)
-    const tailX = this.width - 2 - width(this.tail(row))
-    return actions.map((action, i) => ({ action, x: tailX - (actions.length - i) * 2 }))
+    const tailX = this.tailX(row)
+    const gap = this.workspace && this.width >= 32 ? 3 : 2
+    const cells = actions.map((action, i) => ({ action, x: tailX - (actions.length - i) * gap }))
+    return this.workspace ? cells.filter(cell => cell.x >= this.inset + 5) : cells
+  }
+
+  private tailX(row: ScmRow): number {
+    return Math.max(0, this.width - this.inset - 1 - width(this.tail(row)))
   }
 
   /** The count of a group row, the letter of a file row. */
@@ -380,10 +428,17 @@ export class ScmView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     const status = this.model.status
-    if (this.docked) {
-      text(buf, this.x + 2, this.y + 1, "Git", w - 3, color(palette["git.header"] ?? (this.hasFocus ? palette.accent ?? theme.accent : theme.bright)), bg, true)
-      if (status?.repo) text(buf, this.x + 7, this.y + 1, branchLabel(status.repo, "⑂"), w - 8, color(palette["git.branch"] ?? theme.dim), bg)
-      text(buf, this.x + 1, this.y + 2, "─".repeat(w - 2), w - 2, color(palette["git.border"] ?? palette.border ?? theme.border), bg)
+    if (this.workspace) {
+      const left = this.x + this.inset
+      const span = this.controlWidth
+      const y = this.y + (this.docked ? 1 : 0)
+      text(buf, left + 1, y, "Git", span - 1, color(palette["git.header"] ?? theme.bright), bg, true)
+      if (status?.repo && span >= 10) {
+        const branch = branchLabel(status.repo, "⑂", span - 7)
+        const room = Math.min(width(branch), span - 7)
+        text(buf, left + span - 1 - room, y, branch, room, color(palette["git.branch"] ?? theme.dim), bg)
+      }
+      if (this.docked) text(buf, left, y + 1, "─".repeat(span), span, color(palette["git.border"] ?? palette.border ?? theme.border), bg)
     } else {
       fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
       text(buf, this.x + 1, this.y, upper(t("Source Control")), w - 1, color(theme.fg), bg, true)
@@ -391,80 +446,122 @@ export class ScmView extends Renderable {
     if (!status) return
     if (!status.repo) {
       const line = status.gitMissing ? t("Git was not found.") : t("No git repository.")
-      text(buf, this.x + 1, this.y + this.listTop - 1, line, w - 1, color(palette["git.foreground"] ?? theme.dim), bg)
-      if (!status.gitMissing) this.drawButton(buf, this.listTop, t("Initialize Repository"), w)
+      this.drawNotice(buf, this.listTop - 1, line, bg)
+      if (!status.gitMissing) this.drawButton(buf, this.listTop, t("Initialize Repository"))
       return
     }
-    this.drawMessage(buf, w)
-    this.drawButton(buf, this.commitRow, `✓ ${t("Commit")}`, w)
+    this.drawMessage(buf)
+    this.drawButton(buf, this.commitRow, `✓ ${t("Commit")}`)
     const rows = this.model.rows()
-    if (rows.length === 0) text(buf, this.x + 1, this.y + this.listTop, t("No changes"), w - 1, color(palette["git.foreground"] ?? theme.dim), bg)
+    if (rows.length === 0) this.drawNotice(buf, this.listTop, t("No changes"), bg)
     else this.drawRows(buf, rows, w)
   }
 
-  private drawMessage(buf: OptimizedBuffer, w: number): void {
-    const y = this.y + this.messageRow
-    const focused = this.hasFocus && this.model.field === "message"
-    const fieldBg = color(this.colors["git.inputBackground"] ?? (focused ? theme.inputFocused : theme.input))
-    fill(buf, this.x + 1, y, w - 2, 1, fieldBg)
-    const view = this.model.message.view(w - 3)
-    if (view.text) buf.drawText(view.text, this.x + 1, y, color(this.colors["git.inputForeground"] ?? theme.bright), fieldBg)
-    else text(buf, this.x + 1, y, t("Message (Enter to commit)"), w - 2, color(this.colors["git.placeholder"] ?? theme.faint), fieldBg)
-    if (focused) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
+  private drawNotice(buf: OptimizedBuffer, row: number, label: string, bg: RGBA): void {
+    const x = this.workspace ? Math.max(this.inset, Math.floor((this.width - width(label)) / 2)) : 1
+    text(buf, this.x + x, this.y + row, label, this.width - 2 * this.inset, color(this.colors["git.foreground"] ?? theme.dim), bg)
   }
 
-  private drawButton(buf: OptimizedBuffer, row: number, label: string, w: number): void {
+  private drawMessage(buf: OptimizedBuffer): void {
+    const y = this.y + this.messageRow
+    const focused = this.hasFocus && this.model.field === "message"
+    const palette = this.colors
+    const fieldBg = color(palette["git.inputBackground"] ?? (focused ? theme.inputFocused : theme.input))
+    const fg = color(palette["git.inputForeground"] ?? theme.bright)
+    const pad = this.controlPadding
+    const hovered = Math.abs(this.hoverRow - this.messageRow) <= pad
+    const bg = this.workspace && !focused && hovered ? hoverFill(fieldBg, fg) : fieldBg
+    const span = this.controlWidth
+    const left = this.x + this.inset
+    const x = left + (this.workspace ? 1 + pad : 0)
+    fill(buf, left, y - pad, span, 1 + pad * 2, bg)
+    if (focused && this.workspace) buf.drawText("▎", left, y, color(this.workspaceAccent), bg)
+    const room = this.workspace ? span - 2 - pad * 2 : span - 1
+    const view = this.model.message.view(room)
+    if (view.text) buf.drawText(view.text, x, y, fg, bg)
+    else {
+      const hint = t("Message (Enter to commit)")
+      const compact = this.workspace && width(hint) > room
+      const label = compact ? hint.replace(/\s*\([^()]*\)$/, "") : hint
+      text(buf, x, y, label, this.workspace ? room : span, color(palette["git.placeholder"] ?? theme.faint), bg)
+    }
+    if (focused) this._ctx.setCursorPosition(x + view.cursor + 1, y + 1, true)
+  }
+
+  private drawButton(buf: OptimizedBuffer, row: number, label: string): void {
     const y = this.y + row
-    const buttonBg = color(this.colors["git.buttonBackground"] ?? (this.docked ? theme.treeSelected : theme.button))
-    fill(buf, this.x + 1, y, w - 2, 1, buttonBg)
-    const x = this.x + 1 + Math.max(0, Math.floor((w - 2 - width(label)) / 2))
-    text(buf, x, y, label, w - 2, color(this.colors["git.buttonForeground"] ?? (this.docked ? theme.bright : theme.buttonFg)), buttonBg)
+    const span = this.controlWidth
+    const left = this.x + this.inset
+    const surface = color(this.colors["git.buttonBackground"] ?? (this.docked ? theme.treeSelected : theme.button))
+    const fg = color(this.colors["git.buttonForeground"] ?? (this.docked ? theme.bright : theme.buttonFg))
+    const pad = this.model.status?.repo ? this.controlPadding : 0
+    const hovered = Math.abs(this.hoverRow - row) <= pad
+    const bg = this.workspace && hovered ? hoverFill(surface, fg) : surface
+    fill(buf, left, y - pad, span, 1 + pad * 2, bg)
+    const x = left + Math.max(0, Math.floor((span - width(label)) / 2))
+    text(buf, x, y, label, span, fg, bg, this.workspace)
   }
 
   private drawRows(buf: OptimizedBuffer, rows: ScmRow[], w: number): void {
-    const visible = Math.max(0, this.height - this.listTop - (this.docked ? 5 : 0))
+    const { step, visible } = this.listLayout(rows.length)
     const selected = this.model.selected
-    if (selected !== this.followed.selected || this.model.status !== this.followed.status) {
-      this.followed = { selected, status: this.model.status }
+    if (selected !== this.followed.selected || this.model.status !== this.followed.status || (this.workspace && visible !== this.followed.visible)) {
+      this.followed = { selected, status: this.model.status, visible }
       if (selected < this.scrollTop) this.scrollTop = selected
       if (selected >= this.scrollTop + visible) this.scrollTop = selected - visible + 1
     }
     this.scrollTop = Math.max(0, Math.min(this.scrollTop, Math.max(0, rows.length - visible)))
     const focused = this.hasFocus && this.model.field === "list"
+    const palette = this.colors
+    const bg = color(palette["git.background"] ?? theme.panel)
+    const selection = color(palette["git.selectionBackground"] ?? (focused ? theme.treeSelectedFocused : theme.treeSelected))
     for (let i = 0; i < visible; i++) {
       const index = this.scrollTop + i
       const row = rows[index]
       if (!row) break
-      const y = this.y + this.listTop + i
-      const isSelected = index === selected
-      const rowBg = isSelected
-        ? color(this.colors["git.selectionBackground"] ?? (focused ? theme.treeSelectedFocused : theme.treeSelected))
-        : color(this.colors["git.background"] ?? theme.panel)
-      fill(buf, this.x, y, w, 1, rowBg)
-      this.drawRow(buf, y, w, row, rowBg, isSelected || index === this.hovered, focused && isSelected)
+      const rowY = this.listTop + i * step
+      const y = this.y + rowY
+      const hovered = this.hoverRow === rowY
+      const active = selected === index
+      const rowBg = active ? selection : this.workspace && hovered ? hoverFill(bg, color(palette["git.foreground"] ?? theme.fg)) : bg
+      if (this.workspace) {
+        fill(buf, this.x + this.inset, y, this.controlWidth, 1, rowBg)
+        if (active && focused) buf.drawText("▎", this.x + this.inset, y, color(this.workspaceAccent), rowBg)
+      } else fill(buf, this.x, y, w, 1, rowBg)
+      this.drawRow(buf, y, row, rowBg, active || hovered, active && (focused || !!palette["git.selectionForeground"]))
     }
   }
 
-  private drawRow(buf: OptimizedBuffer, y: number, w: number, row: ScmRow, bg: RGBA, showActions: boolean, selected: boolean): void {
-    const ink = (hex: string) => selected && this.colors["git.selectionForeground"]
-      ? color(this.colors["git.selectionForeground"])
-      : rowFg(selected, this.colors["git.foreground"] ?? hex)
+  private drawRow(buf: OptimizedBuffer, y: number, row: ScmRow, bg: RGBA, showActions: boolean, selected: boolean): void {
+    const palette = this.colors
+    const ink = (hex: string) => selected && palette["git.selectionForeground"]
+      ? color(palette["git.selectionForeground"])
+      : rowFg(selected, hex)
     const tail = this.tail(row)
-    const cells = this.actionCells(row)
-    // The name may use the cells up to the actions, or up to the tail.
-    const room = (showActions && cells[0] ? cells[0].x : w - 1 - width(tail)) - 1
+    const tailX = this.tailX(row)
+    const cells = showActions ? this.actionCells(row) : []
+    const room = (cells[0]?.x ?? tailX) - 1
+    const start = this.workspace ? this.inset + 1 : 1
     if (row.kind === "group") {
-      text(buf, this.x + 1, y, `${row.collapsed ? "▸" : "▾"} ${groupTitle(row.group)}`, room - 1, ink(theme.fg), bg, true)
-      buf.drawText(tail, this.x + w - 1 - width(tail), y, ink(theme.fg), bg)
+      const title = (row.collapsed ? "▸ " : "▾ ") + groupTitle(row.group)
+      text(buf, this.x + start, y, title, room - start, ink(palette["git.header"] ?? theme.fg), bg, true)
+      text(buf, this.x + tailX, y, tail, this.width - tailX, ink(this.workspace ? theme.dim : theme.fg), bg)
     } else {
       const path = row.change.path.normalize("NFC")
       const slash = path.lastIndexOf("/")
-      const fg = ink(changeColor(row.change.kind))
-      let x = this.x + 3
-      x += text(buf, x, y, path.slice(slash + 1), room - 3, fg, bg)
-      if (slash >= 0 && x - this.x + 1 < room) text(buf, x + 1, y, path.slice(0, slash), room - (x - this.x) - 1, ink(theme.dim), bg)
-      buf.drawText(tail, this.x + w - 1 - width(tail), y, fg, bg)
+      const status = ink(changeColor(row.change.kind))
+      const fg = this.workspace ? ink(palette["git.foreground"] ?? theme.fg) : status
+      let x = this.workspace && room - start < 5 ? start : start + 2
+      x += text(buf, this.x + x, y, path.slice(slash + 1), room - x, fg, bg)
+      const gap = this.workspace ? 2 : 1
+      if (slash >= 0 && room - x - gap >= (this.workspace ? 3 : 1)) {
+        text(buf, this.x + x + gap, y, path.slice(0, slash), room - x - gap, ink(theme.dim), bg)
+      }
+      text(buf, this.x + tailX, y, tail, this.width - tailX, status, bg, this.workspace)
     }
-    if (showActions) for (const { action, x } of cells) buf.drawText(ACTION_ICONS[action], this.x + x, y, ink(theme.bright), bg)
+    for (const { action, x } of cells) {
+      const fg = this.workspace && action !== "discard" ? this.workspaceAccent : theme.bright
+      buf.drawText(ACTION_ICONS[action], this.x + x, y, ink(fg), bg)
+    }
   }
 }

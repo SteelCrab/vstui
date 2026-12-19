@@ -878,6 +878,8 @@
 	"Previous Tab": "Guia anterior",
 	"Left": "Esquerda",
 	"Right": "Direita",
+	"Up": "Acima",
+	"Down": "Abaixo",
 	"Show Sidebar": "Mostrar barra lateral",
 	"Hide Sidebar": "Ocultar barra lateral",
 	"Resets {0}": "Redefinição em {0}",

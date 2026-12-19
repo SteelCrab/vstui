@@ -108,7 +108,7 @@ export class WorkspaceIcon {
     }
   }
 
-  draw(buf: OptimizedBuffer, x: number, y: number, ink: string, bg: string): void {
+  draw(buf: OptimizedBuffer, x: number, y: number, ink: string, bg: string, textOnly = false): void {
     const view = this.view
     const custom = this.name === "send" || this.name === "stop" || isUsageIcon(this.name) ? undefined : currentTheme().icons[this.name]
     if (custom !== this.custom) {
@@ -123,7 +123,7 @@ export class WorkspaceIcon {
       this.mask = isUsageIcon(this.name) ? usageMask(this.name) : custom ? iconMask(custom) : loadIconMasks([file])?.[file] ?? null
     }
     const mask = this.mask
-    if (!view || !mask || view.effectiveProtocol === "blocks") {
+    if (textOnly || !view || !mask || view.effectiveProtocol === "blocks") {
       this.hide()
       this.sprite.forEach((line, i) => text(buf, x, y + i, line, this.cols, color(ink), color(bg)))
       return

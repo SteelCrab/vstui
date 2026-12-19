@@ -34,6 +34,12 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 위 명령은 저장소 최상위 폴더에서 실행합니다. 기존 파일은 유지합니다.
 테마 위치는 사용자 `settings.json` 옆의 `themes/` 폴더입니다. 기본 경로는 `~/.config/vstui/themes/`입니다. 파일은 창을 열 때, 테마 선택기를 열 때, vstui에서 테마를 저장할 때 다시 읽습니다.
 
+## 여러 배치 전환하기
+
+배치마다 이름이 다른 테마 JSON을 만드세요. 예를 들어 대화용 테마에는 `"chatWidth": 76`과 `"chatAlign": "center"`를, 검토용 테마에는 `"chatWidth": 112`와 `"chatAlign": "left"`를 각각 `appearance`에 넣습니다. 채팅에서 사이드바 톱니바퀴를 누르고 **색 테마**에서 원하는 배치를 선택하세요. **테마 JSON**에서 각 파일을 수정할 수 있습니다.
+
+테마에 저장할 수 있는 항목은 아래 표에 있습니다. 현재 열린 두 대화의 분할 방향과 상세 사이드바 열림 상태는 테마를 저장해도 파일에 포함되지 않습니다.
+
 ## 작은 테마부터 만들기
 
 `themes/peach.json`에 다음 내용을 저장하고 **Color Theme**에서 **Peach**를 선택합니다.
@@ -118,7 +124,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 다음 항목은 모두 기본값이 `true`입니다. 숨길 항목만 `false`로 바꾸세요.
 
 - 사이드바와 상단에는 `showBadge` 변경 개수, `showProject` 프로젝트, `showBranch` 브랜치가 있습니다.
-- 대화에는 `showMascot` 첫 화면 아이콘, `showAgentName` 에이전트 이름이 있습니다.
+- 대화에는 `showMascot` 첫 화면 아이콘, `showQuickActions` 첫 화면 바로 가기, `showAgentName` 에이전트 이름이 있습니다.
 - 입력창에는 `showPlaceholder` 입력 안내, `showProvider` 제공자, `showContext` 첨부 정보, `showSendButton` 보내기 버튼이 있습니다.
 
 ## 아이콘 직접 그리기

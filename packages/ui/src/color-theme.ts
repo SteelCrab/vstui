@@ -267,6 +267,45 @@ export type WorkspaceColor = keyof typeof workspaceBases
 export const WORKSPACE_COLORS = Object.keys(workspaceBases) as WorkspaceColor[]
 type WorkspaceColors = Partial<Record<WorkspaceColor, string>>
 
+// Workspace surfaces have their own palette. Opening the editor keeps the
+// original Modern theme, including the terminal and syntax colors.
+const modernWorkspace: Partial<Record<WorkspaceColor, [dark: string, light: string]>> = {
+  border: ["#41434d", "#d8dbe2"],
+  "sidebar.background": ["#121318", "#eeeff3"],
+  "sidebar.icon": ["#a4a6b3", "#686a79"],
+  "sidebar.hoverBackground": ["#2b2d36", "#e1e3eb"],
+  "sidebar.hoverIcon": ["#f4f5fa", "#232431"],
+  "header.background": ["#1d1e25", "#f5f6f9"],
+  "header.foreground": ["#f1f1f6", "#222331"],
+  "header.branch": ["#a4a7b6", "#626675"],
+  "chat.background": ["#191a20", "#fcfcfe"],
+  "chat.foreground": ["#e2e3eb", "#282b38"],
+  "chat.userBackground": ["#3d2e2c", "#ffebe2"],
+  "chat.userForeground": ["#ffede5", "#542d22"],
+  "chat.tool": ["#a7aec9", "#555d7c"],
+  "composer.background": ["#262830", "#f0f1f6"],
+  "composer.foreground": ["#f5f5f9", "#262734"],
+  "composer.placeholder": ["#a6a8b7", "#626675"],
+  "composer.provider": ["#dfe0e9", "#414352"],
+  "git.background": ["#1e1f26", "#f4f5f9"],
+  "git.header": ["#f1f1f6", "#20212d"],
+  "git.branch": ["#b2b5c4", "#626675"],
+  "git.border": ["#353741", "#dcdee6"],
+  "git.selectionBackground": ["#373a47", "#dfe2ed"],
+  "git.selectionForeground": ["#fafaff", "#1e202b"],
+  "git.buttonBackground": ["#ffab8d", "#aa4024"],
+  "git.buttonForeground": ["#291b16", "#ffffff"],
+  "git.inputBackground": ["#2a2c35", "#ffffff"],
+  "git.inputForeground": ["#f5f5f9", "#262734"],
+  "git.placeholder": ["#a6a8b7", "#626675"],
+}
+
+function modernColors(info: ThemeInfo): Record<string, string> {
+  const type = info.uiTheme === "vs" ? "light" : "dark"
+  if (info.path !== modernTheme(type).path) return {}
+  return Object.fromEntries(Object.entries(modernWorkspace).map(([key, pair]) => ["vstui." + key, pair[type === "light" ? 1 : 0]]))
+}
+
 function workspaceColors(source: Record<string, string>, colors: ThemeColors, type: ThemeType): WorkspaceColors {
   const result: WorkspaceColors = {}
   const bases: Record<string, string> = { ...colors, composer: type === "dark" ? colors.input : colors.panel }
@@ -410,7 +449,7 @@ export function userTheme(path: string, value: unknown): ThemeInfo & { user: tru
  * Built-in and extension files never contribute paths or inline includes. */
 export function themeTemplate(info: ThemeInfo) {
   const base = { name: info.label, type: info.uiTheme === "vs" ? "light" : "dark" }
-  if (!info.user) return { ...base, icons: {} as ThemeIcons }
+  if (!info.user) return { ...base, colors: modernColors(info), icons: {} as ThemeIcons }
   const { colors, rules, appearance, icons } = info.definition
   const tokenColors = rules.map(({ scopes, foreground, fontStyle }) => ({
     scope: [...scopes], settings: { foreground, fontStyle },
@@ -694,7 +733,7 @@ export function loadTheme(info: ThemeInfo): LoadedTheme {
     cache.set(capture, style)
     return style
   }
-  const workspace = workspaceColors(raw.colors, colors, type)
+  const workspace = workspaceColors({ ...modernColors(info), ...raw.colors }, colors, type)
   const appearance = info.user ? info.definition.appearance : {}
   const icons = info.user ? info.definition.icons : {}
   return { type, colors, workspace, appearance, icons, rules: raw.rules, syntax, errors: raw.errors }

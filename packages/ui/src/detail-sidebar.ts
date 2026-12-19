@@ -98,24 +98,30 @@ export class DetailSidebar extends WorkspaceSurface {
     this.hits = []
     const palette = currentTheme().workspace
     const base = color(palette["sidebar.background"] ?? theme.panel)
-    const normal = color(palette["sidebar.icon"] ?? theme.fg)
+    const icon = color(palette["sidebar.icon"] ?? theme.fg)
+    const normal = color(palette["header.foreground"] ?? theme.fg)
     const accent = color(palette["sidebar.activeIcon"] ?? this.accent)
-    const bright = color(palette["sidebar.hoverIcon"] ?? theme.bright)
-    const hover = color(palette["sidebar.hoverBackground"] ?? theme.treeSelected)
+    const selected = color(palette["chat.userBackground"] ?? theme.treeSelected)
+    const hover = color(palette["sidebar.hoverBackground"] ?? theme.inputFocused)
     const running = color(palette["sidebar.badge"] ?? theme.ok)
-    const dim = color(theme.dim)
-    const x = this.x
-    const w = this.width
+    const dim = color(palette["header.branch"] ?? theme.dim)
+    const margin = this.width >= 8 ? 1 : 0
+    const x = this.x + margin
+    const w = this.width - 2 * margin
     const end = this.y + this.height
-    fill(buf, x, this.y, w, this.height, base)
+    fill(buf, this.x, this.y, this.width, this.height, base)
     if (w < 1 || this.height < 1) return
-    const inset = w >= 14 ? 2 : 0
-    const gap = this.height >= 9 ? 1 : 0
+    const inset = w >= 6 ? 1 : 0
+    const roomy = this.height >= 24
+    const step = roomy ? 2 : 1
+    const gap = roomy ? 2 : this.height >= 9 ? 1 : 0
     let y = this.y + (this.height >= 12 ? 1 : 0)
-    const n = Math.min(this.projects.length, Math.max(0, end - y - gap - 3))
-    const space = Math.max(0, end - y - n - gap - 2)
+    // Reserve both section headers and at least one conversation. The final
+    // visible chat needs no trailing spacer, so partial rows count too.
+    const n = Math.min(this.projects.length, Math.max(0, Math.floor((end - y - gap - 1) / step) - 2))
+    const space = Math.max(0, Math.ceil((end - y - gap) / step) - n - 2)
     if (this.projectRows !== n || this.capacity !== space) {
-      this.cursor = undefined
+      if (this.projectRows !== n) this.cursor = undefined
       this.reveal = true
       this.projectRows = n
       this.capacity = space
@@ -138,25 +144,28 @@ export class DetailSidebar extends WorkspaceSurface {
       const name = projects ? t("Projects") : t("Chats")
       const hint = projects ? t("Hide Sidebar") : t("New Chat")
       const more = overflow && w >= 14 ? 3 : 0
-      text(buf, x + inset, y, tool ? hint : name, w - inset - side - more, open || tool ? accent : normal, base, true)
-      if (more) text(buf, right - 2, y, "…", 1, open ? accent : dim, base)
+      if (open) fill(buf, x, y, w - side, 1, hover)
+      text(buf, x + inset, y, tool ? hint : name, w - inset - side - more, open || tool ? normal : dim, open ? hover : base)
+      if (more) text(buf, right - 2, y, "…", 1, open ? accent : dim, open ? hover : base)
       if (tool) fill(buf, right, y, side, 1, hover)
-      text(buf, right + Math.floor(side / 2), y, projects ? "×" : "+", 1, tool ? bright : normal, tool ? hover : base, true)
-      y++
+      text(buf, right + Math.floor(side / 2), y, projects ? "×" : "+", 1, tool ? accent : icon, tool ? hover : base, true)
+      y += step
     }
     const icons = this.projects.slice(0, n).map(project => fit(label(project.icon), w >= 18 ? 4 : 2) || "◇")
     const markSize = Math.max(2, ...icons.map(width))
-    const row = (index: number, action: WorkspaceAction, active: boolean, mark: string, title: string, badge: string) => {
+    const row = (index: number, action: WorkspaceAction, active: boolean, mark: string, title: string, badge: string, badgeColor = dim) => {
       const over = this.button(x, y, w, action) || this.cursor === index
-      const bg = over ? hover : base
-      if (over) fill(buf, x, y, w, 1, bg)
-      if (active) text(buf, x, y, "▎", 1, accent, bg, true)
-      const start = w >= 8 ? Math.max(1, inset) + markSize + 1 : 1
-      if (w >= 8) text(buf, x + Math.max(1, inset) + Math.floor((markSize - width(mark)) / 2), y, mark, markSize, active ? accent : normal, bg)
-      const tail = w - start >= width(badge) + 6 && badge ? width(badge) + 1 : 0
-      text(buf, x + start, y, title, w - start - tail - inset, over ? bright : active ? accent : normal, bg, active)
-      if (tail) text(buf, x + w - tail + 1 - inset, y, badge, tail - 1, badge === "●" ? running : dim, bg)
-      y++
+      const bg = active ? selected : over ? hover : base
+      if (active || over) fill(buf, x, y, w, 1, bg)
+      let start = inset
+      if (w >= 8 && mark) {
+        text(buf, x + inset + Math.floor((markSize - width(mark)) / 2), y, mark, markSize, active ? accent : icon, bg)
+        start += markSize + 1
+      }
+      const tail = badge && w - start - inset >= width(badge) + 4 ? width(badge) + 1 : 0
+      text(buf, x + start, y, title, w - start - tail - inset, active && over ? accent : normal, bg, active)
+      if (tail) text(buf, x + w - tail + 1 - inset, y, badge, tail - 1, badgeColor, bg)
+      y += step
     }
     header("projects", n < this.totalProjects)
     for (let i = 0; i < n; i++) {
@@ -165,13 +174,14 @@ export class DetailSidebar extends WorkspaceSurface {
       const count = current ? this.chats.length : project.chatCount
       row(i, this.projectAction(project), current, icons[i]!, label(project.name), count ? String(count) : "")
     }
+    if (roomy) text(buf, x + inset, y, "─".repeat(w - 2 * inset), w, color(palette.border ?? theme.border), base)
     y += gap
     header("chats", this.chats.length > space)
     for (let i = this.first; i < this.chats.length && y < end; i++) {
       const chat = this.chats[i]!
-      const mark = chat === this.other ? "◫" : chat === this.active ? "◆" : "·"
       const title = chat.entries[0]?.kind === "user" ? chat.title() : t("New Chat")
-      row(n + i, chat, chat === this.active, mark, title, chat.running ? "●" : "")
+      const status = chat === this.other ? (chat.running ? "◫ ●" : "◫") : chat.running ? "●" : ""
+      row(n + i, chat, chat === this.active, "", title, status, chat.running ? running : accent)
     }
   }
 }

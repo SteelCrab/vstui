@@ -878,6 +878,8 @@
 	"Previous Tab": "上一個索引標籤",
 	"Left": "左側",
 	"Right": "右側",
+	"Up": "上方",
+	"Down": "下方",
 	"Show Sidebar": "顯示側邊欄",
 	"Hide Sidebar": "隱藏側邊欄",
 	"Resets {0}": "{0} 重設",

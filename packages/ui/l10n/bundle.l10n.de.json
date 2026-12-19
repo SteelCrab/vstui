@@ -878,6 +878,8 @@
 	"Previous Tab": "Vorherige Registerkarte",
 	"Left": "Links",
 	"Right": "Rechts",
+	"Up": "Oben",
+	"Down": "Unten",
 	"Show Sidebar": "Seitenleiste anzeigen",
 	"Hide Sidebar": "Seitenleiste ausblenden",
 	"Resets {0}": "Zurücksetzung am {0}",

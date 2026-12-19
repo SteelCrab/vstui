@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
     "@opentui/core": "0.9.18",
     "@vstui/protocol": "workspace:*",
     "markdown-it": "^14"

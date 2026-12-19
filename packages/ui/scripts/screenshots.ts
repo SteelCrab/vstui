@@ -397,9 +397,7 @@ const SCENES: Scene[] = [
     dark: true,
     prepare: (root) => write(root, "src/count.rs", COUNT_RS_CHANGED),
     drive: async ({ t }) => {
-      await shows(t, "What would you like to work on?")
-      await t.mockInput.typeText("Review my changes to the word counter")
-      await shows(t, "Review my changes")
+      await shows(t, "Claude Code")
     },
   },
   {

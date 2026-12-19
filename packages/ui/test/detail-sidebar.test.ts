@@ -4,12 +4,23 @@ import { Conversations, type Chat, type WorkspaceAction } from "../src/agent-wor
 import { DetailSidebar } from "../src/detail-sidebar"
 import { width } from "../src/draw"
 import type { KeyInput } from "../src/keymap"
+import { applyTheme, color, currentTheme, theme } from "../src/theme"
 
+const original = currentTheme()
 let screen: TestRendererSetup | undefined
 afterEach(async () => {
   await screen?.dispose()
   screen = undefined
+  applyTheme(original)
 })
+
+function cell(t: TestRendererSetup, x: number, y: number) {
+  for (const span of t.captureSpans().lines[y]!.spans) {
+    if (x < span.width) return span
+    x -= span.width
+  }
+  throw new Error("No rendered cell")
+}
 
 const projects = [
   { name: "Orchard", path: "/work/other", icon: "A", chatCount: 12 },
@@ -79,11 +90,82 @@ test("chat titles never expose unsent drafts, and split, selected and running ma
   expect(lines.join("\n")).not.toContain("private")
   expect(lines[running]).toContain("◫")
   expect(lines[running]).toContain("●")
-  expect(lines[blank]).toContain("▎")
+  const selected = currentTheme().workspace["chat.userBackground"] ?? theme.treeSelected
+  expect(cell(t, 5, blank).bg.toInts()).toEqual(color(selected).toInts())
   expect(lines[blank]).not.toContain("●")
   await t.mockMouse.click(10, running)
   await t.mockMouse.click(5, blank)
   expect(actions).toEqual([first, active])
+})
+
+test("selected and hovered rows use distinct backgrounds inside one-cell margins", async () => {
+  const palette = {
+    "sidebar.background": "#202123", "sidebar.hoverBackground": "#343638", "sidebar.activeIcon": "#9cbbff",
+    "header.foreground": "#eeeedd", "header.branch": "#aba8aa", "chat.userBackground": "#192955", border: "#3a3b3f",
+  }
+  applyTheme({ ...original, workspace: { ...original.workspace, ...palette } })
+  const { t, render, add, panel } = await setup(31, 28)
+  add("Hover target")
+  add("Selected chat")
+  const lines = await render()
+  const project = lines.findIndex(s => s.includes("Current"))
+  const active = lines.findIndex(s => s.includes("Selected chat"))
+  const other = lines.findIndex(s => s.includes("Hover target"))
+  const header = lines.findIndex(s => s.includes("Chats"))
+  const divider = lines.findIndex(s => s.includes("──"))
+  expect(cell(t, 2, header).fg.toInts()).toEqual(color(palette["header.branch"]).toInts())
+  expect(cell(t, 2, divider).fg.toInts()).toEqual(color(palette.border).toInts())
+  expect(cell(t, 2, project).fg.toInts()).toEqual(color(palette["sidebar.activeIcon"]).toInts())
+  const base = color(palette["sidebar.background"]).toInts()
+  const selected = color(palette["chat.userBackground"]).toInts()
+  for (const row of [project, active]) {
+    expect(cell(t, 0, row).bg.toInts()).toEqual(base)
+    expect(cell(t, 1, row).bg.toInts()).toEqual(selected)
+    expect(cell(t, 29, row).bg.toInts()).toEqual(selected)
+    expect(cell(t, 30, row).bg.toInts()).toEqual(base)
+  }
+  expect(cell(t, 2, other).bg.toInts()).toEqual(base)
+  await t.mockMouse.moveTo(6, other)
+  await render()
+  const hover = color(palette["sidebar.hoverBackground"]).toInts()
+  expect(cell(t, 2, other).bg.toInts()).toEqual(hover)
+  expect(cell(t, 0, other).bg.toInts()).toEqual(base)
+  expect(cell(t, 30, other).bg.toInts()).toEqual(base)
+  expect(cell(t, 2, active).bg.toInts()).toEqual(selected)
+  await t.mockMouse.moveTo(6, other + 1)
+  await render()
+  expect(cell(t, 2, other).bg.toInts()).toEqual(base)
+  panel.key(key("down"))
+  await render()
+  expect(cell(t, 2, other).bg.toInts()).toEqual(hover)
+})
+
+test("expanded spacing preserves scrolling, click targets and keyboard paging through a resize", async () => {
+  const { t, render, add, sessions, actions, panel } = await setup(30, 24)
+  for (let i = 0; i < 12; i++) add("Session " + String(i).padStart(2, "0"))
+  const rows = await render()
+  const project = rows.findIndex(s => s.includes("Current"))
+  const first = rows.findIndex(s => s.includes("Session 11"))
+  expect(rows[project + 1]).toBe("")
+  expect(rows[project + 2]).toContain("Orchard")
+  expect(rows[first + 1]).toBe("")
+  expect(rows[first + 2]).toContain("Session 10")
+  expect(rows[23]).toContain("Session 07")
+  await t.mockMouse.click(6, project + 2)
+  await t.mockMouse.click(6, first + 2)
+  expect(actions).toEqual([{ projectPath: "/work/other" }, sessions.chats[1]!])
+  await t.mockMouse.scroll(6, first, "down")
+  expect((await render())[first]).toContain("Session 08")
+  panel.key(key("pagedown"))
+  await render()
+  panel.height = 11
+  const compact = await render()
+  const recent = compact.findIndex(s => s.includes("Current"))
+  expect(compact[recent + 1]).toContain("Orchard")
+  expect(compact.some(s => s.includes("──"))).toBe(false)
+  expect(compact.some(s => s.includes("Session 06"))).toBe(true)
+  panel.key(key("return"))
+  expect(actions.at(-1)).toBe(sessions.chats[5])
 })
 
 test("scrolling keeps project controls fixed, reaches older chats and follows a newly selected tab", async () => {
