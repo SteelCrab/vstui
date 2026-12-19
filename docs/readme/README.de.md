@@ -119,6 +119,19 @@ vstui verwendet die Befehlsnamen von VS Code und dessen Standardtasten für Linu
 | Symbol umbenennen | F2 | Rename Symbol |
 | Vervollständigungen anzeigen | Ctrl+Space | Trigger Suggest |
 | Datei formatieren | Shift+Alt+F | Format Document |
+| Schnelle Problembehebung | Ctrl+. | Quick Fix... |
+| Automatisch korrigieren | Shift+Alt+. | Auto Fix... |
+| Refactoring | Ctrl+Shift+R | Refactor... |
+| Quellaktion |  | Source Action... |
+| Importe organisieren | Shift+Alt+O | Organize Imports |
+| Alle beheben |  | Fix All |
+| Parameterhinweise auslösen | Ctrl+Shift+Space | Trigger Parameter Hints |
+| Zur nächsten Symbolhervorhebung wechseln | F7 | Go to Next Symbol Highlight |
+| Zur vorherigen Symbolhervorhebung wechseln | Shift+F7 | Go to Previous Symbol Highlight |
+| Gehe zu Symbol im Arbeitsbereich | Ctrl+T | Go to Symbol in Workspace... |
+| Auswahl erweitern | Shift+Alt+Right | Expand Selection |
+| Auswahl verkleinern | Shift+Alt+Left | Shrink Selection |
+| Auswahl formatieren | Ctrl+K Ctrl+F | Format Selection |
 | Cursor oberhalb oder unterhalb hinzufügen | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Einen Block falten, auffalten | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Alle falten, alle auffalten | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -138,6 +151,8 @@ vstui verwendet die Befehlsnamen von VS Code und dessen Standardtasten für Linu
 | Beenden | Ctrl+Q | Quit |
 
 Geben Sie in Go to File `>` für Befehle und `@` für die Symbole der Datei ein.
+
+Mit `#` in Go to File suchen Sie im ganzen Arbeitsbereich nach Symbolen. Ein Klick auf die Glühbirne neben einer Zeile öffnet die schnelle Problembehebung. Textänderungen in anderen Dateien erscheinen in ungespeicherten Registerkarten. Dateien werden sofort erstellt, umbenannt oder gelöscht.
 
 ## Konfiguration
 
@@ -164,6 +179,13 @@ Ein Beispiel für `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
+  "editor.formatOnType": false,
+  "editor.formatOnPaste": false,
+  "editor.lightbulb.enabled": "onCode",
+  "editor.parameterHints.enabled": true,
+  "editor.parameterHints.cycle": true,
+  "editor.occurrencesHighlight": "singleFile",
   "files.trimTrailingWhitespace": true,
   "workbench.colorTheme": "Light Modern",
   "terminal.integrated.shell": "/bin/zsh",

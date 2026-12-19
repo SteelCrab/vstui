@@ -119,6 +119,19 @@ A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-bi
 | Szimbólum átnevezése | F2 | Rename Symbol |
 | Kiegészítések megjelenítése | Ctrl+Space | Trigger Suggest |
 | A fájl formázása | Shift+Alt+F | Format Document |
+| Gyorsjavítás | Ctrl+. | Quick Fix... |
+| Automatikus javítás | Shift+Alt+. | Auto Fix... |
+| Újraszervezés | Ctrl+Shift+R | Refactor... |
+| Forrásművelet |  | Source Action... |
+| Importálások rendezése | Shift+Alt+O | Organize Imports |
+| Összes javítása |  | Fix All |
+| Paramétertippek megjelenítése | Ctrl+Shift+Space | Trigger Parameter Hints |
+| Ugrás a következő kiemelt szimbólumra | F7 | Go to Next Symbol Highlight |
+| Ugrás az előző kiemelt szimbólumra | Shift+F7 | Go to Previous Symbol Highlight |
+| Ugrás a munkaterület szimbólumára | Ctrl+T | Go to Symbol in Workspace... |
+| Kijelölés bővítése | Shift+Alt+Right | Expand Selection |
+| Kijelölés szűkítése | Shift+Alt+Left | Shrink Selection |
+| Kijelölés formázása | Ctrl+K Ctrl+F | Format Selection |
 | Kurzor hozzáadása fölé vagy alá | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Blokk összecsukása, kibontása | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Az összes összecsukása, kibontása | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -138,6 +151,8 @@ A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-bi
 | Kilépés | Ctrl+Q | Quit |
 
 A Go to File-ban írja be a `>` jelet a parancsokhoz és a `@` jelet a fájl szimbólumaihoz.
+
+A Go to File mezőben a `#` jellel a teljes munkaterület szimbólumai között kereshet. A gyorsjavításokhoz kattintson a sor melletti villanykörtére. Más fájlok szöveges módosításai mentetlen lapokon jelennek meg. A fájlok létrehozása, átnevezése és törlése azonnal érvénybe lép.
 
 ## Konfiguráció
 
@@ -164,6 +179,13 @@ Egy példa `settings.json` fájl:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
+  "editor.formatOnType": false,
+  "editor.formatOnPaste": false,
+  "editor.lightbulb.enabled": "onCode",
+  "editor.parameterHints.enabled": true,
+  "editor.parameterHints.cycle": true,
+  "editor.occurrencesHighlight": "singleFile",
   "files.trimTrailingWhitespace": true,
   "workbench.colorTheme": "Light Modern",
   "terminal.integrated.shell": "/bin/zsh",

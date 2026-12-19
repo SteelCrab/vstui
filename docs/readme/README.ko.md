@@ -119,6 +119,19 @@ vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사�
 | 기호 이름 바꾸기 | F2 | Rename Symbol |
 | 자동 완성 표시 | Ctrl+Space | Trigger Suggest |
 | 파일 서식 지정 | Shift+Alt+F | Format Document |
+| 빠른 수정 | Ctrl+. | Quick Fix... |
+| 자동 수정 | Shift+Alt+. | Auto Fix... |
+| 리팩터링 | Ctrl+Shift+R | Refactor... |
+| 소스 작업 |  | Source Action... |
+| 가져오기 구성 | Shift+Alt+O | Organize Imports |
+| 모두 수정 |  | Fix All |
+| 매개 변수 힌트 트리거 | Ctrl+Shift+Space | Trigger Parameter Hints |
+| 강조 표시된 다음 기호로 이동 | F7 | Go to Next Symbol Highlight |
+| 강조 표시된 이전 기호로 이동 | Shift+F7 | Go to Previous Symbol Highlight |
+| 작업 영역에서 기호로 이동 | Ctrl+T | Go to Symbol in Workspace... |
+| 선택 영역 확장 | Shift+Alt+Right | Expand Selection |
+| 선택 영역 축소 | Shift+Alt+Left | Shrink Selection |
+| 선택 영역 서식 | Ctrl+K Ctrl+F | Format Selection |
 | 위 또는 아래에 커서 추가 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | 블록 접기, 펼치기 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | 모두 접기, 모두 펼치기 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -138,6 +151,10 @@ vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사�
 | 종료 | Ctrl+Q | Quit |
 
 Go to File에서 `>`를 입력하면 명령이, `@`를 입력하면 파일의 기호가 나옵니다.
+
+Go to File에서 `#`을 입력하면 작업 영역 전체의 기호를 검색합니다. 줄 옆의 전구를 클릭하면 빠른 수정 메뉴가 열립니다. 다른 파일의 텍스트 변경은 저장하지 않은 탭에 표시됩니다. 파일 생성, 이름 변경, 삭제는 디스크에 바로 반영됩니다.
+
+`editor.codeActionsOnSave`는 서식 지정과 저장 전에 실행됩니다. 편집기는 작업 목록을 최대 2초 동안 기다리고 이미 시작한 편집은 끝까지 처리합니다. `"explicit"`과 `"always"`는 수동으로 저장할 때마다 실행하며 `"never"`는 해당 작업을 건너뜁니다.
 
 ## 구성
 
@@ -164,6 +181,13 @@ vstui는 VS Code의 파일 형식(주석을 쓸 수 있는 JSON)을 읽습니다
 ```jsonc
 {
   "editor.tabSize": 2,
+  "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
+  "editor.formatOnType": false,
+  "editor.formatOnPaste": false,
+  "editor.lightbulb.enabled": "onCode",
+  "editor.parameterHints.enabled": true,
+  "editor.parameterHints.cycle": true,
+  "editor.occurrencesHighlight": "singleFile",
   "files.trimTrailingWhitespace": true,
   "workbench.colorTheme": "Light Modern",
   "terminal.integrated.shell": "/bin/zsh",
