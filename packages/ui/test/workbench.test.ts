@@ -3572,6 +3572,7 @@ describe("tasks", () => {
     await Bun.sleep(500)
     expect(await wb.runTaskByLabel("build")).toBe(true)
     expect(await build).toBe(true)
+    await t.renderOnce()
     expect(t.captureCharFrame()).not.toContain("already active")
   })
 
