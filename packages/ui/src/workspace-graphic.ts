@@ -46,7 +46,11 @@ export class WorkspaceGraphic {
     if (view.top !== top) view.top = top
   }
 
-  draw(x: number, y: number, cols: number, rows: number, content: string, paint: Drawing, background?: string): boolean {
+  // Text and curves use a doubled canvas. Pixel art already matches the cell grid.
+  draw(
+    x: number, y: number, cols: number, rows: number, content: string, paint: Drawing, background?: string,
+    mode: "smooth" | "pixel" = "smooth",
+  ): boolean {
     const view = this.view
     if (!view || !this.supported || cols < 1 || rows < 1) return this.hide()
     const mod = graphics()
@@ -54,13 +58,14 @@ export class WorkspaceGraphic {
     this.move(x, y)
     if (view.width !== cols) view.width = cols
     if (view.height !== rows) view.height = rows
-    const key = cols + "/" + rows + "/" + fontRevision + "/" + (background ?? "") + "/" + content
+    const key = cols + "/" + rows + "/" + mode + "/" + fontRevision + "/" + (background ?? "") + "/" + content
     if (key !== this.key) {
       const w = cols * 9
       const h = rows * 18
-      const layer = mod.createCanvas(w * 2, h * 2)
+      const density = mode === "pixel" ? 1 : 2
+      const layer = mod.createCanvas(w * density, h * density)
       const ctx = layer.getContext("2d")
-      ctx.scale(2, 2)
+      ctx.scale(density, density)
       ctx.textBaseline = "middle"
       if (background) {
         ctx.fillStyle = background

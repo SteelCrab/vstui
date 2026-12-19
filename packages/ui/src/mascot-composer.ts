@@ -4,49 +4,52 @@ import { drawPixelMascot, mascotFrames, mascotHeight, mascotWidth, paintSprite, 
 import { mascotAction } from "./mascot-motion"
 import { graphics, type WorkspaceGraphic } from "./workspace-graphic"
 
-type MascotLayout = { cols: number; rows: number; block: 0 | 3 | 4 }
+type MascotLayout =
+  | { text: true; cols: 12 | 16; rows: number }
+  | { text: false; cols: 8 | 10; rows: number }
 
 export function mascotLayout(art: WorkspaceGraphic, compact: boolean, room: number): MascotLayout | undefined {
-  const block = art.supported && graphics() ? 0 : compact ? 4 : 3
-  const cols = block ? mascotWidth / block : compact ? 8 : 10
-  const rows = block ? Math.ceil(mascotHeight / (2 * block)) : compact ? 2 : 3
+  const layout: MascotLayout = art.supported && graphics()
+    ? { text: false, cols: compact ? 8 : 10, rows: compact ? 2 : 3 }
+    : { text: true, cols: compact ? 12 : 16, rows: compact ? 5 : 6 }
   // Leave at least eight rows to read the conversation in a short split pane.
-  if (compact && room - rows < 8) return
-  return { cols, rows, block }
+  if (compact && room - layout.rows < 8) return
+  return layout
 }
 
-/** Pool into half cells. Each open eye and the nose have a dark anchor ("k")
- * that stays visible even when the coat fills the rest of the cell. */
-export function mascotCells(sprite: string, block: 3 | 4) {
-  const counts = new Uint8Array(128)
-  const count = (ink: string) => counts[ink.charCodeAt(0)]!
-  // Pad above the ears so an odd number of half cells still lands on the rim.
-  let result = (mascotHeight / block) % 2 ? " ".repeat(mascotWidth / block) : ""
-  for (let y = 0; y < mascotHeight; y += block) {
-    for (let x = 0; x < mascotWidth; x += block) {
-      counts.fill(0)
+// Eyes, noses and toys must survive in a half cell shared with the coat.
+// The extra shading around a full-size eye becomes a single dark dot.
+const detail: Record<string, number> = {
+  " ": 0, "#": 1, u: 2, x: 4, n: 5, p: 6, r: 6, l: 6, j: 6, y: 6, q: 6, k: 7,
+}
+
+export function mascotCells(sprite: string, cols: 12 | 16) {
+  const step = mascotWidth / cols
+  const rows = mascotHeight / step
+  // Pad the 12-column pose above the ears, keeping the paws on the rim.
+  let result = rows % 2 ? " ".repeat(cols) : ""
+  for (let row = 0; row < rows; row++) {
+    const bottom = Math.floor((row + 1) * step)
+    for (let col = 0; col < cols; col++) {
+      const right = Math.floor((col + 1) * step)
+      let edge = 0
+      let space = false
       let ink = " "
-      let most = 0
-      let accent = ""
-      for (let j = y; j < y + block; j++) {
-        for (let i = x; i < x + block; i++) {
-          const at = j * mascotWidth + i
-          const color = sprite[at]!
-          const frequency = ++counts[sprite.charCodeAt(at)]!
-          if (color === "n" || color === "k" || color === "#") continue
-          if ("prljyq".includes(color)) accent = color
-          if (frequency > most) {
-            ink = color
-            most = frequency
+      let priority = 0
+      for (let y = Math.floor(row * step); y < bottom; y++) {
+        for (let x = Math.floor(col * step); x < right; x++) {
+          const dot = sprite[y * mascotWidth + x]!
+          if (dot === "u") edge++
+          if (dot === " ") space = true
+          const rank = detail[dot] ?? 3
+          if (rank > priority) {
+            ink = dot
+            priority = rank
           }
         }
       }
-      if (count("k")) ink = "k"
-      else if (accent) ink = accent
-      else if (count("n") >= 2) ink = "n"
-      else if (count("x") >= 3) ink = "x"
-      else if (count("u") && count(" ")) ink = "u"
-      result += ink
+      if (priority <= 3 && (edge >= 3 || (edge > 0 && space))) ink = "u"
+      result += ink === "#" ? "w" : ink
     }
   }
   return result
@@ -88,23 +91,23 @@ export class ComposerMascot<Motion extends string> {
     buf: OptimizedBuffer, art: WorkspaceGraphic, background: string, x: number, top: number, width: number, layout: MascotLayout,
   ) {
     const { sprite, travel } = this.frame
-    const { cols, rows, block } = layout
+    const { cols, rows } = layout
     const center = (width - cols) / 2
     const position = offset(center, travel)
     const col = Math.round(position)
     const y = top - rows
-    if (block) {
+    if (layout.text) {
       this.lane = undefined
       art.hide()
-      drawPixelMascot(buf, x + col, y, color(background), mascotCells(sprite, block), cols)
+      drawPixelMascot(buf, x + col, y, color(background), mascotCells(sprite, layout.cols), cols)
       return
     }
     this.lane = { x, y, center }
-    // Carry the subcell part of a slow walk inside the image at half-pixel resolution.
-    const shift = Math.round((position - col) * 18) / 2
+    // Slide within each terminal cell by whole pixels to keep the dots sharp.
+    const shift = Math.round((position - col) * 9)
     art.draw(x + col, y, cols, rows, sprite + shift, (ctx, w, h) => {
       const dot = h / mascotHeight
       paintSprite(ctx, sprite, mascotWidth, dot, (w - mascotWidth * dot) / 2 + shift, 0)
-    }, background)
+    }, background, "pixel")
   }
 }

@@ -4,8 +4,8 @@ import { color } from "./theme"
 
 export const mascotFps = 16
 export const mascotFrames = 6 * mascotFps
-export const mascotWidth = 48
-export const mascotHeight = 36
+export const mascotWidth = 24
+export const mascotHeight = 18
 
 export type MascotFrame = { sprite: string; travel: number }
 export type Stamp = (x: number, y: number, art: readonly string[], slope?: number) => void
@@ -35,9 +35,9 @@ export function motionPicker<T extends string>(motions: readonly [T, ...T[]]) {
 export const mascotPalette: Record<string, string> = {
   "#": "#432739", o: "#ffa454", s: "#d96236", w: "#fff5dd", c: "#f5c796", p: "#ff8a87",
   f: "#ffe1a9", v: "#fffef1", m: "#ffb096", r: "#f55464", b: "#c48248",
-  k: "#201b20", n: "#614a43", u: "#80604e", a: "#b37d57", d: "#d5a477",
-  g: "#edc593", h: "#f7dcb5", i: "#ffebd0", t: "#e7ceb4", e: "#d49980",
-  y: "#ffc653", l: "#3eaea2", j: "#89dcdf", q: "#8974cb", x: "#ffb1a6",
+  k: "#201b20", n: "#482f35", u: "#623d32", a: "#b37d57", d: "#d78645",
+  g: "#ffca7e", h: "#ffdda1", i: "#ffe9bf", t: "#e7ceb4", e: "#d49980",
+  y: "#ffc653", l: "#3eaea2", j: "#89dcdf", q: "#8974cb", x: "#ff9e96",
 }
 
 /** Coordinates are relative to the feet. Tilt layers together before mirroring
@@ -97,6 +97,16 @@ export function paintSprite(
     ctx.fillStyle = ink
     ctx.fillRect(left + col * dot, top + Math.floor(i / stride) * dot, run * dot, dot)
     i += run - 1
+  }
+}
+
+/** Use the same seated sprite for the welcome mark and small reply badges. */
+export function mascotIcon(sprite: string) {
+  return (ctx: SKRSContext2D, width: number, height: number) => {
+    const dot = Math.floor(Math.min(width / mascotWidth, height / mascotHeight))
+    const left = Math.floor((width - mascotWidth * dot) / 2)
+    const top = Math.floor((height - mascotHeight * dot) / 2)
+    paintSprite(ctx, sprite, mascotWidth, dot, left, top)
   }
 }
 

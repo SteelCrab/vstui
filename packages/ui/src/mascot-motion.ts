@@ -7,15 +7,15 @@ export function mascotAction<T extends string>(motions: readonly T[], first: T, 
   return { motion: motions[index % motions.length]!, frame: time % mascotFrames }
 }
 
-export const heart = [" rr rr ", "rprrrpr", "rrrrrrr", " rrrrr ", "  rrr  ", "   r   "]
-export const note = ["  qqq", "  q q", "  q  ", "qqq  ", "qq   "]
-export const sleep = ["lllll", "   l ", "  l  ", " l   ", "lllll"]
-export const glint = ["  y  ", "  w  ", "ywywy", "  w  ", "  y  "]
-export const bubble = ["  jjj ", " jvv j", "j v   j", "j     j", " j   l", "  jll "]
+export const heart = [" r r ", "rprrr", "rrrrr", " rrr ", "  r  "]
+export const note = [" qq", " q ", "qq "]
+export const sleep = ["llll", "  l ", " l  ", "llll"]
+export const glint = [" y ", "yvy", " y "]
+export const bubble = [" jj ", "jv j", "j  l", " ll "]
 export const wings = [
-  ["l   q", "jj qj", " jjq ", " l q "],
-  [" j q ", " j q ", "  l  ", "  q  "],
-  ["     ", "  l  ", "jjlqq", "jq qj"],
+  ["j q", " l "],
+  [" j ", " l "],
+  [" l ", "j q"],
 ]
 
 export const wave = (t: number, period: number) => Math.sin(t * 2 * Math.PI / period)
@@ -37,16 +37,16 @@ export function arc(t: number, start: number, end: number) {
 
 export function float(stamp: Stamp, x: number, y: number, age: number, art: string[]) {
   if (age < 0 || age >= 24) return
-  const drift = Math.sign(x) * (2 * wave(age, 24) + age / 8)
+  const drift = Math.sign(x) * (wave(age, 24) + age / 16)
   const ink = art[0]!.trim()[0]!
-  const shape = age < 2 || age > 20 ? [" " + ink + " ", ink.repeat(3), " " + ink + " "] : art
-  stamp(x + drift - shape[0]!.length / 2, y - age / 2, shape)
+  const shape = age < 2 || age > 20 ? [ink] : art
+  stamp(x + drift - Math.floor(shape[0]!.length / 2), y - age / 5, shape)
 }
 
 export function scatter(stamp: Stamp, from: number, y: number, age: number, ink: string) {
   if (age < 0 || age >= 12) return
   const direction = Math.sign(from)
   const lift = arc(age, -1, 12)
-  stamp(from + direction * age * 0.75, y - 6 * lift, age < 7 ? [ink + ink, ink] : [ink])
-  stamp(from + direction * age * 0.48, y - 3 * lift, [ink])
+  stamp(from + direction * age * 0.36, y - 3 * lift, age < 7 ? [ink + ink, ink] : [ink])
+  stamp(from + direction * age * 0.24, y - 1.5 * lift, [ink])
 }

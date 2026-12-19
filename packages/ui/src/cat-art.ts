@@ -1,274 +1,130 @@
-import { headTurns, spriteGrid, type Stamp } from "./pixel-mascot"
-import { blush, eyeShapes, mirror, mouths, pads, paired, paw, raisedPaw, rightPaw } from "./mascot-art"
+import type { Stamp } from "./pixel-mascot"
+import { expression, eyeShapes, leg, mirror, pads, paired, paw, paws, rollingHead, type Eyes, type Face, type Paws } from "./mascot-art"
 
+const face = paired([
+  "  uuuuu",
+  " ugdgdg",
+  "ughdghd",
+  "uddhghh",
+  "ughhiiw",
+  "udhhiww",
+  "ugwwwww",
+  " uiwwww",
+  "  uhwww",
+  "    aaa",
+])
 const ears = [
-  [
-    " uu      ",
-    " uiu     ",
-    "uiwiu    ",
-    "uiwxiu   ",
-    "uhwxxiu  ",
-    "uhxmxwiu ",
-    "uhhwwihhi",
-    " chhihhih",
-    " ihhhhhih",
-  ],
-  [
-    "         ",
-    " uu      ",
-    " uiuu    ",
-    " uiwiu   ",
-    " uiwxiu  ",
-    " uixmxiu ",
-    "uhhwwihhi",
-    " chhihhih",
-    " ihhhhhih",
-  ],
-  [
-    "         ",
-    "         ",
-    "         ",
-    " uuuu    ",
-    " uiwiuu  ",
-    " uhxmxiu ",
-    "  chwihhi",
-    "  hhihhih",
-    " ihhhhhih",
-  ],
+  [" u   ", "ugu  ", "uxgu ", "uxxgg", " ghhg"],
+  ["     ", "uu   ", "uguu ", "uxxgg", " ghhg"],
+  ["     ", "     ", "uuu  ", "ugxgu", " uhgg"],
 ]
 const rightEars = ears.map(mirror)
-const forehead = [
-  "       uuuuuu",
-  "     uuichdhd",
-  "   uuihhdhihd",
-  "  uihhhhdhhih",
-  " uihhchhghhhi",
-]
-const face = paired([
-  ...forehead,
-  " uichhhihhhiw",
-  "uihghiiwihhiw",
-  "ucdhiwwwiihww",
-  "uihiwwwwwiwwv",
-  "uhdhiwwwiwwvv",
-  "uihwwwwiwwvvv",
-  "uiwwwwwvvvvvv",
-  " uiwwwvvvvvvv",
-  "  uiwwwvvvvvw",
-  "   uiiwwwwwww",
-  "     uttiiiii",
+const body = paired([
+  " ughii",
+  "udggiw",
+  "uggwww",
+  "udhwww",
+  " ughiw",
+  " uuiii",
+  "   uuu",
 ])
-const back = paired([
-  ...forehead,
-  " uichhhdhihhd",
-  "uichhghhhihhg",
-  "uhdghhihhhchh",
-  "uihghhihhhhch",
-  "uihdghiihhihi",
-  "uihhhhhihhihi",
-  "uihhhhhhhhiii",
-  " uihhihhihiii",
-  "  uhiiiiihhii",
-  "   utiiihhiii",
-  "     utttiiii",
-])
-const whiskers = ["aa   ", "  aaa", "     ", " aaa "]
+const whiskers = ["aa ", "  a", "aa "]
 const rightWhiskers = mirror(whiskers)
-const chest = paired([
-  "   uiwwwwww",
-  "   uihwwvvv",
-  "  uihwwvvvv",
-  "  uihwwvvvv",
-  " uihhwwvvwv",
-  "ucdghiwvvvw",
-  "uihciwwvvww",
-  "udchuiwwwww",
-  "uihhhiwiwww",
-  " uhhhiwiwii",
-  "  ugcttiiti",
-  "   uuttdtuu",
-  "     uuuuuu",
-])
 
-type Eyes = keyof typeof eyeShapes
-type Expression = {
-  eyes?: Eyes
-  mouth?: keyof typeof mouths
-  gaze?: number
-  tilt?: number
-  leftEar?: number
-  rightEar?: number
+function head(stamp: Stamp, x: number, y: number, pose: Face) {
+  const { tilt } = pose
+  stamp(x - 6, y + 2, face, tilt)
+  stamp(x - 6, y, ears[pose.leftEar ?? 0]!, tilt)
+  stamp(x + 2, y, rightEars[pose.rightEar ?? 0]!, tilt)
+  expression(stamp, x, y, pose, "cat")
+  stamp(x - 8, y + 7, whiskers, tilt)
+  stamp(x + 6, y + 7, rightWhiskers, tilt)
 }
 
-function head(stamp: Stamp, x: number, top: number, pose: Expression, away = false) {
-  const tilt = pose.tilt ?? 0
-  const gaze = Math.round(pose.gaze ?? 0)
-  stamp(x - 12, top + 3, away ? back : face, tilt)
-  stamp(x - 11, top, ears[pose.leftEar ?? 0]!, tilt)
-  stamp(x + 3, top, rightEars[pose.rightEar ?? 0]!, tilt)
-  if (away) return
-  const [left, right] = eyeShapes[pose.eyes ?? "open"]
-  stamp(x - 9 + gaze, top + 9, left, tilt)
-  stamp(x + 5 + gaze, top + 9, right, tilt)
-  stamp(x - 10, top + 13, blush, tilt)
-  stamp(x + 8, top + 13, blush, tilt)
-  stamp(x - 1 + gaze, top + 13, ["n#n", " k "], tilt)
-  stamp(x - 4 + gaze, top + 15, mouths[pose.mouth ?? "smile"], tilt)
-  stamp(x - 15, top + 12, whiskers, tilt)
-  stamp(x + 11, top + 12, rightWhiskers, tilt)
-}
-
-const border = [" uuu ", "uuuuu", "uuuuu", "uuuuu", " uuu "]
-const ginger = [" c ", "chc", " c "]
-const stripe = [" d ", "dgd", " d "]
-const tip = [" w ", "wvw", " w "]
-
-/** Trace the tail twice so each band shares one continuous outline. */
-function tail(stamp: Stamp, x: number, y: number, bend: number, height: number, endX: number, endY: number) {
-  for (const outline of [true, false]) {
-    for (let i = 0; i <= 24; i++) {
-      const t = i / 24
-      const k = 1 - t
-      const px = k ** 3 * x + 3 * k * t * bend + t ** 3 * endX
-      const py = k ** 3 * y + 3 * k * k * t * y + 3 * k * t * t * height + t ** 3 * endY
-      if (outline) stamp(px - 2, py - 2, border)
-      else stamp(px - 1, py - 1, i >= 22 ? tip : (i >= 17 && i < 20) || (i >= 10 && i < 13) ? stripe : ginger)
+/** The white tip follows the bend of the striped tail. Draw the outline first
+ * so adjacent dots share an unbroken edge, even when the tail curls up. */
+const outline = [" u ", "uuu", " u "]
+const bands = ["g", "g", "d", "d", "g", "g", "g", "d", "d", "g", "w", "w"]
+function tail(stamp: Stamp, x: number, y: number, bend: number, top: number, tipX: number, tipY: number) {
+  for (const edge of [true, false]) {
+    for (const [i, ink] of bands.entries()) {
+      const t = i / (bands.length - 1)
+      const a = 1 - t
+      const px = a ** 3 * x + 3 * a * t * bend + t ** 3 * tipX
+      const py = a * a * (a + 3 * t) * y + 3 * a * t * t * top + t ** 3 * tipY
+      if (edge) stamp(px - 1, py - 1, outline)
+      else stamp(px, py, [ink])
     }
   }
 }
 
 function swish(stamp: Stamp, sway: number, tuck: number) {
-  tail(stamp, 6, -4, 19 - 8 * tuck, -9 + 2 * sway, 15 + 5 * sway - 12 * tuck, -16 + 4 * sway + 10 * tuck)
+  tail(stamp, 3, -2, 10 - 4 * tuck, -4 + sway, 8 + 2 * sway - 6 * tuck, -8 + 2 * sway + 5 * tuck)
 }
 
-type Paw = { x: number; y: number }
-
-function foreleg(stamp: Stamp, side: -1 | 1, to?: Paw) {
-  const x = Math.round(to?.x ?? side * 3) - 3
-  const y = Math.round(to?.y ?? -2)
-  if (y < -5) raisedPaw(stamp, side, x, -y - 4)
-  else stamp(x, y - 2, side < 0 ? paw : rightPaw)
-}
-
-export type Sit = Expression & {
-  sway?: number
-  tuck?: number
-  x?: number
-  nod?: number
-  left?: Paw
-  right?: Paw
-  sink?: number
-  spread?: number
-}
+export type Sit = Face & Paws & { sway?: number; tuck?: number; x?: number; nod?: number; sink?: number }
 
 export function sit(stamp: Stamp, pose: Sit) {
   const sink = Math.round(pose.sink ?? 0)
-  const body: Stamp = sink ? (x, y, art, tilt) => stamp(x, y + sink, art, tilt) : stamp
-  swish(body, pose.sway ?? 0, pose.tuck ?? 0)
-  body(-10, -12, chest)
-  head(body, Math.round(pose.x ?? 0), -25 + Math.round(pose.nod ?? 0), pose)
-  if (sink || pose.spread) {
-    const spread = Math.min(6, sink) + (pose.spread ?? 0)
-    stamp(-6 - spread, -4, paw)
-    stamp(spread, -4, rightPaw)
-  } else {
-    foreleg(stamp, -1, pose.left)
-    foreleg(stamp, 1, pose.right)
-  }
+  const cat: Stamp = sink ? (x, y, art, tilt) => stamp(x, y + sink, art, tilt) : stamp
+  swish(cat, pose.sway ?? 0, pose.tuck ?? 0)
+  cat(-5, -6, body)
+  head(cat, pose.x ?? 0, -13 + Math.round(pose.nod ?? 0), pose)
+  paws(stamp, sink ? { spread: Math.min(sink, 3) } : pose)
 }
 
 const quarter = [
-  "    uu         uu    ",
-  "   ucuu       ucu    ",
-  "   uhhcu     uhhcu   ",
-  "  uchxxcuuuuucxxcu   ",
-  "  ucxxchcdhdccxxcu   ",
-  "  uchhccdccdichchcu  ",
-  " uihchhhihcdhhhhichu ",
-  " uihhhhhiihhhcdgchcu ",
-  "uihhwwhhhihhiihhhcdu ",
-  "uihwwiwwhihhwiihhcdu ",
-  "uiiwwvwwihwiwwihdchu ",
-  "uiwwvvvwwcciwihdichu ",
-  "uwwvvvvvwhhhwiwwiwu  ",
-  "uwwvvvvvvvvvwiwwiwu  ",
-  " uwwvvvvvvvvwiwwwu   ",
-  "  uuiwiwwiwwiwiuu    ",
-  "    uuttiiittuu      ",
+  "  u     u  ",
+  " ugu   ugu ",
+  " uxuuuudxu ",
+  "ugxggdgxggu",
+  "udggdgghgdu",
+  "ughgiihgggu",
+  "udiiwwwhgdu",
+  "ugwwwwwwggu",
+  " uiwwwwwwu ",
+  "  uiiwiuu  ",
+  "   uuuu    ",
 ]
 const profile = [
-  "     uu     uu      ",
-  "    uiu    uiu      ",
-  "    uwiuuuuwwu      ",
-  "   uiwhcchwxwiu     ",
-  "  uihhhihwxxwhu     ",
-  "  uihghihhhihhcu    ",
-  " uihgchhhihhhhdcu   ",
-  " uhhhihhhihhhdghu   ",
-  "uiihhiiwwihhihihhu  ",
-  "uiiwiwwwwihhhhhgdu  ",
-  "uiwwwwwwwihhhhdghu  ",
-  "uwwwwwwwwwwhhhhhiu  ",
-  "n#iwwvvvvwwwiiwiwu  ",
-  "#kwwvvvvvvvvwwwwu   ",
-  " uiwvvvvvvvvwiiu    ",
-  "  uwwwwwwwwwiuu     ",
-  "   uuttiiiiuu       ",
-  "      uuuuu         ",
+  "  u    u  ",
+  " ugu  ugu ",
+  "ugxuuuuxgu",
+  "ugggdggxgu",
+  "udhgggggdu",
+  "ughhhiiggu",
+  "uwwwwwhgdu",
+  "kwwwwwwggu",
+  " uniwwwuu ",
+  "  uuiiu   ",
 ]
-
-function turnHead(stamp: Stamp, x: number, y: number, side: number, expression: Eyes, tilt = 0) {
-  if (side < 0.28) {
-    head(stamp, x, y, { eyes: expression, gaze: side > 0.1 ? -1 : 0 })
-  } else if (side < 0.75) {
-    const left = x - 9
-    stamp(left, y, quarter, tilt)
-    stamp(left + 1, y + 8, expression === "open" ? [" k#", "#v#", "u##", " u "] : ["   ", "nnn"], tilt)
-    stamp(left + 9, y + 8, eyeShapes[expression][1], tilt)
-    stamp(left + 12, y + 12, blush, tilt)
-    stamp(left + 4, y + 11, ["n#n", " k "], tilt)
-    stamp(left + 1, y + 13, mouths.smile, tilt)
-    stamp(left - 4, y + 10, whiskers, tilt)
-    stamp(left + 17, y + 11, rightWhiskers, tilt)
-  } else {
-    const left = x - 9
-    const top = y - 2
-    stamp(left, top, profile, tilt)
-    stamp(left + 5, top + 8, eyeShapes[expression][1], tilt)
-    stamp(left + 9, top + 12, blush, tilt)
-    stamp(left + 2, top + 13, ["   n", "nnn "], tilt)
-    stamp(left - 4, top + 11, whiskers, tilt)
-    stamp(left + 13, top + 12, rightWhiskers, tilt)
-  }
-}
-
 const flank = [
-  "       uuuuuuuuuuu    ",
-  "   uuuuhdccdccdchcuu  ",
-  "  uchhcdgccdcdgchchcu ",
-  " uchchhcdccdccdichhcdu",
-  " uichichchchichichhcdu",
-  "uchchchchchchichhcdgcu",
-  "uhchchchichichichchhcu",
-  "uwichhchichhhchhcddgcu",
-  "uwiwhhihhhihhhchichhcu",
-  " uwiwwiwwiwwiwhhchhcdu",
-  "  uiwiwiiiiiiiiwhhcdu ",
-  "   uuttuuuuuuuutdddu  ",
-  "     uu        uuuu   ",
+  "   uuuuuu  ",
+  " uugdgdggu ",
+  "ugggdgdggdu",
+  "ughhgghhggu",
+  "uhihhihhgdu",
+  "uiwwwwwghgu",
+  " uiuiiiuiiu",
+  "  u uuu uu ",
 ]
-const nearPaw = paw.slice(1)
-const farPaw = [" utttu", "utiitu", " uuuu "]
-const hind = [" hhccu", "chhccu", "cdddhu", "ccchhu", "ucchcu", " uhhcu", "  uhcu"]
-
-function leg(stamp: Stamp, x: number, hip: number, reach: number, floor: number, far: boolean) {
-  const size = far ? 2 : 3
-  const length = Math.max(1, floor - hip - size)
-  for (let i = 0; i <= length; i++) {
-    const offset = Math.round(reach * i / length)
-    stamp(x - 2 + offset, hip + i, [far ? "udggu" : i > length - 3 ? "uhwwu" : "uchcu"])
+function turnHead(stamp: Stamp, x: number, top: number, side: number, eyes: Eyes, tilt: number) {
+  if (side < 0.28) head(stamp, x, top, { eyes, gaze: -1 })
+  else if (side < 0.75) {
+    stamp(x - 5, top, quarter, tilt)
+    stamp(x - 4, top + 4, eyes === "open" ? ["k#", "n#"] : ["  ", "nn"], tilt)
+    stamp(x, top + 4, eyeShapes[eyes][1], tilt)
+    stamp(x + 2, top + 7, ["xx"], tilt)
+    stamp(x - 3, top + 7, [" k ", "n n"], tilt)
+    stamp(x - 7, top + 6, whiskers, tilt)
+    stamp(x + 4, top + 6, rightWhiskers, tilt)
+  } else {
+    stamp(x - 4, top, profile, tilt)
+    stamp(x - 2, top + 4, eyeShapes[eyes][1], tilt)
+    stamp(x + 1, top + 7, ["xx"], tilt)
+    stamp(x - 6, top + 6, ["a ", "  ", "aa"], tilt)
+    stamp(x + 4, top + 6, rightWhiskers, tilt)
   }
-  stamp(x + reach - 4, floor - size, far ? farPaw : nearPaw)
 }
 
 type Stride = {
@@ -285,126 +141,99 @@ type Stride = {
   eyes?: Eyes
 }
 
-/** The shoulder follows the reaching paw in a stretch. The hind legs and
- * the near and far paws have separate phases during a stride. */
 export function stride(stamp: Stamp, pose: Stride) {
-  const { turn, gait = 0, pace = 0, sway = 0, tuck = 0, run, leap = 0, crouch = 0, stretch = 0, away = 0 } = pose
-  const facing = pose.eyes ?? "open"
-  if (turn < 0.1 && !away) {
-    sit(stamp, { sway, tuck, eyes: facing })
-    return
-  }
+  const { turn, gait = 0, pace = 0, sway = 0, tuck = 0, run, leap = 0, crouch = 0, stretch = 0, away = 0, eyes = "open" } = pose
+  if (turn < 0.1 && !away) return sit(stamp, { sway, tuck, eyes })
   const phase = gait * 2 * Math.PI
   const floor = -Math.round(leap)
-  const bounce = run ? 0 : Math.round(Math.sin(phase) ** 2 * pace)
-  const top = -12 - Math.round((6 - 5 * crouch) * turn) + floor - bounce
-  const front = Math.round(-4 - 3 * turn)
-  const rear = Math.round(4 + 4 * turn)
-  const reach = (run ? 5 : 3) * pace
-  const fore = Math.round(reach * Math.cos(phase) - 7 * stretch)
+  const bounce = run ? 0 : Math.round(Math.sin(phase) ** 2 * pace * 0.7)
+  const top = -7 - Math.round(2 * (1 - crouch) * turn) + floor - bounce
+  const front = Math.round(-2 - 2 * turn)
+  const rear = Math.round(2 + 2 * turn)
+  const reach = (run ? 2.5 : 1.6) * pace
+  const fore = Math.round(reach * Math.cos(phase) - 3 * stretch)
   const hindPhase = phase - (run ? 0.65 : 0.95)
   const aft = Math.round(-reach * Math.cos(hindPhase))
-  const lift = Math.round((run ? 3 : 2) * Math.sin(phase) * pace)
-  const kick = Math.round(-(run ? 3 : 2) * Math.sin(hindPhase) * pace)
-  const shoulder = top + 8 + Math.round(3 * stretch)
-  const hip = top + 7 - Math.round(2 * stretch)
+  const lift = Math.round((run ? 2 : 1) * Math.sin(phase) * pace)
+  const kick = Math.round(-(run ? 2 : 1) * Math.sin(hindPhase) * pace)
+  const shoulder = top + 4 + Math.round(2 * stretch)
+  const hip = top + 4 - Math.round(stretch)
   if (turn > 0.4) {
-    leg(stamp, rear - 2, hip, run ? aft - 2 : -aft, floor - (kick > 0 ? 0 : 1) + Math.min(0, kick), true)
-    leg(stamp, front + 2, shoulder, run ? fore + 2 : -fore, floor - (lift > 0 ? 0 : 1) + Math.min(0, lift), true)
+    leg(stamp, rear - 1, hip, run ? aft - 1 : -aft, floor - (kick > 0 ? 0 : 1) + Math.min(0, kick), true)
+    leg(stamp, front + 1, shoulder, run ? fore + 1 : -fore, floor - (lift > 0 ? 0 : 1) + Math.min(0, lift), true)
   }
   if (away < 0.6) {
     const up = turn * (1 - crouch)
-    tail(stamp, rear, top + 7 - 3 * turn, 19 + 2 * up - 10 * tuck, -8 - 9 * up,
-      15 + 4 * sway - 12 * tuck, -16 - 8 * up + 4 * sway + 11 * tuck + 6 * crouch - 0.6 * leap)
+    tail(stamp, rear, top + 4 - 2 * turn, 10 + up - 5 * tuck, -4 - 5 * up,
+      8 + 2 * sway - 6 * tuck, -8 - 4 * up + 2 * sway + 5 * tuck + 2 * crouch - 0.6 * leap)
   }
-  stamp(-10, top, flank, -2 * stretch)
-  if (turn > 0.32) stamp(rear - 3, hip - 3, hind)
-  leg(stamp, rear, hip, aft, floor - Math.max(0, kick), false)
-  leg(stamp, front, shoulder, fore, floor - Math.max(0, lift), false)
+  stamp(-5, top, flank, -stretch)
+  leg(stamp, rear, hip, aft, floor - Math.max(0, kick))
+  leg(stamp, front, shoulder, fore, floor - Math.max(0, lift))
   if (turn < 0.5) {
-    stamp(-10, -12, chest)
-    stamp(-6, -4, paw)
-    stamp(0, -4, rightPaw)
+    stamp(-5, -6, body)
+    paws(stamp, {})
   }
-  const x = Math.round(-9 * turn * (1 - away))
-  const y = -25 + floor - bounce + Math.round(2 * turn + 5 * crouch + 6 * stretch)
-  if (away > 0.4) head(stamp, x, y, {}, true)
-  else turnHead(stamp, x, y, turn, facing, -0.55 * stretch)
-  if (away >= 0.6) tail(stamp, 0, -7, 7 * sway, -11, 5 * sway, -20)
-  if (stretch > 0.25) stamp(-11 - 9 * stretch, -3, nearPaw)
+  const x = Math.round(-5 * turn * (1 - away))
+  const y = -13 + floor - bounce + Math.round(turn + 2 * crouch + 2 * stretch)
+  if (away > 0.4) {
+    stamp(x - 6, y + 2, face)
+    stamp(x - 6, y, ears[0]!)
+    stamp(x + 2, y, rightEars[0]!)
+  } else turnHead(stamp, x, y, turn, eyes, -0.55 * stretch)
+  if (away >= 0.6) tail(stamp, 0, -3, 4 * sway, -6, 3 * sway, -10)
+  if (stretch > 0.25) stamp(-6 - 4 * stretch, -2, paw)
 }
 
-const haunch = [
-  "           uuuuuuu       ",
-  "        uuuhhihhhcuuu    ",
-  "      uuhhhcdgchcdgccu   ",
-  "    uuhchchhddichcddgcu  ",
-  "  uuhchcdgccdichchcdgccu ",
-  " uhchchhddichichichchhcu ",
-  " uchhchhcdchchchchchhcdcu",
-  "uichichhichhihhhchhcddddu",
-  "uchhhichhhwiwwwhhichchhcdu",
-  "uhhwwhhwiwwvvvvwhhchhcdcu",
-  "uhwiwwvvvwvvvvvvwhhhcdgcu",
-  "uwwvvvvvvvvvvvvvwwhhcdcu ",
-  "uwwvwiwwiwwiwwiwihhchhcu ",
-  " uwiwiiiiiitttttiichhuu  ",
-  "  uutttttuuuuuuuuuuuu    ",
-  "    uuuuu                ",
+const curled = [
+  "     uuuuu   ",
+  "   uuggdggu  ",
+  "  uggdgdgdgu ",
+  " ugghdhhgggdu",
+  "ughhhhihhgggu",
+  "uhwwwwwwhhgdu",
+  "uiwiwwwiiighu",
+  " uiihiiiiiuu ",
+  "  uuuuuuuu   ",
 ]
+const inhale = [...curled.slice(0, 5), ...curled.slice(4)]
 
-// Expand the back by one row on the inhale, keeping the belly on the rim.
-const fullBreath = [...haunch.slice(0, 9), ...haunch.slice(8)]
-
-/** Lower the chin onto the paws, then breathe with the back. */
 export function curl(stamp: Stamp, down: number, eyes: Eyes, breath: number, twitch: number) {
-  if (down < 0.2) {
-    sit(stamp, { x: -6 * down, nod: 5 * down, tuck: down, eyes })
-    return
-  }
-  const x = Math.round(-6 * down)
-  const coat = breath * down >= 0.5 ? fullBreath : haunch
-  if (down < 0.7) stamp(-10, -12, chest)
-  stamp(-11 + Math.round(4 * down), 1 - coat.length, coat)
-  tail(stamp, 10, -6, 19, -10 + 8 * down, 15 - 14 * down, -16 + 13 * down + twitch)
-  head(stamp, x, -25 + Math.round(6 * down), { eyes, tilt: -0.27 * down, leftEar: twitch > 0 ? 2 : 0 })
-  stamp(x - 6, -4, paw)
-  stamp(x, -4, rightPaw)
+  if (down < 0.2) return sit(stamp, { x: -3 * down, nod: 3 * down, tuck: down, eyes })
+  const x = Math.round(-3 * down)
+  const coat = breath * down >= 0.5 ? inhale : curled
+  if (down < 0.7) stamp(-5, -6, body)
+  stamp(-5 + 2 * down, 1 - coat.length, coat)
+  tail(stamp, 5, -3, 10, -5 + 4 * down, 8 - 7 * down, -8 + 6 * down + twitch)
+  head(stamp, x, -13 + 2 * down, { eyes, leftEar: twitch > 0 ? 2 : 0 })
+  stamp(x - 4, -2, paw)
+  stamp(x, -2, paw)
 }
 
-let rolls: string[][] | undefined
-
-function rollHeads() {
-  const grid = spriteGrid({ x: 15, y: 0, width: 31, height: 19 })
-  head(grid.stamp, 0, 0, { eyes: "happy", mouth: "tongue" })
-  return headTurns(grid.pixels, 31, 19, 18)
-}
+const turnFace = rollingHead(head)
 
 export function tumble(stamp: Stamp, down: number, kick: number, bellyUp: boolean) {
-  const angle = Math.round(down * (bellyUp ? 16 : 5))
-  if (!angle) return sit(stamp, { nod: down * 5 })
-  const x = Math.round(-7 * down)
-  const high = Math.round((bellyUp ? 10 : 5) * down)
-  // Keep the ear and whisker tips above the input edge during the turn.
-  const y = -16 + Math.round(5 * Math.max(0, (angle - 9) / 7))
-  tail(stamp, 7, -6, 18, -4, 15 + kick, -16 + 10 * down - kick)
-  stamp(-10, -12, chest)
-  stamp(-11 + Math.round(2 * down), -15, haunch)
+  const turn = Math.round(down * (bellyUp ? 16 : 5))
+  if (!turn) return sit(stamp, { nod: down * 2 })
+  const x = Math.round(-3 * down)
+  const rise = Math.round((bellyUp ? 5 : 2) * down)
+  tail(stamp, 3, -3, 9, -2, 8 + kick, -8 + 5 * down - kick)
+  stamp(-5, -6, body)
+  stamp(-4 + down, -8, curled)
   if (bellyUp) {
-    stamp(5, -8 - high - kick, ["  uu ", " uwwu", "ucwhu", "ucchu", "ucchu", "uhhhu", " uhcu"])
-    stamp(4, -10 - high - kick, pads)
-    stamp(10, -7 - high + kick, pads)
+    stamp(3, -5 - rise - kick, ["ugu", "uhu", "uwh", "uih", "uih"])
+    stamp(2, -6 - rise - kick, pads)
+    stamp(6, -4 - rise + kick, pads)
   } else {
-    stamp(9, -3, nearPaw)
-    stamp(12, -7 - high + kick, pads)
+    stamp(4, -2, paw)
+    stamp(6, -4 - rise + kick, pads)
   }
-  rolls ??= rollHeads()
-  stamp(x - 18, y - 18, rolls[angle - 1]!)
+  turnFace(stamp, x, -9 + Math.round(2 * Math.max(0, (turn - 9) / 7)), turn)
   if (bellyUp && down > 0.65) {
-    stamp(0, -9 - kick, pads)
-    stamp(7, -9 + kick, pads)
+    stamp(0, -5 - kick, pads)
+    stamp(4, -5 + kick, pads)
   } else {
-    stamp(x - 6, -4, paw)
-    stamp(x, -4, rightPaw)
+    stamp(x - 4, -2, paw)
+    stamp(x, -2, paw)
   }
 }

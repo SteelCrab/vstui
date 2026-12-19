@@ -46,7 +46,7 @@ function checkSprite(sprite: string, size: number) {
 function checkLoops<T extends string>(motions: readonly T[], render: (motion: T, frame: number) => MascotFrame) {
   const resting = render(motions[0]!, 0)
   expect(resting.travel).toBe(0)
-  const openingPoses = { 1: new Set<string>(), 3: new Set<string>(), 4: new Set<string>() }
+  const openingPoses = { [mascotWidth]: new Set<string>(), 16: new Set<string>(), 12: new Set<string>() }
   for (const motion of motions) {
     const opening = mascotAction(motions, motion, 0)
     const frames = Array.from({ length: mascotFrames }, (_, i) => render(motion, i))
@@ -57,13 +57,12 @@ function checkLoops<T extends string>(motions: readonly T[], render: (motion: T,
       expect(render(motion, i + mascotFrames)).toEqual(frame)
     }
     const sprites = frames.map(frame => frame.sprite)
-    for (const block of [1, 3, 4] as const) {
-      const cells = block === 1 ? sprites : sprites.map(sprite => mascotCells(sprite, block))
-      const cols = mascotWidth / block
-      const rows = Math.ceil(mascotHeight / (block * 2))
+    for (const cols of [mascotWidth, 16, 12] as const) {
+      const cells = cols === mascotWidth ? sprites : sprites.map(sprite => mascotCells(sprite, cols))
+      const rows = Math.ceil(mascotHeight * cols / mascotWidth / 2)
       for (const cell of cells) checkSprite(cell, cols * rows * 2)
       expect(new Set(cells).size).toBeGreaterThan(1)
-      openingPoses[block].add(cells[opening.frame]!)
+      openingPoses[cols].add(cells[opening.frame]!)
     }
   }
   for (const poses of Object.values(openingPoses)) expect(poses.size).toBe(25)
@@ -92,7 +91,7 @@ for (const style of ["cat", "puppy"] as const) test(`every ${style} starting pos
   }
 })
 
-test("the graphics tile preserves every dot of the detailed coat and its transparent edges", () => {
+test("the graphics tile preserves every coat color and its transparent edges", () => {
   for (const { sprite } of [catFrame("nap", 44), puppyFrame("nap", 44)]) {
     const canvas = createCanvas(mascotWidth, mascotHeight)
     paintSprite(canvas.getContext("2d"), sprite, mascotWidth, 1, 0, 0)
@@ -102,11 +101,10 @@ test("the graphics tile preserves every dot of the detailed coat and its transpa
 })
 
 for (const style of ["cat", "puppy"] as const) test(`the ${style}'s raised paw leaves both eyes visible above the nose in both text sizes`, () => {
-  for (const block of [3, 4] as const) {
-    const cols = mascotWidth / block
+  for (const cols of [16, 12] as const) {
     for (let i = 22; i <= 67; i++) {
       const frame = style === "cat" ? catFrame("wave", i) : puppyFrame("paw", i)
-      const cells = mascotCells(frame.sprite, block)
+      const cells = mascotCells(frame.sprite, cols)
       const dots = [...cells.matchAll(/k/g)].map(match => match.index)
       expect(dots).toHaveLength(3)
       const [first, second, nose] = dots
@@ -118,20 +116,19 @@ for (const style of ["cat", "puppy"] as const) test(`the ${style}'s raised paw l
 })
 
 test("the sleeping kitten closes both eyes and breathes without sliding its nose or front paws", () => {
-  for (const block of [1, 3, 4] as const) {
+  for (const cols of [mascotWidth, 16, 12] as const) {
     const at = (frame: number) => {
       const { sprite } = catFrame("nap", frame)
-      return block === 1 ? sprite : mascotCells(sprite, block)
+      return cols === mascotWidth ? sprite : mascotCells(sprite, cols)
     }
-    const row = mascotWidth / block
-    const coat = (sprite: string) => [...sprite.slice(sprite.length / 2)].filter((_, index) => index % row >= row * 2 / 3)
+    const coat = (sprite: string) => [...sprite.slice(sprite.length / 2)].filter((_, index) => index % cols >= cols * 2 / 3)
     const exhale = at(30)
     const inhale = at(40)
     expect(at(14).match(/k/g)).toHaveLength(3)
     expect(exhale.match(/k/g)).toHaveLength(1)
     expect(inhale.indexOf("k")).toBe(exhale.indexOf("k"))
-    expect(exhale.slice(-row)).toContain("u")
-    expect(inhale.slice(-row)).toBe(exhale.slice(-row))
+    expect(exhale.slice(-cols)).toContain("u")
+    expect(inhale.slice(-cols)).toBe(exhale.slice(-cols))
     expect(coat(inhale)).not.toEqual(coat(exhale))
     expect(coat(at(62))).toEqual(coat(exhale))
   }
@@ -146,25 +143,19 @@ test("the kitten keeps a paw on the rim through a walk, a stalk and a turn", () 
 })
 
 test("the reclining Pomeranian closes its eye and breathes while its nose and paws stay put", () => {
-  for (const block of [1, 3, 4] as const) {
+  for (const cols of [mascotWidth, 16, 12] as const) {
     const at = (frame: number) => {
       const { sprite } = puppyFrame("nap", frame)
-      return block === 1 ? sprite : mascotCells(sprite, block)
+      return cols === mascotWidth ? sprite : mascotCells(sprite, cols)
     }
     const awake = at(22)
     const asleep = at(38)
-    const row = mascotWidth / block
-    const padding = (mascotHeight / block) % 2
-    const start = (padding + Math.floor(21 / block)) * row
-    const end = (padding + Math.floor(27 / block)) * row
-    const eye = (sprite: string) => sprite.slice(start, end)
-    expect(eye(awake)).toContain("k")
-    expect(eye(asleep)).not.toContain("k")
-    expect(asleep).toContain("k")
+    expect(awake.match(/k/g)).toHaveLength(2)
+    expect(asleep.match(/k/g)).toHaveLength(1)
     expect(asleep.lastIndexOf("k")).toBe(awake.lastIndexOf("k"))
-    expect(asleep.slice(-row)).toContain("u")
-    expect(asleep.slice(-row)).toBe(awake.slice(-row))
-    const coat = (sprite: string) => [...sprite].filter((_, index) => index % row > row / 2)
+    expect(asleep.slice(-cols)).toContain("u")
+    expect(asleep.slice(-cols)).toBe(awake.slice(-cols))
+    const coat = (sprite: string) => [...sprite].filter((_, index) => index % cols > cols / 2)
     expect(coat(at(44))).not.toEqual(coat(asleep))
     expect(coat(at(44))).toEqual(coat(awake))
   }
@@ -260,6 +251,64 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
     }
   })
 }
+
+function checkDots(image: NativeImage, sprite: string, dot: number) {
+  const { data, width, height, stride } = image.raw("rgba8")
+  const left = Math.floor((width - mascotWidth * dot) / 2)
+  const top = Math.floor((height - mascotHeight * dot) / 2)
+  const pixels = Buffer.from(data)
+  const background = pixels.readUInt32BE()
+  const expected = Buffer.alloc(pixels.length)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const col = Math.floor((x - left) / dot)
+      const row = Math.floor((y - top) / dot)
+      const ink = col >= 0 && col < mascotWidth ? mascotPalette[sprite[row * mascotWidth + col]!] : undefined
+      expected.writeUInt32BE(ink ? parseInt(ink.slice(1) + "ff", 16) : background, y * stride + x * 4)
+    }
+  }
+  expect(pixels.equals(expected)).toBe(true)
+}
+
+for (const style of ["cat", "puppy"] as const) test(`the ${style} uses whole square dots in the marks and both composer sizes`, async () => {
+  const previous = currentTheme()
+  const t = await createTestRenderer({ width: 68, height: 24, clock: new ManualClock() })
+  try {
+    const preset = themePresets(style === "cat" ? "light" : "dark").find(p => p.appearance.iconStyle === style)!
+    applyTheme(loadTheme(userTheme("", preset)))
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    const sessions = new Conversations()
+    const chat = new ChatWorkspace(t.renderer, sessions, iconSet(undefined), () => {})
+    chat.visible = true
+    t.renderer.root.add(chat)
+    const wave = style === "cat" ? "wave" : "paw"
+    const pick = style === "cat" ? sessions.catMotion : sessions.puppyMotion
+    for (let i = 0; i < 25 && pick(sessions.active) !== wave; i++) sessions.start("claude", undefined, true)
+    const pose = (frame: number) => (style === "cat" ? catFrame("wave", frame) : puppyFrame("paw", frame)).sprite
+    const image = async (cols: number, rows: number) => {
+      await t.renderOnce()
+      await t.renderOnce()
+      const art = chat.getChildren().find((child): child is ImageRenderable =>
+        child instanceof ImageRenderable && child.width === cols && child.height === rows && child.image?.width === 9 * cols)
+      if (!art?.image) throw new Error(`Missing ${style} image at ${cols} by ${rows}`)
+      expect(art.image.height).toBe(rows * 18)
+      return art.image
+    }
+    chat.appearance = appearance({ animateMascot: false })
+    checkDots(await image(12, 5), pose(0), 4)
+    expect(chat.animationFps).toBeUndefined()
+    chat.appearance = appearance()
+    checkDots(await image(10, 3), pose(30), 3)
+    sessions.active.begin(1, "hello", null, 0)
+    sessions.active.apply(1, { type: "text", text: "Hi!" })
+    sessions.active.apply(1, { type: "done", ok: true, stopped: false })
+    checkDots(await image(8, 2), pose(30), 2)
+    checkDots(await image(3, 1), pose(0), 1)
+  } finally {
+    await t.dispose()
+    applyTheme(previous)
+  }
+})
 
 for (const style of ["cat", "puppy"] as const) test(`the ${style} walks on the input edge, shrinks during chat and yields to controls`, async () => {
   const previous = currentTheme()
