@@ -1,3 +1,5 @@
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { ImageRenderable, type NativeImage } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { afterEach, expect, test } from "bun:test"
@@ -86,7 +88,7 @@ test("subagents fold under a single chat and can be reached by mouse or keyboard
   expect(sessions.chats).toHaveLength(1)
   await t.mockMouse.click(12, parent + 2)
   expect(actions.pop()).toEqual({ chat, group, worker: second })
-  await t.mockMouse.click(1, parent)
+  await t.mockMouse.click(rows[parent]!.lastIndexOf("▾"), parent)
   expect(actions.pop()).toEqual({ chat, group, fold: true })
   group.folded = true
   expect((await render()).join("\n")).not.toContain("Parse sources")
@@ -97,6 +99,111 @@ test("subagents fold under a single chat and can be reached by mouse or keyboard
   panel.key(key("right"))
   panel.key(key("enter"))
   expect(actions.pop()).toEqual({ chat, group, worker: first })
+})
+
+test("one chat folds all turns and routes each worker back to its own report", async () => {
+  const { add, panel, render, actions, t } = await setup(34, 18, false, true)
+  const chat = add("Investigate")
+  const previous = new WorkerGroup(1)
+  previous.updateNative("same-id", "Earlier review", "completed")
+  previous.folded = true
+  chat.entries.push({ kind: "note", text: "", group: previous })
+  chat.latestGroup = previous
+  await render()
+
+  const latest = new WorkerGroup(2)
+  latest.updateNative("same-id", "Live review", "running")
+  chat.addGroup(latest)
+  chat.entries.push({ kind: "note", text: "", group: latest })
+  const rows = await render()
+  const parent = rows.findIndex(row => row.includes("Investigate"))
+  expect(rows.filter(row => row.includes("Investigate"))).toHaveLength(1)
+  expect(rows[parent]).toMatch(/●.*✳.*Investigate.*▾/)
+  expect(rows[parent + 1]).toContain("●  Live review")
+  expect(rows[parent + 2]).toContain("✓  Earlier review")
+  expect(rows.filter(row => row.includes("review"))).toHaveLength(2)
+  expect(rows.join("")).not.toContain("same-id")
+
+  const older = previous.jobs[0]!
+  await t.mockMouse.click(14, parent + 2)
+  expect(actions.pop()).toEqual({ chat, group: previous, worker: older })
+  chat.showWorkers(previous, older)
+  await render()
+  panel.key(key("return"))
+  expect(actions.pop()).toEqual({ chat, group: previous, worker: older })
+  panel.key(key("left"))
+  panel.key(key("enter"))
+  expect(actions.pop()).toBe(chat)
+
+  latest.updateNative("same-id", "Live review", "completed")
+  latest.updateNative("other", "New worker", "failed")
+  const updated = await render()
+  expect(updated[parent + 1]).toContain("✓  Live review")
+  expect(updated[parent + 2]).toContain("!  New worker")
+  expect(updated[parent + 3]).toContain("✓  Earlier review")
+  await t.mockMouse.click(updated[parent]!.lastIndexOf("▾"), parent)
+  expect(actions.pop()).toEqual({ chat, group: latest, fold: true })
+  latest.folded = true
+  expect((await render()).join("")).not.toMatch(/review|New worker/)
+  latest.folded = false
+  expect((await render()).filter(row => row.includes("review"))).toHaveLength(2)
+  chat.clear()
+  expect((await render()).join("")).not.toMatch(/review|New worker|Investigate/)
+})
+
+test("the active project shares one surface and a muted location across its nested rows", async () => {
+  const { t, render, add, actions } = await setup(34, 30, false, true)
+  add("Earlier")
+  const chat = add("Selected")
+  chat.shells.add(1, "Regular shell", false)
+  const group = new WorkerGroup(2)
+  group.updateNative("a", "Inspect", "running")
+  chat.addGroup(group)
+  const root = join(homedir(), "work", "demo")
+  const rows = await render(undefined, root)
+  const project = rows.findIndex(row => row.includes("demo"))
+  const parent = project + 2
+  const child = parent + 2
+  expect(rows[project + 1]).toContain("~/work/demo")
+  expect(rows[parent]!.indexOf("Selected")).toBeGreaterThan(rows[project]!.indexOf("demo"))
+  expect(rows[child]!.indexOf("Inspect")).toBeGreaterThan(rows[parent]!.indexOf("Selected"))
+  expect(rows[child + 2]).toMatch(/✓.*Earlier/)
+  expect(rows.join("")).not.toMatch(/Regular shell|>_/)
+  const palette = currentTheme().workspace
+  const base = color(palette["sidebar.background"] ?? theme.panel).toInts()
+  const groupBg = cell(t, 5, project).bg.toInts()
+  expect(groupBg).not.toEqual(base)
+  expect(cell(t, 5, child).bg.toInts()).toEqual(groupBg)
+  expect(cell(t, 5, child + 3).bg.toInts()).toEqual(groupBg)
+  expect(cell(t, 5, child + 4).bg.toInts()).toEqual(base)
+  expect(cell(t, 5, parent).bg.toInts()).toEqual(color(palette["chat.userBackground"] ?? theme.treeSelected).toInts())
+  const path = rows[project + 1]!.indexOf("~")
+  expect(cell(t, path, project + 1).fg.toInts()).toEqual(color(palette["header.branch"] ?? theme.dim).toInts())
+  await t.mockMouse.click(path, project + 1)
+  await t.mockMouse.click(12, parent + 1)
+  await t.mockMouse.click(12, child + 1)
+  expect(actions).toEqual(["projects", chat, { chat, group, worker: group.jobs[0] }])
+  const long = await render(undefined, join(homedir(), "development", "long-directory", "work", "demo"))
+  expect(long[project + 1]).toContain("…/work/demo")
+})
+
+test("Kitty chat titles, trailing fold arrows, and worker rows each have a two-line target", async () => {
+  const { t, render, add, actions, panel } = await setup(31, 28, true, true)
+  const chat = add("Selected")
+  const group = new WorkerGroup(2)
+  group.updateNative("a", "Inspect", "running")
+  chat.addGroup(group)
+  await render()
+  await t.mockMouse.click(12, 6)
+  await t.mockMouse.click(28, 6)
+  await t.mockMouse.click(12, 8)
+  expect(actions).toEqual([chat, { chat, group, fold: true }, { chat, group, worker: group.jobs[0] }])
+  panel.pickerBottom = 28
+  const rows = await render()
+  expect(rows[4]).toContain("/work/project")
+  expect(rows[5]).toMatch(/●.*✳.*Selected.*▾/)
+  expect(rows[7]).toContain("●  Inspect")
+  expect(panel.getChildren().some(view => view instanceof ImageRenderable && view.source)).toBe(false)
 })
 
 test("a question marks its chat and the folded project until answered", async () => {

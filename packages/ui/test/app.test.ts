@@ -170,6 +170,9 @@ describe("app", () => {
   test("project rows keep ordered tab slots, restore the selected tab and add to the destination only", async () => {
     const { app, t, config, local } = await setup()
     t.resize(152, 36)
+    await shows(t, "Projects")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, frame => !frame.includes("Projects"), "hide tree before adding an external project")
     const other = realpathSync(tempDir("vstui-tabs-"))
     const settings = join(config, "settings.json")
     const projects = new Projects(settings)
@@ -240,6 +243,9 @@ describe("app", () => {
       "terminal.integrated.shell": "/bin/sh", "terminal.integrated.env": { PS1: "$ ", ENV: null },
     })
     t.resize(126, 36)
+    await shows(t, "Projects")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, frame => !frame.includes("Projects"), "hide tree before adding an external project")
     const other = realpathSync(tempDir("vstui-protected-"))
     const projects = new Projects(join(config, "settings.json"))
     projects.visit(other)
