@@ -36,6 +36,8 @@ export type ContextSource = {
   tab: BufferState | null
   /** The active editor is a Markdown preview (then `tab` is null). */
   preview?: { locked: boolean } | null
+  diff?: { source: { kind: string } } | null
+  selectedForCompare?: boolean
   /** Any editor is open, in any group (`editorIsOpen`). */
   editorOpen?: boolean
   /** Go Back and Go Forward have somewhere to go. */
@@ -101,12 +103,17 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     editorHasRefactor: supportsAction(s.actionKinds, "refactor"),
     editorHasSourceAction: supportsAction(s.actionKinds, "source"),
     editorHasOrganizeImports: supportsAction(s.actionKinds, "source.organizeImports"),
-    editorReadonly: s.tab?.readOnly ?? false,
+    editorReadonly: !!s.diff || !!s.tab?.readOnly,
+    isInDiffEditor: !!s.diff,
+    diffEditorFocus: !s.pickerOpen && s.focus === "editor" && !!s.diff,
+    canSwapDiffSides: s.diff?.source.kind === "files",
+    compareFileAvailable: !!s.tab && !s.tab.isVirtual,
+    resourceSelectedForCompare: !!s.selectedForCompare,
     // The server's language id (VS Code's, with files.associations).
     editorLangId: s.tab ? (s.tab.language ?? "plaintext") : undefined,
     // The active editor, by VS Code's editor ids.
     editorIsOpen: s.editorOpen ?? false,
-    activeEditor: s.tab ? (s.tab.isVirtual ? "workbench.editors.textResourceEditor" : "workbench.editors.files.textFileEditor") : s.preview ? "WebviewEditor" : undefined,
+    activeEditor: s.tab ? (s.tab.isVirtual ? "workbench.editors.textResourceEditor" : "workbench.editors.files.textFileEditor") : s.diff ? "workbench.editors.textDiffEditor" : s.preview ? "WebviewEditor" : undefined,
     resourceLangId: s.tab ? (s.tab.language ?? "plaintext") : undefined,
     resourceFilename: s.tab ? name : undefined,
     resourceExtname: s.tab ? (dot > 0 ? name.slice(dot) : "") : undefined,

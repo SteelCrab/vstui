@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a
 | Rozšířit výběr | Shift+Alt+Right | Expand Selection |
 | Zúžit výběr | Shift+Alt+Left | Shrink Selection |
 | Formátovat výběr | Ctrl+K Ctrl+F | Format Selection |
+| Porovnat aktivní soubor s... |  | File: Compare Active File With... |
+| Porovnat aktivní soubor s uloženým | Ctrl+K D | File: Compare Active File with Saved |
+| Vybrat k porovnání |  | File: Select for Compare |
+| Porovnat s vybraným |  | File: Compare with Selected |
+| Přejít na další změnu | F7 | Go to Next Change |
+| Přejít na předchozí změnu | Shift+F7 | Go to Previous Change |
+| Přepnout vložené zobrazení | Tab | Diff Editor: Toggle Inline View |
+| Otevřít soubor | Enter | Git: Open File |
 | Přidat kurzor nad nebo pod | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Sbalení, rozbalení bloku | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Sbalit vše, rozbalit vše | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a
 V Go to File zadejte `>` pro příkazy a `@` pro symboly souboru.
 
 V Go to File zadejte `#` pro hledání symbolů v celém pracovním prostoru. Kliknutím na žárovku vedle řádku otevřete rychlé opravy. Změny textu v jiných souborech se zobrazí na neuložených kartách. Vytvoření, přejmenování a odstranění souborů se ihned projeví na disku.
+
+Ve správě zdrojového kódu se změny porovnávají mezi indexem a pracovním stromem včetně neuložených úprav. Připravené změny porovnávají HEAD s indexem. Porovnání je jen pro čtení. Klávesa Enter otevře vybraný řádek v editoru. Na každé straně lze zobrazit nejvýše 2 MiB a 100 000 řádků textu UTF-8. `∅` označuje chybějící konec řádku na konci souboru.
 
 ## Konfigurace
 
@@ -179,6 +190,10 @@ Příklad `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

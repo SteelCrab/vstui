@@ -4,6 +4,7 @@
 // keybindings.json all use it.
 
 import type { FoldingCommand, MotionKind } from "@vstui/protocol"
+import type { DiffCommand } from "./diff-editor"
 import { DEBUG_COMMANDS } from "./debug-commands"
 import { fuzzyMatch } from "./fuzzy"
 import { currentLocale, t, translate } from "./l10n"
@@ -74,6 +75,7 @@ const language = (command: LanguageCommand): GlobalAction => ({ kind: "language"
 const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
 const tasks = (command: TaskCommand): GlobalAction => ({ kind: "tasks", command })
 const snippets = (command: SnippetCommand): GlobalAction => ({ kind: "snippets", command })
+const diff = (command: DiffCommand): GlobalAction => ({ kind: "diff", command })
 const markdown = (command: MarkdownCommand): GlobalAction => ({ kind: "markdown", command })
 const outline = (command: OutlineCommand): GlobalAction => ({ kind: "outline", command })
 const breadcrumbs = (command: BreadcrumbsCommand): GlobalAction => ({ kind: "breadcrumbs", command })
@@ -374,6 +376,18 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.quickOpenSelectPrevious", when: "inQuickOpen", action: { kind: "pickerKey", key: "up" } },
   { id: "workbench.action.acceptSelectedQuickOpenItem", when: "inQuickOpen", action: { kind: "pickerKey", key: "return" } },
   { id: "workbench.action.closeQuickOpen", when: "inQuickOpen", action: { kind: "pickerKey", key: "escape" } },
+  { id: "workbench.files.action.compareFileWith", title: "File: Compare Active File With...", palette: "compareFileAvailable", action: diff("compare") },
+  { id: "workbench.files.action.compareWithSaved", title: "File: Compare Active File with Saved", keys: ["ctrl+k d"], when: TEXT, palette: "compareFileAvailable", action: diff("saved") },
+  { id: "selectForCompare", title: "File: Select for Compare", palette: "compareFileAvailable || filesExplorerFocus", action: diff("select") },
+  { id: "compareSelected", title: "File: Compare with Selected", palette: "resourceSelectedForCompare && (compareFileAvailable || filesExplorerFocus)", action: diff("selected") },
+  { id: "git.openChange", title: "Git: Open Changes", palette: "compareFileAvailable || focusedView == workbench.scm", action: diff("git") },
+  { id: "git.openFile", title: "Git: Open File", keys: ["enter"], when: "diffEditorFocus", palette: "isInDiffEditor || focusedView == workbench.scm", action: diff("open") },
+  { id: "workbench.action.compareEditor.nextChange", title: "Go to Next Change", keys: ["f7"], when: "diffEditorFocus", palette: "isInDiffEditor", action: diff("next") },
+  { id: "workbench.action.compareEditor.previousChange", title: "Go to Previous Change", keys: ["shift+f7"], when: "diffEditorFocus", palette: "isInDiffEditor", action: diff("previous") },
+  { id: "toggle.diff.renderSideBySide", title: "Diff Editor: Toggle Inline View", keys: ["tab"], when: "diffEditorFocus", palette: "isInDiffEditor", action: diff("layout") },
+  { id: "toggle.diff.ignoreTrimWhitespace", title: "Diff Editor: Toggle Ignore Trim Whitespace", palette: "isInDiffEditor", action: diff("whitespace") },
+  { id: "workbench.action.compareEditor.swapSides", title: "Diff Editor: Swap Sides", palette: "canSwapDiffSides", action: diff("swap") },
+  { id: "vstui.diff.refresh", title: "Diff Editor: Refresh", palette: "isInDiffEditor", action: diff("refresh") },
   // The Markdown preview (stage 9). Ctrl+Shift+V needs the Kitty keyboard
   // protocol: elsewhere it arrives as Ctrl+V. Ctrl+K V again, also from the
   // preview, closes the side preview. In the palette as the

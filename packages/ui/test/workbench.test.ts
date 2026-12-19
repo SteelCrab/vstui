@@ -1,7 +1,7 @@
 // End-to-end: the real server binary behind the real UI, on a test terminal.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { ImageRenderable, type NativeImage, type Renderable } from "@opentui/core"
@@ -703,6 +703,122 @@ describe("workbench", () => {
   })
 })
 
+describe("diff editor", () => {
+  const size = { width: 135, height: 26 }
+
+  async function palette(t: TestRendererSetup, title: string) {
+    t.mockInput.pressKey("F1")
+    await t.mockInput.typeText(title)
+    await shows(t, title)
+    t.mockInput.pressEnter()
+  }
+
+  test("compare with saved includes unsaved edits and closing it keeps the dirty tab", async () => {
+    const { t, root } = await setup("notes.txt", { size })
+    await t.mockInput.typeText("new ")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("d")
+    const frame = await shows(t, "Saved")
+    expect(frame).toContain("new hello")
+    expect(frame.split("\n").some(l => l.includes("hello") && l.includes("new hello") && l.indexOf("hello") < l.indexOf("new hello"))).toBe(true)
+    t.mockInput.pressTab()
+    await until(t, f => f.includes("− hello") && f.includes("+ new hello") && !f.split("\n").some(l => l.includes("− hello") && l.includes("+ new hello")), "inline comparison")
+    await t.mockInput.typeText("x")
+    t.mockInput.pressKey("w", { ctrl: true })
+    await until(t, f => !f.includes("Saved") && f.includes("new hello"), "dirty tab")
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("hello\n")
+    t.mockInput.pressKey("w", { ctrl: true })
+    await shows(t, "Unsaved changes")
+  })
+
+  test("compare two files, jump between changes and open the modified line", async () => {
+    const lines = Array.from({ length: 64 }, (_, i) => "line " + i)
+    const { t } = await setup("notes.txt", { size, files: {
+      "base.txt": lines.join("\n"), "notes.txt": lines.map((line, i) => i === 2 || i === 51 ? "updated " + i : line).join("\n"),
+    } })
+    await palette(t, "Compare Active File With")
+    await shows(t, "Select a file to compare")
+    await t.mockInput.typeText("base")
+    t.mockInput.pressEnter()
+    await shows(t, "updated 2")
+    await shows(t, "1 / 2")
+    t.mockInput.pressKey("F7")
+    await shows(t, "updated 51")
+    t.mockInput.pressKey("F7", { shift: true })
+    await shows(t, "1 / 2")
+    t.mockInput.pressKey("F7")
+    await shows(t, "2 / 2")
+    t.mockInput.pressEnter()
+    await shows(t, "Ln 52, Col 1")
+  })
+
+  test("source control distinguishes the index from the working tree", async () => {
+    const { t, root } = await setup(undefined, { size, git: true })
+    writeFileSync(join(root, "notes.txt"), "staged version\n")
+    gitIn(root, "add", "notes.txt")
+    writeFileSync(join(root, "notes.txt"), "working version\n")
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 7)
+    const items = (await shows(t, "Staged Changes")).split("\n").map((s, y) => s.includes("notes.txt") ? y : -1).filter(y => y >= 0)
+    expect(items.length).toBe(2)
+    await t.mockMouse.click(ACTIVITY_WIDTH + 6, items[0]!)
+    const staged = await shows(t, "staged version")
+    expect(staged).toContain("hello")
+    expect(staged).not.toContain("working version")
+    await t.mockMouse.click(ACTIVITY_WIDTH + 6, items[1]!)
+    const work = await shows(t, "working version")
+    expect(work).toContain("staged version")
+    expect(work).not.toContain("hello")
+    writeFileSync(join(root, "notes.txt"), "refreshed version\n")
+    await shows(t, "refreshed version")
+  })
+
+  test("restoring a deletion refreshes an open comparison", async () => {
+    const { t, root } = await setup(undefined, { size, git: true })
+    unlinkSync(join(root, "notes.txt"))
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 7)
+    await shows(t, "Changes")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "− hello")
+    writeFileSync(join(root, "notes.txt"), "hello\n")
+    await shows(t, "No differences")
+  })
+
+  test("select a base, swap the files and include whitespace changes on demand", async () => {
+    const { t } = await setup("base.txt", { size, files: { "base.txt": "  hello\n" } })
+    await palette(t, "Select for Compare")
+    await shows(t, "Selected base.txt for comparison.")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("notes.txt")
+    t.mockInput.pressEnter()
+    await shows(t, "hello")
+    await palette(t, "Compare with Selected")
+    await shows(t, "No differences")
+    await palette(t, "Toggle Ignore Trim Whitespace")
+    await shows(t, "−   hello")
+    await palette(t, "Swap Sides")
+    await shows(t, "+   hello")
+  })
+
+  test("a deleted file is readable without bringing it back", async () => {
+    const { t, root } = await setup(undefined, { size, git: true })
+    gitIn(root, "rm", "notes.txt")
+    await shows(t, "EXPLORER")
+    await t.mockMouse.click(2, 7)
+    await shows(t, "Staged Changes")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "− hello")
+    t.mockInput.pressEnter()
+    await shows(t, "notes.txt is deleted.")
+    expect(existsSync(join(root, "notes.txt"))).toBe(false)
+  })
+})
+
 describe("source control", () => {
   const SCM_ICON = { x: 2, y: 7 }
   const tall = { width: 90, height: 24 }
@@ -883,7 +999,7 @@ describe("settings", () => {
     writeFileSync(join(root, "notes.txt"), "hello\nworld\n")
     await shows(t, "2▎ world")
     await openSettings(t)
-    await pick(t, "diff")
+    await pick(t, "diff decorations")
     t.mockInput.pressEnter()
     await until(t, (f) => f.includes("2  world") && !f.includes("▎ world"), "no change mark")
   })

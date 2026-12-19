@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui は VS Code のコマンド名と、Linux と Windows 向けの既定の�
 | 選択範囲を拡張 | Shift+Alt+Right | Expand Selection |
 | 選択範囲を縮小 | Shift+Alt+Left | Shrink Selection |
 | 選択範囲のフォーマット | Ctrl+K Ctrl+F | Format Selection |
+| アクティブ ファイルの比較対象を選択... |  | File: Compare Active File With... |
+| アクティブ ファイルを保存済みファイルと比較 | Ctrl+K D | File: Compare Active File with Saved |
+| 比較対象に選択 |  | File: Select for Compare |
+| 選択項目と比較 |  | File: Compare with Selected |
+| 次の変更に移動 | F7 | Go to Next Change |
+| 前の変更に移動 | Shift+F7 | Go to Previous Change |
+| インライン表示の切り替え | Tab | Diff Editor: Toggle Inline View |
+| ファイルを開く | Enter | Git: Open File |
 | 上または下にカーソルを追加 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | ブロックの折りたたみ、展開 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | すべて折りたたみ、すべて展開 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui は VS Code のコマンド名と、Linux と Windows 向けの既定の�
 Go to File で `>` を入力するとコマンドが、`@` を入力するとファイルのシンボルが表示されます。
 
 Go to File で `#` を入力すると、ワークスペースのシンボルを検索できます。行の横の電球をクリックするとクイック フィックスが開きます。ほかのファイルへのテキスト変更は未保存のタブに表示されます。ファイルの作成、名前変更、削除はすぐにディスクに反映されます。
+
+ソース管理の変更では、インデックスと作業ツリーを比較します。未保存の編集も含まれます。ステージされている変更では、HEAD とインデックスを比較します。比較画面は読み取り専用です。Enter で選択した行をエディターで開きます。各ファイルは UTF-8 テキストで最大 2 MiB、100,000 行までです。`∅` は末尾に改行がないことを示します。
 
 ## 構成
 
@@ -179,6 +190,10 @@ vstui は VS Code のファイル形式 (コメントを書ける JSON) を読�
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui używa nazw poleceń VS Code i jego domyślnych klawiszy dla Linuksa i Win
 | Rozszerz zaznaczenie | Shift+Alt+Right | Expand Selection |
 | Zmniejsz zaznaczenie | Shift+Alt+Left | Shrink Selection |
 | Formatuj zaznaczenie | Ctrl+K Ctrl+F | Format Selection |
+| Porównaj aktywny plik z... |  | File: Compare Active File With... |
+| Porównaj aktywny plik z zapisanym | Ctrl+K D | File: Compare Active File with Saved |
+| Wybierz do porównania |  | File: Select for Compare |
+| Porównaj z wybranym |  | File: Compare with Selected |
+| Przejdź do następnej zmiany | F7 | Go to Next Change |
+| Przejdź do poprzedniej zmiany | Shift+F7 | Go to Previous Change |
+| Przełącz widok wbudowany | Tab | Diff Editor: Toggle Inline View |
+| Otwórz plik | Enter | Git: Open File |
 | Dodaj kursor powyżej lub poniżej | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Zwinięcie, rozwinięcie bloku | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Zwinięcie wszystkiego, rozwinięcie wszystkiego | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui używa nazw poleceń VS Code i jego domyślnych klawiszy dla Linuksa i Win
 W Go to File wpisz `>`, aby wyświetlić polecenia, i `@`, aby wyświetlić symbole pliku.
 
 Wpisz `#` w Go to File, aby wyszukać symbole w całym obszarze roboczym. Kliknij żarówkę obok wiersza, aby otworzyć szybkie poprawki. Zmiany tekstu w innych plikach pojawiają się w niezapisanych kartach. Tworzenie, zmiana nazwy i usuwanie plików działają natychmiast.
+
+W kontroli źródła zmiany porównują indeks z drzewem roboczym, w tym niezapisane zmiany. Zmiany przygotowane porównują HEAD z indeksem. Porównanie jest tylko do odczytu. Enter otwiera wybrany wiersz do edycji. Każda strona obsługuje do 2 MiB i 100 000 wierszy tekstu UTF-8. `∅` oznacza brak końcowego znaku nowego wiersza.
 
 ## Konfiguracja
 
@@ -179,6 +190,10 @@ Przykładowy `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

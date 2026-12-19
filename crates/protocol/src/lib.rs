@@ -9,6 +9,7 @@ use ts_rs::TS;
 pub mod bindings;
 mod actions;
 mod debug;
+mod diff;
 mod language;
 mod markdown;
 mod snippets;
@@ -19,6 +20,7 @@ mod variables;
 
 pub use actions::*;
 pub use debug::*;
+pub use diff::*;
 pub use language::*;
 pub use markdown::*;
 pub use snippets::*;
@@ -50,6 +52,7 @@ methods! {
     "files/search" => FilesSearch(FilesSearchParams) -> FilesSearchResult;
     "workspace/search" => WorkspaceSearch(WorkspaceSearchParams) -> WorkspaceSearchResult;
     "workspace/replace" => WorkspaceReplace(WorkspaceReplaceParams) -> WorkspaceReplaceResult;
+    "diff/compare" => DiffCompare(DiffParams) -> DiffResult;
     "scm/status" => ScmStatus(Empty) -> ScmStatus;
     "scm/stage" => ScmStage(ScmPaths) -> ScmResult;
     "scm/unstage" => ScmUnstage(ScmPaths) -> ScmResult;

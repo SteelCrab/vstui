@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui использует названия команд VS Code и его ст�
 | Расширить выделение | Shift+Alt+Right | Expand Selection |
 | Сузить выделение | Shift+Alt+Left | Shrink Selection |
 | Форматировать выделенный фрагмент | Ctrl+K Ctrl+F | Format Selection |
+| Сравнить активный файл с... |  | File: Compare Active File With... |
+| Сравнить активный файл с сохраненным | Ctrl+K D | File: Compare Active File with Saved |
+| Выбрать для сравнения |  | File: Select for Compare |
+| Сравнить с выбранным |  | File: Compare with Selected |
+| Перейти к следующему изменению | F7 | Go to Next Change |
+| Перейти к предыдущему изменению | Shift+F7 | Go to Previous Change |
+| Переключить встроенный режим | Tab | Diff Editor: Toggle Inline View |
+| Открыть файл | Enter | Git: Open File |
 | Добавить курсор выше или ниже | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Свернуть, развернуть блок | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Свернуть все, развернуть все | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui использует названия команд VS Code и его ст�
 В Go to File введите `>` для команд и `@` для символов файла.
 
 Введите `#` в Go to File для поиска символов во всей рабочей области. Нажмите лампочку у строки, чтобы открыть быстрые исправления. Текстовые изменения в других файлах появятся в несохранённых вкладках. Создание, переименование и удаление файлов сразу применяются на диске.
+
+В системе управления версиями изменения сравнивают индекс с рабочим деревом, включая несохраненные правки. Подготовленные изменения сравнивают HEAD с индексом. Сравнение доступно только для чтения. Нажмите Enter, чтобы открыть выбранную строку в редакторе. Для каждой стороны допускается до 2 МиБ и 100 000 строк текста UTF-8. `∅` означает, что в конце файла нет перевода строки.
 
 ## Настройка
 
@@ -179,6 +190,10 @@ vstui читает форматы файлов VS Code (JSON с коммента
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

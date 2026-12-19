@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşla
 | Seçimi Genişlet | Shift+Alt+Right | Expand Selection |
 | Seçimi Daralt | Shift+Alt+Left | Shrink Selection |
 | Seçimi Biçimlendir | Ctrl+K Ctrl+F | Format Selection |
+| Etkin Dosyayı Şununla Karşılaştır... |  | File: Compare Active File With... |
+| Etkin Dosyayı Kaydedilenle Karşılaştır | Ctrl+K D | File: Compare Active File with Saved |
+| Karşılaştırmak İçin Seç |  | File: Select for Compare |
+| Seçilenle Karşılaştır |  | File: Compare with Selected |
+| Sonraki Değişikliğe Git | F7 | Go to Next Change |
+| Önceki Değişikliğe Git | Shift+F7 | Go to Previous Change |
+| Satır İçi Görünümü Aç/Kapat | Tab | Diff Editor: Toggle Inline View |
+| Dosya Aç | Enter | Git: Open File |
 | Yukarıya veya aşağıya imleç ekleme | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Bir bloğu katlama, katlamayı açma | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Tümünü katlama, tümünün katlamasını açma | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşla
 Go to File içinde komutlar için `>`, dosyanın sembolleri için `@` yazın.
 
 Go to File içinde `#` yazarak tüm çalışma alanında simge arayabilirsiniz. Hızlı düzeltmeleri açmak için satırın yanındaki ampule tıklayın. Diğer dosyalardaki metin değişiklikleri kaydedilmemiş sekmelerde görünür. Dosya oluşturma, yeniden adlandırma ve silme işlemleri hemen diske uygulanır.
+
+Kaynak denetiminde değişiklikler, kaydedilmemiş düzenlemeler dahil çalışma ağacını dizinle karşılaştırır. Hazırlanan değişiklikler HEAD ile dizini karşılaştırır. Karşılaştırma salt okunurdur. Seçilen satırı düzenlemek için Enter tuşuna basın. Her taraf en fazla 2 MiB ve 100.000 satır UTF-8 metni destekler. `∅` dosya sonunda satır sonu olmadığını gösterir.
 
 ## Yapılandırma
 
@@ -179,6 +190,10 @@ Kullanıcı klasörü `$VSTUI_CONFIG_DIR` klasörüdür. Bu yoksa `$XDG_CONFIG_H
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

@@ -2,6 +2,7 @@
 // typing in the editor and moving in the explorer.
 
 import type { EditorCommand, SettingsScope } from "@vstui/protocol"
+import type { DiffCommand } from "./diff-editor"
 import type { DebugIntent } from "./debug-commands"
 import type { SidebarView } from "./panels"
 import type { SnippetCommand } from "./snippets-ui"
@@ -119,6 +120,7 @@ export type GlobalAction =
   | { kind: "debug"; intent: DebugIntent }
   | { kind: "tasks"; command: TaskCommand }
   | { kind: "snippets"; command: SnippetCommand }
+  | { kind: "diff"; command: DiffCommand }
   | { kind: "markdown"; command: MarkdownCommand }
   | { kind: "outline"; command: OutlineCommand }
   | { kind: "breadcrumbs"; command: BreadcrumbsCommand }

@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui uses VS Code's command names and its default keys for Linux and Windows, w
 | Expand Selection | Shift+Alt+Right | Expand Selection |
 | Shrink Selection | Shift+Alt+Left | Shrink Selection |
 | Format Selection | Ctrl+K Ctrl+F | Format Selection |
+| Compare Active File With... |  | File: Compare Active File With... |
+| Compare Active File with Saved | Ctrl+K D | File: Compare Active File with Saved |
+| Select for Compare |  | File: Select for Compare |
+| Compare with Selected |  | File: Compare with Selected |
+| Go to Next Change | F7 | Go to Next Change |
+| Go to Previous Change | Shift+F7 | Go to Previous Change |
+| Toggle Inline View | Tab | Diff Editor: Toggle Inline View |
+| Open File | Enter | Git: Open File |
 | Add a cursor above or below | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Fold, unfold a block | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Fold all, unfold all | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -155,6 +164,8 @@ In Go to File, type `>` for commands and `@` for the symbols of the file.
 In Go to File, type `#` to search for symbols across the workspace. Click the light bulb beside a line to open Quick Fix. Edits to other files open in unsaved tabs. File creation, renaming and deletion take effect on disk immediately.
 
 `editor.codeActionsOnSave` runs before formatting and saving. The editor waits up to two seconds for action lists and finishes any edit already started. Both `"explicit"` and `"always"` run on each manual save. Use `"never"` to skip a kind.
+
+In Source Control, open a file under Changes to compare the index with the working tree, or under Staged Changes to compare HEAD with the index. Open files include unsaved edits on the working side. Comparisons are read-only. Press Enter to edit the file at the selected line. Each side supports up to 2 MiB and 100,000 lines of UTF-8 text. `∅` marks a missing final newline.
 
 ## Configuration
 
@@ -181,6 +192,10 @@ An example `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

@@ -9,6 +9,15 @@ describe("parseArgs", () => {
     expect(parseArgs(["src/a.rs"])).toEqual({ kind: "open", target: { kind: "local", path: "src/a.rs" } })
   })
 
+  test("diff needs two local files and accepts the short flag and locale", () => {
+    for (const flag of ["--diff", "-d"]) {
+      expect(parseArgs([flag, "a b", "new", "--locale", "ko"])).toEqual({ kind: "open", target: { kind: "local", path: "new", original: "a b" } })
+      expect(parseArgs([flag, "one"]).kind).toBe("error")
+      expect(parseArgs([flag, "a", "b", "c"]).kind).toBe("error")
+      expect(parseArgs([flag, "--remote", "ssh-remote+host", "/a", "/b"]).kind).toBe("error")
+    }
+  })
+
   test("help", () => {
     expect(parseArgs(["-h"])).toEqual({ kind: "help" })
     expect(parseArgs(["--help"])).toEqual({ kind: "help" })

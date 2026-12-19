@@ -102,7 +102,10 @@ export class App {
     const { root, file } = localTarget(target.kind === "local" ? (target.path ?? this.localFolder) : this.localFolder)
     const session = await this.openLocal(root)
     this.localFolder = session.root
-    await this.show(session, file ? { files: [file], active: file } : undefined)
+    const diff = target.kind === "local" && target.original && target.path
+      ? { original: resolve(target.original), modified: resolve(target.path) } : undefined
+    if (diff) await this.show(session, { files: [], active: null, diff })
+    else await this.show(session, file ? { files: [file], active: file } : undefined)
     if (target.kind === "remote") void this.switchTo(target)
   }
 

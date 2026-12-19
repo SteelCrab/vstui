@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { App, type AppOptions } from "../src/app"
 import { killGroup } from "../src/rpc"
@@ -110,6 +110,20 @@ async function connect(t: TestRendererSetup, folder: string): Promise<void> {
 }
 
 describe("app", () => {
+  test("a local --diff opens a comparison in the modified file's folder", async () => {
+    const dir = realpathSync(tempDir("vstui-app-compare-"))
+    const original = join(dir, "first.txt")
+    const path = join(dir, "after", "second.txt")
+    mkdirSync(dirname(path))
+    writeFileSync(original, "old line")
+    writeFileSync(path, "new line")
+    const { app, t } = await setup({ kind: "local", original, path })
+    await until(t, f => f.includes("old line") && f.includes("new line"), "both files")
+    expect(app.current?.root).toBe(dirname(path))
+    t.mockInput.pressEnter()
+    await until(t, f => f.includes("new line") && !f.includes("old line"), "the modified file")
+  })
+
   test("connect to a host, edit and save a remote file, then close the connection", async () => {
     const { t, remote, config } = await setup()
     await shows(t, "local.txt")
