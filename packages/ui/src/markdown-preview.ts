@@ -482,7 +482,7 @@ export class PreviewView extends Renderable {
   }
 
   protected override destroySelf(): void {
-    for (const p of this.placed) p.view.source = undefined
+    for (const p of this.placed) if (!p.view.isDestroyed) p.view.source = undefined
     super.destroySelf()
   }
 }

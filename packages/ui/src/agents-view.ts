@@ -77,9 +77,12 @@ export function providerName(provider: string, customCommand: string[]): string 
   return "Claude Code"
 }
 
+type TranscriptOptions = { showAgentName: boolean; showContext: boolean }
+
 export class AgentsModel {
   readonly input = new LineInput()
   entries: AgentEntry[] = []
+  showTools = false
   /** The turn that runs and when it started, in ms. */
   running: { turn: number; since: number } | null = null
   /** The agent's name, for the hint. */
@@ -87,7 +90,7 @@ export class AgentsModel {
   /** The first transcript line shown; null follows the bottom. */
   private top: number | null = null
   /** The size last shown, for scrolling by keys. */
-  private size = { width: 1, height: 1 }
+  private size: { width: number; height: number; spacious: boolean; options?: TranscriptOptions } = { width: 1, height: 1, spacious: false }
   /** Each entry's lines at the width last drawn, so a redraw wraps only
    * the entry that grew. */
   private wrapped = new WeakMap<AgentEntry, { text: string; width: number; lines: string[] }>()
@@ -133,7 +136,7 @@ export class AgentsModel {
   }
 
   /** Every line of the transcript at `width` cells. */
-  lines(width: number, now: number): TranscriptLine[] {
+  lines(width: number, now: number, spacious = false, options?: TranscriptOptions): TranscriptLine[] {
     const w = Math.max(1, width)
     if (this.entries.length === 0) return this.hint(w)
     const out: TranscriptLine[] = []
@@ -142,14 +145,25 @@ export class AgentsModel {
       switch (entry.kind) {
         case "user":
           if (i > 0) add("", "agent")
-          this.wrap(entry, Math.max(1, w - 2)).forEach((line, j) => add(`${j === 0 ? "›" : " "} ${line}`, "user"))
-          if (entry.context) add(fit(`  ↳ ${entry.context}`, w), "context")
+          if (spacious && i > 0) add("", "agent")
+          this.wrap(entry, spacious ? w : Math.max(1, w - 2)).forEach((line, j) => add(spacious ? line : `${j === 0 ? "›" : " "} ${line}`, "user"))
+          if (entry.context && options?.showContext !== false) add(fit(`  ↳ ${entry.context}`, w), "context")
           add("", "agent")
+          if (spacious && options?.showAgentName !== false) add(this.provider, "working")
           return
         case "agent":
+          if (spacious && this.entries[i - 1]?.kind === "tool") add("", "agent")
           for (const line of this.wrap(entry, w)) add(line, "agent")
           return
         case "tool":
+          if (spacious && this.entries[i - 1]?.kind === "agent") add("", "agent")
+          if (spacious && !this.showTools) {
+            if (this.entries[i - 1]?.kind === "tool") return
+            let count = 1
+            while (this.entries[i + count]?.kind === "tool") count++
+            add(fit(`▸ ${t("Tasks")}  ${count}`, w), "tool")
+            return
+          }
           add(fit(`• ${entry.name} ${entry.detail}`.trimEnd(), w), "tool")
           return
         case "error":
@@ -183,9 +197,9 @@ export class AgentsModel {
   }
 
   /** The lines that fit in `height` rows: the last ones, unless scrolled up. */
-  visible(width: number, height: number, now: number): TranscriptLine[] {
-    this.size = { width, height }
-    const lines = this.lines(width, now)
+  visible(width: number, height: number, now: number, spacious = false, options?: TranscriptOptions): TranscriptLine[] {
+    this.size = { width, height, spacious, options }
+    const lines = this.lines(width, now, spacious, options)
     const bottom = Math.max(0, lines.length - height)
     if (this.top !== null && this.top >= bottom) this.top = null
     return lines.slice(this.top ?? bottom, (this.top ?? bottom) + height)
@@ -193,8 +207,8 @@ export class AgentsModel {
 
   /** Scrolls by `delta` lines; reaching the bottom follows it again. */
   scroll(delta: number): void {
-    const { width, height } = this.size
-    const bottom = Math.max(0, this.lines(width, Date.now()).length - height)
+    const { width, height, spacious, options } = this.size
+    const bottom = Math.max(0, this.lines(width, Date.now(), spacious, options).length - height)
     const top = Math.max(0, Math.min(bottom, (this.top ?? bottom) + delta))
     this.top = top >= bottom ? null : top
   }
@@ -218,7 +232,7 @@ export class AgentsModel {
   }
 }
 
-const STYLE_COLORS: Record<LineStyle, keyof typeof theme> = {
+export const STYLE_COLORS: Record<LineStyle, keyof typeof theme> = {
   user: "bright",
   context: "dim",
   agent: "fg",
@@ -239,7 +253,7 @@ export class AgentsView extends Renderable {
 
   constructor(
     ctx: RenderContext,
-    private readonly model: AgentsModel,
+    public model: AgentsModel,
     events: AgentsEvents,
   ) {
     super(ctx, { width: 28, height: "100%", visible: false })

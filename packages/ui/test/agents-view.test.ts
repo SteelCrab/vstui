@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import type { KeyInput } from "../src/keymap"
+import { Conversations } from "../src/agent-workspace"
 import { AgentsModel, AgentsView, providerName, wrapText } from "../src/agents-view"
 
 function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
@@ -11,6 +12,45 @@ function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
 function shown(m: AgentsModel, width = 30, now = 0): string[] {
   return m.lines(width, now).map((l) => l.text)
 }
+
+describe("conversations", () => {
+  test("changing the provider keeps an unsent draft and leaves earlier turns on their own provider", () => {
+    const sessions = new Conversations()
+    const draft = sessions.active
+    draft.input.set("draft")
+    sessions.start("codex")
+    expect(sessions.active.input.text).toBe("")
+    expect(sessions.chats).toHaveLength(2)
+    expect(sessions.chats[1]).toBe(draft)
+    expect(draft.title()).toBe("draft")
+    expect(draft.providerId).toBe("claude")
+    const first = sessions.active
+    first.begin(7, "first", null, 0)
+    first.input.set("")
+    sessions.start("claude")
+    expect(sessions.active.provider).toBe("Claude Code")
+    expect(sessions.running).toBe(first)
+    expect(first.provider).toBe("Codex")
+  })
+
+  test("the history limit protects drafts and running turns before evicting a finished chat", () => {
+    const sessions = new Conversations()
+    const first = sessions.active
+    for (let i = 1; i <= 32; i++) {
+      sessions.active.input.set("draft " + i)
+      if (i < 32) sessions.start()
+    }
+    expect(() => sessions.start()).toThrow("oldest chat")
+    first.input.set("")
+    first.begin(1, "first", null, 0)
+    expect(() => sessions.start()).toThrow("oldest chat")
+    first.apply(1, { type: "done", ok: true, stopped: false })
+    sessions.start()
+    expect(sessions.chats).toHaveLength(32)
+    expect(sessions.chats.at(-1)?.title()).toBe("draft 2")
+    expect(sessions.active.id).toBe(33)
+  })
+})
 
 describe("wrapText", () => {
   test("keeps short lines, blank lines and indentation", () => {

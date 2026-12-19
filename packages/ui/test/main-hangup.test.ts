@@ -110,7 +110,7 @@ async function startUi(fifo = false): Promise<Ui> {
   // Opening a named pipe to write waits for its reader, cat.
   const fd = fifo ? openSync(input, "w") : -1
   const send = (text: string) => (fifo ? writeSync(fd, text) : terminal.write(text))
-  await until(() => screen.includes("hello.txt"), "the explorer")
+  await until(() => screen.includes("Claude Code"), "the chat workspace")
   // The shell of the integrated terminal, /bin/sh (dash or bash), is a
   // child of a server.
   const shell = () => descendants(proc.pid).some((p) => ["sh", "dash", "bash"].includes(p.name))
@@ -167,6 +167,6 @@ describe("the UI ends with its terminal", () => {
     const ui = await startUi(true)
     ui.endInput()
     await expectAllEnded(ui)
-    expect(ui.proc.exitCode).toBe(129)
+    expect(await ui.proc.exited).toBe(129)
   })
 })

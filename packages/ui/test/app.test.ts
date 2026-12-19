@@ -110,6 +110,47 @@ async function connect(t: TestRendererSetup, folder: string): Promise<void> {
 }
 
 describe("app", () => {
+  test("project picker switches folders, restores independent drafts and persists its icon", async () => {
+    const { t, app, local, config } = await setup()
+    const other = realpathSync(tempDir("vstui-secondary-"))
+    const projectMenu = async () => {
+      t.mockInput.pressTab()
+      await shows(t, "Ctrl+U")
+      await t.mockInput.typeText("Projects")
+      t.mockInput.pressEnter()
+      await shows(t, "Open Folder")
+    }
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("first folder draft")
+    await projectMenu()
+    t.mockInput.pressEnter()
+    await shows(t, "Project Icon")
+    t.mockInput.pressEnter()
+    await shows(t, "Custom")
+    t.mockInput.pressEnter()
+    await shows(t, "Enter to confirm")
+    await t.mockInput.typeText("CAT")
+    t.mockInput.pressEnter()
+    await shows(t, "Open Folder")
+    expect(JSON.parse(readFileSync(join(config, "projects.json"), "utf8"))[0].icon).toBe("CAT")
+    await t.mockInput.typeText("Open Folder")
+    t.mockInput.pressEnter()
+    await shows(t, "Enter to confirm")
+    await t.mockInput.typeText(other)
+    t.mockInput.pressEnter()
+    const next = await until(t, f => app.current?.root === other && f.includes("What would you like"), "other project")
+    expect(next).not.toContain("first folder draft")
+    await t.mockInput.typeText("another draft")
+    await projectMenu()
+    await t.mockInput.typeText("CAT")
+    t.mockInput.pressEnter()
+    const back = await until(t, f => app.current?.root === local && f.includes("first folder draft"), "original draft")
+    expect(back).toContain("CAT")
+    expect(back).not.toContain("another draft")
+    await app.switchTo({ kind: "local", path: other })
+    expect(await shows(t, "another draft")).not.toContain("first folder draft")
+  })
+
   test("a local --diff opens a comparison in the modified file's folder", async () => {
     const dir = realpathSync(tempDir("vstui-app-compare-"))
     const original = join(dir, "first.txt")
@@ -126,11 +167,10 @@ describe("app", () => {
 
   test("connect to a host, edit and save a remote file, then close the connection", async () => {
     const { t, remote, config } = await setup()
-    await shows(t, "local.txt")
+    await shows(t, "vstui-app-local-")
     await connect(t, "~/proj")
     let frame = await shows(t, "SSH: box")
-    frame = await shows(t, "hello.txt")
-    expect(frame).toContain("PROJ")
+    expect(frame).toContain("proj")
     expect(frame).not.toContain("local.txt")
     t.mockInput.pressKey("p", { ctrl: true })
     await t.mockInput.typeText("hello")
@@ -144,7 +184,7 @@ describe("app", () => {
     expect(readFileSync(join(remote, "hello.txt"), "utf8")).toBe("oh hi there\n")
     expect(JSON.parse(readFileSync(join(config, "recent-remotes.json"), "utf8"))).toEqual([{ host: "box", path: remote }])
     await palette(t, "Remote: Close Remote Connection")
-    frame = await shows(t, "local.txt")
+    frame = await shows(t, "vstui-app-local-")
     expect(frame).not.toContain("SSH: box")
     expect(frame).not.toContain("hello.txt")
   })
@@ -152,7 +192,6 @@ describe("app", () => {
   test("unsaved changes in the remote window are saved before closing the connection", async () => {
     const { t, remote } = await setup({ kind: "remote", host: "box", path: "~/proj" })
     await shows(t, "SSH: box")
-    await shows(t, "hello.txt")
     t.mockInput.pressKey("p", { ctrl: true })
     await t.mockInput.typeText("hello")
     t.mockInput.pressEnter()
@@ -163,7 +202,7 @@ describe("app", () => {
     await shows(t, "Save changes to 1 file")
     await shows(t, "Save All")
     t.mockInput.pressEnter()
-    await shows(t, "local.txt")
+    await shows(t, "vstui-app-local-")
     expect(readFileSync(join(remote, "hello.txt"), "utf8")).toBe("!hi there\n")
   })
 
@@ -196,17 +235,17 @@ describe("app", () => {
     const sub = realpathSync(tempDir("vstui-app-sub-"))
     writeFileSync(join(sub, "opened.txt"), "x\n")
     const { t } = await setup({ kind: "local", path: sub })
-    await shows(t, "opened.txt")
+    await shows(t, "vstui-app-sub-")
     await connect(t, "~/proj")
     await shows(t, "SSH: box")
     await palette(t, "Remote: Close Remote Connection")
-    const frame = await until(t, (f) => f.includes("opened.txt") && !f.includes("SSH: box"), "the opened folder")
+    const frame = await until(t, (f) => f.includes("vstui-app-sub-") && !f.includes("SSH: box"), "the opened folder")
     expect(frame).not.toContain("local.txt")
   })
 
   test("a failed connection leaves a working local window with ssh's error", async () => {
     const { t } = await setup({ kind: "local" }, { before: "echo 'box: Permission denied (publickey).' >&2; exit 255" })
-    await shows(t, "local.txt")
+    await shows(t, "vstui-app-local-")
     await connect(t, "~/proj")
     await shows(t, "Permission denied (publickey)")
     // The local window still works.
@@ -219,25 +258,25 @@ describe("app", () => {
 
   test("a remote start that fails opens the local folder with the error", async () => {
     const { t } = await setup({ kind: "remote", host: "box", path: "~/proj" }, { uname: { os: "Plan9", arch: "mips" } })
-    const frame = await until(t, (f) => f.includes("local.txt") && f.includes("Plan9 mips"), "the local folder and the error")
+    const frame = await until(t, (f) => f.includes("vstui-app-local-") && f.includes("Plan9 mips"), "the local folder and the error")
     expect(frame).not.toContain("SSH: box")
   })
 
   test("a dropped connection offers to reconnect, and Enter does", async () => {
     const { t, app, remote } = await setup({ kind: "remote", host: "box", path: "~/proj" })
-    await shows(t, "hello.txt")
+    await shows(t, "SSH: box")
     app.current!.server.kill()
     await shows(t, "Disconnected from box")
     await shows(t, "Reconnect")
     t.mockInput.pressEnter()
-    await until(t, (f) => f.includes("hello.txt") && !f.includes("Disconnected"), "the folder again")
+    await until(t, (f) => f.includes("SSH: box") && !f.includes("Disconnected"), "the folder again")
     expect(t.captureCharFrame()).toContain("SSH: box")
     expect(app.current!.target).toEqual({ kind: "remote", host: "box", path: remote })
   })
 
   test("edits typed while connecting are asked about before the window closes: Cancel keeps them", async () => {
     const { t, local, app, ssh } = await setup({ kind: "local" }, { before: "sleep 0.5" })
-    await shows(t, "local.txt")
+    await shows(t, "vstui-app-local-")
     t.mockInput.pressKey("p", { ctrl: true })
     await t.mockInput.typeText("local")
     t.mockInput.pressEnter()
@@ -261,7 +300,7 @@ describe("app", () => {
 
   test("edits typed while connecting: Save All saves them, then the window switches", async () => {
     const { t, local } = await setup({ kind: "local" }, { before: "sleep 0.5" })
-    await shows(t, "local.txt")
+    await shows(t, "vstui-app-local-")
     t.mockInput.pressKey("p", { ctrl: true })
     await t.mockInput.typeText("local")
     t.mockInput.pressEnter()
@@ -277,7 +316,7 @@ describe("app", () => {
 
   test("a second connect while one is under way says so", async () => {
     const { t } = await setup({ kind: "local" }, { before: "sleep 0.5" })
-    await shows(t, "local.txt")
+    await shows(t, "vstui-app-local-")
     await connect(t, "~/proj")
     await shows(t, "Connecting to box…")
     await connect(t, "~/proj")
@@ -287,7 +326,7 @@ describe("app", () => {
 
   test("a remote start shows the local window with the progress; Ctrl+Q works while connecting", async () => {
     const e = await setup({ kind: "remote", host: "box", path: "~/proj" }, { before: "sleep 10" })
-    await until(e.t, (f) => f.includes("local.txt") && f.includes("Connecting to box…"), "the local window and the progress")
+    await until(e.t, (f) => f.includes("vstui-app-local-") && f.includes("Connecting to box…"), "the local window and the progress")
     const started = Date.now()
     e.t.mockInput.pressKey("q", { ctrl: true })
     await until(e.t, () => e.quits === 1, "a quit", 8000)
@@ -297,7 +336,7 @@ describe("app", () => {
 
   test("Quit works when the remote server stops answering", async () => {
     const e = await setup({ kind: "remote", host: "box", path: "~/proj" })
-    await shows(e.t, "hello.txt")
+    await shows(e.t, "SSH: box")
     const pid = e.app.current!.server.pid
     signal(pid, "SIGSTOP")
     try {
@@ -315,7 +354,7 @@ describe("app", () => {
 
   test("Ctrl+Q quits once and stops the servers", async () => {
     const e = await setup()
-    await shows(e.t, "local.txt")
+    await shows(e.t, "vstui-app-local-")
     e.t.mockInput.pressKey("q", { ctrl: true })
     await until(e.t, () => e.quits === 1, "a quit")
     expect(e.app.current).toBeNull()
@@ -323,7 +362,7 @@ describe("app", () => {
 
   test("terminate (the terminal went away) stops the servers without asking about unsaved changes, and quits no window", async () => {
     const e = await setup()
-    await shows(e.t, "local.txt")
+    await shows(e.t, "vstui-app-local-")
     const server = e.app.current!.server
     e.t.mockInput.pressKey("p", { ctrl: true })
     await e.t.mockInput.typeText("local")
@@ -366,10 +405,9 @@ describe("app", () => {
 
     test("a remote window's palette commands go to this machine's history, never the remote host's", async () => {
       const { t, ssh, config } = await setup()
-      await shows(t, "local.txt")
+      await shows(t, "vstui-app-local-")
       await connect(t, "~/proj")
       await shows(t, "SSH: box")
-      await shows(t, "hello.txt")
       await palette(t, "File: Save All")
       const list = await localHistory(config, "workbench.action.files.saveAll")
       expect(list).toEqual(["workbench.action.files.saveAll", "opensshremotes.openEmptyWindowInCurrentWindow"])
@@ -380,7 +418,7 @@ describe("app", () => {
 
     test("a remote window keeps the history this machine's user settings set, not the remote host's", async () => {
       const { t, ssh, config } = await setup()
-      await shows(t, "local.txt")
+      await shows(t, "vstui-app-local-")
       const ids = ["workbench.action.quickOpen", "workbench.action.toggleSidebarVisibility", "workbench.action.showCommands"]
       writeFileSync(join(config, HISTORY), JSON.stringify(ids))
       const settings = JSON.parse(readFileSync(join(config, "settings.json"), "utf8")) as Record<string, unknown>
@@ -390,7 +428,6 @@ describe("app", () => {
       writeFileSync(join(ssh.home, ".config/vstui/settings.json"), JSON.stringify({ "workbench.commandPalette.history": 0 }))
       await connect(t, "~/proj")
       await shows(t, "SSH: box")
-      await shows(t, "hello.txt")
       await palette(t, "File: Save All")
       const list = await localHistory(config, "workbench.action.files.saveAll")
       expect(list).toEqual(["workbench.action.files.saveAll", "opensshremotes.openEmptyWindowInCurrentWindow"])
@@ -438,7 +475,6 @@ exports.deactivate = () => require("fs").appendFileSync(${JSON.stringify(log)}, 
       expect(p.hosts.length).toBe(1)
       await connect(e.t, "~/proj")
       await shows(e.t, "SSH: box")
-      await shows(e.t, "hello.txt")
       expect(await ended(p.hosts[0]!)).toBe(true)
       expect(readFileSync(p.log, "utf8")).toBe("bye\n")
       await until(e.t, () => p.hosts.length === 2, "a host for the remote window")
@@ -455,7 +491,7 @@ exports.deactivate = () => require("fs").appendFileSync(${JSON.stringify(log)}, 
     test("Ctrl+Q while the remote server hangs also stops the extension host", async () => {
       const p = probe()
       const e = await setup({ kind: "remote", host: "box", path: "~/proj" }, {}, p.options)
-      await shows(e.t, "hello.txt")
+      await shows(e.t, "SSH: box")
       await until(e.t, () => p.hosts.length === 2, "the remote window's host")
       await shows(e.t, "probe ready")
       const pid = e.app.current!.server.pid

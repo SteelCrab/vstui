@@ -1,0 +1,134 @@
+import { isAbsolute } from "node:path"
+import { t } from "./l10n"
+import type { ModelUsage } from "./model-usage"
+import { pickMenu, type MenuHost, type Item } from "./menu-host"
+import type { AccountProvider, ProviderAccount, ProviderAccounts } from "./provider-accounts"
+import type { TaskTerminalSpec } from "./task-runner"
+import { usageIcon } from "./usage-icons"
+
+interface AccountHost extends MenuHost {
+  signIn(account: ProviderAccount): Promise<void>
+  antigravityLogin(): Promise<void>
+  antigravityUsage(): void
+  activate(provider: AccountProvider, account?: ProviderAccount): void
+  changed(): void
+  refresh(): void
+}
+
+const providers = { codex: "Codex", claude: "Claude" }
+const usageOnly = ["Antigravity", "Grok (xAI)", "OpenCode Go", "MiniMax", "Cursor", "GitHub Copilot", "GLM Coding Plan", "DeepSeek API"]
+
+export function providerName(name: string): string {
+  switch (usageIcon(name)) {
+    case "openai": return "Codex"
+    case "claude": return "Claude"
+    case "copilot": return "GitHub Copilot"
+    case "antigravity": return "Antigravity"
+    default: return name
+  }
+}
+
+/** The usage strip shows the primary window for each selected account. The account list shows every window. */
+export function activeUsage(items: ModelUsage[], selected: Partial<Record<AccountProvider, string>>): ModelUsage[] {
+  const shown = new Set<string>()
+  return items.filter(item => {
+    const name = providerName(item.name)
+    const account = name === "Codex" ? selected.codex : name === "Claude" ? selected.claude : undefined
+    if (item.accountId !== account || shown.has(name)) return false
+    shown.add(name)
+    return true
+  })
+}
+
+function meter(row: ModelUsage): string {
+  const label = row.window === "weekly" ? t("Weekly") : row.window ?? ""
+  const value = row.percent
+  if (value === null) return (label + "  —").trim()
+  const filled = Math.round(value / 12.5)
+  const bar = "━".repeat(filled) + "┄".repeat(8 - filled)
+  return (label + "  " + bar + "  " + Math.round(value) + "%").trim()
+}
+
+/** The CLI owns sign-in. The profile name is a display label, never a command argument or directory. */
+export function signInCommand(account: ProviderAccount, directory: string, setting: unknown): TaskTerminalSpec {
+  const codex = account.provider === "codex"
+  const program = typeof setting === "string" && setting ? setting : account.provider
+  if (program !== account.provider && !isAbsolute(program)) throw new Error(t("expected {0}", account.provider))
+  const env: Record<string, string | null> = {}
+  for (const key of [
+    "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_VERTEX",
+  ]) env[key] = null
+  env[codex ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"] = directory
+  return {
+    name: providers[account.provider] + " · " + account.label,
+    command: codex ? [program, "login"] : [program, "auth", "login"],
+    cwd: directory, env, focus: true,
+  }
+}
+
+export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: ModelUsage[]): void {
+  const pick = (title: string, items: Item[]) => pickMenu(host, title, items)
+  const open = () => showAccounts(host, store, usage)
+  const accounts = store.list()
+  const rows: Item[] = []
+  for (const provider of ["codex", "claude"] as const) {
+    const name = providers[provider]
+    const current = store.active(provider)
+    const profiles = accounts.filter(account => account.provider === provider)
+    const add = () => host.input(t("Account name"), async label => {
+      const account = store.add(provider, label)
+      actions(account)
+    })
+    function actions(account?: ProviderAccount): void {
+      const items: Item[] = []
+      const label = name + " · " + (account?.label ?? t("System default"))
+      if (account) items.push({ label: t("Sign In"), run: () => host.signIn(account) })
+      items.push({ label: t("Use for New Chats"), run: () => host.activate(provider, account) })
+      items.push({ label: "+  " + t("Add Account"), run: add })
+      if (account) {
+        items.push({ label: t("Rename"), run: () => host.input(t("Account name"), async value => {
+          store.rename(account.id, value)
+          host.changed()
+          open()
+        }) })
+        items.push({ label: t("Remove Account"), run: () => pick(t("Remove {0} from the list? The local profile will be kept.", account.label), [
+          { label: t("Cancel"), run: open },
+          { label: t("Remove Account"), run: () => { store.remove(account.id); host.changed(); open() } },
+        ]) })
+      }
+      pick(label, items)
+    }
+    for (const account of [undefined, ...profiles]) {
+      const active = account?.id === current?.id
+      const quotas = usage.filter(item => providerName(item.name) === name && item.accountId === account?.id)
+      const label = account?.label ?? t("System default")
+      rows.push({
+        label: (active ? "●  " : "   ") + name + "  ·  " + label,
+        detail: active ? t("Active") : undefined, keys: quotas[0] && meter(quotas[0]), run: () => actions(account),
+      })
+      for (const row of quotas.slice(1)) rows.push({ label: "    " + name, keys: meter(row), run: () => actions(account) })
+    }
+    rows.push({ label: "+  " + name + "  ·  " + t("Add Account"), detail: String(profiles.length), run: add })
+  }
+  const names = new Set([...usageOnly, ...usage.filter(row => !row.accountId).map(row => providerName(row.name))])
+  for (const name of names) {
+    if (name === "Codex" || name === "Claude") continue
+    const quotas = usage.filter(item => providerName(item.name) === name && !item.accountId)
+    for (const row of quotas.length ? quotas : [null]) {
+      const agy = name === "Antigravity"
+      rows.push({
+        label: name, detail: agy ? t("System default") : t("Usage only"), keys: row ? meter(row) : "—",
+        run: agy ? () => pick("Antigravity", [
+          { label: t("Refresh"), run: host.antigravityUsage },
+          { label: t("Sign In"), detail: t("System default"), run: host.antigravityLogin },
+        ]) : host.refresh,
+      })
+    }
+  }
+  rows.push({ label: "↻  " + t("Refresh"), run: host.refresh })
+  pick(t("Search providers and accounts"), rows)
+}

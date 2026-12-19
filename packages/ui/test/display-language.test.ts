@@ -255,8 +255,7 @@ describe("display language", () => {
 
   test("choosing the language in use again after a Cancel puts it back in argv.json", async () => {
     const { t, argv } = await setup("ko")
-    const explorer = upper(message("ko", "Explorer"))
-    await until(t, (f) => f.includes(explorer), "the Korean window")
+    await until(t, (f) => f.includes(message("ko", "What would you like to work on?")), "the Korean chat workspace")
     const question = message("ko", "To change the display language, vstui needs to restart.")
     const choose = async (id: string) => {
       t.mockInput.pressKey("F1")
@@ -286,7 +285,7 @@ describe("display language", () => {
 
   test("choosing the language in use changes nothing", async () => {
     const { t, argv } = await setup("en")
-    await until(t, (f) => f.includes("EXPLORER"), "the window")
+    await until(t, (f) => f.includes("Claude Code"), "the chat workspace")
     t.mockInput.pressKey("F1")
     await type(t, "Configure Display Language")
     t.mockInput.pressEnter()
