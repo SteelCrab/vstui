@@ -35,9 +35,8 @@ Chat with coding agents, review Git changes and edit files in your terminal.
 - [Rust](https://www.rust-lang.org/tools/install), stable toolchain (the crates use edition 2024).
 - git, for Source Control.
 - ssh, for Remote-SSH.
-- A terminal with true color. Recommended:
-  - The **Kitty keyboard protocol** (Ghostty, Kitty, WezTerm, foot, …). Keys such as Ctrl+Shift+P, Ctrl+, and Ctrl+\` need it. Without it, press F1: the Command Palette runs every command.
-  - **Kitty graphics or Sixel** for large icons and Markdown images. Chat uses multi-row symbols in text-only terminals.
+- A true-color terminal with **Kitty graphics**. On startup vstui checks for a reply to a graphics query. Sixel alone cannot start the interactive workspace.
+  - The **Kitty keyboard protocol** enables shortcuts such as Ctrl+Shift+P and `Ctrl+,`. The chat menu also opens with Tab.
   - A **Nerd Font**, for the icons in the status bar. Without one, set `VSTUI_ICONS=unicode`.
 - Optional: language servers and debug adapters on your PATH.
 
@@ -93,7 +92,9 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 - The host is what `ssh` takes: `user@host` or a `Host` of your SSH config.
 - ssh must log in without a password prompt (a key or an SSH agent).
 - Without a remote folder, the remote home folder opens.
-- vstui copies its `vstui-server` to `~/.vstui/bin/vstui-server` on the host when it is missing or has another version. This works when the host has the same OS and CPU type as your machine. Otherwise, put a matching build at that path (setting `remote.SSH.serverPath`).
+- With `remote.SSH.installServer` on, vstui installs a missing or outdated server at `remote.SSH.serverPath` (default `~/.vstui/bin/vstui-server` on the host). A matching OS and CPU use the local server binary.
+- If the host uses a different platform, you can prepare a trusted build of the same version on **your local machine**. Use `~/.vstui/servers/linux-arm64/vstui-server` for Linux `aarch64`, or `~/.vstui/servers/linux-x64/vstui-server` for Linux `x86_64`. Use an executable file you own, with no symbolic links in the path below your home folder. vstui checks its ELF header and runs `--version` on the host before replacing the server.
+- For other platforms, or with automatic installation off, place the matching executable at `remote.SSH.serverPath` on the host yourself.
 - In the app, use **Remote-SSH: Connect to Host...** in the Command Palette, or click the remote icon at the left of the status bar.
 
 ## Usage
@@ -104,11 +105,48 @@ Opening a folder puts the cursor in chat. Pass a file path to open the editor or
 - **Navigate** with Tab in chat, then the arrow keys and Enter. The left sidebar stays visible in chat, Git and the change viewer. Click an icon or hover to see its name.
 - **Review Git changes** with Enter on a file. N and P move between changes and Esc takes you back. In the file list, Space toggles staging and Tab focuses the commit message.
 
-Each local project has its own chat tabs and drafts. Click **+** in the header and choose **New Chat** or **Terminal**. The terminal opens in the workspace. Use `>_` to switch between the shell and your draft. The close button hides the terminal without ending its shell. Type `exit` in the shell to end it. Ctrl+N and the sidebar's new chat button still start a chat directly. Ctrl+PageUp and Ctrl+PageDown switch chat tabs. Ctrl+W asks before closing a chat with messages or a draft. Only one agent can run at a time.
+Click **+** to start a chat, open a shell or read Markdown. In chat, Ctrl+N starts a conversation, Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W asks before discarding messages or a draft.
 
-Use the split button next to **+**, or choose **Tab > Tabs > Split Chat**, to put a second chat above, below, left or right of the focused chat. Click a pane to type there. Choose a direction again to move the other chat, or **Single View** to collapse the split. `Ctrl+\` toggles automatic splitting. If space runs out, the panes change orientation or only the focused chat is shown. Widen or enlarge the window to restore the split.
+- Enter sends the message. Shift+Enter, Alt+Enter and Ctrl+J insert a line break. Use Ctrl+J if the terminal sends Shift+Enter as Enter.
+- Drag across a reply to select text and press Ctrl+C to copy it. Hover over a message for **Copy** and **Add to Chat**. Copy keeps the original Markdown when nothing is selected. Add to Chat appends editable text to your draft.
+- Click a local file link or a code span such as `src/main.ts:12` to open it. Text files open read-only with line numbers. In a graphics terminal, chat previews static SVG, PNG, JPEG, WebP and the first frame of GIF. Click a thumbnail to enlarge it. Ctrl+P toggles SVG source. The viewer skips external images, binary documents and unsafe SVG content.
+- Click a web link to review the destination, then open it or copy the address. When a tool returns a screenshot through Codex or Claude Code, click its preview to enlarge it. Each chat keeps up to four recent captures in memory, up to 10 MiB combined. The images are omitted from saved history.
+- Open the file tree with `/tree` or Ctrl+Shift+E. Use `/search` or Ctrl+Shift+F to search project text. Ctrl+L returns to chat.
+- `/parallel inspect parsing | review tests` runs two to four tasks concurrently using the current Codex or Claude Code profile. Each worker starts a separate session with read-only tools. A single goal starts two complementary investigations. You get each report in task order.
+- `/orchestrate fix keyboard navigation` runs the investigations and passes their reports to the current chat for verification and action under its normal approval policy. Workers receive the task and workspace access. They do not receive attachments, the active editor or chat history. Each worker and the final step use separate model requests. Esc or `/stop` stops the group. If a worker fails, successful reports stay visible and no final action starts.
+- `/clear` starts a fresh session with the same account and model options and keeps the previous chat in **Chats**. `/compact` asks the current agent for a summary, which can incur model usage. On success the next request starts a new session with the summary. The transcript stays visible. Enable **Restored Messages** in **Settings > Context** before compressing a restored chat. `/copy` copies the last reply, `/tools` toggles tool details and `/stop` cancels a running turn.
+- **Rename a chat** with `/rename` or the pencil in **Chats** (Ctrl+R). You can also right-click a chat or terminal tab, or its entry in the sidebar. Enter saves a single line of up to 256 characters. Esc or an empty name keeps the current title. The tab and sidebar update together. Local chat titles persist across restarts and stay out of agent prompts.
+- **Markdown** opens a file picker. Choose **+ Markdown** to create a document. Ctrl+O opens the outline. Enter opens the editor, Ctrl+P switches between source and preview, and Ctrl+S saves. Esc closes the document and asks about unsaved changes. From chat, Ctrl+P also opens Markdown files in this reader.
+- **Attachments** opens directly above the paperclip. Attach up to four UTF-8 text files per message, 32 KiB each and 64 KiB combined. You can review the names and cancel before sending file contents. Select a local file, paste its path or use **Paste Image** on macOS. Claude Code and Codex accept up to four PNG, JPEG, GIF or WebP files per message, up to 5 MiB each. Check the attachment list before sending. Files are sent to the selected agent, including when it runs on a remote host.
 
-Click the **project name** or choose **Projects** in the Tab menu. The small panel icon next to the name or Ctrl+B toggles the detailed sidebar. It lists recent projects and open conversations. The icon rail stays visible. Choose the current folder to rename it or set its icon. Choose **Open Folder** to add a local project. The list and icons live in `projects.json` beside your settings. Up to 32 chats per project stay in memory until you quit. Returning to a folder restores its transcripts and drafts and starts a fresh CLI session.
+Type `/` in an empty composer to see up to five suggestions directly above it. Keep typing a command or its translated name to filter the list. Use the arrow keys and Enter, or scroll and click. Esc dismisses suggestions and keeps your text, clearing a lone slash. Paths such as `/tmp/file.txt` and unknown commands stay editable.
+
+Click the monitor icon beside Git on the sidebar or Dock, choose **Host** from the Tab menu, or enter `/host` to switch between **Local Machine** and **Remote-SSH**. Choose **Quit** in the menu, type `/quit` or press Ctrl+Q to exit. In a shell, `exit` closes just that terminal.
+
+- Click the model name or enter `/model` to search providers and models. Tab switches providers. Enter a model ID manually if needed. The selected row shows the model's advertised default effort when available. Leave the slider at **Default** to keep the CLI's own settings.
+  - The local Codex profile determines which [effort levels](https://learn.chatgpt.com/docs/config-file/config-reference) appear, including Max and Ultra. Use the mode buttons to select Max, Ultra or Persistent. If the current model lacks that mode, select a compatible model from the filtered list. On supported models, **∞** also selects [Persistent mode](https://learn.chatgpt.com/docs/long-running-work). It can run longer and use substantially more tokens.
+  - [Claude effort](https://code.claude.com/docs/en/model-config) goes up to Max. The lightning button enables Fast on supported Codex and [Claude models](https://code.claude.com/docs/en/fast-mode). Fast may cost more.
+- Use `/agent` or `/model` to switch within the current tab. The transcript and draft stay visible. Changing the provider or account starts a fresh session. To share earlier text, review and enable **Restored Messages** in **Settings > Context**.
+- The shield or `/approval` changes the current chat's permission mode. **Ask for Approval** confirms each turn and blocks interactive tool prompts. **Approve for Me** uses the provider's own automatic approval mode. **Full Access** asks before each unrestricted turn. The CLI must support the selected options. A change of approval mode starts a new CLI session.
+- The **Context** ring and `/context` show context size. The ring shows a percentage when the agent reports both usage and the context limit. A dashed ring means the percentage is unavailable.
+  - In **Settings > Context**, choose whether to include the active file if file sharing is enabled in settings. After reopening a chat, you can preview the last 12 messages, up to 12,000 characters, and include them once in the next request. This option is off by default.
+- On a local Mac, use Ctrl+Space in chat or a search field to switch between enabled Korean and English input sources. If the shortcut is intercepted, choose **Switch Korean / English** from the Tab menu.
+- On macOS, click the microphone or enter `/voice` to record. Press again to stop, or Esc to cancel. On-device recognition inserts an editable draft and stops after 55 seconds. Install Xcode Command Line Tools and allow microphone and speech recognition access. The speech language follows the UI and must be available on device.
+
+**One terminal tab, multiple shells.** Choose **+ > Terminal** to open a shell in the shared terminal tab. The chat draft and pane layout stay in place. Use **+** on the session strip or Ctrl+Shift+\` to add another shell.
+
+- Click a numbered name to switch shells. **▾** lists every session, including names that no longer fit. You can also scroll over the strip, use Ctrl+Tab or Ctrl+PageDown to move forward, and Ctrl+Shift+Tab or Ctrl+PageUp to move back.
+- **✎** renames the selected shell. **⊗** asks before ending it. **×** hides the group while shells keep running. Click `>_` to return. Ending the last shell brings back your previous pane and draft.
+
+Use the split button next to **+** to add a pane on the left, right, top or bottom. Choose **Terminal** to put a shell beside a chat. In a running terminal, choosing a direction keeps that shell alive and adds another. Click a pane to focus it. Drag a horizontal or vertical divider to resize adjacent panes. Use **Add Pane**, **Split Ratio** and **Single View** to arrange up to eight panes. Smaller windows temporarily fit fewer panes.
+
+**Settings > Layouts** saves, restores, replaces and removes named arrangements. The last layout reopens automatically for each local project. It includes tab order, split positions, ratios, selected tab and sidebar state. Restored terminal panes wait for a click or Enter to start a fresh shell.
+
+Click the **project name** or choose **Projects** from the Tab menu. The panel icon or Ctrl+B shows conversations under each project. Turn off **Settings > Group Chats by Project** to show the lists separately. Select a project to rename it, choose from 32 icons and 12 colors, or enter a custom symbol and hex color. These choices live in `projects.json` beside your settings.
+
+Click the arrow next to a project to see its conversations. Selecting a conversation opens that project and focuses the chosen chat. With the sidebar focused, use the left and right arrows to collapse and expand projects. Turn off **Settings > Group Chats by Project** to keep projects and chats in separate lists.
+
+Local chat history and drafts persist across restarts. Private JSON files in `history/` hold up to 32 conversations per project, with a 1 MiB limit. Older messages may be shortened to retain the first prompt and most recent replies. Treat these files as sensitive local text. Closing a chat removes it from history. The separate `layouts/` files contain no messages. Tool logs, shell output, image bytes and live CLI sessions are excluded. Reopening a project starts a new agent session.
 
 ### Accounts and usage
 
@@ -129,15 +167,19 @@ Use `accountId` for a named profile and `resetsAt` for the reset time in Unix se
 
 On a local Mac with Orca installed and Accessibility permission enabled, select **Computer Use** from Tab. Choose an open browser or app, its window and a control. Review each click or text change before confirming. **Attach to Chat** previews a short list of control labels for your draft. Review it before sending and avoid entering secrets.
 
-### Customize Chat
+### Themes, fonts and Dock
 
-In chat or Git, click the sidebar gear, press Ctrl+, or choose **Tab > Settings**. Click an item or use the arrow keys and Enter. Esc and clicks outside the popup dismiss it. **Open Settings** opens the full settings editor.
+Click the sidebar gear, press Ctrl+, or choose **Tab > Settings**. **Advanced Settings** lets you search, change and reset user or project settings in a popup. Esc returns to your work.
 
-Terminals with Kitty graphics or Sixel can display a large welcome title, rounded buttons and a graphical settings popup. Other terminals use text controls. Set `showQuickActions` to `false` in the theme's `appearance` or in `workbench.chatAppearance` to hide the welcome shortcuts.
+In **Font**, select an installed family and a size from 85% to 120% for chat messages, the composer, graphical controls, the palette and settings. The Korean interface and lines containing Hangul use the workspace font by default. Markdown code, selected rows, the character under the cursor and plain text mode use the terminal font. Set `showQuickActions` to `false` to hide welcome shortcuts.
 
-Choose **Customize Chat** in Settings. Click a value to preview it, or use Up and Down to choose a row and Left and Right to change it. Enter saves, Esc cancels and Default previews the original layout. Sidebar icons start at four columns by two rows. The last row switches between A (line), B (solid), C (duo), D (puppy), E (cat, the default) and F (folded ear).
+Use **Settings > Dock** to enable the bottom Dock and adjust icon size, spacing and alignment. `/dock` toggles it. The project and chat sidebar remains available with Ctrl+B. Only Cat and Folded keep mascot shapes in the navigation bar. Other themes retain their home artwork.
 
-**Theme Presets** previews each style in light and dark. Enter saves a personal JSON theme. **Color Theme** lists the two base themes and your saved themes. **Theme JSON** opens a theme for editing. See [theme settings](docs/themes/README.md) and [a sample theme](docs/themes/daylight.json).
+**Theme Colors** previews 14 palettes while preserving the current theme's layout, icons and font. Gray and Black support light and dark themes. Black uses a pure black background in dark mode. Enter saves a separate theme and Esc cancels.
+
+**Theme Presets** shows icon and color samples for 13 designs, including Bear, Sheep and Liquid Glass, in light and dark. Select a row to preview it. Enter saves an editable theme. **Color Theme** lists installed themes. **Theme JSON** opens the file for editing. See [theme settings](docs/themes/README.md) and [a sample theme](docs/themes/daylight.json).
+
+**Create Theme with Agent** turns a description into a theme. Review the preview and choose Apply to save, or Esc to cancel.
 
 **Create Icon with Agent** asks your selected CLI to draw a single icon. Pick the control and describe the artwork. Review the 16 by 16 pixel preview, then choose Apply to save a new theme or Esc to cancel. The CLI runs with its configured permissions.
 
@@ -155,7 +197,9 @@ vstui saves these options under `workbench.chatAppearance` in your user settings
 }
 ```
 
-Use `line`, `solid`, `duo`, `puppy`, `cat` or `folded` for the icons, 2 to 4 rows for the size and `top`, `center` or `bottom` for the position. Chat width ranges from 40 to 160 columns. The accent can be `coral`, `blue`, `green`, `violet`, `gold` or a six-digit hex color. High contrast themes keep their own accent.
+To reorder the sidebar or Dock, set `iconOrder` to an array containing `new`, `chats`, `chat`, `git`, `host` and `menu` once each. Older five-button orders keep the last action pinned and gain Host just before it.
+
+Use `line`, `solid`, `duo`, `puppy`, `cat`, `folded`, `coffee`, `penguin`, `crab`, `monkey`, `bear` or `sheep` for the icons, 2 to 4 rows for the size and `top`, `center`, `bottom` or `dock` for the position. Chat width ranges from 40 to 160 columns. The accent can be `coral`, `blue`, `green`, `violet`, `gold` or a six-digit hex color. High contrast themes keep their own accent.
 
 ### Keyboard shortcuts
 
