@@ -638,8 +638,8 @@ fn validate_chat_option(field: &str, value: &Value) -> Result<(), String> {
         "chatAlign" | "dockAlign" => choice(&["left", "center", "right"]),
         "userAlign" => choice(&["left", "right"]),
         "welcomePosition" => choice(&["center", "bottom"]),
-        "showBadge" | "showBranch" | "showProject" | "showMascot" | "showQuickActions" | "showAgentName" | "showPlaceholder" | "showProvider"
-        | "showContext" | "showSendButton" | "userBubble" | "groupChatsByProject" | "showMachines" => match value {
+        "showBadge" | "showBranch" | "showProject" | "showMascot" | "animateMascot" | "showQuickActions" | "showAgentName"
+        | "showPlaceholder" | "showProvider" | "showContext" | "showSendButton" | "userBubble" | "groupChatsByProject" | "showMachines" => match value {
             Value::Bool(_) => Ok(()),
             _ => Err("expected true or false".into()),
         },
@@ -1394,7 +1394,8 @@ mod tests {
             "iconStyles": {"git": "solid", "mark": "puppy", "new": "folded"},
             "iconOrder": ["menu", "new", "git", "chats", "chat"],
             "chatAlign": "left", "userAlign": "right", "welcomePosition": "bottom",
-            "showProject": false, "groupChatsByProject": false, "showBadge": true, "showBranch": false, "showMascot": false, "showQuickActions": true,
+            "showProject": false, "groupChatsByProject": false, "showBadge": true, "showBranch": false,
+            "showMascot": false, "animateMascot": true, "showQuickActions": true,
             "showAgentName": true, "showPlaceholder": false, "showProvider": true, "showMachines": false,
             "showContext": true, "showSendButton": false, "userBubble": false
         });
@@ -1428,6 +1429,7 @@ mod tests {
             ("userAlign", "center", r#"expected "left" or "right""#),
             ("welcomePosition", "right", r#"expected "center" or "bottom""#),
             ("showProject", "false", "expected true or false"),
+            ("animateMascot", "on", "expected true or false"),
             ("groupChatsByProject", "false", "expected true or false"),
             ("showMachines", "on", "expected true or false"),
             ("userBubble", "on", "expected true or false"),

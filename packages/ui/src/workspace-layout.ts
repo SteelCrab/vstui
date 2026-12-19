@@ -27,6 +27,7 @@ export type Appearance = {
   groupChatsByProject: boolean
   showMachines: boolean
   showMascot: boolean
+  animateMascot: boolean
   showQuickActions: boolean
   showAgentName: boolean
   showPlaceholder: boolean
@@ -58,6 +59,7 @@ export const defaults: Appearance = {
   groupChatsByProject: true,
   showMachines: true,
   showMascot: true,
+  animateMascot: true,
   showQuickActions: true,
   showAgentName: false,
   showPlaceholder: true,
@@ -110,6 +112,7 @@ const checks: Record<keyof Appearance, (value: unknown) => boolean> = {
   groupChatsByProject: boolean,
   showMachines: boolean,
   showMascot: boolean,
+  animateMascot: boolean,
   showQuickActions: boolean,
   showAgentName: boolean,
   showPlaceholder: boolean,

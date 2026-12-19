@@ -11,6 +11,7 @@ import type { AgentOptions } from "@vstui/protocol"
 import { chatContext, restoreChatContext } from "./chat-context"
 import { contextLabel, contextRatio, drawContextRing } from "./context-gauge"
 import { glassWelcome } from "./glass-welcome"
+import { catFps, catFrames, catMotionPicker, catRows, catSprite, catWidth, drawPixelCat, paintPixelCat } from "./pixel-cat"
 import { messageIcons, TranscriptSelection } from "./transcript-selection"
 import { paintChatMarkdown } from "./chat-markdown"
 import type { SavedLayout } from "./saved-layouts"
@@ -133,6 +134,7 @@ export class Chat extends AgentsModel {
 
 export class Conversations {
   onboarding?: Onboarding
+  readonly catMotion = catMotionPicker()
   private nextId = 1
   messageOrder = 0
   private custom: string[] = []
@@ -811,7 +813,8 @@ export class ChatWorkspace extends WorkspaceSurface {
   private readonly controls: WorkspaceGraphic
   private readonly attachment: WorkspaceGraphic
   private readonly headline: WorkspaceGraphic
-  private readonly glassMark: WorkspaceGraphic
+  private readonly welcomeArt: WorkspaceGraphic
+  private catFrame = 0
   private readonly messageTools: WorkspaceGraphic
   private readonly timeline: WorkspaceGraphic
   private readonly speakerLabels: WorkspaceGraphic[] = []
@@ -840,7 +843,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     this.attachment = new WorkspaceGraphic(ctx, this, icons.images)
     this.approval = new WorkspaceGraphic(ctx, this, icons.images)
     this.headline = new WorkspaceGraphic(ctx, this, icons.images)
-    this.glassMark = new WorkspaceGraphic(ctx, this, icons.images)
+    this.welcomeArt = new WorkspaceGraphic(ctx, this, icons.images)
     this.actions = new WorkspaceGraphic(ctx, this, icons.images)
     this.mark = new WorkspaceIcon(ctx, this, "mark", icons.images)
     this.send = new WorkspaceIcon(ctx, this, "send", icons.images)
@@ -876,7 +879,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     this.controls.dispose()
     this.approval.dispose()
     this.headline.dispose()
-    this.glassMark.dispose()
+    this.welcomeArt.dispose()
     this.messageTools.dispose()
     this.timeline.dispose()
     for (const label of this.speakerLabels) label.dispose()
@@ -888,15 +891,20 @@ export class ChatWorkspace extends WorkspaceSurface {
     super.destroySelf()
   }
 
+  protected override onAnimationTick(_deltaTime: number, ticks: number): void {
+    this.catFrame = (this.catFrame + ticks) % catFrames
+  }
+
   protected override renderSelf(buf: OptimizedBuffer): void {
     this.hits = []
     if (this.width < 4 || this.height < 1) {
+      this.animationFps = undefined
       this.releaseThumbnails()
       this.typography.finish()
       this.edges.finish()
       this.glass?.hide()
       this.headline.hide()
-      this.glassMark.hide()
+      this.welcomeArt.hide()
       this.messageTools.hide()
       this.timeline.hide()
       for (const label of this.speakerLabels) label.hide()
@@ -964,13 +972,27 @@ export class ChatWorkspace extends WorkspaceSurface {
     const markInk = palette["chat.mark"] ?? this.accent
     const visibleMark = welcome && this.unobstructed(markX, markY, 12, 5)
     const glassTile = glass && !currentTheme().icons.mark && !a.iconStyles?.mark && style === "line"
-    const glassIcon = visibleMark && glassTile
-      ? this.glassMark.draw(markX, markY, 12, 5, markInk + glass, (ctx, width, height) => {
-          glassWelcome(ctx, width, height, markInk, glass)
-        }, background)
-      : this.glassMark.hide()
-    if (visibleMark && !glassIcon) this.mark.draw(buf, markX, markY, markInk, background)
-    else this.mark.hide()
+    const catX = x + Math.floor((w - catWidth) / 2)
+    const catY = Math.max(this.y, markY - 1)
+    const animate = visibleMark && a.animateMascot && style === "cat" && !currentTheme().icons.mark
+      && currentTheme().type !== "hc" && w >= catWidth && this.unobstructed(catX, catY, catWidth, catRows)
+    this.animationFps = animate ? catFps : undefined
+    if (animate) {
+      const sprite = catSprite(this.sessions.catMotion(chat), this.catFrame)
+      const painted = this.welcomeArt.draw(markX, markY, 12, 5, sprite, (ctx, width, height) => {
+        paintPixelCat(ctx, width, height, sprite)
+      }, background)
+      if (!painted) drawPixelCat(buf, catX, catY, bg, sprite)
+      this.mark.hide()
+    } else {
+      const glassIcon = visibleMark && glassTile
+        ? this.welcomeArt.draw(markX, markY, 12, 5, markInk + glass, (ctx, width, height) => {
+            glassWelcome(ctx, width, height, markInk, glass)
+          }, background)
+        : this.welcomeArt.hide()
+      if (visibleMark && !glassIcon) this.mark.draw(buf, markX, markY, markInk, background)
+      else this.mark.hide()
+    }
     let speakers = 0
     let toolsVisible = false
     let messageHint = ""
