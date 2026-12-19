@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui 使用 VS Code 的命令名称，以及它在 Linux 和 Windows 上的默�
 | 展开选择 | Shift+Alt+Right | Expand Selection |
 | 收起选择 | Shift+Alt+Left | Shrink Selection |
 | 格式化选定内容 | Ctrl+K Ctrl+F | Format Selection |
+| 将活动文件与其他文件比较... |  | File: Compare Active File With... |
+| 将活动文件与已保存的文件比较 | Ctrl+K D | File: Compare Active File with Saved |
+| 选择以进行比较 |  | File: Select for Compare |
+| 与已选项进行比较 |  | File: Compare with Selected |
+| 转到下一处更改 | F7 | Go to Next Change |
+| 转到上一处更改 | Shift+F7 | Go to Previous Change |
+| 切换内联视图 | Tab | Diff Editor: Toggle Inline View |
+| 打开文件 | Enter | Git: Open File |
 | 在上方或下方添加光标 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | 折叠、展开代码块 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | 全部折叠、全部展开 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui 使用 VS Code 的命令名称，以及它在 Linux 和 Windows 上的默�
 在 Go to File 中，输入 `>` 可以查看命令，输入 `@` 可以查看文件中的符号。
 
 在 Go to File 中输入 `#` 可在整个工作区搜索符号。单击行旁的灯泡可打开快速修复菜单。对其他文件的文本更改会显示在未保存的选项卡中。创建、重命名和删除文件会立即生效。
+
+在源代码管理中，打开更改可比较索引与工作树，包括未保存的编辑。打开暂存的更改可比较 HEAD 与索引。比较视图为只读。按 Enter 在编辑器中打开所选行。每侧最多支持 2 MiB、100,000 行 UTF-8 文本。`∅` 表示文件末尾没有换行符。
 
 ## 配置
 
@@ -179,6 +190,10 @@ vstui 读取 VS Code 的文件格式（带注释的 JSON）。
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

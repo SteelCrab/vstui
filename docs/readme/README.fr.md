@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui utilise les noms de commandes de VS Code et ses touches par défaut pour L
 | Étendre la sélection | Shift+Alt+Right | Expand Selection |
 | Réduire la sélection | Shift+Alt+Left | Shrink Selection |
 | Mettre en forme la sélection | Ctrl+K Ctrl+F | Format Selection |
+| Comparer le fichier actif avec... |  | File: Compare Active File With... |
+| Comparer le fichier actif avec la version enregistrée | Ctrl+K D | File: Compare Active File with Saved |
+| Sélectionner pour comparer |  | File: Select for Compare |
+| Comparer avec la sélection |  | File: Compare with Selected |
+| Aller à la modification suivante | F7 | Go to Next Change |
+| Aller à la modification précédente | Shift+F7 | Go to Previous Change |
+| Basculer la vue en ligne | Tab | Diff Editor: Toggle Inline View |
+| Ouvrir le fichier | Enter | Git: Open File |
 | Ajouter un curseur au-dessus ou en dessous | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Plier, déplier un bloc | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Plier tout, déplier tout | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui utilise les noms de commandes de VS Code et ses touches par défaut pour L
 Dans Go to File, tapez `>` pour les commandes et `@` pour les symboles du fichier.
 
 Dans Go to File, tapez `#` pour chercher un symbole dans tout l’espace de travail. Cliquez sur l’ampoule à côté d’une ligne pour ouvrir les corrections rapides. Les modifications de texte dans d’autres fichiers apparaissent dans des onglets non enregistrés. La création, le renommage et la suppression de fichiers sont immédiats.
+
+Dans le contrôle de code source, les modifications comparent l’index à l’arbre de travail, y compris les modifications non enregistrées. Les modifications indexées comparent HEAD à l’index. La comparaison est en lecture seule. Appuyez sur Entrée pour modifier la ligne sélectionnée. Chaque côté accepte au maximum 2 Mio et 100 000 lignes de texte UTF-8. `∅` signale l’absence de saut de ligne final.
 
 ## Configuration
 
@@ -179,6 +190,10 @@ Un exemple de `settings.json` :
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

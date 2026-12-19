@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui usa i nomi dei comandi di VS Code e i suoi tasti predefiniti per Linux e W
 | Espandi selezione | Shift+Alt+Right | Expand Selection |
 | Riduci selezione | Shift+Alt+Left | Shrink Selection |
 | Formatta selezione | Ctrl+K Ctrl+F | Format Selection |
+| Confronta file attivo con... |  | File: Compare Active File With... |
+| Confronta file attivo con la versione salvata | Ctrl+K D | File: Compare Active File with Saved |
+| Seleziona per il confronto |  | File: Select for Compare |
+| Confronta con la selezione |  | File: Compare with Selected |
+| Vai alla modifica successiva | F7 | Go to Next Change |
+| Vai alla modifica precedente | Shift+F7 | Go to Previous Change |
+| Attiva o disattiva visualizzazione in linea | Tab | Diff Editor: Toggle Inline View |
+| Apri file | Enter | Git: Open File |
 | Aggiungere un cursore sopra o sotto | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Ridurre, espandere un blocco | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Riduci tutto, espandi tutto | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui usa i nomi dei comandi di VS Code e i suoi tasti predefiniti per Linux e W
 In Go to File, digita `>` per i comandi e `@` per i simboli del file.
 
 In Go to File digita `#` per cercare simboli nell’intera area di lavoro. Fai clic sulla lampadina accanto alla riga per aprire le correzioni rapide. Le modifiche al testo di altri file appaiono in schede non salvate. La creazione, la ridenominazione e l’eliminazione dei file sono immediate.
+
+Nel controllo del codice sorgente, le modifiche confrontano l’indice con l’albero di lavoro, incluse le modifiche non salvate. Le modifiche preparate confrontano HEAD con l’indice. Il confronto è in sola lettura. Premi Invio per modificare la riga selezionata. Ogni lato ammette fino a 2 MiB e 100.000 righe di testo UTF-8. `∅` indica che manca il ritorno a capo finale.
 
 ## Configurazione
 
@@ -179,6 +190,10 @@ Un esempio di `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

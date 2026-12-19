@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ O vstui usa os nomes de comando do VS Code e as teclas padrão dele para Linux e
 | Expandir Seleção | Shift+Alt+Right | Expand Selection |
 | Reduzir Seleção | Shift+Alt+Left | Shrink Selection |
 | Formatar Seleção | Ctrl+K Ctrl+F | Format Selection |
+| Comparar arquivo ativo com... |  | File: Compare Active File With... |
+| Comparar arquivo ativo com o salvo | Ctrl+K D | File: Compare Active File with Saved |
+| Selecionar para comparação |  | File: Select for Compare |
+| Comparar com o selecionado |  | File: Compare with Selected |
+| Ir para a próxima alteração | F7 | Go to Next Change |
+| Ir para a alteração anterior | Shift+F7 | Go to Previous Change |
+| Alternar exibição embutida | Tab | Diff Editor: Toggle Inline View |
+| Abrir arquivo | Enter | Git: Open File |
 | Adicionar um cursor acima ou abaixo | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Dobrar, desdobrar um bloco | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Dobrar tudo, desdobrar tudo | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ O vstui usa os nomes de comando do VS Code e as teclas padrão dele para Linux e
 Em Go to File, digite `>` para comandos e `@` para os símbolos do arquivo.
 
 Em Go to File, digite `#` para pesquisar símbolos no espaço de trabalho. Clique na lâmpada ao lado da linha para abrir as correções rápidas. As alterações de texto em outros arquivos aparecem em guias não salvas. A criação, a renomeação e a exclusão de arquivos são imediatas.
+
+No controle do código-fonte, Alterações compara o índice com a árvore de trabalho e inclui edições não salvas. Alterações preparadas compara HEAD com o índice. A comparação é somente leitura. Pressione Enter para editar a linha selecionada. Cada lado aceita até 2 MiB e 100.000 linhas de texto UTF-8. `∅` indica que falta a quebra de linha final.
 
 ## Configuração
 
@@ -179,6 +190,10 @@ Um exemplo de `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

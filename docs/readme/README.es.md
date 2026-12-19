@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui usa los nombres de comando de VS Code y sus teclas predeterminadas para Li
 | Expandir selección | Shift+Alt+Right | Expand Selection |
 | Reducir selección | Shift+Alt+Left | Shrink Selection |
 | Dar formato a la selección | Ctrl+K Ctrl+F | Format Selection |
+| Comparar archivo activo con... |  | File: Compare Active File With... |
+| Comparar archivo activo con el guardado | Ctrl+K D | File: Compare Active File with Saved |
+| Seleccionar para comparar |  | File: Select for Compare |
+| Comparar con el seleccionado |  | File: Compare with Selected |
+| Ir al cambio siguiente | F7 | Go to Next Change |
+| Ir al cambio anterior | Shift+F7 | Go to Previous Change |
+| Alternar vista en línea | Tab | Diff Editor: Toggle Inline View |
+| Abrir archivo | Enter | Git: Open File |
 | Añadir un cursor encima o debajo | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Plegar, desplegar un bloque | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Plegar todo, desplegar todo | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui usa los nombres de comando de VS Code y sus teclas predeterminadas para Li
 En Go to File, escriba `>` para los comandos y `@` para los símbolos del archivo.
 
 En Go to File, escribe `#` para buscar símbolos en toda el área de trabajo. Pulsa la bombilla junto a la línea para abrir las correcciones rápidas. Los cambios de texto en otros archivos aparecen en pestañas sin guardar. La creación, el cambio de nombre y la eliminación de archivos son inmediatos.
+
+En Control de código fuente, Cambios compara el índice con el árbol de trabajo, incluidos los cambios sin guardar. Cambios preparados compara HEAD con el índice. La comparación es de solo lectura. Pulse Enter para editar la línea seleccionada. Cada lado admite hasta 2 MiB y 100 000 líneas de texto UTF-8. `∅` indica que falta el salto de línea final.
 
 ## Configuración
 
@@ -179,6 +190,10 @@ Un ejemplo de `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

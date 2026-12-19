@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui verwendet die Befehlsnamen von VS Code und dessen Standardtasten für Linu
 | Auswahl erweitern | Shift+Alt+Right | Expand Selection |
 | Auswahl verkleinern | Shift+Alt+Left | Shrink Selection |
 | Auswahl formatieren | Ctrl+K Ctrl+F | Format Selection |
+| Aktive Datei vergleichen mit... |  | File: Compare Active File With... |
+| Aktive Datei mit gespeicherter Version vergleichen | Ctrl+K D | File: Compare Active File with Saved |
+| Für Vergleich auswählen |  | File: Select for Compare |
+| Mit Auswahl vergleichen |  | File: Compare with Selected |
+| Zur nächsten Änderung wechseln | F7 | Go to Next Change |
+| Zur vorherigen Änderung wechseln | Shift+F7 | Go to Previous Change |
+| Inlineansicht umschalten | Tab | Diff Editor: Toggle Inline View |
+| Datei öffnen | Enter | Git: Open File |
 | Cursor oberhalb oder unterhalb hinzufügen | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Einen Block falten, auffalten | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Alle falten, alle auffalten | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ vstui verwendet die Befehlsnamen von VS Code und dessen Standardtasten für Linu
 Geben Sie in Go to File `>` für Befehle und `@` für die Symbole der Datei ein.
 
 Mit `#` in Go to File suchen Sie im ganzen Arbeitsbereich nach Symbolen. Ein Klick auf die Glühbirne neben einer Zeile öffnet die schnelle Problembehebung. Textänderungen in anderen Dateien erscheinen in ungespeicherten Registerkarten. Dateien werden sofort erstellt, umbenannt oder gelöscht.
+
+Die Quellcodeverwaltung vergleicht bei Änderungen den Index mit dem Arbeitsverzeichnis, bei bereitgestellten Änderungen HEAD mit dem Index. Die Arbeitskopie enthält nicht gespeicherte Änderungen. Der Vergleich ist schreibgeschützt. Die Eingabetaste öffnet die ausgewählte Zeile im Editor. Pro Seite sind maximal 2 MiB und 100.000 Zeilen UTF-8-Text erlaubt. `∅` kennzeichnet einen fehlenden abschließenden Zeilenumbruch.
 
 ## Konfiguration
 
@@ -179,6 +190,10 @@ Ein Beispiel für `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

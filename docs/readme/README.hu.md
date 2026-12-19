@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-bi
 | Kijelölés bővítése | Shift+Alt+Right | Expand Selection |
 | Kijelölés szűkítése | Shift+Alt+Left | Shrink Selection |
 | Kijelölés formázása | Ctrl+K Ctrl+F | Format Selection |
+| Aktív fájl összehasonlítása ezzel... |  | File: Compare Active File With... |
+| Aktív fájl összehasonlítása a mentett változattal | Ctrl+K D | File: Compare Active File with Saved |
+| Kijelölés összehasonlításhoz |  | File: Select for Compare |
+| Összehasonlítás a kijelölttel |  | File: Compare with Selected |
+| Ugrás a következő módosításra | F7 | Go to Next Change |
+| Ugrás az előző módosításra | Shift+F7 | Go to Previous Change |
+| Beágyazott nézet váltása | Tab | Diff Editor: Toggle Inline View |
+| Fájl megnyitása | Enter | Git: Open File |
 | Kurzor hozzáadása fölé vagy alá | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Blokk összecsukása, kibontása | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Az összes összecsukása, kibontása | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -153,6 +162,8 @@ A vstui a VS Code parancsneveit és annak alapértelmezett Linux- és Windows-bi
 A Go to File-ban írja be a `>` jelet a parancsokhoz és a `@` jelet a fájl szimbólumaihoz.
 
 A Go to File mezőben a `#` jellel a teljes munkaterület szimbólumai között kereshet. A gyorsjavításokhoz kattintson a sor melletti villanykörtére. Más fájlok szöveges módosításai mentetlen lapokon jelennek meg. A fájlok létrehozása, átnevezése és törlése azonnal érvénybe lép.
+
+A verziókövetőben a módosítások az indexet a munkafával hasonlítják össze, a nem mentett szerkesztéseket is beleértve. Az előkészített módosítások a HEAD és az index közötti eltéréseket mutatják. Az összehasonlítás csak olvasható. Az Enter megnyitja a kijelölt sort szerkesztésre. Oldalanként legfeljebb 2 MiB és 100 000 sor UTF-8 szöveg jeleníthető meg. A `∅` a záró sortörés hiányát jelzi.
 
 ## Konfiguráció
 
@@ -179,6 +190,10 @@ Egy példa `settings.json` fájl:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,

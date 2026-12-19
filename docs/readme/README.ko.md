@@ -68,6 +68,7 @@ vstui                    # the current folder
 vstui ~/projects/app     # a folder
 vstui src/main.rs        # a file and its folder
 vstui --locale ja        # the UI in Japanese for this run
+vstui --diff old.rs new.rs
 vstui --help
 ```
 
@@ -132,6 +133,14 @@ vstui는 VS Code의 명령 이름과, Linux 및 Windows용 기본 키(Ctrl 사�
 | 선택 영역 확장 | Shift+Alt+Right | Expand Selection |
 | 선택 영역 축소 | Shift+Alt+Left | Shrink Selection |
 | 선택 영역 서식 | Ctrl+K Ctrl+F | Format Selection |
+| 활성 파일을 다른 파일과 비교... |  | File: Compare Active File With... |
+| 활성 파일을 저장본과 비교 | Ctrl+K D | File: Compare Active File with Saved |
+| 비교 대상으로 선택 |  | File: Select for Compare |
+| 선택한 파일과 비교 |  | File: Compare with Selected |
+| 다음 변경 내용으로 이동 | F7 | Go to Next Change |
+| 이전 변경 내용으로 이동 | Shift+F7 | Go to Previous Change |
+| 인라인 보기 전환 | Tab | Diff Editor: Toggle Inline View |
+| 파일 열기 | Enter | Git: Open File |
 | 위 또는 아래에 커서 추가 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | 블록 접기, 펼치기 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | 모두 접기, 모두 펼치기 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -155,6 +164,8 @@ Go to File에서 `>`를 입력하면 명령이, `@`를 입력하면 파일의 �
 Go to File에서 `#`을 입력하면 작업 영역 전체의 기호를 검색합니다. 줄 옆의 전구를 클릭하면 빠른 수정 메뉴가 열립니다. 다른 파일의 텍스트 변경은 저장하지 않은 탭에 표시됩니다. 파일 생성, 이름 변경, 삭제는 디스크에 바로 반영됩니다.
 
 `editor.codeActionsOnSave`는 서식 지정과 저장 전에 실행됩니다. 편집기는 작업 목록을 최대 2초 동안 기다리고 이미 시작한 편집은 끝까지 처리합니다. `"explicit"`과 `"always"`는 수동으로 저장할 때마다 실행하며 `"never"`는 해당 작업을 건너뜁니다.
+
+소스 제어에서 변경 내용을 열면 인덱스와 작업 트리를, 스테이징된 변경 내용을 열면 마지막 커밋과 인덱스를 비교합니다. 작업 트리 쪽에는 저장하지 않은 편집도 반영됩니다. 비교 화면은 읽기 전용입니다. Enter를 누르면 선택한 줄을 편집기에서 엽니다. 각 파일은 최대 2 MiB, 100,000줄의 UTF-8 텍스트까지 지원합니다. `∅`는 마지막 줄바꿈이 없다는 표시입니다.
 
 ## 구성
 
@@ -181,6 +192,10 @@ vstui는 VS Code의 파일 형식(주석을 쓸 수 있는 JSON)을 읽습니다
 ```jsonc
 {
   "editor.tabSize": 2,
+  "diffEditor.renderSideBySide": true,
+  "diffEditor.useInlineViewWhenSpaceIsLimited": true,
+  "diffEditor.ignoreTrimWhitespace": true,
+  "git.openDiffOnClick": true,
   "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
   "editor.formatOnType": false,
   "editor.formatOnPaste": false,
