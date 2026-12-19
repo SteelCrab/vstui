@@ -34,7 +34,7 @@ export const mascotPalette: Record<string, string> = {
   f: "#ffe1a9", v: "#fffef1", m: "#ffb096", r: "#f55464", b: "#c48248",
   k: "#201b20", n: "#614a43", u: "#80604e", a: "#b37d57", d: "#d5a477",
   g: "#edc593", h: "#f7dcb5", i: "#ffebd0", t: "#e7ceb4", e: "#d49980",
-  y: "#ffc653", l: "#3eaea2", j: "#89dcdf", q: "#8974cb",
+  y: "#ffc653", l: "#3eaea2", j: "#89dcdf", q: "#8974cb", x: "#ffb1a6",
 }
 
 /** The origin is between the feet. Flip and rotate the entire pose, and

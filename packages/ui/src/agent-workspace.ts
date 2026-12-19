@@ -973,7 +973,7 @@ export class ChatWorkspace extends WorkspaceSurface {
       && currentTheme().type !== "hc" && w >= mascotWidth
     const guideAbove = guide && (!empty || top + 7 >= this.y + this.height)
     const puppy = motionEnabled && style === "puppy" && !questionRows && !queueRows && !guideAbove
-      && (!empty || welcome) ? puppyLayout(this.welcomeArt, !empty, w, top - this.y) : undefined
+      && (!empty || welcome) ? puppyLayout(this.welcomeArt, !empty, top - this.y) : undefined
     // Leave the transcript stationary when a menu temporarily covers the puppy.
     if (puppy && !empty) rows -= puppy.rows
     const showTitle = !games && welcome && a.showPlaceholder && w >= 42 && top >= this.y + 11

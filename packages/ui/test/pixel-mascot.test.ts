@@ -58,7 +58,7 @@ test("each cat has a distinct transparent animation that repeats at the same pha
 
 test("all 25 puppy loops meet at the same resting pose with no jump in position", () => {
   const resting = puppyFrame("wag", 0)
-  const cycles = { 1: new Set<string>(), 2: new Set<string>(), 3: new Set<string>() }
+  const cycles = { 1: new Set<string>(), 3: new Set<string>(), 4: new Set<string>() }
   for (const motion of puppyMotions) {
     const frames = Array.from({ length: puppyFrames }, (_, i) => puppyFrame(motion, i))
     expect(frames[0]).toEqual(resting)
@@ -68,9 +68,11 @@ test("all 25 puppy loops meet at the same resting pose with no jump in position"
       expect(puppyFrame(motion, i + puppyFrames)).toEqual(frame)
     }
     const sprites = frames.map(frame => frame.sprite)
-    for (const block of [1, 2, 3] as const) {
+    for (const block of [1, 3, 4] as const) {
       const cells = block === 1 ? sprites : sprites.map(sprite => puppyCells(sprite, block))
-      for (const cell of cells) checkSprite(cell, puppyWidth * puppyHeight / (block * block), "u")
+      const cols = puppyWidth / block
+      const rows = Math.ceil(puppyHeight / (block * 2))
+      for (const cell of cells) checkSprite(cell, cols * rows * 2, "u")
       expect(new Set(cells).size).toBeGreaterThan(1)
       cycles[block].add(cells.join(""))
     }
@@ -99,8 +101,23 @@ test("the graphics tile preserves every dot of the detailed coat and its transpa
   expect(canvas.data()).toEqual(Buffer.from(rgba.join(""), "hex"))
 })
 
+test("the raised paw leaves both eyes visible above the nose in both text sizes", () => {
+  for (const block of [3, 4] as const) {
+    const cols = puppyWidth / block
+    for (let i = 22; i <= 67; i++) {
+      const cells = puppyCells(puppyFrame("paw", i).sprite, block)
+      const dots = [...cells.matchAll(/k/g)].map(match => match.index)
+      expect(dots).toHaveLength(3)
+      const [left, right, nose] = dots
+      expect(left! % cols).toBeLessThan(nose! % cols)
+      expect(right! % cols).toBeGreaterThan(nose! % cols)
+      expect(Math.floor(right! / cols)).toBeLessThan(Math.floor(nose! / cols))
+    }
+  }
+})
+
 test("the reclining Pomeranian closes its eye and breathes while its nose and paws stay put", () => {
-  for (const block of [1, 2, 3] as const) {
+  for (const block of [1, 3, 4] as const) {
     const at = (frame: number) => {
       const { sprite } = puppyFrame("nap", frame)
       return block === 1 ? sprite : puppyCells(sprite, block)
@@ -108,11 +125,15 @@ test("the reclining Pomeranian closes its eye and breathes while its nose and pa
     const awake = at(22)
     const asleep = at(38)
     const row = puppyWidth / block
-    const eye = (sprite: string) => sprite.slice(Math.floor(21 / block) * row, Math.floor(27 / block) * row)
+    const padding = (puppyHeight / block) % 2
+    const start = (padding + Math.floor(21 / block)) * row
+    const end = (padding + Math.floor(27 / block)) * row
+    const eye = (sprite: string) => sprite.slice(start, end)
     expect(eye(awake)).toContain("k")
     expect(eye(asleep)).not.toContain("k")
     expect(asleep).toContain("k")
     expect(asleep.lastIndexOf("k")).toBe(awake.lastIndexOf("k"))
+    expect(asleep.slice(-row)).toContain("u")
     expect(asleep.slice(-row)).toBe(awake.slice(-row))
     const coat = (sprite: string) => [...sprite].filter((_, index) => index % row > row / 2)
     expect(coat(at(44))).not.toEqual(coat(asleep))
@@ -139,7 +160,8 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
         return t.captureCharFrame()
       }
       const image = () => chat.getChildren().find((child): child is ImageRenderable =>
-        child instanceof ImageRenderable && child.width === 12 && !!child.source)
+        child instanceof ImageRenderable && !!child.source &&
+        ((child.width === 12 && child.height === 5) || (child.width === 10 && child.height === 3)))
       const pixels = () => Buffer.from((image()?.source as NativeImage).raw("rgba8").data)
       setRendererCapabilities(t.renderer, { kitty_graphics: true })
       await render()
@@ -235,10 +257,12 @@ test("the puppy walks on the input edge, shrinks during chat and yields to contr
       await t.renderOnce()
     }
     const puppy = () => chat.getChildren().find((child): child is ImageRenderable =>
-      child instanceof ImageRenderable && child.width === 12 && !!child.source)
+      child instanceof ImageRenderable && !!child.source &&
+      ((child.width === 10 && child.height === 3) || (child.width === 8 && child.height === 2)))
     const onRim = (height: number) => {
       const art = puppy()!
       const input = chat.anchor("chat")
+      expect(art.width).toBe(height === 3 ? 10 : 8)
       expect(art.height).toBe(height)
       expect(art.y + art.height).toBe(input.y)
       expect(art.x).toBeGreaterThanOrEqual(input.x)
@@ -252,22 +276,22 @@ test("the puppy walks on the input edge, shrinks during chat and yields to contr
       return art.x
     }
     await render()
-    const origin = onRim(4)
+    const origin = onRim(3)
     for (let i = 1; i <= 18; i++) {
       clock.setTime(i * 1000 / puppyFps)
       await t.renderOnce()
-      onRim(4)
+      onRim(3)
     }
-    expect(onRim(4)).toBeLessThan(origin)
+    expect(onRim(3)).toBeLessThan(origin)
     const before = chat.anchor("chat").y
     first.input.set("one\ntwo\nthree\nfour")
     await render()
     expect(chat.anchor("chat").y).toBeLessThan(before)
-    onRim(4)
+    onRim(3)
     first.input.set("")
     first.begin(1, "hello", null, Date.now())
     await render()
-    onRim(3)
+    onRim(2)
     expect(chat.animationFps).toBe(puppyFps)
     const pixels = () => Buffer.from((puppy()!.source as NativeImage).raw("rgba8").data)
     const saved = pixels()
@@ -288,23 +312,23 @@ test("the puppy walks on the input edge, shrinks during chat and yields to contr
     expect(puppy()).toBeUndefined()
     first.question = undefined
     await render()
-    onRim(3)
+    onRim(2)
     expect(pixels()).toEqual(saved)
     sessions.start("claude", undefined, true)
     await render()
-    onRim(4)
+    onRim(3)
     clock.setTime(6000)
     await render()
     sessions.active = first
     await render()
-    onRim(3)
+    onRim(2)
     expect(pixels()).toEqual(saved)
     clock.setTime(7000)
     await render()
     expect(pixels().equals(saved)).toBe(false)
     t.resize(42, 18)
     await render()
-    onRim(3)
+    onRim(2)
     t.resize(42, 15)
     await render()
     expect(puppy()).toBeUndefined()

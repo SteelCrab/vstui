@@ -163,7 +163,7 @@ export function puppyFrame(motion: PuppyMotion, frame: number) {
     case "paw": {
       const wavePaw = pose(t, 8, 22, 67, 82)
       sit(stamp, { ...base, lean: 2 * wavePaw, tilt: 0.6 * wavePaw,
-        left: wavePaw * (9 + 1.5 * wave(t, 18)), reach: 3 + 1.6 * wave(t + 4, 18),
+        left: wavePaw * (7 + 1.25 * wave(t, 18)), reach: wavePaw * (6 + 1.5 * wave(t + 4, 18)),
         mouth: wavePaw > 0.4 ? "tongue" : "smile" })
       float(stamp, -16, -21, t - 25, heart)
       float(stamp, -16, -21, t - 51, heart)

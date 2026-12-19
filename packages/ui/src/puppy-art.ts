@@ -11,27 +11,27 @@ function paired(left: string[]) {
 }
 
 const forehead = [
-  "           uu",
-  "       uuuuhi",
-  "     uughhiii",
-  "    uighihhhh",
-  "   uigghhhhhh",
+  "        uuu  ",
+  "      uuiiiuu",
+  "    uuihhhihh",
+  "   uihhiihhhh",
+  "  uihhhhhhhih",
 ]
 const face = paired([
   ...forehead,
-  "  uihggggghhg",
-  " uihgdgddghhh",
-  " uhggdhihhghi",
-  "uwhhgdahghhiw",
-  " ihhgaddhiwww",
-  "uiihhdgiiwwvv",
-  " uwiihhiwwvvv",
-  "uiwwiiwwwwvvv",
-  " uiwwwvvvvwvv",
-  "  uiwwvvviwww",
-  "  uitwwwwwwwi",
-  "    itwwwwwww",
-  "       iittii",
+  " uihhhghhhhhi",
+  " uihggggghhhi",
+  "uihhgiiiihhii",
+  "uihhiiwwihhiw",
+  " uhiwwwwiihww",
+  "uiiwwwwwwiwwv",
+  "uiwwwwwwiwwvv",
+  "uwiwwwwiwwvvv",
+  " uwwwwwivvvvv",
+  "uiwwwwvvvvvvv",
+  " uwiwwwwvvvvw",
+  "  uiiwwwwwwww",
+  "    utwiwwwww",
 ])
 const nape = paired([
   ...forehead,
@@ -51,95 +51,96 @@ const nape = paired([
 ])
 const ears = [
   [
-    "   uu   ",
-    "  uiwu  ",
-    "  uwihu ",
-    " uwiiehi",
-    " uiieegh",
-    " uihedgh",
-    "uihhddhh",
-    "uighghhi",
-    " hihhhgg",
+    "        ",
+    " uuuu   ",
+    " uiwiu  ",
+    "uiwxwiu ",
+    "uiwmxwhu",
+    "uiwexihi",
+    "uiihghhh",
+    "uhhhhhih",
+    " ihhhhhi",
   ],
   [
-    " uu     ",
-    " uiwu   ",
-    " uwiwu  ",
-    "uiweitwu",
-    "uiieedih",
-    "uihedggh",
-    "uihhhdhh",
-    " uighhhi",
-    " hihhhgg",
+    "        ",
+    " uuuu   ",
+    " uwiiu  ",
+    " uiwxwu ",
+    " uixmxiu",
+    " uiexihi",
+    "uihhhhhh",
+    " uihhhhi",
+    " ihhhhhi",
   ],
   [
     "        ",
     "        ",
-    "   uuu  ",
-    " uuhiwu ",
-    "uiwwwiih",
-    "uihieegh",
-    "uigdedhh",
-    "uhihghhi",
-    " hihhhgg",
+    "  uuuu  ",
+    " uwiwwu ",
+    "uiwwwiiu",
+    "uiwwmxih",
+    "uighhhhi",
+    " uihhhhi",
+    " ihhhhhi",
   ],
 ]
 const rightEars = ears.map(mirror)
+const blush = ["xxx", "xxx"]
+const brightEye = [" k#u ", "#vv##", "#v###", "u###u", " unu "]
 const eyeShapes = {
-  open: [[" nkn", "kvkk", "nkkk"], ["nkn ", "kvkk", "kkkn"]],
-  sleepy: [["nn  ", " nnn"], ["  nn", "nnn "]],
-  happy: [[" nnn", "n  n"], ["nnn ", "n  n"]],
-  closed: [["n  n", " nnn"], ["n  n", "nnn "]],
+  open: [brightEye, brightEye],
+  sleepy: [["     ", "nn   ", " nnnn"], ["     ", "   nn", "nnnn "]],
+  happy: [["     ", " nnn ", "n   n"], ["     ", " nnn ", "n   n"]],
+  closed: [["     ", "n   n", " nnn "], ["     ", "n   n", " nnn "]],
 } as const
 const mouths = {
-  smile: ["    k    ", " n  n  n ", "  uu uu  "],
-  tongue: ["n   k   n", " nk#k#kn ", "  #ppp#  ", "   #p#   "],
-  pant: ["n   k   n", " nk#k#kn ", "  #ppp#  ", "  #prp#  ", "   pp#   "],
-  open: ["   kn    ", "  nkkkn  ", " n#kkk#  ", "  #rpp#  ", "   #p#   "],
+  smile: [" n  #  n ", "  ## ##  "],
+  tongue: [" n  #  n ", "  n###n  ", "  uppru  ", "   ppr   "],
+  pant: [" n  #  n ", "  n###n  ", "  uppru  ", "  upppu  ", "   pp    "],
+  open: ["    v    ", "   n#n   ", "  n###n  ", "  npppn  ", "   upp   "],
 }
 const tail = [
   "      uuuu    ",
-  "    uuihiiu   ",
-  "   uiiwwiiuu  ",
-  "  uiwwwiihwiu ",
-  " uiwwhhgddhiuu",
-  " uwwhgddghhiwu",
-  "uiwhgdugihhiwu",
-  "uhhhgu uwiihiu",
-  "uiggu  iwwiiwu",
-  "uihhuwwvwiihiu",
-  " uiiwwwwwihhtu",
-  " ugihwwiihhtu ",
-  "  uhhiihgttu  ",
-  "   uittttuu   ",
+  "    uuiwwiuu  ",
+  "   uiwwvvwwiu ",
+  "  uwwvvwwwhiu ",
+  " uiwwiwihhwiu ",
+  " uiihgghhwwvwu",
+  "uihgduiwwvvwiu",
+  "uhgd uwwvvwwiu",
+  "uiguiwwwwwhhiu",
+  "uihwwvwwiihgu ",
+  " uiiwwiihghuu ",
+  "  ughhihhtu   ",
+  "   uttgttu    ",
   "     uuuu     ",
 ]
 const chest = paired([
   "    uiiwwwww",
-  "   uiiwwwwww",
-  "  uiwwwvvwvv",
-  " uiiwvvvwvvv",
-  "uhwwvivvvvvv",
-  " uiwwwvvivvv",
-  "uighwivvvvwv",
-  "uhghiwvwvwwv",
-  "uhhhiwwviwvw",
-  " ughhiwiwwvw",
-  " ughhhitiwwi",
-  "  udghttitit",
-  "   uaahtdtdt",
-  "      uauuuu",
+  "    uiwwwwww",
+  "   uiwwvvvvv",
+  "  uiiwvvvvvv",
+  "  uiwwvvvvvv",
+  " uhiwwvvwvvv",
+  " uhgiwvvvwvv",
+  "uihhiwwvwvvv",
+  " uhhhiwwvwww",
+  " ughhhiiwwii",
+  "  ughhiiwiwi",
+  "  udghhiitit",
+  "   uuttgdtdu",
+  "      uuuuuu",
 ])
-const paw = [" uiwiu ", "uwwvwwu", "uwvwvwu", " uititu", "  uuuu "]
+const paw = ["  uiwu ", " uiwvwu", "uwwvvwu", "uwwiwiu", " uuuuu "]
 const rightPaw = mirror(paw)
 const pads = [
   "  uuu  ",
-  " uwiwu ",
-  "uwewewu",
-  "uiwpwiu",
-  "uwpepwu",
-  "uiipiiu",
-  " uiiiu ",
+  " uiwiu ",
+  "uwxwxwu",
+  "uwvxvwu",
+  "uixpxiu",
+  "uixpxiu",
+  " uiwiu ",
   "  uuu  ",
 ]
 
@@ -174,44 +175,44 @@ const ruff = [
   "       utuu      ",
 ]
 const profile = [
-  "               uu     ",
-  "              uiwu    ",
-  "         uu  uiwiu    ",
-  "        uihwuuiwieiu  ",
-  "        uiihiiwiheiu  ",
-  "      uuhiihhgddhiihu ",
-  "     uiihhhgghagggghu ",
-  "    uiihhgghhhhghhhiiu",
-  "    uihhghhggghhhhiihu",
-  "   uihhigggdddhhiiiwii",
-  "   uiihihddddghhiiwiwi",
-  "  uihhiighgiihhiwwiivw",
-  " uiwiiiiiiiiwwwwiivvww",
-  "nniwwwwwwwwwvvwiwwvvwi",
-  "kkkwwwwvwwvvwvwwivwwwi",
-  "kkkwiwiwwiwwwwvvwiiwih",
-  " unhttiwiihtwwwwiwiiii",
-  "  uuaaiiiwwwvvvwwiihhi",
-  "    uiwwwwwvvvvwwiihhi",
-  "     uttiwwwvwwiihiit ",
+  "              uu       ",
+  "        uu   uiwu      ",
+  "       uiwu uiwwiu     ",
+  "      uuwiuuiwwxwu     ",
+  "    uuhiihhhihwmxiu    ",
+  "   uihhiihhhhiiehiu    ",
+  "  uihhhhhhihhhhhiihu   ",
+  "  uihhhgghhhghhhhiihu  ",
+  " uihhghiiighhghhihhhiu ",
+  " uiihiiwwiiighhhhhihiiu",
+  "  uiwwwwwwwihhhihhiihiu",
+  " uiwwwwwwwwwiiiiiwwiivw",
+  "uiwwwwwwwwwwiiiiwwwvvvw",
+  "n##wwwwwwwwwiwwwwwvvvvi",
+  "#k#wwvvvvvvwwwwwvvvvvwi",
+  " unwwvvvvvvvvvvvvvvvwwi",
+  "  uiwwvvvvvvvvvvvvvwwiu",
+  "   uiwwwvvvvvvvwvwwwiu ",
+  "    uiiiwwwwwwwwiwwtu  ",
+  "      utttiwwwiittuu   ",
 ]
 const plume = [
-  "     uuu uuu     ",
-  "   uuivwuiiiu    ",
-  "  uiwiwwwwwiiuu  ",
-  " uihiwiiihiwwiiu ",
-  "uiwiihhtthhhwwiu ",
-  "uiihtgdaaiihhhiiu",
-  "uitgaauuiwihighiu",
-  "uitgu  uiwwhiwiuu",
-  " utu   uwvwwwwiu ",
-  "  u   uiwwwvwiuu ",
-  "       uiwvwwiu  ",
-  "       uwwiwiu   ",
-  "       uiwiih    ",
-  "        uiiih    ",
+  "      uuuuu      ",
+  "   uuuiwwwwuu    ",
+  "  uiiwwvvwwwiuu  ",
+  " uiwwvvvwwwiwwiu ",
+  "uiwwiihhiiiwwvwiu",
+  "uiwihggghiiwwvwiu",
+  "uihguuuhwiwwwvwiu",
+  "uguu  uiwwwvvwwiu",
+  " u    uiwwwvwwiu ",
+  "     uiwwvwwiiu  ",
+  "      uiwwwiiu   ",
+  "      uiwwhiu    ",
+  "       uihii     ",
+  "        uihi     ",
 ]
-const foot = ["  uiii ", " uwiwtu", "uwwvwtu", "uwwiitu", " uuuuu "]
+const foot = ["  uiii ", " uiwwiu", "uwwvwwu", "uwwiwiu", " uuuuu "]
 const flatFoot = foot.slice(1)
 const farFoot = ["  udttu", " udtttu", "udtttau", " uuuuu "]
 const raised = [
@@ -238,7 +239,6 @@ const raised = [
   "   utiwwiwiwitiiu    ",
 ]
 const tongue = ["      n", "   n## ", "nn#ppp ", "  #pp# ", "   pp  "]
-const ball = ["  ####  ", " #rmrr# ", "#rvvmrr#", "#rmrrrr#", "#rrrrrr#", "#rrrrrr#", " #rrrr# ", "  ####  "]
 
 const restingCoat = [
   "                 uuuuuu       ",
@@ -278,28 +278,28 @@ const restingChest = [
   "  itiittuu     ",
 ]
 const restingHead = [
-  "     uu             ",
-  "    uiwu uuuuu      ",
-  "    uwiuuwwiwiiii   ",
-  "   uwiiteahhhihii   ",
-  "   uwiheagghhihihi  ",
-  "  uiiwihhhggghghhi  ",
-  " uiiihhhiiihhgddgii ",
-  " uiihhhhhhgggadghhi ",
-  "uihiihhhgdaddghiwiwi",
-  "uiihihgdaddgihiwiwww",
-  "uiihhihtghhiwiwwwvvv",
-  " uihhiwihiwwwwwwvvww",
-  " uihtiwwiiwwvwvvwwiw",
-  " uagiiwwwwvvvwwvwwiw",
-  " unhiwwwwwviwwvwvwii",
-  " uiwwwwwiiwiiiwwwwvw",
-  "  nkkniwiiitnhtwwwwv",
-  " unkkkiittanuiwwvwiw",
-  "  ukkkknaauiiwwwwvww",
-  "   unknuuuiwwvwiiwiw",
-  "        utiiiwiittti",
-  "          uuttiittui",
+  "     uu              ",
+  "    uiwu   uuuu      ",
+  "    uwwuuuiiihiiu    ",
+  "   uiwxwihhhihhhiu   ",
+  "  uiwmxihhhhhhihhiu  ",
+  "  uiwihihhhhhhhghhiu ",
+  " uihhihihhgghghghhiiu",
+  "uiihhhhhgghhihhhhiii ",
+  "uihhhhiihiiihhhhiwwii",
+  "uiihhiiwwwihhhiiwwwww",
+  "uiiiiwwwwwwwiiwwwwvvv",
+  " uihiwwwwwwwwwwwwvwww",
+  " uiwiwwwwwwwwwwvvvvvv",
+  "uiiiiwwwwwwwvvvvvvvvw",
+  "uiwwwwvwvvwvvvvvvvwww",
+  "uiwwwwvvvvvwvvvvvwwww",
+  " un##ivwwwwwwvwwwwwvw",
+  " u#k#iwwiiwwwwwwvwiww",
+  "  un#nnnuiiwwwwwwwiwi",
+  "    uuutiiiiiwiwiwiiw",
+  "        utiiiwiitttii",
+  "          uuttiittui ",
 ]
 const foldedPaws = [
   "  uiiiwwiu     ",
@@ -310,7 +310,7 @@ const foldedPaws = [
   "   uuuuuu  uu  ",
 ]
 const sleepyEyes = [
-  ["   nn", " nkkk", "kvkk ", "nkkg"],
+  ["  u#u", " #vv#", " #k##", " u#ug"],
   ["    n", "  kkn", " kkkg", " nng "],
   ["    n", "  nku", "nkkd "],
   ["    n", " nnn ", "nn   "],
@@ -343,30 +343,30 @@ const belly = [
 const quarter = [
   "                uu      ",
   "     uu        uiwu     ",
-  "    uiwu  uuu uwiihu    ",
-  "    uwiuuhihhiuieehhu   ",
-  "   uihihhhihhhwiedhhi   ",
-  "  uihhihghhhghhddhhiu   ",
-  "  uhhgghhhhhhhggghiihu  ",
-  " uihdghihhhggggggghiih  ",
-  " uhdghiihigddddgghhiihu ",
-  "uihanhhwiighhigdhhiiiihu",
-  "uhhdiiwwwiiiihdgiiiwwiiu",
-  "uwhiwwvvwwwwiihiiwwwvwiu",
-  "uiwwvvvvvwwwwwwivvwwwiwu",
-  "uiwwvwvvwvvvwvvwwwvviihu",
-  " uwwvwvwvvvwwwvwvwwwihu ",
-  " uiwwwwwwwvwvwwvwiwwiu  ",
-  "  uiiwwwwwwwwwvwiiwiiu  ",
-  "    uttiwwwvvwwviwiuu   ",
+  "    uiwu  uuu uiwwiu    ",
+  "    uwiuuhiiiuiwxwihu   ",
+  "   uiwhhihhhhihwmxhiu   ",
+  "  uihhhhhhhihhiieihiu   ",
+  " uihhgghhhhhhihhhhhiuu  ",
+  " uihggiiihhhggghhhhiiu  ",
+  "uihiihwwihhihiiiihhiiiu ",
+  "uhhiwwwwwiiwwiwiihhiiwiu",
+  "uiiwwwwwwwwwwwwwiiiwwiwu",
+  "uwwwwvvvvwwwwwwwwiwwwwiu",
+  "uiwvwwvvvvvwvwwwwwwwwiwu",
+  "uiwwvvvvvvvvvvvvwwwwwiiu",
+  " uwwwvvvvvvvvvvvvwwwiwu ",
+  " uiwwwwvvvvvvvvvwwwwiu  ",
+  "  uiwwwwwwwvvwwiwwwiiu  ",
+  "    utiwwwwwwwwwiwiuu   ",
   "       uttiiiwittuu     ",
   "           ittui        ",
 ]
 const quarterEyes = {
-  open: [["nk ", "kvk", "kkk", "nn "], [" nkn", "kvkk", "nkkk", " nn "]],
-  happy: [[" nn", "n  "], [" nn ", "n  n"]],
+  open: [[" u#u", "#vk#", "####", " u# "], brightEye],
+  happy: [[" nn", "n  "], [" nnn ", "n   n"]],
   sleepy: [["n  ", " nn"], ["nn  ", " nnn"]],
-  closed: [["n  ", " nn"], ["n  n", " nn "]],
+  closed: [["n  ", " nn"], ["n   n", " nnn "]],
 } as const
 
 type Eyes = keyof typeof eyeShapes
@@ -385,26 +385,28 @@ type Face = {
 function head(stamp: Stamp, expression: Face) {
   const { lean = 0, drop = 1, tilt = 0, leftEar = 0, rightEar = 0 } = expression
   const x = Math.round(lean)
-  const top = -27 + Math.round(drop)
+  const top = -26 + Math.round(drop)
   stamp(x - 12, top + 2, expression.back ? nape : face, tilt)
   stamp(x - 10, top, ears[leftEar]!, tilt)
   stamp(x + 3, top, rightEars[rightEar]!, tilt)
   if (expression.back) return
   const [left, right] = eyeShapes[expression.eyes ?? "open"]
-  stamp(x - 8, top + 10, left, tilt)
-  stamp(x + 4, top + 10, right, tilt)
-  stamp(x - 2, top + 13, ["nkkk", "kkkk", " kk "], tilt)
+  stamp(x - 9, top + 9, left, tilt)
+  stamp(x + 5, top + 9, right, tilt)
+  stamp(x - 10, top + 13, blush, tilt)
+  stamp(x + 8, top + 13, blush, tilt)
+  stamp(x - 2, top + 13, [" n## ", " #k# ", "  n  "], tilt)
   stamp(x - 4, top + 15, mouths[expression.mouth ?? "smile"], tilt)
 }
 
 function frontLeg(stamp: Stamp, side: -1 | 1, height: number, reach: number) {
-  const x = side < 0 ? -7 : 1
+  const x = side < 0 ? -6 : 0
   const lift = Math.round(height)
   if (lift <= 0) {
     stamp(x, -4, side < 0 ? paw : rightPaw)
     return
   }
-  const at = x + side * Math.round(reach)
+  const at = x + side * (1 + Math.round(reach))
   for (let y = -lift; y < -4; y++) {
     const elbow = Math.min(2, y + lift, -y - 4)
     stamp(at + side * elbow, y, [side < 0 ? "ughiwiu" : "uiwihgu"])
@@ -413,7 +415,7 @@ function frontLeg(stamp: Stamp, side: -1 | 1, height: number, reach: number) {
 }
 
 function swish(stamp: Stamp, wag: number, tuck = 0, rise = 0) {
-  const x = Math.round(6 + 1.5 * wag - 12 * tuck)
+  const x = Math.round(5 + 1.5 * wag - 11 * tuck)
   const y = Math.round(-16 + 1.25 * wag - rise)
   stamp(x, y, tail, wag * 0.32)
 }
@@ -452,17 +454,19 @@ export function peep(stamp: Stamp, below: number, gaze: number, eyes: Eyes) {
   swish(lowered, 0, Math.min(1, sink / 10))
   lowered(-11, -13, chest)
   head(lowered, { lean: gaze, rightEar: gaze > 0 ? 1 : 0, leftEar: gaze < 0 ? 1 : 0, eyes })
-  stamp(-7 - Math.min(5, sink), -4, paw)
-  stamp(1 + Math.min(5, sink), -4, rightPaw)
+  stamp(-6 - Math.min(6, sink), -4, paw)
+  stamp(Math.min(6, sink), -4, rightPaw)
 }
 
 function quarterHead(stamp: Stamp, x: number, y: number, eyes: Eyes, tilt = 0) {
   stamp(x, y, quarter, tilt)
   const [far, near] = quarterEyes[eyes]
-  stamp(x + 2, y + 9, far, tilt)
+  stamp(x + 1, y + 9, far, tilt)
   stamp(x + 11, y + 9, near, tilt)
-  stamp(x + 4, y + 12, ["nkkk", "kkkn", " k "], tilt)
-  stamp(x + 3, y + 14, ["n k    n", " uu uun"], tilt)
+  stamp(x + 1, y + 13, ["xx"], tilt)
+  stamp(x + 14, y + 13, blush, tilt)
+  stamp(x + 5, y + 12, ["n##", " k "], tilt)
+  stamp(x + 3, y + 14, ["n  n  n", " nn nn "], tilt)
 }
 
 function leg(stamp: Stamp, x: number, floor: number, reach: number, lift: number, far = false) {
@@ -498,7 +502,7 @@ export function stand(stamp: Stamp, pose: Stand) {
   const spring = pose.leap ?? Math.round(Math.sin(phase) ** 2 * pace)
   const lift = -Math.round((running ? 3 : 2) * Math.sin(phase) * pace)
   const floor = -(pose.leap ?? 0)
-  const rear = Math.round(2 + 7 * turn)
+  const rear = Math.round(2 + 6 * turn)
   const front = Math.round(-7 - 2 * turn)
   if (away > 0.4) {
     const side = Math.round(10 * (1 - away))
@@ -517,16 +521,16 @@ export function stand(stamp: Stamp, pose: Stand) {
     leg(stamp, front + 1, floor - 1, farStride, Math.max(0, -farLift), true)
   }
   if (turn < 0.58) swish(stamp, wag, tuck, turn * 12)
-  stamp(-11 + Math.round(5 * turn), -13 - Math.round(5 * turn) - spring, sideBody, -bow * 0.6)
+  stamp(-11 + Math.round(3 * turn), -13 - Math.round(5 * turn) - spring, sideBody, -bow * 0.6)
   if (turn >= 0.58) {
-    stamp(3 + 2 * wag, -21 - 5 * turn - 2 * bow + 1.6 * wag - spring, plume)
+    stamp(1 + 2 * wag, -20 - 5 * turn - 2 * bow + 1.6 * wag - spring, plume)
   }
   leg(stamp, rear, floor, -stride, Math.max(0, lift))
   leg(stamp, front, floor, stride - Math.round(4 * bow), Math.max(0, -lift))
   if (turn < 0.5) {
     stamp(-11 - Math.round(turn * 6), -13, chest)
-    stamp(-7 - Math.round(4 * turn), -4, paw)
-    stamp(1, -4, rightPaw)
+    stamp(-6 - Math.round(5 * turn), -4, paw)
+    stamp(0, -4, rightPaw)
   } else {
     stamp(-13, -15 - spring + Math.round(2 * bow), ruff)
   }
@@ -536,15 +540,17 @@ export function stand(stamp: Stamp, pose: Stand) {
     quarterHead(stamp, -13 - Math.round(6 * turn), -26, eyes)
   } else if (howl > 0.76) {
     stamp(-17, -27, raised)
+    stamp(-6, -16, blush)
     if (howl > 0.92) stamp(-13, -18, ["#kn", "p#kn", "wp#u"])
   } else {
     const drop = Math.round(Math.max(2.4 * bow, 3.4 * (pose.sniff ?? 0)))
-    const x = -19 + Math.round(4 * (1 - turn) + 6 * away)
+    const x = -18 + Math.round(3 * (1 - turn) + 6 * away)
     const y = -25 - spring + drop - Math.round(howl)
     const tilt = howl * 2.5 - drop / 4
     stamp(x, y, profile, tilt)
     const blink = eyes !== "open" || bow > 0.7 || howl > 0.48
-    stamp(x + 7, y + 10, blink ? ["    n", " nnn "] : [" nkn", "kvkk", "nkkk", " nng"], tilt)
+    stamp(x + 6, y + 9, blink ? eyeShapes.closed[0] : brightEye, tilt)
+    stamp(x + 10, y + 13, ["xxxx", " xx "], tilt)
     stamp(x + 3, y + 15, pose.pant ? tongue : ["      n", "   uun ", "nnn    "], tilt)
   }
   if (bow > 0.32 && pose.dig === undefined) {
@@ -574,11 +580,12 @@ export function lie(stamp: Stamp, down: number, lid: number, breath: number, twi
     quarterHead(stamp, -14 - Math.round(down * 5), -23 + Math.round(down * 3), "sleepy", -down)
   } else if (down < 0.77) {
     stamp(-18, -22, profile, -down)
-    stamp(-11, -12, ["  nn", "nkkk", " nn "], -down)
+    stamp(-11, -12, ["  nn", "n#k#", " nn "], -down)
   } else {
     const lift = Math.round((1 - down) * 6)
     stamp(-18, -22 - lift, restingHead)
     stamp(-12, -14 - lift, sleepyEyes[lid]!)
+    stamp(-8, -11 - lift, [" xxx", "xxxx"])
     if (lid >= 2) stamp(-17, -9 - lift, ["unt"])
     if (twitch) stamp(-14, -23, [" uu", "uiwu", "uiiiu"])
   }
@@ -586,7 +593,7 @@ export function lie(stamp: Stamp, down: number, lid: number, breath: number, twi
 
 // Rotate the head independently of the paws as the dog rolls onto its back.
 function rollHeads() {
-  const grid = spriteGrid({ x: 12, y: 27, width: 25, height: 20 })
+  const grid = spriteGrid({ x: 12, y: 26, width: 25, height: 20 })
   head(grid.stamp, { eyes: "happy", mouth: "tongue", drop: 0 })
   return Array.from({ length: 15 }, (_, frame) => {
     const angle = (frame + 1) * Math.PI / 16
@@ -619,7 +626,7 @@ export function roll(stamp: Stamp, progress: number, kick: number, wag: number, 
   stamp(10, -7 - rise + kick, pads)
   if (angle < 16) {
     rolling ??= rollHeads()
-    stamp(-16 - Math.round(progress * 5), -32 + Math.round(progress * 5), rolling[angle - 1]!)
+    stamp(-16 - Math.round(progress * 5), -32 + Math.round(progress * 4), rolling[angle - 1]!)
   } else {
     const inverted: Stamp = (x, y, art) => stamp(x - 5, -26 - y - art.length, [...art].reverse())
     head(inverted, { drop: 0, mouth: "tongue", eyes })

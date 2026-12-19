@@ -4,55 +4,48 @@ import { drawPixelMascot, paintSprite } from "./pixel-mascot"
 import { puppyAction, puppyCycle, puppyFrame, puppyHeight, puppyWidth, type PuppyMotion } from "./pixel-puppy"
 import { graphics, type WorkspaceGraphic } from "./workspace-graphic"
 
-type PuppyLayout = { cols: number; rows: number; block: 0 | 2 | 3 }
+type PuppyLayout = { cols: number; rows: number; block: 0 | 3 | 4 }
 
-export function puppyLayout(art: WorkspaceGraphic, compact: boolean, width: number, room: number): PuppyLayout | undefined {
-  const small = compact || width < puppyWidth / 2 + 4 || room < puppyHeight / 4
-  const block = art.supported && graphics() ? 0 : small ? 3 : 2
-  const cols = block ? puppyWidth / block : 12
-  const rows = block ? puppyHeight / block / 2 : compact ? 3 : 4
+export function puppyLayout(art: WorkspaceGraphic, compact: boolean, room: number): PuppyLayout | undefined {
+  const block = art.supported && graphics() ? 0 : compact ? 4 : 3
+  const cols = block ? puppyWidth / block : compact ? 8 : 10
+  const rows = block ? Math.ceil(puppyHeight / (2 * block)) : compact ? 2 : 3
   // Leave at least eight rows to read the conversation in a short split pane.
   if (compact && room - rows < 8) return
   return { cols, rows, block }
 }
 
-/** Pool the sprite into half cells. Keep thin eyelids, the coat outline and
- * small floating toys visible even when they aren't the dominant color. */
-export function puppyCells(sprite: string, block: 2 | 3) {
+/** Pool into half cells. Each open eye and the nose have a dark anchor ("k")
+ * that stays visible even when the cream coat fills the rest of the cell. */
+export function puppyCells(sprite: string, block: 3 | 4) {
   const counts = new Uint8Array(128)
-  let result = ""
+  const count = (ink: string) => counts[ink.charCodeAt(0)]!
+  // Pad above the ears so an odd number of half cells still lands on the rim.
+  let result = (puppyHeight / block) % 2 ? " ".repeat(puppyWidth / block) : ""
   for (let y = 0; y < puppyHeight; y += block) {
     for (let x = 0; x < puppyWidth; x += block) {
       counts.fill(0)
       let ink = " "
       let most = 0
-      let edge = false
-      let empty = false
-      let pupil = false
-      let dark = 0
       let accent = ""
       for (let j = y; j < y + block; j++) {
         for (let i = x; i < x + block; i++) {
           const at = j * puppyWidth + i
           const color = sprite[at]!
-          if (color === "u") edge = true
-          if (color === " ") empty = true
-          if (color === "n" || color === "k" || color === "#") {
-            dark++
-            if (color === "k") pupil = true
-            continue
-          }
+          const frequency = ++counts[sprite.charCodeAt(at)]!
+          if (color === "n" || color === "k" || color === "#") continue
           if ("prljyq".includes(color)) accent = color
-          const count = ++counts[sprite.charCodeAt(at)]!
-          if (count > most) {
+          if (frequency > most) {
             ink = color
-            most = count
+            most = frequency
           }
         }
       }
-      if (dark >= block + 1 || (!pupil && dark >= block)) ink = pupil ? "k" : "n"
+      if (count("k")) ink = "k"
       else if (accent) ink = accent
-      else if (edge && empty) ink = "u"
+      else if (count("n") >= 2) ink = "n"
+      else if (count("x") >= 3) ink = "x"
+      else if (count("u") && count(" ")) ink = "u"
       result += ink
     }
   }
