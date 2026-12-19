@@ -25,6 +25,7 @@ export type ContextSource = {
   panelView: string | null
   terminalCount: number
   /** The completion list, the rename box and the hover. */
+  actionKinds?: string[]
   suggestOpen: boolean
   renameOpen: boolean
   hoverOpen: boolean
@@ -70,6 +71,10 @@ const VIEWLETS: Record<SidebarView, { viewlet: string; view?: string }> = {
 /** VS Code's ids of the panel's tabs, for `activePanel`. */
 const PANELS: Record<string, string> = { problems: "workbench.panel.markers", terminal: "terminal", debugConsole: "workbench.panel.repl" }
 
+function supportsAction(kinds: string[] | undefined, kind: string): boolean {
+  return !!kinds && (kinds.length === 0 || kinds.some(k => k === kind || k.startsWith(kind + ".") || kind.startsWith(k + ".")))
+}
+
 /** The context keys of the workbench as VS Code names them. A key that
  * vstui knows wins over one that an extension set. */
 export function contextKeys(s: ContextSource): (key: string) => unknown {
@@ -92,6 +97,10 @@ export function contextKeys(s: ContextSource): (key: string) => unknown {
     inputFocus: s.pickerOpen || fieldFocus,
     editorHasSelection: Boolean(s.tab) && selections,
     editorHasMultipleSelections: (s.tab?.cursorCount ?? 0) > 1,
+    editorHasCodeActionsProvider: !!s.actionKinds,
+    editorHasRefactor: supportsAction(s.actionKinds, "refactor"),
+    editorHasSourceAction: supportsAction(s.actionKinds, "source"),
+    editorHasOrganizeImports: supportsAction(s.actionKinds, "source.organizeImports"),
     editorReadonly: s.tab?.readOnly ?? false,
     // The server's language id (VS Code's, with files.associations).
     editorLangId: s.tab ? (s.tab.language ?? "plaintext") : undefined,

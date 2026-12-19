@@ -69,6 +69,7 @@ const move = (motion: MotionKind, extend: boolean): EditorAction => ({ kind: "co
 const TEXT = "editorTextFocus"
 /** An editor action that edits, with `EditorContextKeys.writable` as its precondition. */
 const WRITABLE_EDITOR = `${TEXT_EDITOR} && !editorReadonly`
+const ACTION_EDITOR = `${WRITABLE_EDITOR} && editorHasCodeActionsProvider`
 const language = (command: LanguageCommand): GlobalAction => ({ kind: "language", command })
 const terminal = (command: TerminalCommand): GlobalAction => ({ kind: "terminal", command })
 const tasks = (command: TaskCommand): GlobalAction => ({ kind: "tasks", command })
@@ -245,6 +246,19 @@ export const COMMANDS: CommandSpec[] = [
   { id: "workbench.action.navigateBack", title: "Go Back", keys: ["ctrl+-", "ctrl+_"], palette: "canNavigateBack", action: language("back") },
   { id: "workbench.action.navigateForward", title: "Go Forward", keys: ["ctrl+shift+-"], palette: "canNavigateForward", action: language("forward") },
   { id: "editor.action.rename", title: "Rename Symbol", keys: ["f2"], when: TEXT, palette: WRITABLE_EDITOR, action: language("rename") },
+  { id: "editor.action.quickFix", title: "Quick Fix...", keys: ["ctrl+."], when: "editorTextFocus && !editorReadonly", palette: ACTION_EDITOR, action: language("quickFix") },
+  { id: "editor.action.refactor", title: "Refactor...", keys: ["ctrl+shift+r"], when: "editorTextFocus && !editorReadonly", palette: ACTION_EDITOR + " && editorHasRefactor", action: language("refactor") },
+  { id: "editor.action.sourceAction", title: "Source Action...", when: "editorTextFocus && !editorReadonly", palette: ACTION_EDITOR + " && editorHasSourceAction", action: language("sourceAction") },
+  { id: "editor.action.organizeImports", title: "Organize Imports", keys: ["shift+alt+o"], when: "editorTextFocus && !editorReadonly", palette: ACTION_EDITOR + " && editorHasOrganizeImports", action: language("organizeImports") },
+  { id: "editor.action.autoFix", title: "Auto Fix...", keys: ["shift+alt+."], when: "editorTextFocus && !editorReadonly", palette: ACTION_EDITOR, action: language("autoFix") },
+  { id: "editor.action.fixAll", title: "Fix All", when: "editorTextFocus && !editorReadonly", palette: ACTION_EDITOR, action: language("fixAll") },
+  { id: "editor.action.triggerParameterHints", title: "Trigger Parameter Hints", keys: ["ctrl+shift+space"], when: TEXT, palette: TEXT_EDITOR, action: language("signature") },
+  { id: "editor.action.wordHighlight.next", title: "Go to Next Symbol Highlight", keys: ["f7"], when: TEXT, palette: TEXT_EDITOR, action: language("highlightNext") },
+  { id: "editor.action.wordHighlight.prev", title: "Go to Previous Symbol Highlight", keys: ["shift+f7"], when: TEXT, palette: TEXT_EDITOR, action: language("highlightPrev") },
+  { id: "workbench.action.showAllSymbols", title: "Go to Symbol in Workspace...", keys: ["ctrl+t"], action: language("workspaceSymbols") },
+  { id: "editor.action.smartSelect.expand", title: "Expand Selection", keys: ["shift+alt+right"], when: TEXT, palette: TEXT_EDITOR, action: language("expand") },
+  { id: "editor.action.smartSelect.shrink", title: "Shrink Selection", keys: ["shift+alt+left"], when: TEXT, palette: TEXT_EDITOR, action: language("shrink") },
+  { id: "editor.action.formatSelection", title: "Format Selection", keys: ["ctrl+k ctrl+f"], when: "editorTextFocus && !editorReadonly", palette: WRITABLE_EDITOR, action: language("formatSelection") },
   { id: "editor.action.formatDocument", title: "Format Document", keys: ["shift+alt+f"], when: TEXT, palette: WRITABLE_EDITOR, action: language("format") },
   { id: "editor.action.triggerSuggest", title: "Trigger Suggest", keys: ["ctrl+space"], when: TEXT, palette: WRITABLE_EDITOR, action: language("suggest") },
   // Without the Kitty keyboard protocol Ctrl+I arrives as Tab.

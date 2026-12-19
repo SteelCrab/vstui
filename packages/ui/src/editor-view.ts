@@ -1,7 +1,7 @@
 // Draws one buffer: line numbers, highlighted text, selections and cursors.
 
 import { Renderable, type MouseEvent, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
-import type { BufferState, CellRange, LineChange, ProblemMark, ProblemSeverity, RenderLine } from "@vstui/protocol"
+import type { BufferState, CellRange, HighlightKind, LineChange, ProblemMark, ProblemSeverity, RenderLine } from "@vstui/protocol"
 import { breakpointColor, breakpointGlyph } from "./debug-view"
 import type { EditorDebug } from "./debug-ui"
 import { fill, text, width } from "./draw"
@@ -21,7 +21,18 @@ export type EditorEvents = {
   gutter?: (row: number) => void
   /** A click on the fold marker of a line (1-based, as `RenderLine.number`). */
   fold?: (line: number) => void
+  /** A click on the light bulb: the code action menu opens. */
+  lightBulb?: () => void
 }
+
+/** The light bulb in the glyph margin (VS Code's codicons `lightbulb` and
+ * `lightbulb-autofix`). Without a Nerd Font, "✱": one cell wide, where the
+ * emoji bulb takes two and would cover the line number. */
+export const LIGHT_BULB = { nerd: "\u{ea61}", nerdAutoFix: "\u{eb13}", unicode: "✱", unicodeAutoFix: "✱" }
+
+/** Where the light bulb shows: the row of the cursor's line, and whether
+ * a preferred fix is there (VS Code's auto-fix bulb). */
+export type LightBulb = { row: number; autoFix: boolean }
 
 /** `editor.showFoldingControls`. */
 export type FoldingControls = "always" | "never" | "mouseover"
@@ -83,6 +94,10 @@ export class EditorView extends Renderable {
   private hovered: { row: number; col: number } | null = null
   /** The mouse is over the gutter: "mouseover" fold markers show. */
   private overGutter = false
+  /** The light bulb of the cursor's line, if it has code actions. */
+  lightBulb: LightBulb | null = null
+  /** Draw the light bulb as a Nerd Font codicon. */
+  nerdIcons = true
 
   constructor(
     ctx: RenderContext,
@@ -90,6 +105,8 @@ export class EditorView extends Renderable {
   ) {
     super(ctx, { flexGrow: 1, width: "100%" })
     this.onMouseDown = (e) => {
+      // The glyph margin: the light bulb opens the code actions, elsewhere a click toggles a breakpoint.
+      if (e.button === 0 && e.x === this.x && this.state && this.bulbAt(e.y - this.y)) return this.events.lightBulb?.()
       if (e.button === 0 && e.x === this.x && this.state && this.events.gutter) return this.events.gutter(e.y - this.y)
       const line = this.foldColumn() && e.x - this.x === this.gutter() - 1 ? this.state?.frame.lines[e.y - this.y] : undefined
       if (e.button === 0 && line?.fold && this.events.fold) return this.events.fold(line.number)
@@ -123,6 +140,15 @@ export class EditorView extends Renderable {
   folding = true
   /** `editor.showFoldingControls`. */
   foldingControls: FoldingControls = "mouseover"
+
+  /** Whether the light bulb shows at a row: a breakpoint or the stopped
+   * line takes the glyph margin over it, as in VS Code. */
+  bulbAt(row: number): boolean {
+    if (this.lightBulb?.row !== row) return false
+    const number = this.state?.frame.lines[row]?.number
+    if (number === undefined) return false
+    return !this.debug?.breakpoints.get(number) && this.debug?.stopped?.line !== number
+  }
 
   private hoverGutter(over: boolean): void {
     if (over === this.overGutter) return
@@ -193,6 +219,12 @@ export class EditorView extends Renderable {
       }
       const worst = SEVERITY_ORDER.find((sev) => line.marks?.some((m) => m.severity === sev))
       if (worst && worst !== "hint") buf.drawText("●", this.x, y, color(markColors(worst).dot), rowBg)
+      // The light bulb takes the glyph margin over a problem's dot.
+      if (this.bulbAt(row)) {
+        const auto = this.lightBulb!.autoFix
+        const glyph = this.nerdIcons ? (auto ? LIGHT_BULB.nerdAutoFix : LIGHT_BULB.nerd) : auto ? LIGHT_BULB.unicodeAutoFix : LIGHT_BULB.unicode
+        buf.drawText(glyph, this.x, y, color(auto ? theme.lightBulbAutoFix : theme.lightBulb), rowBg)
+      }
       // Breakpoints and the stopped line take the first column over problems, as VS Code's glyph margin.
       const bp = this.debug?.breakpoints.get(line.number)
       if (bp) buf.drawText(breakpointGlyph(bp.log, bp.condition), this.x, y, color(breakpointColor(bp, this.debug!.debugging)), rowBg)
@@ -218,6 +250,13 @@ export class EditorView extends Renderable {
   private drawLine(buf: OptimizedBuffer, x: number, y: number, line: RenderLine, rowBg: RGBA, maxCells: number): number {
     const selected = color(theme.selection)
     const match = color(theme.findMatch)
+    const highlights = line.highlights ?? []
+    const highlightBg: Record<HighlightKind, RGBA> = {
+      text: color(theme.wordHighlightTextBg),
+      read: color(theme.wordHighlightBg),
+      write: color(theme.wordHighlightStrongBg),
+    }
+    for (const h of highlights) fill(buf, x + h.start, y, Math.min(h.end, maxCells) - h.start, 1, highlightBg[h.kind])
     for (const m of line.matches) fill(buf, x + m.start, y, Math.min(m.end, maxCells) - m.start, 1, match)
     for (const s of line.selections) fill(buf, x + s.start, y, Math.min(s.end, maxCells) - s.start, 1, selected)
     const spanAt = (col: number) => line.spans.find((s) => s.start <= col && col < s.end)
@@ -238,6 +277,8 @@ export class EditorView extends Renderable {
     const bgAt = (col: number) => {
       if (covers(line.selections, col)) return selected
       if (covers(line.matches, col)) return match
+      const highlight = highlights.find((h) => h.start <= col && col < h.end)
+      if (highlight) return highlightBg[highlight.kind]
       const mark = markAt(col)
       const tint = mark && markColors(mark.severity).bg
       return tint ? color(tint) : rowBg

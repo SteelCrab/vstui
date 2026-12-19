@@ -1,5 +1,9 @@
 // Messages between the UI and the extension host process.
 
+import type {
+  CharRange, ClientCommand, CodeActionsResult, HighlightItem, SelectionRangesResult, SignatureHelpResult,
+} from "@vstui/protocol"
+import type { CodeActionAsk, SignatureAsk, WorkspaceSymbol, WorkspaceSymbolList } from "../language-providers"
 import type { SettingSchema, SettingsState, TextChange, TextRange, TextSelection } from "@vstui/protocol"
 import type { GalleryExtension } from "./gallery"
 import type { CommandContribution, KeybindingContribution, LanguageContribution, PaletteEntry } from "./manifest"
@@ -120,6 +124,10 @@ export type SymbolData = {
 }
 export type FoldingRangeData = { startLine: number; endLine: number; kind?: string }
 
+export type ProviderInfo = { kind: string; languages: string[]; values: string[] }
+export type ProviderContext = { uri: string; selections: TextSelection[] }
+export type ActionData = { edit?: unknown; command?: ClientCommand }
+
 /** Calls the UI makes to the host. */
 export type HostMethods = {
   initialize: { params: HostInit; result: HostState }
@@ -139,8 +147,15 @@ export type HostMethods = {
   "languages/hover": { params: { uri: string; line: number; character: number }; result: string[] }
   "languages/definition": { params: { uri: string; line: number; character: number }; result: LocationData[] }
   "languages/diagnostics": { params: {}; result: Record<string, DiagnosticData[]> }
-  /** The document's symbols and folding ranges; `null` when no provider
-   * of the document's language is registered. */
+  /** Language providers return plain values across the process boundary. */
+  "languages/codeActions": { params: ProviderContext & CodeActionAsk; result: CodeActionsResult }
+  "languages/resolveAction": { params: { resultId: number; index: number }; result: ActionData | null }
+  "languages/signatureHelp": { params: ProviderContext & SignatureAsk; result: SignatureHelpResult | null }
+  "languages/highlights": { params: ProviderContext; result: HighlightItem[] | null }
+  "languages/selections": { params: ProviderContext; result: SelectionRangesResult | null }
+  "languages/format": { params: ProviderContext & { range?: CharRange; ch?: string }; result: TextChange[] | null }
+  "languages/workspaceSymbols": { params: { query: string }; result: WorkspaceSymbolList }
+  "languages/resolveSymbol": { params: { resultId: number; index: number }; result: WorkspaceSymbol | null }
   "languages/documentSymbols": { params: { uri: string }; result: SymbolData[] | null }
   "languages/foldingRanges": { params: { uri: string }; result: FoldingRangeData[] | null }
   shutdown: { params: {}; result: null }
@@ -219,5 +234,5 @@ export type UiNotifications = {
   "languages/diagnostics": { owner: string; uri: string; diagnostics: DiagnosticData[] }
   /** Symbol or folding range providers were registered or disposed: the
    * UI asks again. */
-  "languages/providers": { generation: number }
+  "languages/providers": { generation: number; providers: ProviderInfo[] }
 }

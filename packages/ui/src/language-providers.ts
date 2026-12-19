@@ -5,17 +5,29 @@
 import type {
   BufferState,
   CellPosition,
+  CharRange,
+  CodeActionApplyResult,
+  CodeActionItem,
+  CodeActionTrigger,
   CompletionEntry,
   CompletionResolveResult,
   CompletionResult,
   FoldingRangeItem,
+  HighlightItem,
   HoverResult,
   LocationItem,
   LocationKind,
+  SignatureHelpResult,
   SymbolItem,
+  WorkspaceSymbolItem,
 } from "@vstui/protocol"
 import type { RpcClient } from "./rpc"
 import { cleanSymbols, MAX_FOLDING_RANGES } from "./symbols"
+
+/** VS Code extensions return UTF-16 offsets. Convert them in the target
+ * buffer after opening the chosen result, without reading every file. */
+export type WorkspaceSymbol = WorkspaceSymbolItem & { encoding?: "utf16" }
+export type WorkspaceSymbolList = { resultId: number; symbols: WorkspaceSymbol[] }
 
 export interface LanguageProvider {
   /** The hover at the primary cursor, or at a cell under the mouse. */
@@ -33,10 +45,42 @@ export interface LanguageProvider {
   documentSymbols?(tab: BufferState): Promise<SymbolItem[] | null>
   /** The ranges that can fold; `null` when the provider has none for it. */
   foldingRanges?(tab: BufferState): Promise<FoldingRangeItem[] | null>
-  /** Gives symbols and folding ranges only when no other provider has
-   * any, as Markdown's own, which a Markdown language server's replace. */
+  /** Code actions for a range (the primary selection when not given). */
+  codeActions?(tab: BufferState, ask: CodeActionAsk): Promise<{ resultId: number; actions: CodeActionItem[] } | null>
+  /** Applies action `index` of the list `resultId`. */
+  applyCodeAction?(resultId: number, index: number, allowOutside: boolean): Promise<CodeActionApplyResult>
+  /** The signatures of the call at the primary cursor; `null` or none when
+   * there is no call there. */
+  signatureHelp?(tab: BufferState, ask: SignatureAsk): Promise<SignatureHelpResult | null>
+  /** Occurrences of the symbol at the primary cursor; `null` when the
+   * provider has none there. */
+  documentHighlights?(tab: BufferState): Promise<HighlightItem[] | null>
+  /** Symbols of the workspace that match a query. */
+  workspaceSymbols?(query: string): Promise<WorkspaceSymbolList | null>
+  /** The place of a symbol of the list `resultId` that came without one. */
+  resolveWorkspaceSymbol?(resultId: number, index: number): Promise<WorkspaceSymbol | null>
+  /** For each selection, the primary one first, the ranges around it from
+   * the smallest out; `null` when the provider has none. */
+  selectionRanges?(tab: BufferState): Promise<{ selections: CharRange[]; ranges: CharRange[][] } | null>
+  /** Formats a range (the primary selection when not given); the new state,
+   * or `null` when the provider cannot. */
+  formatRange?(tab: BufferState, range: CharRange | null): Promise<BufferState | null>
+  /** Formats after `ch` was typed; the new state, or `null` when the
+   * provider does not for that char. */
+  formatOnType?(tab: BufferState, ch: string): Promise<BufferState | null>
+  /** Gives symbols, folding ranges, highlights and selection ranges only
+   * when no other provider has any, as Markdown's own, which a Markdown
+   * language server's replace. */
   fallback?: boolean
 }
+
+export type CodeActionAsk = { trigger: CodeActionTrigger; only?: string[]; range?: CharRange }
+export type SignatureAsk = { triggerCharacter?: string; retrigger: boolean; activeSignature?: number }
+
+/** The most code actions in a menu, from all providers. */
+export const MAX_CODE_ACTIONS = 1000
+/** The most workspace symbols in a list, from all providers. */
+export const MAX_WORKSPACE_SYMBOLS = 1000
 
 /** The language servers the vstui server runs. */
 export function serverProvider(rpc: RpcClient): LanguageProvider {
@@ -53,7 +97,61 @@ export function serverProvider(rpc: RpcClient): LanguageProvider {
       return symbols.length > 0 ? symbols : null
     },
     foldingRanges: async (tab) => (await rpc.call("language/foldingRanges", { bufferId: tab.bufferId })).ranges,
+    codeActions: async (tab, ask) => {
+      const result = await rpc.call("language/codeActions", { bufferId: tab.bufferId, ...ask })
+      return result.actions.length > 0 ? result : null
+    },
+    applyCodeAction: (resultId, index, allowOutside) => rpc.call("language/codeActionApply", { resultId, index, allowOutside }),
+    signatureHelp: async (tab, ask) => {
+      const help = await rpc.call("language/signatureHelp", { bufferId: tab.bufferId, ...ask })
+      return help.signatures.length > 0 ? help : null
+    },
+    documentHighlights: async (tab) => (await rpc.call("language/documentHighlights", { bufferId: tab.bufferId })).highlights,
+    workspaceSymbols: async (query) => {
+      const result = await rpc.call("language/workspaceSymbols", { query })
+      return result.symbols.length > 0 ? result : null
+    },
+    resolveWorkspaceSymbol: async (resultId, index) => (await rpc.call("language/workspaceSymbolResolve", { resultId, index })).symbol,
+    selectionRanges: async (tab) => {
+      const result = await rpc.call("language/selectionRanges", { bufferId: tab.bufferId })
+      return result.ranges ? { selections: result.selections, ranges: result.ranges } : null
+    },
+    formatRange: async (tab, range) => {
+      const result = await rpc.call("language/formatRange", range ? { bufferId: tab.bufferId, range } : { bufferId: tab.bufferId })
+      return result.formatted ? result.state : null
+    },
+    formatOnType: async (tab, ch) => {
+      const result = await rpc.call("language/formatOnType", { bufferId: tab.bufferId, ch })
+      return result.formatted ? result.state : null
+    },
   }
+}
+
+/** What the editor has without a language: VS Code's word highlights and
+ * its word, bracket, line and block selection ranges (tree-sitter's nodes
+ * where the language has a grammar). Used when no other provider answers. */
+export function bufferProvider(rpc: RpcClient): LanguageProvider {
+  return {
+    fallback: true,
+    documentHighlights: async (tab) => (await rpc.call("buffer/wordHighlights", { bufferId: tab.bufferId })).highlights,
+    selectionRanges: async (tab) => {
+      const result = await rpc.call("buffer/selectionRanges", { bufferId: tab.bufferId })
+      return result.ranges ? { selections: result.selections, ranges: result.ranges } : null
+    },
+  }
+}
+
+/** A code action menu made of every provider's actions. */
+export type CodeActionSet = {
+  actions: CodeActionItem[]
+  /** For each action, who gave it and its place in that provider's list. */
+  sources: { provider: LanguageProvider; resultId: number; index: number }[]
+}
+
+/** Workspace symbols from every provider. */
+export type WorkspaceSymbolSet = {
+  symbols: WorkspaceSymbol[]
+  sources: { provider: LanguageProvider; resultId: number; index: number }[]
 }
 
 /** A completion list made of every provider's items. */
@@ -128,10 +226,101 @@ export class LanguageProviders {
   /** The answers of the providers that have one; those of `fallback`
    * providers when no other has. A provider that fails has none. */
   private async ask<T>(question: (p: LanguageProvider) => Promise<T[] | null> | undefined): Promise<T[][]> {
-    const answers = await Promise.all(this.providers.map(async (p) => ({ p, answer: await (question(p) ?? null)?.catch(() => null) })))
-    const given = answers.filter((a): a is { p: LanguageProvider; answer: T[] } => a.answer !== null && a.answer !== undefined)
-    const main = given.filter((a) => !a.p.fallback)
-    return (main.length > 0 ? main : given).map((a) => a.answer)
+    for (const fallback of [false, true]) {
+      const group = this.providers.filter(p => !!p.fallback === fallback)
+      const answers = await Promise.all(group.map(p => question(p)?.catch(() => null)))
+      const given = answers.filter((a): a is T[] => a != null)
+      if (given.length) return given
+    }
+    return []
+  }
+
+  /** Every provider's code actions, in provider order. */
+  async codeActions(tab: BufferState, ask: CodeActionAsk): Promise<CodeActionSet> {
+    const results = await Promise.all(this.providers.map((p) => p.codeActions?.(tab, ask).catch(() => null) ?? null))
+    const set: CodeActionSet = { actions: [], sources: [] }
+    for (const [i, result] of results.entries()) {
+      if (!result) continue
+      result.actions.forEach((action, index) => {
+        if (set.actions.length >= MAX_CODE_ACTIONS) return
+        set.actions.push(action)
+        set.sources.push({ provider: this.providers[i]!, resultId: result.resultId, index })
+      })
+    }
+    return set
+  }
+
+  /** Applies action `index` of a menu; `null` when its provider cannot. */
+  async applyCodeAction(set: CodeActionSet, index: number, allowOutside = false): Promise<CodeActionApplyResult | null> {
+    const source = set.sources[index]
+    if (!source?.provider.applyCodeAction) return null
+    return source.provider.applyCodeAction(source.resultId, source.index, allowOutside)
+  }
+
+  /** The first provider's signatures that has some, as VS Code takes the
+   * best provider's. */
+  async signatureHelp(tab: BufferState, ask: SignatureAsk): Promise<SignatureHelpResult | null> {
+    const results = await Promise.all(this.providers.map((p) => p.signatureHelp?.(tab, ask).catch(() => null) ?? null))
+    return results.find((r) => r && r.signatures.length > 0) ?? null
+  }
+
+  /** The highlights of the first provider that has an answer; the word
+   * highlights when none does. */
+  async documentHighlights(tab: BufferState): Promise<HighlightItem[]> {
+    const lists = await this.ask((p) => p.documentHighlights?.(tab))
+    return lists[0] ?? []
+  }
+
+  /** Every provider's workspace symbols. */
+  async workspaceSymbols(query: string): Promise<WorkspaceSymbolSet> {
+    const results = await Promise.all(this.providers.map((p) => p.workspaceSymbols?.(query).catch(() => null) ?? null))
+    const set: WorkspaceSymbolSet = { symbols: [], sources: [] }
+    for (const [i, result] of results.entries()) {
+      if (!result) continue
+      result.symbols.forEach((symbol, index) => {
+        if (set.symbols.length >= MAX_WORKSPACE_SYMBOLS) return
+        set.symbols.push(symbol)
+        set.sources.push({ provider: this.providers[i]!, resultId: result.resultId, index })
+      })
+    }
+    return set
+  }
+
+  async resolveWorkspaceSymbol(set: WorkspaceSymbolSet, index: number): Promise<WorkspaceSymbol | null> {
+    const source = set.sources[index]
+    const symbol = set.symbols[index] ?? null
+    if (!source?.provider.resolveWorkspaceSymbol || !symbol?.resolve) return symbol
+    return (await source.provider.resolveWorkspaceSymbol(source.resultId, source.index).catch(() => null)) ?? symbol
+  }
+
+  /** The first provider's selection ranges that has them; the buffer's own
+   * when none does. */
+  async selectionRanges(tab: BufferState): Promise<{ selections: CharRange[]; ranges: CharRange[][] } | null> {
+    for (const fallback of [false, true]) {
+      for (const p of this.providers) {
+        if (!!p.fallback !== fallback) continue
+        const result = await p.selectionRanges?.(tab).catch(() => null)
+        if (result) return result
+      }
+    }
+    return null
+  }
+
+  /** Formats with the first provider that can. */
+  async formatRange(tab: BufferState, range: CharRange | null): Promise<BufferState | null> {
+    for (const p of this.providers) {
+      const state = await p.formatRange?.(tab, range).catch(() => null)
+      if (state) return state
+    }
+    return null
+  }
+
+  async formatOnType(tab: BufferState, ch: string): Promise<BufferState | null> {
+    for (const p of this.providers) {
+      const state = await p.formatOnType?.(tab, ch).catch(() => null)
+      if (state) return state
+    }
+    return null
   }
 
   async resolveCompletion(set: CompletionSet, index: number): Promise<CompletionResolveResult | null> {

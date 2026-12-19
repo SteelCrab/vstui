@@ -12,6 +12,7 @@ use vstui_core::document::{DiskChange, Document};
 use vstui_protocol::*;
 
 mod agents;
+mod char_ranges;
 mod command_history;
 mod commands;
 mod debug;
@@ -69,7 +70,6 @@ pub enum Event {
 pub struct Server {
     root: PathBuf,
     docs: HashMap<u32, Document>,
-    next_id: u32,
     files: FileIndex,
     /// Where watcher events go; `None` means the folder is not watched.
     events: Option<Sender<Event>>,
@@ -131,7 +131,6 @@ impl Server {
             files: FileIndex::new(root.clone()),
             root,
             docs: HashMap::new(),
-            next_id: 1,
             events: None,
             watcher: None,
             repo: None,
@@ -362,6 +361,25 @@ impl Server {
             Request::LanguageSymbols(p) => self.ask(Ask::Symbols(p)),
             Request::LanguageFoldingRanges(p) => self.ask(Ask::FoldingRanges(p)),
             Request::LanguageRestart(p) => self.ask(Ask::Restart(p)),
+            Request::LanguageApplyWorkspaceEdit(p) => self.ask(Ask::WorkspaceEdit(p)),
+            Request::LanguageCodeActions(p) => self.ask(Ask::CodeActions(p)),
+            Request::LanguageCodeActionApply(p) => self.ask(Ask::CodeActionApply(p)),
+            Request::LanguageSignatureHelp(p) => self.ask(Ask::SignatureHelp(p)),
+            Request::LanguageDocumentHighlights(p) => self.ask(Ask::DocumentHighlights(p)),
+            Request::LanguageWorkspaceSymbols(p) => self.ask(Ask::WorkspaceSymbols(p)),
+            Request::LanguageWorkspaceSymbolResolve(p) => self.ask(Ask::WorkspaceSymbolResolve(p)),
+            Request::LanguageSelectionRanges(p) => self.ask(Ask::SelectionRanges(p)),
+            Request::LanguageFormatRange(params) => {
+                let indent = self.applied.as_ref().map_or((4, true), |e| (e.tab_size, e.insert_spaces));
+                self.ask(Ask::FormatRange { params, indent })
+            }
+            Request::LanguageFormatOnType(params) => {
+                let indent = self.applied.as_ref().map_or((4, true), |e| (e.tab_size, e.insert_spaces));
+                self.ask(Ask::FormatOnType { params, indent })
+            }
+            Request::BufferSetHighlights(p) => self.buffer_set_highlights(p).and_then(json),
+            Request::BufferWordHighlights(p) => self.buffer_word_highlights(p).and_then(json),
+            Request::BufferSelectionRanges(p) => self.buffer_selection_ranges(p).and_then(json),
             Request::TerminalCreate(p) => {
                 let settings = self.settings.effective().terminal;
                 self.terminals.create(p, &self.root, &settings).map_err(server_error).and_then(json)
@@ -645,8 +663,7 @@ impl Server {
         }
         doc.resize(params.width as usize, params.height as usize);
         doc.set_diff_base(staged_text(self.repo.as_ref(), &path).as_deref());
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.language.new_buffer_id();
         doc.set_language_id(self.language.language_id(&path));
         self.language.attach(id, &mut doc);
         let result = state(id, &doc);
@@ -1033,6 +1050,7 @@ fn state(id: u32, doc: &Document) -> BufferState {
         read_only: doc.read_only,
         cursor_line: buffer.text().char_to_line(head) as u32 + 1,
         cursor_col: buffer.col_at(head) as u32 + 1,
+        selection: Some(char_ranges::of_chars(buffer.text(), buffer.primary().start()..buffer.primary().end())),
         cursor_count: buffer.selections().len() as u32,
         find: doc.find_status().map(|f| FindStatus { match_count: f.count as u32, current: f.current.map(|c| c as u32), error: f.error }),
         problem: doc.problem_at_cursor().map(String::from),
@@ -1069,6 +1087,11 @@ fn state(id: u32, doc: &Document) -> BufferState {
                         vstui_core::folding::FoldMark::Expanded => FoldMark::Expanded,
                         vstui_core::folding::FoldMark::Collapsed => FoldMark::Collapsed,
                     }),
+                    highlights: l
+                        .highlights
+                        .into_iter()
+                        .map(|(start, end, kind)| HighlightMark { start: start as u32, end: end as u32, kind: char_ranges::kind_of(kind) })
+                        .collect(),
                 })
                 .collect(),
             cursors: frame
@@ -1202,6 +1225,13 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
         }
         Event::Closed => return Ok(Flow::Exit),
     };
+    // Files an edit opened get their gutter base.
+    for id in server.language.take_opened() {
+        let base = server.docs.get(&id).and_then(|doc| staged_text(server.repo.as_ref(), doc.path()));
+        if let Some(doc) = server.docs.get_mut(&id) {
+            doc.set_diff_base(base.as_deref());
+        }
+    }
     // Servers hear of every change before anything else is asked of them.
     server.language.sync(&server.docs);
     let mut lines = lines;

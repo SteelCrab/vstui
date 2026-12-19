@@ -42,6 +42,24 @@ pub struct RenderLine {
     pub marks: Vec<(usize, usize, Severity)>,
     /// The line starts a range that can fold: whether it is folded.
     pub fold: Option<FoldMark>,
+    /// Cell ranges of the symbol highlights (Document Highlights).
+    pub highlights: Vec<(usize, usize, HighlightKind)>,
+}
+
+/// How an occurrence of the symbol at the cursor uses it: VS Code's
+/// textual, read and write highlights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HighlightKind {
+    Text,
+    Read,
+    Write,
+}
+
+/// An occurrence of the symbol at the cursor, by chars of the whole text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Highlight {
+    pub range: Range<usize>,
+    pub kind: HighlightKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +96,8 @@ pub struct Decorations<'a> {
     /// Problems, by chars of the whole text.
     pub marks: &'a [Diagnostic],
     pub folding: &'a Folding,
+    /// Symbol highlights, by chars of the whole text.
+    pub highlights: &'a [Highlight],
 }
 
 /// Shown lines in `from..to`: those no folded range hides.
@@ -173,7 +193,7 @@ impl View {
     ) -> Frame {
         let folding = Folding::default();
         let lines = self.visible_lines(buffer, folding.hidden());
-        self.render_lines(buffer, &lines, styles, &Decorations { matches, changes, marks, folding: &folding })
+        self.render_lines(buffer, &lines, styles, &Decorations { matches, changes, marks, folding: &folding, highlights: &[] })
     }
 
     /// Draws `lines`, the result of [`View::visible_lines`]; `styles[i]`
@@ -184,9 +204,7 @@ impl View {
             .enumerate()
             .map(|(row, &line)| {
                 let styles = styles.get(row).map(Vec::as_slice).unwrap_or(&[]);
-                let mut l = self.render_line(buffer, line, styles, deco.matches, deco.changes.get(line).copied().flatten(), deco.marks);
-                l.fold = deco.folding.mark(line);
-                l
+                self.render_line(buffer, line, styles, deco)
             })
             .collect();
         let right = self.left + self.width;
@@ -210,15 +228,10 @@ impl View {
         Frame { top, left: self.left, line_count: buffer.text().len_lines(), lines: rendered, cursors }
     }
 
-    fn render_line(
-        &self,
-        buffer: &Buffer,
-        line: usize,
-        styles: &[StyleRange],
-        matches: &[Range<usize>],
-        change: Option<LineChange>,
-        marks: &[Diagnostic],
-    ) -> RenderLine {
+    fn render_line(&self, buffer: &Buffer, line: usize, styles: &[StyleRange], deco: &Decorations<'_>) -> RenderLine {
+        let change = deco.changes.get(line).copied().flatten();
+        let matches = deco.matches;
+        let marks = deco.marks;
         let slice = buffer.text().line(line);
         let len = line_len(slice);
         let right = self.left + self.width;
@@ -288,7 +301,14 @@ impl View {
             })
             .collect();
 
-        RenderLine { number: line + 1, text, spans, selections, matches, change, marks, fold: None }
+        let first = deco.highlights.partition_point(|h| h.range.end <= line_start);
+        let highlights = deco.highlights[first..]
+            .iter()
+            .take_while(|h| h.range.start < line_end)
+            .filter_map(|h| cells(h.range.start, h.range.end.min(line_end)).map(|(a, b)| (a, b, h.kind)))
+            .collect();
+        let fold = deco.folding.mark(line);
+        RenderLine { number: line + 1, text, spans, selections, matches, change, marks, fold, highlights }
     }
 }
 
@@ -433,7 +453,7 @@ mod tests {
 
     fn render_folded(v: &View, b: &Buffer, f: &Folding) -> Frame {
         let lines = v.visible_lines(b, f.hidden());
-        v.render_lines(b, &lines, &[], &Decorations { matches: &[], changes: &[], marks: &[], folding: f })
+        v.render_lines(b, &lines, &[], &Decorations { matches: &[], changes: &[], marks: &[], folding: f, highlights: &[] })
     }
 
     #[test]

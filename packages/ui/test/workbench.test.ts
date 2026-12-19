@@ -1020,6 +1020,194 @@ describe("agents", () => {
   })
 })
 
+describe("language actions", () => {
+  const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
+  async function start(text: string, settings: Record<string, unknown> = {}) {
+    const userSettings = JSON.stringify({ "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } }, ...settings })
+    const e = await setup("b.rs", { files: { "b.rs": text }, userSettings, kitty: true, size: { width: 108, height: 24 } })
+    await until(e.t, f => f.includes("⊗ ") && !f.includes("starting"), "the running language server")
+    return e
+  }
+
+  test("Ctrl+. and the light bulb open Quick Fix and Enter applies the diagnostic edit", async () => {
+    const { t } = await start("bad word\n")
+    await shows(t, "⊗ 1")
+    t.mockInput.pressKey(".", { ctrl: true })
+    await shows(t, "Replace bad word")
+    t.mockInput.pressEscape()
+    const bulb = "\u{eb13}"
+    const frame = await until(t, f => f.includes(bulb) && !f.includes("Replace bad word"), "the preferred fix bulb")
+    const row = frame.split("\n").findIndex(l => l.includes(bulb))
+    await t.mockMouse.click(frame.split("\n")[row]!.indexOf(bulb), row)
+    await shows(t, "Replace bad word")
+    t.mockInput.pressEnter()
+    await shows(t, "good word")
+    await shows(t, "⊗ 0")
+  })
+
+  test("Auto Fix applies the preferred action directly and Organize Imports requests source actions", async () => {
+    const { t } = await start("bad\n", { "editor.lightbulb.enabled": "off" })
+    await shows(t, "⊗ 1")
+    t.mockInput.pressKey(".", { meta: true, shift: true })
+    await shows(t, "good")
+    t.mockInput.pressKey("o", { meta: true, shift: true })
+    await shows(t, "use  sorted;")
+  })
+
+  test("source actions run before format on save", async () => {
+    const { t, root } = await start("abc\n", { "editor.codeActionsOnSave": { "source.organizeImports": "explicit" }, "editor.formatOnSave": true })
+    t.mockInput.pressKey("s", { ctrl: true })
+    await shows(t, "Saved b.rs")
+    expect(readFileSync(join(root, "b.rs"), "utf8")).toBe("use sorted;\nabc\n")
+  })
+
+  test("signature help follows the active parameter and closes on leaving the call", async () => {
+    const { t } = await start("add\n")
+    t.mockInput.pressKey("END")
+    await t.mockInput.typeText("(")
+    await shows(t, "first argument")
+    await t.mockInput.typeText("1,")
+    await shows(t, "second argument")
+    await t.mockInput.typeText("2)")
+    await until(t, f => f.includes("add(1,2)") && !f.includes("second argument"), "closed hints")
+  })
+
+  test("F7 follows highlights and Ctrl+T opens a workspace symbol in another file", async () => {
+    const { t } = await start("call()\ncall()\n")
+    t.mockInput.pressKey("F7")
+    await shows(t, "Ln 2, Col 5")
+    t.mockInput.pressKey("F7", { shift: true })
+    await shows(t, "Ln 1, Col 5")
+    t.mockInput.pressKey("t", { ctrl: true })
+    await t.mockInput.typeText("ext")
+    await shows(t, "external")
+    await shows(t, "library")
+    t.mockInput.pressEnter()
+    await shows(t, "pub fn f()")
+  })
+
+  test("smart selection expands and shrinks, then Ctrl+K Ctrl+F formats the selected word only", async () => {
+    const { t } = await start("call(arg)\n")
+    const select = (key: "right" | "left") => t.mockInput.pressArrow(key, { shift: true, meta: true })
+    select("right")
+    await shows(t, "Ln 1, Col 5")
+    select("right")
+    await shows(t, "Ln 1, Col 10")
+    select("left")
+    await shows(t, "Ln 1, Col 5")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("f", { ctrl: true })
+    await shows(t, "CALL(arg)")
+  })
+
+  test("format on type and on paste use the trigger and the pasted range", async () => {
+    const { t } = await start("before", { "editor.formatOnType": true, "editor.formatOnPaste": true })
+    t.mockInput.pressKey("END")
+    await t.mockInput.pasteBracketedText("word")
+    await shows(t, "beforeWORD")
+    await t.mockInput.typeText(";")
+    await shows(t, "beforeWORD; formatted")
+  })
+
+  test("format on paste counts characters after tabs and wide text", async () => {
+    const { t } = await start("\t한글 tail", { "editor.formatOnPaste": true })
+    for (let i = 0; i < 3; i++) t.mockInput.pressArrow("right")
+    await t.mockInput.pasteBracketedText("word")
+    await shows(t, "한글WORD tail")
+  })
+
+  test("extension providers supply fixes, highlights, selection, formatting, hints and workspace symbols", async () => {
+    const installed = (dir: string) => writeExtension(dir, {
+      name: "actions",
+      manifest: { activationEvents: ["onLanguage:plaintext"] },
+      main: `const v = require("vscode")
+exports.activate = () => {
+  const l = v.languages
+  const text = "plaintext"
+  const first = new v.Range(0, 0, 0, 4)
+  l.registerCodeActionsProvider(text, {
+    provideCodeActions(doc) {
+      const action = new v.CodeAction("Extension fix", v.CodeActionKind.QuickFix)
+      action.uri = doc.uri
+      action.isPreferred = true
+      return [action]
+    },
+    resolveCodeAction(action) {
+      action.edit = new v.WorkspaceEdit()
+      action.edit.replace(action.uri, first, "done")
+      return action
+    }
+  })
+  l.registerDocumentHighlightProvider(text, {
+    provideDocumentHighlights() {
+      return [new v.DocumentHighlight(first, v.DocumentHighlightKind.Write), new v.DocumentHighlight(new v.Range(1, 0, 1, 2))]
+    }
+  })
+  l.registerSelectionRangeProvider(text, {
+    provideSelectionRanges(doc, positions) { return positions.map(p => new v.SelectionRange(new v.Range(1, 0, 1, 3))) }
+  })
+  l.registerDocumentRangeFormattingEditProvider(text, {
+    provideDocumentRangeFormattingEdits(doc, range) { return [v.TextEdit.replace(range, "ABC")] }
+  })
+  l.registerOnTypeFormattingEditProvider(text, {
+    provideOnTypeFormattingEdits(doc, p, ch) { return [v.TextEdit.insert(p, "typed")] }
+  }, ";")
+  l.registerSignatureHelpProvider(text, {
+    provideSignatureHelp() {
+      const help = new v.SignatureHelp()
+      help.signatures = [new v.SignatureInformation("extensionCall(arg)")]
+      return help
+    }
+  }, "(")
+  l.registerWorkspaceSymbolProvider({
+    provideWorkspaceSymbols(q) {
+      const uri = v.Uri.joinPath(v.workspace.workspaceFolders[0].uri, "src/lib.rs")
+      return [new v.SymbolInformation("myExtension", v.SymbolKind.Function, "ext", new v.Location(uri, new v.Range(0, 8, 0, 9)))]
+    }
+  })
+}`,
+    })
+    const { t } = await setup("notes.txt", {
+      installed, extensions: true, kitty: true, size: { width: 110, height: 24 },
+      files: { "notes.txt": "test\nabcdef\n", "src/lib.rs": "// \u{1f4a1}fn f()\n" }, userSettings: '{"editor.formatOnType":true}',
+    })
+    await shows(t, "\u{eb13}")
+    t.mockInput.pressKey(".", { ctrl: true })
+    await shows(t, "Extension fix")
+    t.mockInput.pressEnter()
+    await shows(t, "done")
+    t.mockInput.pressKey("F7")
+    await shows(t, "Ln 2, Col 3")
+    t.mockInput.pressArrow("right", { shift: true, meta: true })
+    await shows(t, "Ln 2, Col 4")
+    t.mockInput.pressKey("k", { ctrl: true })
+    t.mockInput.pressKey("f", { ctrl: true })
+    await shows(t, "ABCdef")
+    await t.mockInput.typeText(";")
+    await shows(t, ";typed")
+    await t.mockInput.typeText("(")
+    await shows(t, "extensionCall(arg)")
+    t.mockInput.pressEscape()
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("#my")
+    await shows(t, "myExtension")
+    t.mockInput.pressEnter()
+    await shows(t, "fn f()")
+    await t.mockInput.typeText("g")
+    await shows(t, "fn g()")
+  })
+
+  test("word highlights and smart select work without a language server", async () => {
+    const { t } = await setup("notes.txt", { kitty: true, files: { "notes.txt": "word words word\n" } })
+    t.mockInput.pressKey("F7")
+    await shows(t, "Ln 1, Col 16")
+    t.mockInput.pressArrow("left")
+    await shows(t, "Ln 1, Col 12")
+    t.mockInput.pressArrow("right", { shift: true, meta: true })
+    await shows(t, "Ln 1, Col 16")
+  })
+})
+
 describe("language features", () => {
   const FAKE = join(import.meta.dir, "fixtures/fake-language-server.ts")
   const settings = JSON.stringify({ "vstui.languageServers": { rust: { command: [process.execPath, FAKE] } } })

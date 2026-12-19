@@ -119,6 +119,19 @@ vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşla
 | Bir sembolü yeniden adlandırma | F2 | Rename Symbol |
 | Tamamlamaları gösterme | Ctrl+Space | Trigger Suggest |
 | Dosyayı biçimlendirme | Shift+Alt+F | Format Document |
+| Hızlı Düzeltme | Ctrl+. | Quick Fix... |
+| Otomatik Düzelt | Shift+Alt+. | Auto Fix... |
+| Yeniden Düzenle | Ctrl+Shift+R | Refactor... |
+| Kaynak Eylemi |  | Source Action... |
+| İçeri Aktarmaları Düzenle | Shift+Alt+O | Organize Imports |
+| Tümünü Düzelt |  | Fix All |
+| Parametre İpuçlarını Tetikle | Ctrl+Shift+Space | Trigger Parameter Hints |
+| Sonraki Vurgulanan Simgeye Git | F7 | Go to Next Symbol Highlight |
+| Önceki Vurgulanan Simgeye Git | Shift+F7 | Go to Previous Symbol Highlight |
+| Çalışma Alanındaki Simgeye Git | Ctrl+T | Go to Symbol in Workspace... |
+| Seçimi Genişlet | Shift+Alt+Right | Expand Selection |
+| Seçimi Daralt | Shift+Alt+Left | Shrink Selection |
+| Seçimi Biçimlendir | Ctrl+K Ctrl+F | Format Selection |
 | Yukarıya veya aşağıya imleç ekleme | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Bir bloğu katlama, katlamayı açma | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Tümünü katlama, tümünün katlamasını açma | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -138,6 +151,8 @@ vstui, VS Code'un komut adlarını ve Linux ile Windows için varsayılan tuşla
 | Çıkış | Ctrl+Q | Quit |
 
 Go to File içinde komutlar için `>`, dosyanın sembolleri için `@` yazın.
+
+Go to File içinde `#` yazarak tüm çalışma alanında simge arayabilirsiniz. Hızlı düzeltmeleri açmak için satırın yanındaki ampule tıklayın. Diğer dosyalardaki metin değişiklikleri kaydedilmemiş sekmelerde görünür. Dosya oluşturma, yeniden adlandırma ve silme işlemleri hemen diske uygulanır.
 
 ## Yapılandırma
 
@@ -164,6 +179,13 @@ Kullanıcı klasörü `$VSTUI_CONFIG_DIR` klasörüdür. Bu yoksa `$XDG_CONFIG_H
 ```jsonc
 {
   "editor.tabSize": 2,
+  "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
+  "editor.formatOnType": false,
+  "editor.formatOnPaste": false,
+  "editor.lightbulb.enabled": "onCode",
+  "editor.parameterHints.enabled": true,
+  "editor.parameterHints.cycle": true,
+  "editor.occurrencesHighlight": "singleFile",
   "files.trimTrailingWhitespace": true,
   "workbench.colorTheme": "Light Modern",
   "terminal.integrated.shell": "/bin/zsh",

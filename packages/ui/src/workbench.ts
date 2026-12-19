@@ -18,7 +18,7 @@ import type {
 } from "@vstui/protocol"
 import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, isAbsolute, join, resolve } from "node:path"
+import { basename, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AgentsModel, AgentsView, providerName, type AgentsIntent } from "./agents-view"
 import {
@@ -65,6 +65,7 @@ import {
   type TerminalCommand,
 } from "./keymap"
 import { chordLabel, chordOf, sameChord } from "./keys"
+import type { WorkspaceSymbolSet } from "./language-providers"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
 import { markdownProvider, readMarkdownText } from "./markdown-language"
@@ -291,6 +292,9 @@ export class Workbench {
   private readonly pickerView: PickerView
   /** What accepting an item of a list in the picker does. */
   private pickList: ((index: number) => Promise<void>) | null = null
+  private workspaceResults: WorkspaceSymbolSet | null = null
+  private workspaceTimer: ReturnType<typeof setTimeout> | null = null
+  private workspaceSeq = 0
   /** The symbols the picker's `@` mode lists. */
   private pickedSymbols: SymbolItem[] = []
   /** The active editor's symbols, for the outline, the breadcrumbs and `@`. */
@@ -566,6 +570,7 @@ export class Workbench {
           this.activeGroup = "main"
           await this.command({ type: "folding", command: { type: "toggleLine", line } }, this.mainTab())
         }),
+      lightBulb: () => click(() => this.onLanguage("quickFix")),
       gutter: (row) =>
         click(async () => {
           const tab = this.mainTab()
@@ -616,8 +621,19 @@ export class Workbench {
       images: () => ({ enabled: this.mainPreview.imagesEnabled(), cellAspect: this.mainPreview.cellAspect() }),
     })
     this.lang = new LanguageUi(renderer, rpc, root, {
+      buffer: id => this.buffer(id),
+      settings: () => this.settingsModel.state?.effective ?? {},
+      execute: (command, args) => this.runExtensionCommand(command, args),
+      extensionActions: tab => this.extensions?.actionKinds(tab),
+      hasSignature: (tab, ch) => !!this.extensions?.triggersSignature(tab, ch)
+        || this.lang.servers.some(s => s.state === "running" && s.languages.includes(tab.language ?? "") && s.signatureTriggers?.includes(ch)),
       tab: () => this.activeTab() ?? null,
-      update: (state) => this.update(state),
+      update: (state) => {
+        if (this.buffer(state.bufferId)) return this.update(state)
+        this.tabs.push(state)
+        this.main.entries.push({ kind: "buffer", bufferId: state.bufferId })
+        this.extensions?.opened(state)
+      },
       openAt: (path, line, start, end) => this.openAt(path, line, start, end),
       flash: (text, error) => this.flash(text, error),
       run: (task) => this.run(task),
@@ -831,6 +847,8 @@ export class Workbench {
     this.window.add(this.lang.hoverWidget)
     this.window.add(this.lang.completionWidget)
     this.window.add(this.lang.renameWidget)
+    this.window.add(this.lang.actions.menuWidget)
+    this.window.add(this.lang.actions.hintsWidget)
     renderer.root.add(this.window)
   }
 
@@ -838,6 +856,7 @@ export class Workbench {
    * The app calls it before it builds the window of another folder. */
   destroy(): void {
     this.destroyed = true
+    this.lang.actions.dispose()
     this.docSymbols.dispose()
     this.foldingSource.dispose()
     this.term.dispose()
@@ -1044,6 +1063,7 @@ export class Workbench {
   /** Closes the picker: an extension's picker answers "closed", and an
    * open question gets no answer. */
   private closePicker(): void {
+    this.cancelWorkspaceSearch()
     this.picker.open = false
     this.picker.custom = null
     this.dropAsking()
@@ -1222,6 +1242,7 @@ export class Workbench {
       panelOpen: this.panelOpen,
       panelView: this.panel.active()?.id ?? null,
       terminalCount: this.term.model.list.length,
+      actionKinds: this.lang.actions.kinds(this.activeTab() ?? null, this.lang.servers),
       suggestOpen: this.lang.completion.open,
       renameOpen: this.lang.rename.open,
       hoverOpen: this.lang.hover.open,
@@ -1589,7 +1610,7 @@ export class Workbench {
 
   /** Opens a file with a range of a line selected; Go Back returns to
    * where the cursor was. */
-  private async openAt(path: string, line: number, start: number, end: number): Promise<void> {
+  private async openAt(path: string, line: number, start: number, end: number, encoding: "chars" | "utf16" = "chars"): Promise<void> {
     const here = this.here()
     if (here) {
       this.back.push(here)
@@ -1597,7 +1618,11 @@ export class Workbench {
       this.forward = []
     }
     await this.openFile(path)
-    await this.command({ type: "select", line, start, end })
+    if (encoding === "chars") return this.command({ type: "select", line, start, end })
+    const tab = this.activeTab()
+    if (!tab) return
+    const selection = { anchor: { line, character: start }, active: { line, character: end } }
+    this.update(await this.rpc.call("buffer/select", { bufferId: tab.bufferId, selections: [selection] }))
   }
 
   /** Where the cursor is. */
@@ -1618,6 +1643,7 @@ export class Workbench {
 
   private async onLanguage(command: LanguageCommand): Promise<void> {
     if (command === "symbols") return this.openPicker("@")
+    if (command === "workspaceSymbols") return this.openPicker("#")
     if (command === "back" || command === "forward") return this.navigate(command === "back")
     if (this.focus !== "editor" && command !== "restart") this.focus = "editor"
     return this.lang.command(command)
@@ -2506,7 +2532,7 @@ export class Workbench {
       return
     }
     if (this.focus !== "editor") return
-    await this.command({ type: "insert", text })
+    if (!this.lang.actions.menu.open) await this.command({ type: "insert", text }, this.activeTab(), true)
   }
 
   private async onGlobal(action: GlobalAction, confirm: Confirm | null): Promise<void> {
@@ -2664,6 +2690,30 @@ export class Workbench {
     return this.pickedSymbols
   }
 
+  private cancelWorkspaceSearch(): void {
+    this.workspaceSeq++
+    if (this.workspaceTimer) clearTimeout(this.workspaceTimer)
+    this.workspaceTimer = null
+    this.workspaceResults = null
+  }
+
+  private searchSymbols(query: string): void {
+    const seq = this.workspaceSeq
+    this.picker.setItems([])
+    this.workspaceTimer = setTimeout(() => {
+      this.workspaceTimer = null
+      void this.lang.providers.workspaceSymbols(query).then(set => this.run(async () => {
+        if (seq !== this.workspaceSeq || !this.picker.open || this.picker.mode !== "workspaceSymbols") return
+        this.workspaceResults = set
+        const nerd = nerdIcons(this.icons)
+        this.picker.setItems(set.symbols.map((s, i) => ({
+          id: String(i), label: symbolIcon(s.kind, nerd) + " " + plainName(s.name), labelMatches: [],
+          detail: plainName([s.container, relative(this.root, s.path)].filter(Boolean).join("  ")),
+        })))
+      }))
+    }, 120)
+  }
+
   private async onPicker(intent: PickerIntent): Promise<void> {
     const picker = this.picker
     if (picker.mode === "custom") {
@@ -2684,6 +2734,8 @@ export class Workbench {
         this.closePicker()
         return
       case "change":
+        this.cancelWorkspaceSearch()
+        if (picker.mode === "workspaceSymbols") return this.searchSymbols(picker.query())
         if (picker.mode === "prompt") return picker.setItems(picker.promptItems())
         if (picker.mode === "commands") {
           const palette = { context: this.paletteContext ?? this.contextKeys(), recent: this.history.commands }
@@ -2703,6 +2755,13 @@ export class Workbench {
         if (mode === "prompt") return asking ? this.onAnswer(asking, item) : undefined
         if (mode === "files") return this.openFile(join(this.root, item.id))
         if (mode === "list") return this.pickList?.(Number(item.id))
+        if (mode === "workspaceSymbols" && this.workspaceResults) {
+          const set = this.workspaceResults
+          this.cancelWorkspaceSearch()
+          const symbol = await this.lang.providers.resolveWorkspaceSymbol(set, Number(item.id))
+          if (symbol) await this.openAt(symbol.path, symbol.line, symbol.start, symbol.end, symbol.encoding)
+          return
+        }
         if (mode === "symbols") {
           const symbol = this.pickedSymbols[Number(item.id)]
           const tab = this.activeTab()
@@ -2956,6 +3015,9 @@ export class Workbench {
   private syncDocument(editorTab: BufferState | null): void {
     const settings = this.settingsModel.state?.effective ?? {}
     const providers = this.lang.servers.map((s) => `${s.name}:${s.state}`).join(",") + `|${this.extensions?.providersKey() ?? ""}`
+    const actions = this.lang.actions
+    this.editor.nerdIcons = actions.menuWidget.nerd = nerdIcons(this.icons)
+    this.editor.lightBulb = actions.follow(editorTab, providers, !!actions.kinds(editorTab, this.lang.servers))
     const strategy = settings["editor.foldingStrategy"] === "indentation" ? "indentation" : "auto"
     const folding = settings["editor.folding"] !== false
     this.foldingSource.follow(editorTab, `${providers}|${strategy}|${folding}`, folding && strategy === "auto")
@@ -2994,10 +3056,12 @@ export class Workbench {
   }
 
   /** Sends a command to a buffer: by default the active editor's. */
-  private async command(command: EditorCommand, tab = this.activeTab()): Promise<void> {
+  private async command(command: EditorCommand, tab = this.activeTab(), paste = command.type === "paste"): Promise<void> {
     if (!tab) return
     this.update(await this.rpc.call("buffer/command", { bufferId: tab.bufferId, command }))
-    this.lang.afterCommand(command)
+    if (tab.bufferId !== this.activeTab()?.bufferId) return
+    await this.lang.actions.afterCommand(command, paste, tab)
+    this.lang.afterCommand(command, paste)
   }
 
   /** Opens a file in a tab, or shows its tab if it is open already. */
@@ -3025,8 +3089,12 @@ export class Workbench {
   private update(state: BufferState): void {
     const i = this.tabs.findIndex((t) => t.bufferId === state.bufferId)
     if (i < 0 || state.seq < this.tabs[i]!.seq) return
+    const previous = this.tabs[i]!
     this.tabs[i] = state
-    this.extensions?.updated(state, state.bufferId === this.activeTab()?.bufferId)
+    if (previous.path !== state.path) {
+      this.extensions?.closed(previous)
+      this.extensions?.opened(state)
+    } else this.extensions?.updated(state, state.bufferId === this.activeTab()?.bufferId)
     this.markdown.bufferChanged(state)
   }
 
@@ -3051,19 +3119,23 @@ export class Workbench {
   private async save(): Promise<void> {
     const tab = this.activeTab()
     if (!tab) return
-    this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
-    this.extensions?.saved(tab)
-    if (SnippetsUi.isSnippetFile(tab.path)) this.snippets.forget()
+    await this.saveBuffer(tab)
     this.flash(t("Saved {0}", basename(tab.path)), false)
+  }
+
+  private async saveBuffer(tab: BufferState): Promise<void> {
+    await this.lang.actions.beforeSave(tab)
+    const state = await this.rpc.call("buffer/save", { bufferId: tab.bufferId })
+    this.update(state)
+    this.extensions?.saved(state)
+    if (SnippetsUi.isSnippetFile(tab.path)) this.snippets.forget()
   }
 
   /** Saves every changed buffer that has a file and takes edits; untitled
    * and read-only buffers have nowhere to go. */
   private async saveAll(): Promise<void> {
     for (const tab of this.tabs.filter((t) => t.dirty && !t.isVirtual && !t.readOnly)) {
-      this.update(await this.rpc.call("buffer/save", { bufferId: tab.bufferId }))
-      this.extensions?.saved(tab)
-      if (SnippetsUi.isSnippetFile(tab.path)) this.snippets.forget()
+      await this.saveBuffer(tab)
     }
   }
 

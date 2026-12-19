@@ -13,8 +13,9 @@ use crate::diff::{LineChange, line_changes};
 use crate::folding::{self, FoldAction, FoldRange, Folding, Rules};
 use crate::search::{FindStatus, Matcher, Query};
 use crate::snippet::{DocumentVariables, Layout, Session, SnippetEnv, SnippetState};
+use crate::smart_select;
 use crate::syntax::{Lang, Syntax};
-use crate::view::{Decorations, Frame, View};
+use crate::view::{Decorations, Frame, Highlight, View};
 
 /// What [`Document::check_disk`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,8 @@ pub struct Document {
     folding: Folding,
     /// How the language folds by indentation.
     fold_rules: Rules,
+    /// Occurrences of the symbol at the cursor; an edit takes them away.
+    highlights: Vec<Highlight>,
 }
 
 /// An active find query and its matches in the current text.
@@ -125,6 +128,7 @@ impl Document {
             snippet: None,
             folding: Folding::default(),
             fold_rules: Rules::default(),
+            highlights: Vec::new(),
         }
         .with_folds())
     }
@@ -152,6 +156,7 @@ impl Document {
             snippet: None,
             folding: Folding::default(),
             fold_rules: Rules::default(),
+            highlights: Vec::new(),
         }
         .with_folds()
     }
@@ -173,6 +178,17 @@ impl Document {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The file was renamed (a language server's workspace edit moved it):
+    /// the document is now that file's, its grammar the new name's.
+    pub fn set_path(&mut self, path: &Path) {
+        self.path = path.to_path_buf();
+        let lang = Lang::from_path(path);
+        if lang != self.lang {
+            self.lang = lang;
+            self.syntax = lang.map(|l| Syntax::new(l, self.buffer.text()));
+        }
     }
 
     pub fn lang(&self) -> Option<Lang> {
@@ -239,6 +255,7 @@ impl Document {
         }
         if !edits.is_empty() {
             self.version += 1;
+            self.highlights.clear();
             diagnostic::shift(&mut self.diagnostics, &edits);
             self.refresh_changes();
             let unfolded = self.folding.edited(&edits);
@@ -487,6 +504,82 @@ impl Document {
         self.view.scroll_to_cursor(&self.buffer, self.folding.hidden());
     }
 
+    /// Selects char ranges, from their start to their end; `ranges[0]` is
+    /// the primary selection. The view follows it.
+    pub fn select_char_ranges(&mut self, ranges: &[Range<usize>]) {
+        if ranges.is_empty() {
+            return;
+        }
+        let len = self.buffer.text().len_chars();
+        let ranges: Vec<Range<usize>> = ranges.iter().map(|r| r.start.min(len)..r.end.min(len)).collect();
+        self.apply(|b| b.select_ranges(&ranges, 0));
+        self.view.scroll_to_cursor(&self.buffer, self.folding.hidden());
+    }
+
+    /// The selections as char ranges, the primary one first.
+    pub fn ordered_selections(&self) -> Vec<Range<usize>> {
+        let primary = self.buffer.primary_index();
+        let all = self.buffer.selections();
+        let order = std::iter::once(primary).chain((0..all.len()).filter(|&i| i != primary));
+        order.map(|i| all[i].start()..all[i].end()).collect()
+    }
+
+    /// For each selection (the primary one first), the ranges around it
+    /// for Expand Selection without a language's: see [`smart_select`].
+    pub fn fallback_selection_ranges(&self) -> Vec<Vec<Range<usize>>> {
+        let text = self.buffer.text();
+        self.ordered_selections()
+            .into_iter()
+            .map(|s| {
+                let nodes = self.syntax.as_ref().map(|syntax| syntax.nodes_around(text, s.clone())).unwrap_or_default();
+                smart_select::ranges(text, s, &nodes)
+            })
+            .collect()
+    }
+
+    /// The symbol highlights to draw until the text changes.
+    pub fn set_highlights(&mut self, mut highlights: Vec<Highlight>) {
+        let len = self.buffer.text().len_chars();
+        for h in &mut highlights {
+            h.range = h.range.start.min(len)..h.range.end.min(len);
+        }
+        highlights.sort_by_key(|h| (h.range.start, h.range.end));
+        // Navigation and visible-line lookup both need disjoint, ordered occurrences.
+        let mut previous_end = 0;
+        highlights.retain(|h| {
+            if h.range.is_empty() || h.range.start < previous_end {
+                return false;
+            }
+            previous_end = h.range.end;
+            true
+        });
+        self.highlights = highlights;
+    }
+
+    pub fn highlights(&self) -> &[Highlight] {
+        &self.highlights
+    }
+
+    /// Selects the highlight after the one at the primary cursor (before
+    /// it, going back), wrapping around; from a cursor in none, the first
+    /// one after it (before it). Other cursors go.
+    pub fn move_to_highlight(&mut self, forward: bool) {
+        let count = self.highlights.len();
+        if count == 0 {
+            return;
+        }
+        let head = self.buffer.primary().head;
+        let at = self.highlights.iter().position(|h| h.range.start <= head && head <= h.range.end);
+        let next = match (at, forward) {
+            (Some(i), true) => (i + 1) % count,
+            (Some(i), false) => (i + count - 1) % count,
+            (None, true) => self.highlights.iter().position(|h| h.range.start > head).unwrap_or(0),
+            (None, false) => self.highlights.iter().rposition(|h| h.range.end < head).unwrap_or(count - 1),
+        };
+        let range = self.highlights[next].range.clone();
+        self.select_char_ranges(&[range]);
+    }
+
     /// Scrolls a line that is off screen to a third of the way down; a
     /// folded line counts as its header.
     pub fn reveal_line(&mut self, line: usize) {
@@ -711,7 +804,13 @@ impl Document {
             None => Vec::new(),
         };
         let matches = self.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
-        let deco = Decorations { matches, changes: &self.changes, marks: &self.diagnostics, folding: &self.folding };
+        let deco = Decorations {
+            matches,
+            changes: &self.changes,
+            marks: &self.diagnostics,
+            folding: &self.folding,
+            highlights: &self.highlights,
+        };
         self.view.render_lines(&self.buffer, &lines, &styles, &deco)
     }
 
@@ -776,6 +875,7 @@ fn word_at(text: &Rope, pos: usize) -> Option<String> {
 mod tests {
     use super::*;
     use crate::buffer::{Motion, Selection};
+    use crate::view::HighlightKind;
 
     fn marks(doc: &Document) -> Vec<Option<LineChange>> {
         doc.frame().lines.iter().map(|l| l.change).collect()
@@ -1085,6 +1185,56 @@ mod tests {
         doc.resize(80, 10);
         doc.select_in_line(5, 0, 4);
         assert_eq!(doc.view.top, 0);
+    }
+
+    #[test]
+    fn highlights_show_in_the_frame_until_an_edit() {
+        let (_dir, mut doc) = doc("let a = a + 1;\n");
+        doc.set_highlights(vec![
+            Highlight { range: 8..9, kind: HighlightKind::Read },
+            Highlight { range: 4..5, kind: HighlightKind::Write },
+            Highlight { range: 90..99, kind: HighlightKind::Text },
+        ]);
+        assert_eq!(doc.frame().lines[0].highlights, vec![(4, 5, HighlightKind::Write), (8, 9, HighlightKind::Read)]);
+        doc.edit(|b| b.insert("x"));
+        assert!(doc.frame().lines[0].highlights.is_empty());
+    }
+
+    #[test]
+    fn f7_moves_among_the_highlights_and_wraps() {
+        let (_dir, mut doc) = doc("a b a c a\n");
+        let at = |r: std::ops::Range<usize>| Highlight { range: r, kind: HighlightKind::Text };
+        doc.set_highlights(vec![at(0..1), at(4..5), at(8..9)]);
+        doc.select_char_ranges(std::slice::from_ref(&(2..2)));
+        doc.move_to_highlight(true);
+        assert_eq!(doc.buffer().primary(), Selection { anchor: 4, head: 5 }, "the first after the cursor");
+        doc.move_to_highlight(true);
+        doc.move_to_highlight(true);
+        assert_eq!(doc.buffer().primary(), Selection { anchor: 0, head: 1 }, "around to the first");
+        doc.move_to_highlight(false);
+        assert_eq!(doc.buffer().primary(), Selection { anchor: 8, head: 9 }, "back to the last");
+        doc.select_char_ranges(std::slice::from_ref(&(6..6)));
+        doc.move_to_highlight(false);
+        assert_eq!(doc.buffer().primary(), Selection { anchor: 4, head: 5 }, "the first before the cursor");
+    }
+
+    #[test]
+    fn char_ranges_select_with_the_first_as_primary() {
+        let (_dir, mut doc) = doc("one two\nthree\n");
+        doc.select_char_ranges(&[8..13, 0..3]);
+        assert_eq!(doc.buffer().primary(), Selection { anchor: 8, head: 13 });
+        assert_eq!(doc.ordered_selections(), vec![8..13, 0..3]);
+        let ranges = doc.fallback_selection_ranges();
+        assert_eq!(ranges[0][0], 0..13, "the block of lines");
+        assert_eq!(ranges[1][0], 0..7, "the line around the word");
+    }
+
+    #[test]
+    fn a_renamed_file_gets_its_new_grammar() {
+        let (dir, mut doc) = doc("fn a() {}\n");
+        doc.set_path(&dir.path().join("b.rs"));
+        assert!(doc.path().ends_with("b.rs"));
+        assert!(doc.lang().is_some());
     }
 
     #[test]

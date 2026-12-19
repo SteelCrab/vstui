@@ -119,6 +119,19 @@ vstui 使用 VS Code 的命令名稱，以及它在 Linux 和 Windows 上的預�
 | 重新命名符號 | F2 | Rename Symbol |
 | 顯示程式碼完成 | Ctrl+Space | Trigger Suggest |
 | 格式化檔案 | Shift+Alt+F | Format Document |
+| 快速修正 | Ctrl+. | Quick Fix... |
+| 自動修正 | Shift+Alt+. | Auto Fix... |
+| 重構 | Ctrl+Shift+R | Refactor... |
+| 原始程式碼動作 |  | Source Action... |
+| 組織匯入 | Shift+Alt+O | Organize Imports |
+| 全部修正 |  | Fix All |
+| 觸發參數提示 | Ctrl+Shift+Space | Trigger Parameter Hints |
+| 移至下一個反白顯示的符號 | F7 | Go to Next Symbol Highlight |
+| 移至上一個反白顯示的符號 | Shift+F7 | Go to Previous Symbol Highlight |
+| 移至工作區中的符號 | Ctrl+T | Go to Symbol in Workspace... |
+| 展開選取範圍 | Shift+Alt+Right | Expand Selection |
+| 縮小選取範圍 | Shift+Alt+Left | Shrink Selection |
+| 格式化選取範圍 | Ctrl+K Ctrl+F | Format Selection |
 | 在上方或下方新增游標 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | 摺疊、展開程式碼區塊 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | 全部摺疊、全部展開 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -138,6 +151,8 @@ vstui 使用 VS Code 的命令名稱，以及它在 Linux 和 Windows 上的預�
 | 結束 | Ctrl+Q | Quit |
 
 在 Go to File 中，輸入 `>` 可以查看命令，輸入 `@` 可以查看檔案中的符號。
+
+在 Go to File 中輸入 `#` 可搜尋整個工作區的符號。按一下行旁的燈泡即可開啟快速修正。其他檔案的文字變更會顯示在尚未儲存的索引標籤中。建立、重新命名與刪除檔案會立即生效。
 
 ## 設定檔
 
@@ -164,6 +179,13 @@ vstui 讀取 VS Code 的檔案格式（可含註解的 JSON）。
 ```jsonc
 {
   "editor.tabSize": 2,
+  "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
+  "editor.formatOnType": false,
+  "editor.formatOnPaste": false,
+  "editor.lightbulb.enabled": "onCode",
+  "editor.parameterHints.enabled": true,
+  "editor.parameterHints.cycle": true,
+  "editor.occurrencesHighlight": "singleFile",
   "files.trimTrailingWhitespace": true,
   "workbench.colorTheme": "Light Modern",
   "terminal.integrated.shell": "/bin/zsh",

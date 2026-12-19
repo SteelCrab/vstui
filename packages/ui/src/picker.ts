@@ -151,6 +151,7 @@ export class PickerModel {
   placeholder(): string {
     if (this.prompt) return this.prompt.placeholder
     if (this.list) return this.list.placeholder
+    if (this.mode === "workspaceSymbols") return t("Go to Symbol in Workspace...")
     return this.mode === "symbols" ? t("Go to symbol in editor.") : t("Go to file. Type > for commands, @ for symbols.")
   }
 
@@ -191,18 +192,18 @@ export class PickerModel {
 
   /** A query that starts with `>` lists commands, `@` the symbols of the
    * editor; any other lists files. */
-  get mode(): "files" | "commands" | "symbols" | "list" | "prompt" | "custom" {
+  get mode(): "files" | "commands" | "symbols" | "workspaceSymbols" | "list" | "prompt" | "custom" {
     if (this.custom) return "custom"
     if (this.prompt) return "prompt"
     if (this.list) return "list"
     const text = this.input.text
-    return text.startsWith(">") ? "commands" : text.startsWith("@") ? "symbols" : "files"
+    return text.startsWith(">") ? "commands" : text.startsWith("@") ? "symbols" : text.startsWith("#") ? "workspaceSymbols" : "files"
   }
 
   query(): string {
     const text = this.input.text
     if (this.custom) return text.trim()
-    return (this.mode === "commands" || this.mode === "symbols" ? text.slice(1) : text).trim()
+    return (this.mode === "commands" || this.mode === "symbols" || this.mode === "workspaceSymbols" ? text.slice(1) : text).trim()
   }
 
   current(): PickerItem | undefined {

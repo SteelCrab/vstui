@@ -6,15 +6,21 @@ import type { BufferState } from "./BufferState";
  */
 export type EditResult = { 
 /**
- * Open buffers that changed. They keep the change unsaved.
+ * Buffers that changed, opened for it when they were not open. They
+ * keep the change unsaved.
  */
 buffers: Array<BufferState>, 
 /**
- * Files that are not open and were changed on disk.
+ * Files created, renamed or deleted on disk.
  */
 files: number, 
 /**
  * Files that could not be changed, as `path: reason`, or why there was
  * no edit.
  */
-errors: Array<string>, };
+errors: Array<string>, 
+/**
+ * Files outside the workspace folder affected by this edit.
+ * Nothing was changed. The person is asked first.
+ */
+outside?: Array<string>, };

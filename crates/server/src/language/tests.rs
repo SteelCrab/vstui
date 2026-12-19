@@ -291,6 +291,8 @@ impl H {
     }
 }
 
+mod actions;
+
 fn texts(state: &Value) -> Vec<String> {
     state["frame"]["lines"].as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap().to_string()).collect()
 }
@@ -512,7 +514,7 @@ fn completion_without_text_edit_replaces_the_word() {
 }
 
 #[test]
-fn rename_edits_open_and_closed_files() {
+fn rename_edits_open_and_closed_files() -> std::io::Result<()> {
     let rename = handler(|m, out| {
         let uri = m["params"]["textDocument"]["uri"].as_str().unwrap_or("").to_string();
         match method(m) {
@@ -539,12 +541,23 @@ fn rename_edits_open_and_closed_files() {
     assert_eq!(prepared, json!({"placeholder": "foo", "error": null}));
     let result = h.call("language/rename", json!({"bufferId": id, "newName": "bar"}));
     assert_eq!(result["errors"], json!([]));
-    assert_eq!(result["files"], 1);
+    assert_eq!(result["files"], 0, "no file was created, renamed or deleted");
     assert_eq!(texts(&result["buffers"][0])[..2], ["let bar = 1;", "bar;"]);
     assert_eq!(result["buffers"][0]["dirty"], true);
-    assert_eq!(std::fs::read_to_string(h.root.join("b.rs")).unwrap(), "bar\r\n");
+    // As VS Code: the file that was not open opens with the change, unsaved.
+    let other = &result["buffers"][1];
+    assert!(other["path"].as_str().is_some_and(|p| p.ends_with("b.rs")));
+    assert_eq!((texts(other)[0].as_str(), &other["dirty"]), ("bar", &json!(true)));
+    assert_ne!(other["bufferId"], result["buffers"][0]["bufferId"]);
+    assert_eq!(std::fs::read_to_string(h.root.join("b.rs"))?, "foo\r\n");
+    // Its language server hears of it, and its save keeps the line ending.
+    let opened = h.received("textDocument/didOpen", 2);
+    assert_eq!(opened["params"]["textDocument"]["uri"], h.uri("b.rs"));
+    h.call("buffer/save", json!({"bufferId": other["bufferId"]}));
+    assert_eq!(std::fs::read_to_string(h.root.join("b.rs"))?, "bar\r\n");
     let undone = h.command(id, json!({"type": "undo"}));
     assert_eq!(texts(&undone)[..2], ["let foo = 1;", "foo;"], "one undo step");
+    Ok(())
 }
 
 #[test]

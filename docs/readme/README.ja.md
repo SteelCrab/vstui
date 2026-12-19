@@ -119,6 +119,19 @@ vstui は VS Code のコマンド名と、Linux と Windows 向けの既定の�
 | シンボルの名前を変更 | F2 | Rename Symbol |
 | 入力候補を表示 | Ctrl+Space | Trigger Suggest |
 | ファイルを整形 | Shift+Alt+F | Format Document |
+| クイック フィックス | Ctrl+. | Quick Fix... |
+| 自動修正 | Shift+Alt+. | Auto Fix... |
+| リファクター | Ctrl+Shift+R | Refactor... |
+| ソース アクション |  | Source Action... |
+| インポートを整理 | Shift+Alt+O | Organize Imports |
+| すべて修正 |  | Fix All |
+| パラメーター ヒントをトリガー | Ctrl+Shift+Space | Trigger Parameter Hints |
+| 次のシンボルの強調表示に移動 | F7 | Go to Next Symbol Highlight |
+| 前のシンボルの強調表示に移動 | Shift+F7 | Go to Previous Symbol Highlight |
+| ワークスペース内のシンボルへ移動 | Ctrl+T | Go to Symbol in Workspace... |
+| 選択範囲を拡張 | Shift+Alt+Right | Expand Selection |
+| 選択範囲を縮小 | Shift+Alt+Left | Shrink Selection |
+| 選択範囲のフォーマット | Ctrl+K Ctrl+F | Format Selection |
 | 上または下にカーソルを追加 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | ブロックの折りたたみ、展開 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | すべて折りたたみ、すべて展開 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -138,6 +151,8 @@ vstui は VS Code のコマンド名と、Linux と Windows 向けの既定の�
 | 終了 | Ctrl+Q | Quit |
 
 Go to File で `>` を入力するとコマンドが、`@` を入力するとファイルのシンボルが表示されます。
+
+Go to File で `#` を入力すると、ワークスペースのシンボルを検索できます。行の横の電球をクリックするとクイック フィックスが開きます。ほかのファイルへのテキスト変更は未保存のタブに表示されます。ファイルの作成、名前変更、削除はすぐにディスクに反映されます。
 
 ## 構成
 
@@ -164,6 +179,13 @@ vstui は VS Code のファイル形式 (コメントを書ける JSON) を読�
 ```jsonc
 {
   "editor.tabSize": 2,
+  "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
+  "editor.formatOnType": false,
+  "editor.formatOnPaste": false,
+  "editor.lightbulb.enabled": "onCode",
+  "editor.parameterHints.enabled": true,
+  "editor.parameterHints.cycle": true,
+  "editor.occurrencesHighlight": "singleFile",
   "files.trimTrailingWhitespace": true,
   "workbench.colorTheme": "Light Modern",
   "terminal.integrated.shell": "/bin/zsh",

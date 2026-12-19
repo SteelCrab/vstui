@@ -656,10 +656,42 @@ export enum TextEditorCursorStyle {
   Underline = 3,
 }
 
+export enum CodeActionTriggerKind { Invoke = 1, Automatic = 2 }
+export enum SignatureHelpTriggerKind { Invoke = 1, TriggerCharacter = 2, ContentChange = 3 }
+export enum DocumentHighlightKind { Text, Read, Write }
+
+export class DocumentHighlight {
+  constructor(public range: Range, public kind = DocumentHighlightKind.Text) {}
+}
+
+export class SelectionRange {
+  constructor(public range: Range, public parent?: SelectionRange) {}
+}
+
+export class ParameterInformation {
+  constructor(public label: string | [number, number], public documentation?: string | MarkdownString) {}
+}
+
+export class SignatureInformation {
+  parameters: ParameterInformation[] = []
+  activeParameter?: number
+  constructor(public label: string, public documentation?: string | MarkdownString) {}
+}
+
+export class SignatureHelp {
+  signatures: SignatureInformation[] = []
+  activeSignature = 0
+  activeParameter = 0
+}
+
 export class CodeActionKind {
   static readonly Empty = new CodeActionKind("")
   static readonly QuickFix = new CodeActionKind("quickfix")
   static readonly Refactor = new CodeActionKind("refactor")
+  static readonly RefactorExtract = new CodeActionKind("refactor.extract")
+  static readonly RefactorInline = new CodeActionKind("refactor.inline")
+  static readonly RefactorMove = new CodeActionKind("refactor.move")
+  static readonly RefactorRewrite = new CodeActionKind("refactor.rewrite")
   static readonly Source = new CodeActionKind("source")
   static readonly SourceOrganizeImports = new CodeActionKind("source.organizeImports")
   static readonly SourceFixAll = new CodeActionKind("source.fixAll")
@@ -676,6 +708,7 @@ export class CodeActionKind {
 }
 
 export class CodeAction {
+  disabled?: { reason: string }
   edit?: WorkspaceEdit
   diagnostics?: Diagnostic[]
   command?: { command: string; title: string; arguments?: unknown[] }

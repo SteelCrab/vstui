@@ -57,6 +57,30 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingValue::Bool(false),
         ),
         def(
+            "editor.formatOnType",
+            "Format On Type",
+            "Editor",
+            "Controls whether the editor should automatically format the line after typing.",
+            SettingKind::Boolean,
+            SettingValue::Bool(false),
+        ),
+        def(
+            "editor.formatOnPaste",
+            "Format On Paste",
+            "Editor",
+            "Controls whether the editor should automatically format the pasted content. A formatter must be available and the formatter should be able to format a range in a document.",
+            SettingKind::Boolean,
+            SettingValue::Bool(false),
+        ),
+        def(
+            "editor.codeActionsOnSave",
+            "Code Actions On Save",
+            "Editor",
+            "Code action kinds to run when a file is saved, before format on save, such as {\"source.organizeImports\": \"explicit\"}. \"explicit\" and \"always\" run them on every save (vstui has no auto save); \"never\" does not.",
+            SettingKind::Object,
+            SettingValue::Object(serde_json::Map::new()),
+        ),
+        def(
             "editor.tabCompletion",
             "Tab Completion",
             "Editor",
@@ -95,6 +119,38 @@ pub fn schema() -> Vec<SettingSchema> {
             "The maximum number of foldable regions. Increasing this value may result in the editor becoming less responsive when the current source has a large number of foldable regions.",
             int(10, 65000),
             SettingValue::Int(5000),
+        ),
+        def(
+            "editor.lightbulb.enabled",
+            "Lightbulb: Enabled",
+            "Editor",
+            "Enables the Code Action lightbulb in the editor. \"onCode\" shows it when the cursor is on a line with code; \"on\" also on empty lines.",
+            options(&["off", "onCode", "on"]),
+            SettingValue::Text("onCode".into()),
+        ),
+        def(
+            "editor.parameterHints.enabled",
+            "Parameter Hints: Enabled",
+            "Editor",
+            "Enables a pop-up that shows parameter documentation and type information as you type.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "editor.parameterHints.cycle",
+            "Parameter Hints: Cycle",
+            "Editor",
+            "Controls whether the parameter hints menu cycles or closes when reaching the end of the list.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        ),
+        def(
+            "editor.occurrencesHighlight",
+            "Occurrences Highlight",
+            "Editor",
+            "Controls whether the editor should highlight semantic symbol occurrences. \"multiFile\" highlights in the current file only, as \"singleFile\".",
+            options(&["off", "singleFile", "multiFile"]),
+            SettingValue::Text("singleFile".into()),
         ),
         def(
             "files.trimTrailingWhitespace",
@@ -522,6 +578,13 @@ fn validate_object(key: &str, map: &serde_json::Map<String, Value>) -> Result<()
             Some((id, _)) => Err(format!("{key}.{id}: expected null or {{\"command\": [program, args…]}}, {{\"port\": n}} or both")),
             None => Ok(()),
         },
+        "editor.codeActionsOnSave" => {
+            let valid = |v: &Value| v.is_boolean() || matches!(v.as_str(), Some("explicit" | "always" | "never"));
+            match map.iter().find(|(_, v)| !valid(v)) {
+                Some((kind, _)) => Err(format!("{key}.{kind}: expected \"explicit\", \"always\", \"never\" or a boolean")),
+                None => Ok(()),
+            }
+        }
         "terminal.integrated.env" => match map.values().all(|v| v.is_string() || v.is_null()) {
             true => Ok(()),
             false => Err(format!("{key}: expected an object of variable names and strings or null")),
@@ -1011,7 +1074,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 52);
+        assert_eq!(state.schema.len(), 59);
         assert_eq!(state.effective.get("workbench.commandPalette.history"), Some(&SettingValue::Int(50)));
         assert_eq!(state.effective.get("workbench.commandPalette.preserveInput"), Some(&SettingValue::Bool(false)));
         let on_errors = state.schema.iter().find(|d| d.key == "debug.onTaskErrors").expect("debug.onTaskErrors");
@@ -1087,11 +1150,18 @@ mod tests {
                 "editor.insertSpaces",
                 "editor.lineNumbers",
                 "editor.formatOnSave",
+                "editor.formatOnType",
+                "editor.formatOnPaste",
+                "editor.codeActionsOnSave",
                 "editor.tabCompletion",
                 "editor.folding",
                 "editor.foldingStrategy",
                 "editor.showFoldingControls",
                 "editor.foldingMaximumRegions",
+                "editor.lightbulb.enabled",
+                "editor.parameterHints.enabled",
+                "editor.parameterHints.cycle",
+                "editor.occurrencesHighlight",
                 "files.trimTrailingWhitespace",
                 "files.insertFinalNewline",
                 "files.exclude",
@@ -1422,6 +1492,19 @@ mod tests {
             ("/bin/sh", &["-i".to_string()][..], "sub", 50)
         );
         assert_eq!(t.env, [("A".to_string(), Some("1".to_string())), ("B".to_string(), None)]);
+    }
+
+    #[test]
+    fn code_actions_on_save_take_vs_codes_values() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let text = r#"{"editor.codeActionsOnSave": {"source.organizeImports": "explicit", "source.fixAll": true, "quickfix": "never"},
+            "editor.lightbulb.enabled": "on", "editor.occurrencesHighlight": "multiFile"}"#;
+        let layer = read_layer(SettingsScope::User, &file(&dir, text));
+        assert_eq!(layer.errors, Vec::<String>::new());
+        assert_eq!(layer.values.len(), 3);
+        let layer = read_layer(SettingsScope::User, &file(&dir, r#"{"editor.codeActionsOnSave": {"source.fixAll": "sometimes"}}"#));
+        assert_eq!(layer.errors, [r#"editor.codeActionsOnSave.source.fixAll: expected "explicit", "always", "never" or a boolean"#]);
+        Ok(())
     }
 
     #[test]

@@ -119,6 +119,19 @@ vstui usa los nombres de comando de VS Code y sus teclas predeterminadas para Li
 | Cambiar el nombre de un símbolo | F2 | Rename Symbol |
 | Mostrar sugerencias de autocompletado | Ctrl+Space | Trigger Suggest |
 | Dar formato al archivo | Shift+Alt+F | Format Document |
+| Corrección rápida | Ctrl+. | Quick Fix... |
+| Corrección automática | Shift+Alt+. | Auto Fix... |
+| Refactorizar | Ctrl+Shift+R | Refactor... |
+| Acción de código fuente |  | Source Action... |
+| Organizar importaciones | Shift+Alt+O | Organize Imports |
+| Corregir todo |  | Fix All |
+| Desencadenar sugerencias de parámetros | Ctrl+Shift+Space | Trigger Parameter Hints |
+| Ir al siguiente símbolo resaltado | F7 | Go to Next Symbol Highlight |
+| Ir al símbolo resaltado anterior | Shift+F7 | Go to Previous Symbol Highlight |
+| Ir al símbolo en el área de trabajo | Ctrl+T | Go to Symbol in Workspace... |
+| Expandir selección | Shift+Alt+Right | Expand Selection |
+| Reducir selección | Shift+Alt+Left | Shrink Selection |
+| Dar formato a la selección | Ctrl+K Ctrl+F | Format Selection |
 | Añadir un cursor encima o debajo | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Plegar, desplegar un bloque | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Plegar todo, desplegar todo | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -138,6 +151,8 @@ vstui usa los nombres de comando de VS Code y sus teclas predeterminadas para Li
 | Salir | Ctrl+Q | Quit |
 
 En Go to File, escriba `>` para los comandos y `@` para los símbolos del archivo.
+
+En Go to File, escribe `#` para buscar símbolos en toda el área de trabajo. Pulsa la bombilla junto a la línea para abrir las correcciones rápidas. Los cambios de texto en otros archivos aparecen en pestañas sin guardar. La creación, el cambio de nombre y la eliminación de archivos son inmediatos.
 
 ## Configuración
 
@@ -164,6 +179,13 @@ Un ejemplo de `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
+  "editor.formatOnType": false,
+  "editor.formatOnPaste": false,
+  "editor.lightbulb.enabled": "onCode",
+  "editor.parameterHints.enabled": true,
+  "editor.parameterHints.cycle": true,
+  "editor.occurrencesHighlight": "singleFile",
   "files.trimTrailingWhitespace": true,
   "workbench.colorTheme": "Light Modern",
   "terminal.integrated.shell": "/bin/zsh",

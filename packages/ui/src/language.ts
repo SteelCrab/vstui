@@ -14,7 +14,8 @@ import type {
 import { basename, relative } from "node:path"
 import { CompletionModel, CompletionWidget, isWordChar } from "./completion"
 import { HoverModel, HoverWidget, type Cell } from "./hover"
-import { LanguageProviders, serverProvider, type CompletionSet, type LanguageProvider } from "./language-providers"
+import { LanguageActions } from "./language-actions"
+import { LanguageProviders, bufferProvider, serverProvider, type CompletionSet, type LanguageProvider } from "./language-providers"
 import type { KeyInput, LanguageCommand } from "./keymap"
 import { plural, t } from "./l10n"
 import type { PickerItem } from "./picker"
@@ -33,6 +34,11 @@ export type Area = { x: number; y: number; width: number; height: number }
 /** What the language features need from the workbench. */
 export interface LanguageHost {
   tab(): BufferState | null
+  buffer(id: number): BufferState | undefined
+  settings(): Record<string, unknown>
+  execute(command: string, args: unknown[]): void
+  extensionActions(tab: BufferState): string[] | undefined
+  hasSignature(tab: BufferState, ch: string): boolean
   update(state: BufferState): void
   /** Opens a file with a range of a line selected, remembering where the
    * cursor was for Go Back. */
@@ -63,6 +69,7 @@ function notFound(kind: LocationKind): string {
 }
 
 export class LanguageUi {
+  readonly actions: LanguageActions
   readonly providers = new LanguageProviders()
   readonly completion = new CompletionModel()
   readonly hover = new HoverModel()
@@ -90,6 +97,8 @@ export class LanguageUi {
     private readonly host: LanguageHost,
   ) {
     this.providers.add(serverProvider(rpc))
+    this.providers.add(bufferProvider(rpc))
+    this.actions = new LanguageActions(renderer, rpc, host, this.providers)
     this.problems = new ProblemsModel(root)
     this.problemsContent = new ProblemsContent(this.problems)
     this.completionWidget = new CompletionWidget(renderer, this.completion, {
@@ -140,6 +149,7 @@ export class LanguageUi {
 
   /** A key while a language box is open; `true` when it took the key. */
   async key(k: KeyInput): Promise<boolean> {
+    if (await this.actions.key(k, this.completion.open)) return true
     if (this.rename.open) {
       const intent = this.rename.key(k)
       if (intent === "rename") await this.doRename(this.rename.input.text.trim())
@@ -165,9 +175,9 @@ export class LanguageUi {
 
   /** After an editor command: typing filters or asks for completions;
    * other commands close the boxes. */
-  afterCommand(command: EditorCommand): void {
+  afterCommand(command: EditorCommand, pasted = false): void {
     const tab = this.host.tab()
-    if (command.type === "insert" && tab) return this.typed(tab, command.text)
+    if (!pasted && command.type === "insert" && tab) return this.typed(tab, command.text)
     if (command.type === "backspace" && this.completion.open) {
       if (this.completion.backspace() && this.completion.incomplete) this.scheduleSuggest(null)
       return
@@ -288,11 +298,16 @@ export class LanguageUi {
         await this.rpc.call("language/restart", { bufferId: tab?.bufferId ?? null })
         this.host.flash(t("Restarting language servers…"), false)
         return
+      case "workspaceSymbols":
       case "symbols":
       case "back":
       case "forward":
         // The workbench handles these: they use the picker and its tabs.
         return
+      default:
+        if (command !== "signature") this.cancelCompletion()
+        this.closeHover()
+        if (tab) await this.actions.command(tab, command)
     }
   }
 
@@ -373,6 +388,7 @@ export class LanguageUi {
     if (!tab) return
     const result = await this.rpc.call("language/rename", { bufferId: tab.bufferId, newName: name })
     for (const state of result.buffers) this.host.update(state)
+    if (result.outside?.length) return this.host.flash(t("Skipped changes outside the workspace."), true)
     if (result.errors.length > 0) return this.host.flash(result.errors.join("; "), true)
     const files = result.buffers.length + result.files
     this.host.flash(plural(files, t("Renamed to {0} in {1} file.", name, files), t("Renamed to {0} in {1} files.", name, files)), false)
@@ -382,12 +398,13 @@ export class LanguageUi {
   closeAll(): void {
     this.cancelCompletion()
     this.closeHover()
+    this.actions.close()
     this.rename.open = false
   }
 
   /** Whether a box takes the keys. */
   hasBox(): boolean {
-    return this.rename.open || this.completion.open || this.hover.focused
+    return this.actions.menu.open || this.rename.open || this.completion.open || this.hover.focused
   }
 
   /** The status bar's problem counts: shown once a language server runs
@@ -422,7 +439,16 @@ export class LanguageUi {
       this.renameWidget.left = Math.max(area.x, Math.min(cursor.x, area.x + area.width - this.renameWidget.width))
       this.renameWidget.top = cursor.y + 1 < area.y + area.height - 1 ? cursor.y + 1 : cursor.y - 2
     }
-    this.hoverWidget.visible = tab !== null && this.hover.open && !this.rename.open && !this.completion.open
+    const { menuWidget, menu, hintsWidget, hints } = this.actions
+    menuWidget.visible = showing && menu.open && menu.bufferId === tab?.bufferId
+    if (menuWidget.visible && cursor) menuWidget.place(cursor.x, cursor.y, area)
+    hintsWidget.visible = showing && hints.open && !this.rename.open && hints.bufferId === tab?.bufferId
+    if (hintsWidget.visible && cursor) {
+      const list = this.completionWidget
+      const avoid = list.visible ? { top: Number(list.top), height: list.height } : null
+      hintsWidget.place(cursor.x, cursor.y, area, avoid)
+    }
+    this.hoverWidget.visible = !menu.open && !hints.open && tab !== null && this.hover.open && !this.rename.open && !this.completion.open
     if (this.hoverWidget.visible) {
       const a = this.hover.anchor
       this.hoverWidget.place(area.x + a.col, area.y + a.row, area)

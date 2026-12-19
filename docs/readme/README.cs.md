@@ -119,6 +119,19 @@ vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a
 | Přejmenovat symbol | F2 | Rename Symbol |
 | Zobrazit návrhy dokončení | Ctrl+Space | Trigger Suggest |
 | Naformátovat soubor | Shift+Alt+F | Format Document |
+| Rychlá oprava | Ctrl+. | Quick Fix... |
+| Automaticky opravit | Shift+Alt+. | Auto Fix... |
+| Refaktorovat | Ctrl+Shift+R | Refactor... |
+| Akce zdroje |  | Source Action... |
+| Uspořádat importy | Shift+Alt+O | Organize Imports |
+| Opravit vše |  | Fix All |
+| Aktivovat nápovědu k parametrům | Ctrl+Shift+Space | Trigger Parameter Hints |
+| Přejít na další zvýrazněný symbol | F7 | Go to Next Symbol Highlight |
+| Přejít na předchozí zvýrazněný symbol | Shift+F7 | Go to Previous Symbol Highlight |
+| Přejít na symbol v pracovním prostoru | Ctrl+T | Go to Symbol in Workspace... |
+| Rozšířit výběr | Shift+Alt+Right | Expand Selection |
+| Zúžit výběr | Shift+Alt+Left | Shrink Selection |
+| Formátovat výběr | Ctrl+K Ctrl+F | Format Selection |
 | Přidat kurzor nad nebo pod | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
 | Sbalení, rozbalení bloku | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
 | Sbalit vše, rozbalit vše | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
@@ -138,6 +151,8 @@ vstui používá názvy příkazů VS Code a jeho výchozí klávesy pro Linux a
 | Ukončit | Ctrl+Q | Quit |
 
 V Go to File zadejte `>` pro příkazy a `@` pro symboly souboru.
+
+V Go to File zadejte `#` pro hledání symbolů v celém pracovním prostoru. Kliknutím na žárovku vedle řádku otevřete rychlé opravy. Změny textu v jiných souborech se zobrazí na neuložených kartách. Vytvoření, přejmenování a odstranění souborů se ihned projeví na disku.
 
 ## Konfigurace
 
@@ -164,6 +179,13 @@ Příklad `settings.json`:
 ```jsonc
 {
   "editor.tabSize": 2,
+  "editor.codeActionsOnSave": { "source.organizeImports": "explicit" },
+  "editor.formatOnType": false,
+  "editor.formatOnPaste": false,
+  "editor.lightbulb.enabled": "onCode",
+  "editor.parameterHints.enabled": true,
+  "editor.parameterHints.cycle": true,
+  "editor.occurrencesHighlight": "singleFile",
   "files.trimTrailingWhitespace": true,
   "workbench.colorTheme": "Light Modern",
   "terminal.integrated.shell": "/bin/zsh",
