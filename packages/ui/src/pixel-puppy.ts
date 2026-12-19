@@ -1,4 +1,4 @@
-import { mascotFrames, spriteGrid } from "./pixel-mascot"
+import { mascotFrames, mascotRows, mascotWidth, spriteGrid } from "./pixel-mascot"
 
 export const puppyMotions = [
   "wag", "tilt", "pant", "bark", "listen",
@@ -9,233 +9,490 @@ export const puppyMotions = [
 ] as const
 export type PuppyMotion = typeof puppyMotions[number]
 
-// Cream Pomeranian with a pointed muzzle, a thick ruff and a curled tail.
-const face = [
-  "       #       ",
-  "     ##w##     ",
-  "   ##fwwwf##   ",
-  " #wcfwwwwwfcw# ",
-  "#vwffwvvvwffwv#",
-  " #wmvv###vvmw# ",
-  "#fwwvvv#vvvwwf#",
-  " ##fwvvvvvwf## ",
-  "   #fwvvvwf#   ",
+type Stamp = ReturnType<typeof spriteGrid>["stamp"]
+
+function mirror(rows: string[]) {
+  return rows.map(row => [...row].reverse().join(""))
+}
+
+function paired(left: string[]) {
+  return left.map(row => row + [...row].slice(0, -1).reverse().join(""))
+}
+
+const forehead = [
+  "           uu",
+  "       uuuuhi",
+  "     uughhiii",
+  "    uighihhhh",
+  "   uigghhhhhh",
 ]
+const face = paired([
+  ...forehead,
+  "  uihggggghhg",
+  " uihgdgddghhh",
+  " uhggdhihhghi",
+  "uwhhgdahghhiw",
+  " ihhgaddhiwww",
+  "uiihhdgiiwwvv",
+  " uwiihhiwwvvv",
+  "uiwwiiwwwwvvv",
+  " uiwwwvvvvwvv",
+  "  uiwwvvviwww",
+  "  uitwwwwwwwi",
+  "    itwwwwwww",
+  "       iittii",
+])
+const nape = paired([
+  ...forehead,
+  "  uihggghhhih",
+  " uihghhihhhhh",
+  " uhggghhhgghh",
+  "uwhihhhghhhgh",
+  " ihihihgghghh",
+  "uiiihhhhihhhh",
+  " uwhiihhhhghh",
+  "uiwiiihhiihih",
+  " uiiihihihhih",
+  "  uiihhihihhi",
+  "  uitihhiihih",
+  "    ithhihhhi",
+  "       iihhii",
+])
 const ears = [
-  [" #  ", "#w# ", "#fm#", "#cmf"],
-  ["#   ", "#w# ", "#fm#", "#cmf"],
-  ["    ", "  # ", "##f#", "#mfv"],
+  [
+    "   uu   ",
+    "  uiwu  ",
+    "  uwihu ",
+    " uwiiehi",
+    " uiieegh",
+    " uihedgh",
+    "uihhddhh",
+    "uighghhi",
+    " hihhhgg",
+  ],
+  [
+    " uu     ",
+    " uiwu   ",
+    " uwiwu  ",
+    "uiweitwu",
+    "uiieedih",
+    "uihedggh",
+    "uihhhdhh",
+    " uighhhi",
+    " hihhhgg",
+  ],
+  [
+    "        ",
+    "        ",
+    "   uuu  ",
+    " uuhiwu ",
+    "uiwwwiih",
+    "uihieegh",
+    "uigdedhh",
+    "uhihghhi",
+    " hihhhgg",
+  ],
 ]
-const rightEars = ears.map(ear => ear.map(line => line.split("").reverse().join("")))
-const chest = [
-  "  #www#  ",
-  " #fvvvf# ",
-  "#cfvvvfc#",
-  "#fwwvwwf#",
-  "#fffcfff#",
-  " ####### ",
+const rightEars = ears.map(mirror)
+const eyeShapes = {
+  open: [[" nkn", "kvkk", "nkkk"], ["nkn ", "kvkk", "kkkn"]],
+  happy: [[" nnn", "n  n"], ["nnn ", "n  n"]],
+  closed: [["n  n", " nnn"], ["n  n", "nnn "]],
+} as const
+const mouths = {
+  smile: ["    k    ", " n  n  n ", "  uu uu  "],
+  tongue: ["n   k   n", " nk#k#kn ", "  #ppp#  ", "   #p#   "],
+  pant: ["n   k   n", " nk#k#kn ", "  #ppp#  ", "  #prp#  ", "   pp#   "],
+  open: ["   kn    ", "  nkkkn  ", " n#kkk#  ", "  #rpp#  ", "   #p#   "],
+}
+const tail = [
+  "      uuuu    ",
+  "    uuihiiu   ",
+  "   uiiwwiiuu  ",
+  "  uiwwwiihwiu ",
+  " uiwwhhgddhiuu",
+  " uwwhgddghhiwu",
+  "uiwhgdugihhiwu",
+  "uhhhgu uwiihiu",
+  "uiggu  iwwiiwu",
+  "uihhuwwvwiihiu",
+  " uiiwwwwwihhtu",
+  " ugihwwiihhtu ",
+  "  uhhiihgttu  ",
+  "   uittttuu   ",
+  "     uuuu     ",
 ]
-const paw = [" ## ", "#vv#", " ## "]
-const farPaw = [" ## ", "#cc#", " ## "]
-const pads = [" ## ", "#vv#", "#pp#", " ## "]
-const tails = [
-  ["  #### ", " #wwfw#", "#ww#cf#", " ##vvf#", " #wwfc#", "#wwfc# ", " #cc#  "],
-  ["   ### ", "  #vvw#", " #wfcf#", " #cfvw#", " ##vwf#", "#wwfc# ", " ###   "],
-  ["       ", "   ### ", "  #vvw#", " #wfcf#", " #cfvw#", "#vwff# ", " ####  "],
-  ["       ", "       ", "  ###  ", " #wvw# ", "#wfcfw#", "#fvwwf#", " ##### "],
-]
-const profile = [
-  "        #   ",
-  "     # #w#  ",
-  "    #f##mf# ",
-  "   #wwwfmw# ",
-  "  #wffffwwf#",
-  " #wwfwwwwww#",
-  "##vwwwwfffw#",
-  "##vvvmwwwvvw",
-  " #vv#wwvvvwf",
-  "  ##fwvvvwwf",
-]
-const lowered = [
-  "        #   ",
-  "     # #w#  ",
-  "    #f##mf# ",
-  "   #wwwfmw# ",
-  "   #wffffwf#",
-  "  #wfwwwwwf#",
-  "  #wvwwwvvw#",
-  " #wvmvvwwfc#",
-  "##vv#vwvfc# ",
-  "##v#fwvfc#  ",
-  " ## #####   ",
-]
-const ruff = [
-  " #wwwwwwf",
-  "#vwvvvwwf",
-  " #wwvvwfc",
-  "  #fwwfc#",
-  "   #cc#  ",
-]
-const body = [
-  "  ########  ",
-  " #wwwfffww# ",
-  "#fvwwwwwffw#",
-  "#wwvvvwwwwf#",
-  "#fwvvwwwffc#",
-  " #fwvvvwfc# ",
-  "  ##cccfc#  ",
-]
-const plume = [
-  "    ###  ",
-  "  ##wvv# ",
-  " #wvvvww#",
-  " #wf##cf#",
-  "  ##vwvw#",
-  "  #vwvwc#",
-  " #ffwfc# ",
-  "  #####  ",
-]
-const biscuit = [" ##     ## ", "#fc#####cf#", " #ccccccc# ", "#cb#####bc#", " ##     ## "]
-const belly = [
-  "  ########  ",
-  " #fwvvvvwf# ",
-  "#wwvvvvvwwf#",
-  "#cfvvvvwwff#",
-  " #cffffffc# ",
-  "  ########  ",
-]
-const upsideDown = [...face].reverse()
-const ball = [" rr ", "rvrr", "rrrr", " rr "]
-const nape = [
-  "       #       ",
-  "     ##w##     ",
-  "   ##fwwwf##   ",
-  " #wcfwwwwwfcw# ",
-  "#vwwwwwwwwwwwv#",
-  " #wwwwwwwwwww# ",
-  "#fwwwwwwwwwwwf#",
-  " ##fwffwffwf## ",
-  "   #cfffffc#   ",
-]
-const upturned = [
-  " ##      #  ",
-  " ##v#   #f# ",
-  " #vvvv##wm# ",
-  "  #vvwwwfmf#",
-  "  ###wwwwwf#",
-  "   #wv##www#",
-  "  #wvvvvwww#",
-  "   #vvvwfwfw",
-  "  #wvvvwwwfw",
-  "   #wvwwwff#",
-  "   #fwvwwc# ",
-  "    ##ffc#  ",
+const chest = paired([
+  "    uiiwwwww",
+  "   uiiwwwwww",
+  "  uiwwwvvwvv",
+  " uiiwvvvwvvv",
+  "uhwwvivvvvvv",
+  " uiwwwvvivvv",
+  "uighwivvvvwv",
+  "uhghiwvwvwwv",
+  "uhhhiwwviwvw",
+  " ughhiwiwwvw",
+  " ughhhitiwwi",
+  "  udghttitit",
+  "   uaahtdtdt",
+  "      uauuuu",
+])
+const paw = [" uiwiu ", "uwwvwwu", "uwvwvwu", " uititu", "  uuuu "]
+const rightPaw = mirror(paw)
+const pads = [
+  "  uuu  ",
+  " uwiwu ",
+  "uwewewu",
+  "uiwpwiu",
+  "uwpepwu",
+  "uiipiiu",
+  " uiiiu ",
+  "  uuu  ",
 ]
 
-type Stamp = ReturnType<typeof spriteGrid>["stamp"]
 type Expression = {
   x?: number
   drop?: number
   tilt?: number
   leftEar?: number
   rightEar?: number
-  eyes?: "open" | "happy" | "closed"
+  eyes?: keyof typeof eyeShapes
   mouth?: keyof typeof mouths
   back?: boolean
 }
-const mouths = {
-  smile: ["# # #", " # # "],
-  tongue: ["", "##p##", " #p# "],
-  pant: ["", "##p##", " #p# ", "  p  "],
-  open: [" ### ", "##p##", " #p# "],
-}
 
 function head(stamp: Stamp, expression: Expression) {
-  const { x = 0, drop = 0, tilt = 0, leftEar = 0, rightEar = 0, eyes = "open", mouth = "smile", back } = expression
-  const top = -13 + drop
-  stamp(x - 7, top + 1, back ? nape : face, tilt)
-  stamp(x - 5, top, ears[leftEar]!, tilt)
-  stamp(x + 2, top, rightEars[rightEar]!, tilt)
-  if (back) return
-  for (const dx of [-3, 3]) {
-    if (eyes === "open") stamp(x + dx, top + 4, ["#", "#"], tilt)
-    else if (eyes === "happy") stamp(x + dx - 1, top + 4, [" # ", "# #"], tilt)
-    else stamp(x + dx - 1, top + 5, ["###"], tilt)
-  }
-  stamp(x - 2, top + 7, mouths[mouth], tilt)
+  const { x: lean = 0, drop = 0, tilt = 0, leftEar = 0, rightEar = 0 } = expression
+  const x = lean * 2
+  const top = -27 + 2 * drop
+  stamp(x - 12, top + 2, expression.back ? nape : face, tilt)
+  stamp(x - 10, top, ears[leftEar]!, tilt)
+  stamp(x + 3, top, rightEars[rightEar]!, tilt)
+  if (expression.back) return
+  const [left, right] = eyeShapes[expression.eyes ?? "open"]
+  stamp(x - 8, top + 10, left, tilt)
+  stamp(x + 4, top + 10, right, tilt)
+  stamp(x - 2, top + 13, ["nkkk", "kkkk", " kk "], tilt)
+  stamp(x - 4, top + 15, mouths[expression.mouth ?? "smile"], tilt)
 }
 
-function sitting(stamp: Stamp, tail: number, expression: Expression, left = 0, right = 0) {
-  stamp(4, -7, tails[tail]!)
-  stamp(-4, -5, chest)
+function sitting(stamp: Stamp, wag: number, expression: Expression, left = 0, right = 0) {
+  stamp(5 + Math.min(2, wag), -18 + wag, tail, (wag - 1.5) * 0.18)
+  stamp(-11, -13, chest)
   head(stamp, expression)
   for (const side of [-1, 1]) {
     const lift = side < 0 ? left : right
-    const x = side < 0 ? -4 : 1
+    const x = side < 0 ? -7 : 1
     if (!lift) {
-      stamp(x, -2, paw)
+      stamp(x, -4, side < 0 ? paw : rightPaw)
       continue
     }
-    const at = lift >= 5 ? x : x + side
-    for (let y = -lift; y < -2; y++) stamp(at, y, ["#fc#"])
-    stamp(at, -3 - lift, pads)
+    const at = x + (lift >= 5 ? 1 : 2) * side
+    for (let y = -lift * 2; y < -4; y++) {
+      const elbow = Math.min(2, y + lift * 2, -y - 4)
+      stamp(at + side * elbow, y, [side < 0 ? "ughiwiu" : "uiwihgu"])
+    }
+    stamp(at, -6 - lift * 2, pads)
   }
 }
 
-function leg(stamp: Stamp, x: number, y: number, reach: number, lift = 0) {
-  stamp(x, y - 3, ["#fc#"])
-  stamp(x + Math.round(reach / 2), y - 2, ["#fw#"])
-  stamp(x + reach, y - lift - 1, ["#ww#", " ## "])
+const sideBody = [
+  "    uuihihuhuuuuuuuu    ",
+  "  uuiiwiihhhhgghgghhuu  ",
+  " uihwwhihhhhghhhggggghu ",
+  "uiwwihihhhihhhhhhhihggdu",
+  "uihwiihihhhhhhhhhiihhghu",
+  "uiiwiiihiihihhhghhhhhghu",
+  "uiiwiwwiwihiiihiiihhihhu",
+  "uiiwwvwwiiihhiiiiihihgdu",
+  "uiwwwiwwiiihiiiiiiihhhtu",
+  "uiwwvvwiwiitihhtiiiihdu ",
+  " uiwvwwwtiwiithtihihgtu ",
+  " uiiwwviitiiitthhtggdu  ",
+  "  utiiwwititttddtgtau   ",
+  "    uttuuuttduuuuuuu    ",
+]
+const ruff = [
+  "  iiwwiiwiihhii  ",
+  " uiwwvvwiiwwwihi ",
+  " uwwvvvwwwiwwiih ",
+  "uiwwvvvwvwwihwhh ",
+  " uiwvvvvwvwwiihih",
+  "uiwwvvwviwwvwhii ",
+  " uiwwvvwwwvwwiht ",
+  " uiwivvvwvwiwiht ",
+  "  uiwvwvwiwiiit  ",
+  "   uiwiwwiwtiu   ",
+  "     uitwitau    ",
+  "       utuu      ",
+]
+const profile = [
+  "               uu     ",
+  "              uiwu    ",
+  "         uu  uiwiu    ",
+  "        uihwuuiwieiu  ",
+  "        uiihiiwiheiu  ",
+  "      uuhiihhgddhiihu ",
+  "     uiihhhgghagggghu ",
+  "    uiihhgghhhhghhhiiu",
+  "    uihhghhggghhhhiihu",
+  "   uihhigggdddhhiiiwii",
+  "   uiihihddddghhiiwiwi",
+  "  uihhiighgiihhiwwiivw",
+  " uiwiiiiiiiiwwwwiivvww",
+  "nniwwwwwwwwwvvwiwwvvwi",
+  "kkkwwwwvwwvvwvwwivwwwi",
+  "kkkwiwiwwiwwwwvvwiiwih",
+  " unhttiwiihtwwwwiwiiii",
+  "  uuaaiiiwwwvvvwwiihhi",
+  "    uiwwwwwvvvvwwiihhi",
+  "     uttiwwwvwwiihiit ",
+]
+const plume = [
+  "     uuu uuu     ",
+  "   uuivwuiiiu    ",
+  "  uiwiwwwwwiiuu  ",
+  " uihiwiiihiwwiiu ",
+  "uiwiihhtthhhwwiu ",
+  "uiihtgdaaiihhhiiu",
+  "uitgaauuiwihighiu",
+  "uitgu  uiwwhiwiuu",
+  " utu   uwvwwwwiu ",
+  "  u   uiwwwvwiuu ",
+  "       uiwvwwiu  ",
+  "       uwwiwiu   ",
+  "       uiwiih    ",
+  "        uiiih    ",
+]
+const foot = ["  uiii ", " uwiwtu", "uwwvwtu", "uwwiitu", " uuuuu "]
+const flatFoot = foot.slice(1)
+const farFoot = ["  udttu", " udtttu", "udtttau", " uuuuu "]
+const raised = [
+  "            uu       ",
+  "          uuiuu uu   ",
+  "         uihhhuuiwu  ",
+  "       uuhghhhiitwiu ",
+  "  nkkiihhggghgihteiu ",
+  "  kkkiiiihhgggghdeiu ",
+  "  nkiwwiihgddghhihhwu",
+  "   uiwwwiihhhddghiihu",
+  "    nnnwiiihgdddghihu",
+  "    u#knwinnihihhihii",
+  "   uin#knwwinnnghiwiu",
+  "  uiwiuuiwwiihihhiwii",
+  "   uiwwwwwwwihhiwiwwi",
+  "  uwiwwvvwwwiwwiwwiwi",
+  "  uiwwvvvwwiiwiwwiwwi",
+  " uwiwwvwvvwwwiwivwwii",
+  "  uwiwvvwwwwiwiwwiwhi",
+  " uwiwwwwvvwwwiwiihii ",
+  " uiiwwivwwwiwwihith  ",
+  "  uiiwviwiiwiwiitu   ",
+  "   utiwwiwiwitiiu    ",
+]
+const tongue = ["      n", "   n## ", "nn#ppp ", "  #pp# ", "   pp  "]
+const ball = ["  ####  ", " #rmrr# ", "#rvvmrr#", "#rmrrrr#", "#rrrrrr#", "#rrrrrr#", " #rrrr# ", "  ####  "]
+
+function leg(stamp: Stamp, x: number, floor: number, reach: number, lift: number, far = false) {
+  for (let y = 0; y <= 4; y++) {
+    stamp(x + Math.round(reach * y / 4), floor - 8 + y - lift, [far ? " udttu" : " uiihu"])
+  }
+  stamp(x + reach, floor - (far ? 3 : 4) - lift, far ? farFoot : foot)
 }
 
-function onFeet(stamp: Stamp, motion: PuppyMotion, t: number, wag: number) {
+function standing(stamp: Stamp, motion: PuppyMotion, t: number, wag: number) {
   const step = t % 8
   const walk = motion === "walk" || motion === "fetch"
   const run = motion === "run"
   const dig = motion === "dig"
-  const bow = motion === "bow" ? Math.round(1.5 - 1.5 * Math.cos(t * Math.PI / 16)) : 0
+  const bow = motion === "bow" ? Math.round(2 - 2 * Math.cos(t * Math.PI / 16)) : 0
   const sniff = motion === "sniff" ? [1, 2, 3, 3, 2, 3, 3, 2][step]! : 0
-  let bounce = 0
-  let stride = 0
-  if (run) {
-    bounce = [0, 1, 2, 2, 1, 0, 0, 0][step]!
-    stride = [1, -1, -3, -3, -2, 0, 1, 2][step]!
-  } else if (walk) {
-    bounce = step % 4 === 2 ? 1 : 0
-    stride = 2 - Math.abs(step - 4)
-  }
-
-  stamp(2, -13 + Math.max(0, wag - 1 - bounce), plume)
+  const bounce = run ? [0, 1, 2, 2, 1, 0, 0, 0][step]! : walk && step % 4 === 2 ? 1 : 0
+  const stride = run ? [2, -1, -4, -5, -3, 1, 3, 4][step]! : walk ? Math.round((2 - Math.abs(step - 4)) * 1.5) : 0
+  const floor = run ? -bounce : 0
   if (walk || run) {
-    stamp(-4 - stride, -3 - bounce, farPaw)
-    stamp(3 + stride, -3 - bounce, farPaw)
+    leg(stamp, 8, floor - 1, stride, step > 4 ? 1 : 0, true)
+    leg(stamp, -8, floor - 1, -stride, step > 0 && step < 4 ? 1 : 0, true)
   }
-  stamp(-3, -8 - bounce, body, -bow / 3)
-  leg(stamp, 3, run ? -bounce : 0, -stride, walk && step > 0 && step < 4 ? 1 : 0)
-  leg(stamp, -4, run ? -bounce : 0, stride - bow, walk && step > 4 ? 1 : 0)
+  stamp(-6, -18 - bounce, sideBody, -bow / 6)
+  stamp(3, -26 + Math.max(-1, wag - 2 - bounce), plume)
+  leg(stamp, 9, floor, -stride, walk && step > 0 && step < 4 ? 1 : 0)
+  leg(stamp, -9, floor, stride - bow, walk && step > 4 ? 1 : 0)
+  stamp(-13, -15 - bounce + Math.min(bow, 2), ruff)
   if (motion === "howl" && t >= 6 && t < 25) {
-    stamp(-8, -13, upturned)
-    if (step < 4) stamp(-6, -9, ["#p#", " # "])
+    stamp(-17, -27, raised)
+    if (step < 4) stamp(-13, -18, ["#kn", "p#kn", "wp#u"])
     return
   }
-  const drop = dig ? [1, 1, 2, 2][step % 4]! : Math.min(2, bow + sniff)
-  const headY = -12 - Math.min(1, bounce) + drop
-  const x = sniff && t % 16 < 8 ? -8 : -9
-  stamp(-6, -6 - bounce, ruff)
-  stamp(x, headY, sniff || bow > 1 || dig ? lowered : profile)
-  if (bow > 1 || sniff === 3) stamp(x + 4, headY + 6, ["##"])
-  else stamp(x + 4, headY + 5, ["#", "#"])
-  if (motion === "fetch") stamp(x, headY + 7, ball)
-  else if (walk || run) stamp(x + 2, headY + 8, ["vp#", " # "])
-  if (bow > 1) stamp(-4 - bow, -2, [" #### ", "#vvvww#", " ##### "])
+  const drop = dig ? [1, 2, 3, 2][step % 4]! : Math.min(3, bow + sniff)
+  const lift = motion === "howl" ? Math.max(0, Math.min(t - 2, 28 - t)) : 0
+  const y = -25 - bounce + drop - Math.round(lift / 3)
+  const x = sniff && t % 16 < 8 ? -18 : -19
+  const tilt = lift / 2 - drop / 4
+  stamp(x, y, profile, tilt)
+  stamp(x + 7, y + 10, bow > 2 || sniff === 3 ? ["    n", " nnn "] : [" nkn", "kvkk", "nkkk", " nng"], tilt)
+  if (motion === "fetch") stamp(x, y + 15, ball)
+  else stamp(x + 3, y + 15, walk || run ? tongue : ["      n", "   uun ", "nnn    "], tilt)
+  if (bow > 1) stamp(-11 - bow, -3, flatFoot)
   if (dig) {
-    const reach = [-3, -4, -2, 0][step % 4]!
-    stamp(-7 - reach, -2, farPaw)
-    stamp(-5 + reach, -2 - (step % 4 === 0 ? 1 : 0), paw)
+    const reach = [-4, -6, -3, 0][step % 4]!
+    stamp(-17 - reach, -3, farFoot)
+    stamp(-11 + reach, -3 - (step % 4 === 0 ? 1 : 0), flatFoot)
   }
 }
 
-export function puppySprite(motion: PuppyMotion, frame: number): string {
+const restingCoat = [
+  "                 uuuuuu       ",
+  "             uuuuiiuuuiiuu    ",
+  "          uuuhiwihhiihiiiwu   ",
+  "        uuihhiihhiihhhihhiiu  ",
+  "     uuuhhiiihhhiiihhhhhhhiiu ",
+  "    uhhiiwiihhhihhhhhhhhhhiiu ",
+  "   uihhiihihihhhggggggghhihiwu",
+  "  uihhiiihhhhhiihhhigggghihiiu",
+  " uihihhihhiihhhihhhhhgghhhiiu ",
+  "uhihhhhiiihhihhhhhhihggghhiiu ",
+  "uiiihhhihihhhihhhhhhhggghgggu ",
+  "uiwiihhihihhihihhggghhhhggghu ",
+  "uiwwiiihiiihhhhhgdgghhiihhggu ",
+  "uiiwwwiiiiihhihigggghiiihhggu ",
+  "uiwwwvwiwihttthhhhihiiihhgdu  ",
+  "uiwwvwvwwihtgghihiiiiiihhgdu  ",
+  "uiwvvwwwihtigggihihiiihggdau  ",
+  "uwwwvvwiihtdhghttiihhhgdauu   ",
+  "uiwwwwiithgdhittdhhddauuu     ",
+  " utiiiittddgdtddauauuu        ",
+  "   utttatahhgttuu             ",
+]
+const restingLeg = ["uihhitu", "uiihitiu", "uiiwwiu", " uttiwu", "   uuu "]
+const restingChest = [
+  "  hihiiiihi    ",
+  " ihiiwiwiihi   ",
+  "hiwiwiwivwiih  ",
+  "iwwwviwwwvwiih ",
+  "ivwviwwvwwiwiht",
+  "wvvwwivwvwiwiti",
+  "wvvvvwwwvwwiith",
+  "wiwwwvwvwwitht ",
+  "iwvwwvwwiwtti  ",
+  " iwiwwiwitutu  ",
+  "  itiittuu     ",
+]
+const restingHead = [
+  "     uu             ",
+  "    uiwu uuuuu      ",
+  "    uwiuuwwiwiiii   ",
+  "   uwiiteahhhihii   ",
+  "   uwiheagghhihihi  ",
+  "  uiiwihhhggghghhi  ",
+  " uiiihhhiiihhgddgii ",
+  " uiihhhhhhgggadghhi ",
+  "uihiihhhgdaddghiwiwi",
+  "uiihihgdaddgihiwiwww",
+  "uiihhihtghhiwiwwwvvv",
+  " uihhiwihiwwwwwwvvww",
+  " uihtiwwiiwwvwvvwwiw",
+  " uagiiwwwwvvvwwvwwiw",
+  " unhiwwwwwviwwvwvwii",
+  " uiwwwwwiiwiiiwwwwvw",
+  "  nkkniwiiitnhtwwwwv",
+  " unkkkiittanuiwwvwiw",
+  "  ukkkknaauiiwwwwvww",
+  "   unknuuuiwwvwiiwiw",
+  "        utiiiwiittti",
+  "          uuttiittui",
+]
+const foldedPaws = [
+  "  uiiiwwiu     ",
+  " uiwwvvvwiu    ",
+  "uiwwvwwvwiitu  ",
+  "uiwtwwtwitiiiut",
+  " utttttttiiuitu",
+  "   uuuuuu  uu  ",
+]
+const sleepyEyes = [
+  ["   nn", " nkkk", "kvkk ", "nkkg"],
+  ["    n", "  kkn", " kkkg", " nng "],
+  ["    n", "  nku", "nkkd "],
+  ["    n", " nnn ", "nn   "],
+]
+
+function resting(stamp: Stamp, t: number) {
+  const breath = t >= 6 && t < 20 ? 0 : 1
+  stamp(10, 2 + breath, restingCoat)
+  stamp(12, 15 + breath, restingChest)
+  stamp(19, 23, restingLeg)
+  stamp(6, 22, foldedPaws)
+  stamp(1, 5, restingHead)
+  const lid = [0, 0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1, 0][Math.floor(t / 2)]!
+  stamp(7, 13, sleepyEyes[lid]!)
+  if (lid >= 2) stamp(2, 18, ["unt"])
+  if (t === 14 || t === 15) stamp(5, 4, [" uu", "uiwu", "uiiiu"])
+}
+
+const biscuit = [
+  "  uuu           uuu  ",
+  " ugihu         uhigu ",
+  "ughgguuuuuuuuuuugghgu",
+  " udhhhhhghhhhghhhhdu ",
+  "uggdddddddddddddddggu",
+  " ugdduuuuuuuuuuudggu ",
+  "  uuu           uuu  ",
+]
+const belly = [
+  "    uuuuuuuuuuuuuuuuuu  ",
+  "  uuiwwwwwvvvvvvvvvwwiu ",
+  " uiwwwvvvvvwvvvvvvvvwwiu",
+  "uiwwvvvviwvvvwvvwwvvwwiu",
+  "uiwwwwwwvvvvvvvvvvwwiwhu",
+  "uiiwvvvwwwwvvvwwwwwiiihu",
+  " uhhiiwwwvwwwwwwwiiihhgu",
+  " uhgghiiiiiiiiiiiihhhgu ",
+  "  ughhhhggghghhhhhhggdu ",
+  "   uddgdgddddggddgdduu  ",
+  "     uuuuuuuuuuuuuuu    ",
+]
+
+function onBack(stamp: Stamp, step: number, calm: number) {
+  stamp(7, -17 + calm, tail)
+  stamp(-5, -11, belly)
+  stamp(5, -14 - step, [" uhiwu", " uiwiwu", " uwwiiu", " uiwwiu", " uititu"])
+  stamp(5, -19 - step, pads)
+  stamp(12, -16 + step, pads)
+  const inverted: Stamp = (x, y, art) => stamp(x - 5, -26 - y - art.length, [...art].reverse())
+  head(inverted, { mouth: "tongue", eyes: step < 0 ? "happy" : "open" })
+}
+
+/** Reduce four dots to one text pixel, keeping fine eyelids and the gap above the nose. */
+function cellInk(a: string, b: string, c: string, d: string): string {
+  if (a === b && a === c && a === d) return a
+  const block = a + b + c + d
+  const dark = block.replace(/[^nk#]/g, "")
+  if (dark.length >= 3 || dark === "nn") return dark.includes("k") ? "k" : dark[0]!
+  if (block.includes("p")) return "p"
+  if (block.includes(" ") && block.includes("u")) return "u"
+  if (dark) return block.replace(/[nk#]/g, "")[0]!
+  if (a === b || a === c || a === d) return a
+  return b === c || b === d ? b : d
+}
+
+function cellSprite(pixels: string[]) {
+  const width = mascotWidth * 2
+  let sprite = ""
+  for (let y = 0; y < mascotRows * 4; y += 2) {
+    for (let x = 0; x < width; x += 2) {
+      const i = y * width + x
+      sprite += cellInk(pixels[i]!, pixels[i + 1]!, pixels[i + width]!, pixels[i + width + 1]!)
+    }
+  }
+  return sprite
+}
+
+const profiles: readonly PuppyMotion[] = ["run", "walk", "spin", "fetch", "sniff", "bow", "dig", "howl"]
+
+/** Double-density artwork keeps the small face legible in a 12 by 5 cell welcome tile. */
+export function puppySprite(motion: PuppyMotion, frame: number, density: 1 | 2 = 1): string {
   const t = frame % mascotFrames
   const beat = Math.floor(t / 2)
   const sway = Math.sin(t * Math.PI / 16)
@@ -245,7 +502,10 @@ export function puppySprite(motion: PuppyMotion, frame: number): string {
   const calm = Math.round(1 + sway)
   const flip = motion === "run" || (motion === "spin" && t >= 16 && t < 26) || (motion === "walk" && t >= 18 && t < 30)
   const jump = motion === "hop" ? Math.max(0, Math.min(2, 3 - Math.abs(t % 16 - 8))) : 0
-  const { pixels, stamp } = spriteGrid({ x: flip ? 10 : 9, y: 13 - jump, flip })
+  const side = profiles.includes(motion)
+  const x = motion === "nap" ? 0 : flip ? 20 : side ? 19 : 17
+  const y = motion === "nap" ? 0 : 27 - 2 * jump
+  const { pixels, stamp } = spriteGrid({ x, y, flip, density: 2 })
   const eyes = t === 26 || t === 27 ? "closed" : "open"
 
   switch (motion) {
@@ -298,8 +558,8 @@ export function puppySprite(motion: PuppyMotion, frame: number): string {
     }
     case "lick": {
       sitting(stamp, calm, { eyes: beat % 8 > 2 && beat % 8 < 6 ? "happy" : "open" })
-      const tongue = ["", "", "  p", "  p", " p ", "p  ", "p  ", ""][beat % 8]!
-      if (tongue) stamp(-1, -7, [tongue, tongue, " p "])
+      const tongue = ["", "", "   pp", "   pp", "  pp ", " pp  ", "pp   ", ""][beat % 8]!
+      if (tongue) stamp(-2, -13, [tongue, tongue, " pp ", " pp "], sway)
       break
     }
     case "hop": {
@@ -313,16 +573,16 @@ export function puppySprite(motion: PuppyMotion, frame: number): string {
       break
     case "spin":
       if (beat >= 6 && beat <= 9) {
-        stamp(-4, -5, chest)
+        stamp(-11, -13, chest)
         head(stamp, { back: true, drop: 1 })
-        stamp(-3, -7, tails[calm]!)
-      } else if (beat >= 3 && beat <= 12) onFeet(stamp, motion, t, wag)
+        stamp(-7 + step, -15, tail)
+      } else if (beat >= 3 && beat <= 12) standing(stamp, motion, t, wag)
       else sitting(stamp, wag, { eyes, mouth: "tongue" })
       break
     case "walk":
       if (t % 16 < 2 || t % 16 >= 14) {
         sitting(stamp, wag, { eyes, mouth: "tongue" }, step < 0 ? 1 : 0, step > 0 ? 1 : 0)
-      } else onFeet(stamp, motion, t, wag)
+      } else standing(stamp, motion, t, wag)
       break
     case "fetch":
     case "run":
@@ -330,37 +590,26 @@ export function puppySprite(motion: PuppyMotion, frame: number): string {
     case "bow":
     case "dig":
     case "howl":
-      onFeet(stamp, motion, t, wag)
+      standing(stamp, motion, t, wag)
       break
     case "chew":
       sitting(stamp, calm, { eyes: step > 0 ? "closed" : "open", drop: 1 + step })
-      stamp(-5, -6 + step, biscuit, sway)
+      stamp(-10, -11 + 2 * step, biscuit, sway * 0.6)
       break
     case "scratch": {
       const scratch = t >= 4 && t < 26
       sitting(stamp, wag, { x: -1, eyes: scratch ? "closed" : "open", rightEar: scratch && step > 0 ? 2 : 0 })
       if (scratch) {
-        stamp(4, -5, [" ## ", "#wf#", "#cf#", " ## "])
-        stamp(4, -7 - step, pads)
+        stamp(8, -9, [" ughiu", "uiwhiu", "uiwhiu", "uiihhu", " ugdu "])
+        stamp(8, -15 - 2 * step, pads)
       }
       break
     }
     case "belly":
-      stamp(4, -7, tails[calm]!)
-      stamp(-2, -5, belly)
-      stamp(2, -8 - step, pads)
-      stamp(6, -8 + step, pads)
-      stamp(-9, -8, upsideDown)
-      stamp(-7, -2, ["#cmf", "#wm#", " ## "])
-      stamp(-1, -2, ["fmc#", "#mw#", " ## "])
-      stamp(-5, -5, ["#     #", "#     #"])
-      stamp(-4, -8, [" #p# ", "##p##"])
+      onBack(stamp, step, calm)
       break
     case "nap":
-      stamp(-3, -6, body)
-      head(stamp, { x: -1, drop: sway > 0 ? 3 : 4, eyes: "closed", leftEar: beat === 4 ? 1 : 0 })
-      stamp(-6, -2, paw)
-      stamp(0, -2, paw)
+      resting(stamp, t)
       break
     case "yawn": {
       const wide = beat >= 5 && beat <= 10
@@ -369,5 +618,5 @@ export function puppySprite(motion: PuppyMotion, frame: number): string {
       break
     }
   }
-  return pixels.join("")
+  return density === 2 ? pixels.join("") : cellSprite(pixels)
 }

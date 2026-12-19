@@ -46,7 +46,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 
 ## 고양이와 강아지 애니메이션
 
-**Theme Presets**에서 **Puppy Light** 또는 **Puppy Dark**를 고르면 여우상 크림 포메라니안이, **Cat Light** 또는 **Cat Dark**를 고르면 고양이가 새 채팅에 나타납니다. 지금 쓰는 테마를 유지하려면 `appearance`의 `iconStyles.mark`만 `"puppy"` 또는 `"cat"`으로 지정하세요.
+**Theme Presets**에서 **Puppy Light** 또는 **Puppy Dark**를 고르면 목털이 풍성한 크림 포메라니안이, **Cat Light** 또는 **Cat Dark**를 고르면 고양이가 새 채팅에 나타납니다. 지금 쓰는 테마를 유지하려면 `appearance`의 `iconStyles.mark`만 `"puppy"` 또는 `"cat"`으로 지정하세요.
 
 창을 열 때 동물마다 25가지 동작의 순서를 따로 섞습니다. 새 채팅마다 한 동작을 4초 주기로 반복하고, 25가지를 모두 보여 준 뒤 같은 순서로 다시 시작합니다. 탭이나 테마를 바꿨다가 돌아오거나 화면을 분할해도 각 대화의 동작은 유지됩니다. 첫 메시지를 보내면 애니메이션이 멈춥니다.
 
@@ -54,7 +54,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | --- | --- |
 | ![포메라니안의 25가지 반복 동작](../images/pixel-puppy.gif) | ![고양이의 25가지 반복 동작](../images/pixel-cat.gif) |
 
-테마 JSON의 `appearance`나 사용자 설정의 `workbench.chatAppearance`에 `"animateMascot": false`를 넣으면 기존 정적 아이콘이 표시됩니다. 직접 그린 `icons.mark`가 있으면 그 아이콘이 우선합니다. 고대비 테마와 그림을 표시할 공간이 부족한 창에서는 정적 아이콘을 사용합니다.
+테마 JSON의 `appearance`나 사용자 설정의 `workbench.chatAppearance`에 `"animateMascot": false`를 넣으면 정적 아이콘이 표시됩니다. 직접 그린 `icons.mark`가 있으면 그 아이콘이 우선합니다. 고대비 테마와 그림을 표시할 공간이 부족한 창에서는 정적 아이콘을 사용합니다.
 
 ## 미니게임
 

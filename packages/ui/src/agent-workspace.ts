@@ -1003,13 +1003,18 @@ export class ChatWorkspace extends WorkspaceSurface {
         text(buf, left + Math.floor((cells - width(label)) / 2), top - 2, label, cells, bg, ink, true)
       }
     } else if (animate) {
-      const sprite = style === "puppy"
-        ? puppySprite(this.sessions.puppyMotion(chat), this.mascotFrame)
+      const puppy = style === "puppy" ? this.sessions.puppyMotion(chat) : undefined
+      const density = puppy && this.welcomeArt.supported ? 2 : 1
+      const sprite = puppy
+        ? puppySprite(puppy, this.mascotFrame, density)
         : catSprite(this.sessions.catMotion(chat), this.mascotFrame)
       const painted = this.welcomeArt.draw(markX, markY, 12, 5, sprite, (ctx, width, height) => {
-        paintPixelMascot(ctx, width, height, sprite)
+        paintPixelMascot(ctx, width, height, sprite, density)
       }, background)
-      if (!painted) drawPixelMascot(buf, mascotX, mascotY, bg, sprite)
+      if (!painted) {
+        const cells = puppy && density === 2 ? puppySprite(puppy, this.mascotFrame) : sprite
+        drawPixelMascot(buf, mascotX, mascotY, bg, cells)
+      }
       this.mark.hide()
     } else {
       const glassIcon = visibleMark && glassTile

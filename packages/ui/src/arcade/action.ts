@@ -4,13 +4,13 @@ import { boardWidth as width, random, Round, type Control } from "./game"
 const horizontal = ["left", "right"] as const
 const rock = ["  RR  ", " RORR ", "RRR#RR", "R#RROR", " RR#R ", "  RR  "]
 const pom = [
-  "  f   f  ",
-  " fmwwwmf ",
-  "wf#www#fw",
-  " wvv#vvw ",
-  " fw#p#wf ",
-  "  wwvwf  ",
-  "  vv vv  ",
+  "  hi   ih  ",
+  " iegghggei ",
+  " hgkhwhkgh ",
+  "ihwvvkvvwhi",
+  " iwwnpnwwi ",
+  "  iwvvvwi  ",
+  "  vw   wv  ",
 ]
 
 const stars = [
@@ -76,7 +76,7 @@ export class StarCatch extends ThreeLives {
     }
     for (const drop of this.drops) b.sprite(drop.lane * 11 + 3, drop.y, drop.bomb ? rock : star)
     const x = this.lane * 11
-    b.sprite(x + 1, 21, pom)
+    b.sprite(x, 21, pom)
     b.rect(x + 1, 19, 9, 2, "O")
     b.rect(x, 18, 11, 1, this.flash ? "R" : "Y")
     for (let i = 0; i < 3; i++) b.rect(x + 2 + 3 * i, 19, 1, 2, "G")

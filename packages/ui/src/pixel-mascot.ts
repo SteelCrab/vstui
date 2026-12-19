@@ -32,15 +32,20 @@ export function motionPicker<T extends string>(motions: readonly [T, ...T[]]) {
 export const mascotPalette: Record<string, string> = {
   "#": "#432739", o: "#ffa454", s: "#d96236", w: "#fff5dd", c: "#f5c796", p: "#ff8a87",
   f: "#ffe1a9", v: "#fffef1", m: "#ffb096", r: "#f55464", b: "#c48248",
+  k: "#201b20", n: "#614a43", u: "#80604e", a: "#b37d57", d: "#d5a477",
+  g: "#edc593", h: "#f7dcb5", i: "#ffebd0", t: "#e7ceb4", e: "#d49980",
 }
 
 /** The origin is between the feet. Flip and rotate the entire pose, and
  * tilt the head layers about their shared center. A space leaves the previous
  * layer untouched, a dot removes a pixel (for example a folded ear tip). */
-export function spriteGrid({ x, y, flip = false, turns = 0, headX = 0 }: {
-  x: number; y: number; flip?: boolean; turns?: number; headX?: number
+export function spriteGrid({ x, y, flip = false, turns = 0, headX = 0, density = 1 }: {
+  x: number; y: number; flip?: boolean; turns?: number; headX?: number; density?: 1 | 2
 }) {
-  const pixels = Array<string>(mascotWidth * mascotRows * 2).fill(" ")
+  const width = mascotWidth * density
+  const height = mascotRows * 2 * density
+  const pivot = 6 * density
+  const pixels = Array<string>(width * height).fill(" ")
   function stamp(dx: number, dy: number, art: readonly string[], slope = 0) {
     for (let row = 0; row < art.length; row++) {
       const line = art[row]!
@@ -48,27 +53,34 @@ export function spriteGrid({ x, y, flip = false, turns = 0, headX = 0 }: {
         const ink = line[col]!
         if (ink === " ") continue
         let u = flip ? -dx - col : dx + col
-        let v = dy + row + 6
+        let v = dy + row + pivot
         if (slope) v += Math.round(slope * (u - headX) / 5)
         for (let i = 0; i < turns; i++) [u, v] = [-v, u]
         const px = x + u
-        const py = y + v - 6
-        if (px >= 0 && px < mascotWidth && py >= 0 && py < mascotRows * 2) pixels[py * mascotWidth + px] = ink === "." ? " " : ink
+        const py = y + v - pivot
+        if (px >= 0 && px < width && py >= 0 && py < height) pixels[py * width + px] = ink === "." ? " " : ink
       }
     }
   }
   return { stamp, pixels }
 }
 
-export function paintPixelMascot(ctx: SKRSContext2D, width: number, height: number, sprite: string): void {
+export function paintPixelMascot(ctx: SKRSContext2D, width: number, height: number, sprite: string, density: 1 | 2 = 1): void {
   const scale = Math.floor(Math.min(width / mascotWidth, height / (2 * mascotRows)))
   const left = Math.floor((width - mascotWidth * scale) / 2)
   const top = Math.floor(height / 2) - mascotRows * scale
+  const stride = mascotWidth * density
+  const dot = scale / density
   for (let i = 0; i < sprite.length; i++) {
-    const ink = mascotPalette[sprite[i]!]
+    const key = sprite[i]!
+    const ink = mascotPalette[key]
     if (!ink) continue
+    const col = i % stride
+    let run = 1
+    while (col + run < stride && sprite[i + run] === key) run++
     ctx.fillStyle = ink
-    ctx.fillRect(left + i % mascotWidth * scale, top + Math.floor(i / mascotWidth) * scale, scale, scale)
+    ctx.fillRect(left + col * dot, top + Math.floor(i / stride) * dot, run * dot, dot)
+    i += run - 1
   }
 }
 

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { createCanvas } from "@napi-rs/canvas"
 import { ImageRenderable, type NativeImage } from "@opentui/core"
 import { createTestRenderer, ManualClock, setRendererCapabilities } from "@opentui/core/testing"
 import { ChatWorkspace, Conversations } from "../src/agent-workspace"
@@ -6,7 +7,7 @@ import { appearance } from "../src/chat-appearance"
 import { loadTheme, userTheme } from "../src/color-theme"
 import { iconSet } from "../src/panels"
 import { catMotions, catSprite } from "../src/pixel-cat"
-import { mascotFps, mascotFrames, mascotPalette, mascotRows, mascotWidth } from "../src/pixel-mascot"
+import { mascotFps, mascotFrames, mascotPalette, mascotRows, mascotWidth, paintPixelMascot } from "../src/pixel-mascot"
 import { puppyMotions, puppySprite } from "../src/pixel-puppy"
 import { applyTheme, currentTheme } from "../src/theme"
 import { themePresets } from "../src/theme-presets"
@@ -33,16 +34,21 @@ test("new chats cycle through both sets of motions independently and keep their 
   expect(chats.puppyMotion(chats.active)).toBe(puppies[0]!)
 })
 
-function checkCycles<T extends string>(motions: readonly T[], sprite: (motion: T, frame: number) => string) {
+function checkCycles<T extends string>(
+  motions: readonly T[],
+  sprite: (motion: T, frame: number, density: 1 | 2) => string,
+  outline: string,
+  density: 1 | 2 = 1,
+) {
   const cycles = new Set<string>()
   for (const motion of motions) {
-    const frames = Array.from({ length: mascotFrames }, (_, i) => sprite(motion, i))
+    const frames = Array.from({ length: mascotFrames }, (_, i) => sprite(motion, i, density))
     for (const [i, pixels] of frames.entries()) {
-      expect(pixels).toHaveLength(mascotWidth * mascotRows * 2)
+      expect(pixels).toHaveLength(mascotWidth * mascotRows * 2 * density * density)
       expect([...new Set(pixels)].every(key => key === " " || Object.hasOwn(mascotPalette, key))).toBe(true)
       expect(pixels).toContain(" ")
-      expect(pixels).toContain("#")
-      expect(sprite(motion, i + mascotFrames)).toBe(pixels)
+      expect(pixels).toContain(outline)
+      expect(sprite(motion, i + mascotFrames, density)).toBe(pixels)
     }
     expect(new Set(frames).size).toBeGreaterThan(1)
     cycles.add(frames.join(""))
@@ -51,8 +57,32 @@ function checkCycles<T extends string>(motions: readonly T[], sprite: (motion: T
 }
 
 test("each mascot has 25 distinct transparent animations that repeat at the same phase", () => {
-  checkCycles(catMotions, catSprite)
-  checkCycles(puppyMotions, puppySprite)
+  checkCycles(catMotions, catSprite, "#")
+  checkCycles(puppyMotions, puppySprite, "u")
+  checkCycles(puppyMotions, puppySprite, "u", 2)
+})
+
+test("the graphics tile preserves every dot of the detailed coat and its transparent edges", () => {
+  const sprite = puppySprite("nap", 0, 2)
+  const canvas = createCanvas(mascotWidth * 2, mascotRows * 4)
+  paintPixelMascot(canvas.getContext("2d"), canvas.width, canvas.height, sprite, 2)
+  const rgba = Array.from(sprite, ink => ink === " " ? "00000000" : mascotPalette[ink]!.slice(1) + "ff")
+  expect(canvas.data()).toEqual(Buffer.from(rgba.join(""), "hex"))
+})
+
+test("the reclining Pomeranian closes its eye and breathes while its nose and paws stay put", () => {
+  for (const density of [1, 2] as const) {
+    const awake = puppySprite("nap", 0, density)
+    const asleep = puppySprite("nap", 10, density)
+    const logicalRow = mascotWidth * density * density
+    expect(awake.slice(0, 5 * logicalRow)).not.toBe(asleep.slice(0, 5 * logicalRow))
+    expect(awake.slice(6 * logicalRow, 9 * logicalRow)).toContain("k")
+    expect(asleep.slice(6 * logicalRow, 9 * logicalRow)).not.toContain("k")
+    expect(awake.slice(10 * logicalRow)).toContain("k")
+    expect(asleep.lastIndexOf("k")).toBe(awake.lastIndexOf("k"))
+    expect(asleep.slice(-2 * logicalRow)).toBe(awake.slice(-2 * logicalRow))
+    expect(puppySprite("nap", mascotFrames - 1, density)).toBe(awake)
+  }
 })
 
 for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dark"] as const) {
