@@ -1,13 +1,15 @@
-// The settings view in the sidebar: every setting with its value, edited in
-// the user or the workspace settings.json.
+// Search and edit user and workspace settings without switching away from a conversation.
 
 import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
 import type { SettingSchema, SettingsLayer, SettingsScope, SettingsState, SettingValue } from "@vstui/protocol"
-import { fill, fit, text, width, wrap } from "./draw"
+import { chars, fill, fit, text, width, wrap } from "./draw"
 import { isPrintable, type KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
-import { plural, t, translate, upper } from "./l10n"
-import { color, rowFg, theme } from "./theme"
+import { plural, t, translate } from "./l10n"
+import { color, currentTheme, rowFg, theme } from "./theme"
+import { fitGraphicText, popupFont, roundedBox, WorkspaceGraphic } from "./workspace-graphic"
+import { settingsIcon } from "./workspace-settings-icons"
+import { settingsPanel } from "./workspace-settings"
 
 export type SettingsField = "query" | "list" | "edit"
 
@@ -61,7 +63,7 @@ export function formatValue(schema: SettingSchema, value: SettingValue): string 
     case "string":
       return value === "" ? '""' : String(value)
     case "object":
-      return t("Edit in settings.json")
+      return "{ }  JSON"
     default:
       return String(value)
   }
@@ -75,6 +77,15 @@ function editText(value: SettingValue): string {
 /** The value typed for a setting, or the message why it is not one. */
 export function parseValue(schema: SettingSchema, typed: string): { value: SettingValue } | { error: string } {
   const kind = schema.kind
+  if (kind.type === "object") {
+    try {
+      const value = JSON.parse(typed)
+      if (value && typeof value === "object" && !Array.isArray(value)) return { value }
+    } catch {
+      // Keep editing until a complete object is available.
+    }
+    return { error: t("expected {0}", "JSON object") }
+  }
   if (kind.type === "globs" || kind.type === "stringList") {
     return {
       value: typed
@@ -174,6 +185,20 @@ export class SettingsModel {
     return this.rows()[this.selected]
   }
 
+  open(): void {
+    this.field = "query"
+    this.query.set("")
+    this.selected = this.selectable()[0] ?? 0
+  }
+
+  paste(value: string): void {
+    if (this.field === "edit") this.edit.insert(value)
+    if (this.field === "query") {
+      this.query.insert(value)
+      this.selected = this.selectable()[0] ?? 0
+    }
+  }
+
   key(k: KeyInput): SettingsIntent | null {
     if (this.field === "edit") return this.editKey(k)
     if (k.name === "escape") return { kind: "close" }
@@ -189,7 +214,7 @@ export class SettingsModel {
    * settings start editing, the errors row opens the file. */
   activate(): SettingsIntent | null {
     const row = this.current()
-    if (row?.kind === "errors" || row?.kind === "note") return { kind: "openFile", scope: this.scope }
+    if (row?.kind === "errors") return { kind: "openFile", scope: this.scope }
     if (row?.kind !== "setting") return null
     const refused = this.refusal(row.schema)
     if (refused) return refused
@@ -199,7 +224,10 @@ export class SettingsModel {
       case "enum":
         return this.cycle(1)
       case "object":
-        return { kind: "openFile", scope: this.scope }
+        this.field = "edit"
+        this.edit.set(JSON.stringify(row.value))
+        this.edit.selectFrom(0)
+        return null
       default:
         // Editing splits the list at commas, which would split such an item.
         if (Array.isArray(row.value) && row.value.some((item) => item.includes(","))) {
@@ -353,12 +381,11 @@ export class SettingsModel {
   }
 }
 
-/** Rows above the list: title, search field, scope tabs. */
-const HEADER = 3
 /** Rows below the list: a rule, the key, three lines of description. */
 const FOOTER = 5
 
 export type SettingsEvents = {
+  close?: (back: boolean) => void
   focus: (field: "query" | "list") => void
   scope: (scope: SettingsScope) => void
   /** A click on row `index`. */
@@ -369,6 +396,11 @@ export type SettingsEvents = {
 
 export class SettingsView extends Renderable {
   hasFocus = false
+  private readonly graphic: WorkspaceGraphic
+  private step = 1
+  private get header(): number { return 3 * this.step }
+  private get footer(): number { return this.height >= this.header + FOOTER + 1 ? FOOTER : this.model.field === "edit" ? 1 : 0 }
+  private get count(): number { return Math.max(0, Math.floor((this.height - this.header - this.footer) / this.step)) }
   private scrollTop = 0
   private followed = -1
   /** Where each scope tab and value was drawn, for clicks. */
@@ -379,20 +411,27 @@ export class SettingsView extends Renderable {
     ctx: RenderContext,
     private readonly model: SettingsModel,
     private readonly events: SettingsEvents,
+    images = false,
   ) {
-    super(ctx, { width: 28, height: "100%", visible: false })
+    super(ctx, { position: "absolute", width: 28, height: "100%", zIndex: 21, visible: false })
+    this.graphic = new WorkspaceGraphic(ctx, this, images)
     this.onMouseDown = (e) => {
       if (e.button !== 0) return
-      const row = e.y - this.y
+      const row = Math.floor((e.y - this.y) / this.step)
       const x = e.x - this.x
+      if (row === 0) {
+        if (x >= this.width - 6) events.close?.(false)
+        else if (x < 6) events.close?.(true)
+        return
+      }
       if (row === 1) return events.focus("query")
       if (row === 2) {
         const tab = this.tabs.find((t) => t.start <= x && x < t.end)
         if (tab) events.scope(tab.scope)
         return
       }
-      if (row < HEADER || row >= this.height - FOOTER) return
-      const index = this.scrollTop + row - HEADER
+      if (row < 3 || row >= this.count + 3) return
+      const index = this.scrollTop + row - 3
       if (index >= this.model.rows().length) return
       const valueStart = this.values.get(index)
       if (valueStart !== undefined && x >= valueStart) events.value(index)
@@ -401,32 +440,68 @@ export class SettingsView extends Renderable {
     this.onMouseScroll = (e) => {
       const rows = this.model.rows().length
       const step = e.scroll?.direction === "up" ? -3 : 3
-      this.scrollTop = Math.max(0, Math.min(Math.max(0, rows - 1), this.scrollTop + step))
+      this.scrollTop = Math.max(0, Math.min(rows - this.count, this.scrollTop + step))
       this.requestRender()
     }
+  }
+
+  open(): void {
+    this.model.open()
+    this.scrollTop = 0
+    this.followed = -1
+    this.visible = true
+    this.requestRender()
+  }
+
+  place(columns: number, rows: number) {
+    const width = Math.max(1, Math.min(84, columns > 32 ? columns - 4 : columns))
+    const height = Math.max(1, Math.min(38, rows >= 14 ? rows - 2 : rows))
+    const left = Math.max(0, Math.floor((columns - width) / 2))
+    const top = Math.max(0, Math.floor((rows - height) / 2))
+    this.width = width
+    this.height = height
+    this.left = left
+    this.top = top
+    const step = height >= 19 && width >= 48 ? 2 : 1
+    if (this.step !== step) this.followed = -1
+    this.step = step
+    return { left, top, width, height }
+  }
+
+  protected override destroySelf(): void {
+    this.graphic.dispose()
+    super.destroySelf()
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     const bg = color(theme.panel)
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
-    fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, upper(t("Settings")), w - 1, color(theme.fg), bg, true)
+    if (w < 4 || this.height < 4) {
+      this.graphic.hide()
+      return
+    }
+    text(buf, this.x + 1, this.y, "‹", 1, color(theme.dim), bg)
+    text(buf, this.x + 4, this.y, t("Advanced Settings"), w - 8, color(theme.fg), bg, true)
+    text(buf, this.x + w - 2, this.y, "×", 1, color(theme.dim), bg)
     this.drawQuery(buf, w)
     this.drawTabs(buf, w, bg)
-    this.drawList(buf, w)
-    this.drawFooter(buf, w, bg)
+    const rows = this.model.rows()
+    this.drawList(buf, w, rows)
+    this.drawFooter(buf, w, bg, rows[this.model.selected])
+    if (this.step === 2 && this.graphic.supported) this.drawCard(rows)
+    else this.graphic.hide()
   }
 
   private drawQuery(buf: OptimizedBuffer, w: number): void {
-    const y = this.y + 1
+    const y = this.y + this.step
     const focused = this.hasFocus && this.model.field === "query"
     const fieldBg = color(focused ? theme.inputFocused : theme.input)
     fill(buf, this.x + 1, y, w - 2, 1, fieldBg)
     const view = this.model.query.view(w - 3)
     if (view.text) buf.drawText(view.text, this.x + 1, y, color(theme.bright), fieldBg)
     else text(buf, this.x + 1, y, t("Search settings"), w - 2, color(theme.faint), fieldBg)
-    if (focused) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
+    if (focused && !(this.step === 2 && this.graphic.supported)) this._ctx.setCursorPosition(this.x + 1 + view.cursor + 1, y + 1, true)
   }
 
   private drawTabs(buf: OptimizedBuffer, w: number, bg: RGBA): void {
@@ -434,17 +509,17 @@ export class SettingsView extends Renderable {
     const scopes: SettingsScope[] = this.model.state?.user ? ["user", "workspace"] : ["workspace"]
     let x = 1
     for (const scope of scopes) {
-      const label = ` ${scopeName(scope)} `
+      const pad = this.step === 2 ? "   " : " "
+      const label = pad + scopeName(scope) + pad
       const shown = scope === this.model.scope
-      const used = text(buf, this.x + x, this.y + 2, label, w - x, color(shown ? theme.bright : theme.dim), shown ? color(theme.toggleOn) : bg)
+      const used = text(buf, this.x + x, this.y + 2 * this.step, label, w - x, color(shown ? theme.bright : theme.dim), shown ? color(theme.toggleOn) : bg)
       this.tabs.push({ start: x, end: x + used, scope })
       x += used + 1
     }
   }
 
-  private drawList(buf: OptimizedBuffer, w: number): void {
-    const rows = this.model.rows()
-    const visible = Math.max(0, this.height - HEADER - FOOTER)
+  private drawList(buf: OptimizedBuffer, w: number, rows: SettingsRow[]): void {
+    const visible = this.count
     const selected = this.model.selected
     if (selected !== this.followed) {
       this.followed = selected
@@ -458,7 +533,7 @@ export class SettingsView extends Renderable {
       const index = this.scrollTop + i
       const row = rows[index]
       if (!row) break
-      const y = this.y + HEADER + i
+      const y = this.y + this.header + i * this.step
       const isSelected = index === selected && row.kind !== "group"
       const bg = isSelected ? color(focused ? theme.treeSelectedFocused : theme.treeSelected) : color(theme.panel)
       const ink = (hex: string) => rowFg(focused && isSelected, hex)
@@ -469,6 +544,7 @@ export class SettingsView extends Renderable {
         const name = this.model.layer()?.path.split("/").pop() ?? "settings.json"
         const errors = plural(row.count, t("{0} error in {1}", row.count, name), t("{0} errors in {1}", row.count, name))
         text(buf, this.x + 1, y, `⚠ ${errors}`, w - 1, ink(theme.error), bg)
+        this.values.set(index, 0)
       } else if (row.kind === "note") {
         text(buf, this.x + 1, y, row.text, w - 1, ink(theme.dim), bg)
       } else {
@@ -478,16 +554,146 @@ export class SettingsView extends Renderable {
         const valueStart = w - 1 - width(value)
         text(buf, this.x + 2, y, settingTitle(row.schema), Math.max(0, valueStart - 3), ink(theme.fg), bg)
         buf.drawText(value, this.x + valueStart, y, ink(row.modified ? theme.bright : theme.dim), bg)
-        this.values.set(index, valueStart)
+        this.values.set(index, this.step === 2 ? 0 : valueStart)
       }
     }
   }
 
-  private drawFooter(buf: OptimizedBuffer, w: number, bg: RGBA): void {
+  private drawEdit(buf: OptimizedBuffer, y: number, w: number, bg: RGBA): void {
+    const label = w >= 16 ? t("Value:") + " " : ""
+    const x = this.x + 1 + width(label)
+    text(buf, this.x + 1, y, label, w - 2, color(theme.fg), bg)
+    const room = w - 2 - width(label)
+    const fieldBg = color(theme.inputFocused)
+    fill(buf, x, y, room, 1, fieldBg)
+    const view = this.model.edit.view(room - 1)
+    text(buf, x, y, view.text, room, color(theme.bright), fieldBg)
+    if (this.hasFocus && !(this.step === 2 && this.graphic.supported)) this._ctx.setCursorPosition(x + view.cursor + 1, y + 1, true)
+  }
+
+  private drawCard(rows: SettingsRow[]): void {
+    const model = this.model
+    const palette = currentTheme().workspace
+    const bg = settingsPanel()
+    const fg = palette["header.foreground"] ?? theme.bright
+    const muted = palette["header.branch"] ?? theme.dim
+    const accent = palette.accent ?? theme.accent
+    const selected = palette["chat.userBackground"] ?? theme.treeSelected
+    const input = palette["composer.background"] ?? theme.input
+    const visible = rows.slice(this.scrollTop, this.scrollTop + this.count)
+    const current = rows[model.selected]
+    const query = model.query.view(this.width - 12)
+    const edit = model.field === "edit" ? model.edit.view(this.width - 12) : undefined
+    const title = t("Advanced Settings")
+    const labels = visible.map(row => row.kind === "setting"
+      ? [row.schema.key, settingTitle(row.schema), formatValue(row.schema, row.value), row.modified]
+      : row)
+    const description = current?.kind === "setting" ? translate(current.schema.description) : ""
+    const key = JSON.stringify([title, bg, fg, muted, accent, selected, input, theme.error, model.scope, model.field,
+      query, edit, model.selected, this.scrollTop, labels, rows.length, description, this.tabs, model.layer()?.errors[0]])
+    this.graphic.draw(this.x, this.y, this.width, this.height, key, (ctx, w, h) => {
+      roundedBox(ctx, 0, 0, w, h, 18, bg)
+      ctx.save()
+      ctx.translate(32, 20)
+      ctx.rotate(Math.PI)
+      settingsIcon(ctx, "next", 0, 0, muted)
+      ctx.restore()
+      ctx.font = popupFont("title")
+      ctx.fillStyle = fg
+      ctx.fillText(title, 58, 20, w - 120)
+      settingsIcon(ctx, "close", w - 32, 20, muted)
+
+      const field = (view: typeof query, top: number, placeholder: string, focused: boolean) => {
+        roundedBox(ctx, 20, top, w - 40, 32, 10, input)
+        ctx.font = popupFont("detail")
+        ctx.fillStyle = view.text ? fg : muted
+        const room = w - 72
+        ctx.fillText(view.text || placeholder, 36, top + 16, room)
+        if (!focused) return
+        let prefix = ""
+        for (const ch of chars(view.text)) {
+          if (width(prefix + ch) > view.cursor) break
+          prefix += ch
+        }
+        const ratio = Math.min(1, room / Math.max(1, ctx.measureText(view.text).width))
+        ctx.fillStyle = accent
+        ctx.fillRect(34 + ctx.measureText(prefix).width * ratio, top + 7, 2, 18)
+      }
+      field(query, 38, t("Search settings"), model.field === "query")
+      for (const tab of this.tabs) {
+        const active = tab.scope === model.scope
+        const x = tab.start * 9
+        const size = (tab.end - tab.start) * 9
+        if (active) roundedBox(ctx, x, 76, size, 28, 14, selected)
+        ctx.fillStyle = active ? accent : muted
+        ctx.textAlign = "center"
+        ctx.font = popupFont("detail", active)
+        ctx.fillText(scopeName(tab.scope), x + size / 2, 90, size - 12)
+      }
+      ctx.textAlign = "left"
+      visible.forEach((row, index) => {
+        const y = (this.header + index * this.step + 1) * 18
+        const active = this.scrollTop + index === model.selected
+        if (row.kind === "group") {
+          ctx.font = popupFont("detail", true)
+          ctx.fillStyle = muted
+          ctx.fillText(fitGraphicText(ctx, row.title, w - 64), 32, y)
+          return
+        }
+        if (active) roundedBox(ctx, 18, y - 16, w - 36, 32, 10, selected)
+        if (row.kind === "setting" && row.modified) roundedBox(ctx, 23, y - 8, 4, 16, 2, accent)
+        const label = row.kind === "setting" ? settingTitle(row.schema) : row.kind === "note" ? row.text : t("Edit in settings.json")
+        let room = w - 72
+        if (row.kind === "setting") {
+          if (row.schema.kind.type === "boolean") {
+            roundedBox(ctx, w - 71, y - 10, 38, 20, 10, row.value ? accent : muted)
+            roundedBox(ctx, w - (row.value ? 51 : 69), y - 8, 16, 16, 8, bg)
+            room -= 52
+          } else {
+            ctx.font = popupFont("detail", active)
+            const value = fitGraphicText(ctx, formatValue(row.schema, row.value), room / 2)
+            ctx.fillStyle = active ? accent : muted
+            ctx.textAlign = "right"
+            ctx.fillText(value, w - 34, y)
+            ctx.textAlign = "left"
+            room -= ctx.measureText(value).width + 20
+          }
+        }
+        ctx.font = popupFont("label", active)
+        ctx.fillStyle = row.kind === "errors" ? theme.error : fg
+        ctx.fillText(fitGraphicText(ctx, label, room), 34, y)
+      })
+      if (rows.length > this.count) {
+        const track = this.count * 36
+        const thumb = Math.max(18, track * this.count / rows.length)
+        const offset = (track - thumb) * this.scrollTop / (rows.length - this.count)
+        roundedBox(ctx, w - 10, this.header * 18 + offset, 3, thumb, 1.5, muted)
+      }
+      ctx.font = popupFont("detail")
+      ctx.fillStyle = muted
+      const note = current?.kind === "setting" ? current.schema.key
+        : current?.kind === "errors" ? model.layer()?.errors[0] : current?.kind === "note" ? workspaceRule() : ""
+      if (note) ctx.fillText(fitGraphicText(ctx, note, w - 64), 32, h - 74)
+      if (edit) {
+        field(edit, h - 58, "", true)
+        ctx.fillStyle = muted
+        ctx.fillText(t("Enter applies, Escape cancels"), 32, h - 13, w - 64)
+      } else if (current?.kind === "setting") {
+        const message = current.schema.userOnly ? t("Only user settings can set it. {0}", description) : description
+        wrap(message, this.width - 10).slice(0, 2).forEach((line, i) => {
+          ctx.fillText(fitGraphicText(ctx, line, w - 64), 32, h - 47 + 22 * i)
+        })
+      }
+    }, palette["chat.background"] ?? theme.bg)
+  }
+
+  private drawFooter(buf: OptimizedBuffer, w: number, bg: RGBA, row: SettingsRow | undefined): void {
     const top = this.y + this.height - FOOTER
-    if (this.height < HEADER + FOOTER + 1) return
+    if (this.footer < FOOTER) {
+      if (this.model.field === "edit") this.drawEdit(buf, this.y + this.height - 1, w, bg)
+      return
+    }
     buf.drawText("─".repeat(w), this.x, top, color(theme.border), bg)
-    const row = this.model.current()
     if (row?.kind === "errors") {
       // The path is long and the row above names the file.
       const layer = this.model.layer()
@@ -505,15 +711,7 @@ export class SettingsView extends Renderable {
     if (row?.kind !== "setting") return
     text(buf, this.x + 1, top + 1, row.schema.key, w - 2, color(theme.dim), bg)
     if (this.model.field === "edit") {
-      const label = `${t("Value:")} `
-      const x = this.x + 1 + width(label)
-      buf.drawText(label, this.x + 1, top + 2, color(theme.fg), bg)
-      const room = w - 2 - width(label)
-      const fieldBg = color(theme.inputFocused)
-      fill(buf, x, top + 2, room, 1, fieldBg)
-      const view = this.model.edit.view(room - 1)
-      buf.drawText(view.text, x, top + 2, color(theme.bright), fieldBg)
-      if (this.hasFocus) this._ctx.setCursorPosition(x + view.cursor + 1, top + 3, true)
+      this.drawEdit(buf, top + 2, w, bg)
       text(buf, this.x + 1, top + 3, t("Enter applies, Escape cancels"), w - 2, color(theme.faint), bg)
       return
     }

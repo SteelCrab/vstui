@@ -149,7 +149,7 @@ export class App {
       const open = restart && (this.workbench?.openEditors() ?? restart.open)
       await this.close()
       if (restart) this.notice = useLocale(restart.locale)
-      await this.show(next, open)
+      await this.show(next, open, target.kind === "local" ? target.chatId : undefined)
     } catch (e) {
       if (!this.quitting) notify(message(e), true)
     } finally {
@@ -252,7 +252,7 @@ export class App {
   }
 
   /** Builds the window of `session`, with `open`'s files. */
-  private async show(session: Session, open?: OpenEditors): Promise<void> {
+  private async show(session: Session, open?: OpenEditors, initialChatId?: string): Promise<void> {
     this.session = session
     const target = session.target
     if (target.kind === "local") this.localFolder = session.root
@@ -260,6 +260,7 @@ export class App {
     const workbench = new Workbench(this.renderer, session.server.client, session.root, {
       onQuit: () => void this.quit(),
       projectChats: this.projectChats,
+      initialChatId,
       onSwitch: (to) => void this.switchTo(to),
       onRestart: (locale, editors) => void this.restart(locale, editors),
       argvFile: this.options.argvFile,

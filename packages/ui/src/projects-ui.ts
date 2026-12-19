@@ -2,6 +2,7 @@ import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { t } from "./l10n"
 import { pickMenu, type Item, type MenuHost } from "./menu-host"
+import { projectColor, projectColors, projectMarks } from "./project-icons"
 import { projectPath, type Project, type Projects } from "./projects"
 
 interface ProjectHost extends MenuHost {
@@ -10,7 +11,9 @@ interface ProjectHost extends MenuHost {
   chatCount(path: string): number
 }
 
-const marks = ["◆", "✦", "●", "🐈", "🐶", "🦀", "🌱", "🚀", "🎨", "🔧"]
+function choice(project: Project, label: string, icon = project.icon, color = projectColor(project.path, project.iconColor)) {
+  return { label, projectMark: { icon, color }, projectLabel: label }
+}
 
 function title(project: Project): string {
   return (project.icon || "◇") + "  " + project.name
@@ -31,9 +34,40 @@ export function showProjects(host: ProjectHost, store: Projects, root: string): 
       changed()
     }
     pickMenu(host, t("Project Icon"), [
-      { label: t("Custom") + "…", run: () => host.input(t("Project Icon"), async value => save(value)) },
-      { label: t("Default"), keys: !project.icon ? t("Active") : undefined, run: () => save("") },
-      ...marks.map(icon => ({ label: icon, keys: project.icon === icon ? t("Active") : undefined, run: () => save(icon) })),
+      {
+        ...choice(project, t("Custom") + "…"),
+        keys: project.icon && !projectMarks.includes(project.icon) ? t("Active") : undefined,
+        run: () => host.input(t("Project Icon"), async value => save(value)),
+      },
+      { ...choice(project, t("Default"), ""), keys: !project.icon ? t("Active") : undefined, run: () => save("") },
+      ...projectMarks.map(icon => ({
+        ...choice(project, icon, icon), projectLabel: "", projectColumns: 8,
+        keys: project.icon === icon ? t("Active") : undefined, run: () => save(icon),
+      })),
+    ])
+  }
+
+  function chooseColor(project: Project): void {
+    const save = (color?: string) => {
+      store.iconColor(project.path, color)
+      changed()
+    }
+    const selected = project.iconColor?.toLowerCase()
+    const custom = selected && !projectColors.some(color => color.toLowerCase() === selected)
+    pickMenu(host, t("Icon Color"), [
+      {
+        ...choice(project, t("Custom") + "…"), detail: custom ? project.iconColor : undefined,
+        keys: custom ? t("Active") : undefined,
+        run: () => host.input(t("Icon Color") + "  #RRGGBB", async value => save(value.trim())),
+      },
+      {
+        ...choice(project, t("Default"), project.icon, projectColor(project.path)),
+        keys: !selected ? t("Active") : undefined, run: () => save(),
+      },
+      ...projectColors.map(color => ({
+        ...choice(project, color, project.icon, color), projectColumns: 6,
+        keys: selected === color.toLowerCase() ? t("Active") : undefined, run: () => save(color),
+      })),
     ])
   }
 
@@ -45,19 +79,20 @@ export function showProjects(host: ProjectHost, store: Projects, root: string): 
 
   function edit(project: Project): void {
     const actions: Item[] = [
-      { label: t("Project Icon"), keys: project.icon, run: () => chooseIcon(project) },
-      { label: t("Rename"), detail: project.name, run: () => host.input(t("Rename"), async name => {
+      { ...choice(project, t("Project Icon")), run: () => chooseIcon(project) },
+      { ...choice(project, t("Rename"), "✎"), detail: project.name, run: () => host.input(t("Rename"), async name => {
         store.rename(project.path, name)
         changed()
       }) },
     ]
     if (project.path !== current.path) {
-      actions.push({ label: t("Open"), detail: project.path, run: () => openRecent(project) })
-      actions.push({ label: t("Remove"), run: () => pickMenu(host, t("Remove {0} from the project list?", project.name), [
-        { label: t("Cancel"), run: back },
-        { label: t("Remove"), detail: project.path, run: () => { store.remove(project.path); changed() } },
+      actions.push({ ...choice(project, t("Open"), ""), detail: project.path, run: () => openRecent(project) })
+      actions.push({ ...choice(project, t("Remove"), "−"), run: () => pickMenu(host, t("Remove {0} from the project list?", project.name), [
+        { ...choice(project, t("Cancel"), "×"), run: back },
+        { ...choice(project, t("Remove"), "−"), detail: project.path, run: () => { store.remove(project.path); changed() } },
       ]) })
     }
+    actions.push({ ...choice(project, t("Icon Color")), keys: projectColor(project.path, project.iconColor), run: () => chooseColor(project) })
     pickMenu(host, title(project), actions)
   }
 
@@ -65,7 +100,7 @@ export function showProjects(host: ProjectHost, store: Projects, root: string): 
     return projects.map(project => {
       const active = project.path === current.path
       return {
-        label: title(project), detail: project.path,
+        ...choice(project, project.name), label: title(project), detail: project.path,
         keys: (active ? t("Active") + "  ·  " : "") + t("Chats") + "  " + host.chatCount(project.path),
         run: () => active || editing ? edit(project) : openRecent(project),
       }
@@ -81,7 +116,7 @@ export function showProjects(host: ProjectHost, store: Projects, root: string): 
     else host.open(target)
   })
   const items = rows(false)
-  items.push({ label: "+  " + t("Open Folder"), run: openFolder })
-  if (projects.length > 1) items.push({ label: t("Edit"), run: () => pickMenu(host, t("Edit"), rows(true)) })
+  items.push({ ...choice(current, t("Open Folder"), "+"), label: "+  " + t("Open Folder"), run: openFolder })
+  if (projects.length > 1) items.push({ ...choice(current, t("Edit"), "✎"), run: () => pickMenu(host, t("Edit"), rows(true)) })
   pickMenu(host, t("Projects"), items)
 }

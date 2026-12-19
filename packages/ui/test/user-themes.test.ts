@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { builtinThemes, findTheme, loadTheme, themeTemplate, userTheme, userThemes, WORKSPACE_COLORS, workspaceThemes } from "../src/color-theme"
-import { themePresets } from "../src/theme-presets"
-import { defaults } from "../src/workspace-layout"
+import { themePresets, themeVariants } from "../src/theme-presets"
+import { defaults, type IconStyle } from "../src/workspace-layout"
 import { tempDir } from "./temp"
 
 function fixture() {
@@ -125,7 +125,8 @@ test("the two editable examples provide working dark and light colors for every 
   for (const info of themes) {
     const theme = loadTheme(info)
     expect(theme.errors).toEqual([])
-    expect(Object.keys(theme.workspace).sort()).toEqual([...WORKSPACE_COLORS].sort())
+    expect(theme.workspace.glass).toBeUndefined()
+    expect(Object.keys(theme.workspace).sort()).toEqual(WORKSPACE_COLORS.filter(key => key !== "glass").sort())
   }
 })
 
@@ -157,12 +158,42 @@ function luminance(color: string): number {
   }, 0)
 }
 
+test("Gray and Black keep text, borders and controls readable in light and dark modes", () => {
+  for (const type of ["light", "dark"] as const) {
+    const preset = themePresets(type)[0]!
+    const variants = themeVariants(themeTemplate(userTheme("", preset)), "cat")
+    for (const name of ["Gray", "Black"]) {
+      const variant = variants.find(v => v.name.endsWith(" · " + name))!
+      const theme = loadTheme(userTheme("", variant))
+      const p = theme.workspace
+      if (name === "Black") {
+        if (type === "light") expect(p.accent).toBe("#000000")
+        else expect([theme.colors.bg, p["chat.background"], p["header.background"]]).toEqual(["#000000", "#000000", "#000000"])
+      }
+      for (const [ink, bg] of [
+        ["chat.foreground", "chat.background"], ["chat.userForeground", "chat.userBackground"],
+        ["composer.placeholder", "composer.background"], ["composer.provider", "composer.background"],
+        ["composer.send", "composer.background"], ["sidebar.icon", "sidebar.background"],
+        ["sidebar.activeIcon", "sidebar.hoverBackground"], ["git.buttonForeground", "git.buttonBackground"],
+        ["border", "chat.background"], ["border", "sidebar.background"],
+      ] as const) {
+        const a = luminance(p[ink]!)
+        const b = luminance(p[bg]!)
+        expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(ink === "border" ? 3 : 4.5)
+      }
+    }
+  }
+})
+
 test("each preset has its own layout and readable text in both light and dark modes", () => {
+  const styles: IconStyle[] = ["cat", "folded", "puppy", "line", "duo", "solid", "coffee", "penguin", "crab", "monkey"]
   const layouts = new Set<string>()
   const backgrounds = new Set<string>()
   for (const type of ["light", "dark"] as const) {
     const presets = themePresets(type)
-    expect(presets.map((p) => p.appearance.iconStyle)).toEqual(["cat", "folded", "puppy", "line", "duo", "solid"])
+    expect(presets.map((p) => p.appearance.iconStyle)).toEqual([...styles, "line", "bear", "sheep"])
+    expect(presets.slice(6).map(p => p.name)).toEqual(["Coffee", "Penguin", "Crab", "Monkey", "Liquid Glass", "Bear", "Sheep"].map(name =>
+      name + (type === "light" ? " Light" : " Dark")))
     for (const preset of presets) {
       const theme = loadTheme(userTheme("", JSON.parse(JSON.stringify(preset))))
       expect(theme.errors).toEqual([])
@@ -174,7 +205,9 @@ test("each preset has its own layout and readable text in both light and dark mo
       backgrounds.add(theme.colors.bg)
       for (const [ink, surface] of [
         ["chat.foreground", "chat.background"], ["chat.userForeground", "chat.userBackground"],
+        ["chat.agent", "chat.background"], ["chat.tool", "chat.background"],
         ["header.usage", "header.background"], ["composer.placeholder", "composer.background"],
+        ["composer.provider", "composer.background"], ["git.branch", "git.background"],
         ["sidebar.icon", "sidebar.background"], ["git.buttonForeground", "git.buttonBackground"],
       ] as const) {
         const a = luminance(theme.workspace[ink]!)
@@ -183,6 +216,6 @@ test("each preset has its own layout and readable text in both light and dark mo
       }
     }
   }
-  expect(layouts.size).toBe(6)
-  expect(backgrounds.size).toBe(12)
+  expect(layouts.size).toBe(themePresets("light").length)
+  expect(backgrounds.size).toBe(layouts.size * 2)
 })

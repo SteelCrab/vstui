@@ -107,6 +107,8 @@ describe("usage", () => {
     expect(text).toContain("Usage: vstui [folder | file]")
     expect(text).toContain("       vstui --remote ssh-remote+<host> [remote folder]")
     expect(text).toContain("--locale <locale>")
+    expect(text).toContain("Kitty graphics protocol")
+    expect(text).not.toContain("Sixel")
     expect(text).toContain("VSTUI_CONFIG_DIR")
     expect(text).toContain("argv.json")
     for (const line of text.split("\n")) expect(width(line), line).toBeLessThanOrEqual(78)

@@ -9,6 +9,8 @@ import { dirname, join } from "node:path"
 import { App } from "./app"
 import { localeArg, parseArgs, usage } from "./cli"
 import { exitCode, RENDERER_EXIT_SIGNALS, watchHangup, type Hangup } from "./hangup"
+import { supportsKittyGraphics } from "./kitty-graphics"
+import { watchKittyResize } from "./kitty-resize"
 import { t } from "./l10n"
 import { startLocale } from "./locale"
 import { iconSet } from "./panels"
@@ -39,6 +41,9 @@ async function main(): Promise<void> {
     return
   }
   if (args.kind === "error") throw new Error(args.message)
+  if (!await supportsKittyGraphics()) {
+    throw new Error(t("vstui requires a terminal with the Kitty graphics protocol. Open vstui in a compatible terminal."))
+  }
   const target = args.target
   const bin = serverBinary()
   // A remote start shows the current folder while it connects, and Close
@@ -48,7 +53,11 @@ async function main(): Promise<void> {
 
   // SIGHUP and SIGTERM are not the renderer's: its handler takes the screen
   // down and leaves the process, its servers and their shells running.
-  const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 60, exitSignals: RENDERER_EXIT_SIGNALS })
+  const renderer = await createCliRenderer({
+    exitOnCtrlC: false, useMouse: true, targetFps: 60, exitSignals: RENDERER_EXIT_SIGNALS,
+    kittyImageTransport: "zlib",
+  })
+  watchKittyResize(renderer, process)
   const app = new App(renderer, {
     serverBinary: bin,
     localFolder,

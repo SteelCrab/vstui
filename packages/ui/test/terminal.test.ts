@@ -96,6 +96,30 @@ describe("TerminalModel", () => {
     m.remove(1)
     expect(m.current()).toBeUndefined()
   })
+
+  test("the workspace group shares live shell entries but never selects split or task sessions", () => {
+    const all = new TerminalModel()
+    const group = new TerminalModel()
+    const first = all.add(10, "sh", false)
+    group.attach(first)
+    all.add(11, "task", true)
+    const second = all.add(12, "sh", false)
+    group.attach(second)
+    const split = all.add(13, "sh", false)
+    group.select(10)
+    first.name = "server"
+    first.screen.apply(screen(10, ["running"]))
+    expect(group.current()?.screen.rowText(0)).toBe("running")
+    expect(group.actions()).toEqual([
+      { id: "10", label: "1: server", active: true }, { id: "12", label: "2: sh", active: false },
+    ])
+    group.next(-1)
+    expect(group.current()).toBe(second)
+    expect(all.current()).toBe(split)
+    group.remove(12)
+    expect(group.current()).toBe(first)
+    expect(all.find(12)).toBe(second)
+  })
 })
 
 describe("the terminal in the panel", () => {
@@ -124,7 +148,7 @@ describe("the terminal in the panel", () => {
     t.renderer.root.add(view)
     await t.renderOnce()
     await Bun.sleep(0)
-    return { t, events }
+    return { t, events, view }
   }
 
   function withScreen(rows: string[], cursor = { row: 1, col: 2, visible: true }): TerminalModel {
@@ -191,6 +215,40 @@ describe("the terminal in the panel", () => {
     expect(header).toContain("2: bash")
     await t.mockMouse.click(header.indexOf("1: sh") + 1, 0)
     expect(events.actions).toEqual(["1"])
+  })
+
+  test("the workspace strip keeps the active session and controls reachable with one or many shells", async () => {
+    const m = withScreen(["$ sh"])
+    const { t, events, view } = await panel(m, true)
+    view.sessionStrip = () => m.actions()
+    const header = async (cols: number) => {
+      t.resize(cols, 8)
+      await t.renderOnce()
+      return t.captureCharFrame().split("\n")[0]!
+    }
+    const first = await header(48)
+    expect(first).toContain("1: sh")
+    await t.mockMouse.click(first.indexOf("1: sh"), 0)
+    for (let id = 2; id <= 15; id++) m.add(id, "shell-" + id, false)
+    const many = await header(34)
+    expect(many).toContain("15: ")
+    expect(many).not.toContain("1: sh")
+    await t.mockMouse.click(many.indexOf("15: "), 0)
+    await t.mockMouse.scroll(3, 0, "up")
+    await t.mockMouse.scroll(3, 0, "down")
+    expect(events.actions).toEqual(["1", "15", "previous", "next"])
+    for (const cols of [34, 19, 9]) {
+      const row = await header(cols)
+      const before = events.actions.length
+      for (const label of ["+", "▾", "✎", "⊗"]) {
+        expect(row).toContain(label)
+        await t.mockMouse.click(row.indexOf(label), 0)
+      }
+      expect(events.actions.slice(before)).toEqual(["new", "list", "rename", "kill"])
+    }
+    const tiny = await header(4)
+    await t.mockMouse.click(tiny.indexOf("▾"), 0)
+    expect(events.actions.at(-1)).toBe("list")
   })
 
   test("the tabs switch between PROBLEMS and TERMINAL", async () => {

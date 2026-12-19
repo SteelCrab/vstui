@@ -1,0 +1,152 @@
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import type { AgentEffort, AgentOptions } from "@vstui/protocol"
+import { expect, test } from "bun:test"
+import type { MenuHost } from "../src/menu-host"
+import { approvalMenu, claudeModel, confirmAgentOptions, customModel, effortLabel, modelChoices } from "../src/model-options"
+import type { PickerItem } from "../src/picker"
+import { tempDir } from "./temp"
+
+class Menu implements MenuHost {
+  title = ""
+  items: PickerItem[] = []
+  updates: AgentOptions[] = []
+  sends: AgentOptions[] = []
+  accept!: (i: number) => Promise<void>
+  type!: (value: string) => Promise<void>
+  pick(title: string, items: PickerItem[], accept: (i: number) => Promise<void>) {
+    this.title = title
+    this.items = items
+    this.accept = accept
+  }
+  input(title: string, type: (value: string) => Promise<void>) {
+    this.title = title
+    this.type = type
+  }
+  get labels() { return this.items.map(item => item.label) }
+  async click(label: string) {
+    const row = this.items.find(item => item.label === label)
+    if (!row) throw new Error("Missing item " + label)
+    await this.accept(Number(row.id))
+  }
+  change = (next: AgentOptions) => { this.updates.push(next) }
+  send = async (next: AgentOptions) => { this.sends.push(next) }
+}
+
+test("Codex advertises only the selected local profile's visible models and their available options", () => {
+  const home = tempDir("vstui-models-")
+  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [
+    { slug: "visible", visibility: "list", supported_reasoning_levels: [{ effort: "medium" }, { effort: "future" }], service_tiers: [{ id: "fast" }] },
+    { slug: "limited", visibility: "list", supported_reasoning_levels: [] },
+    { slug: "hidden", visibility: "hide" }, { slug: "--config", visibility: "list" },
+  ] }))
+  const choices = modelChoices("codex", home)
+  expect(choices.map(model => model.label)).toEqual(["visible", "limited"])
+  expect(choices[0]).toEqual({ id: "visible", label: "visible", efforts: ["medium"], fast: true })
+  expect(choices[1]).toEqual({ id: "limited", label: "limited", efforts: [], fast: false })
+  expect(effortLabel(choices[0]!.efforts[0])).toBe("Medium")
+})
+
+test("Codex profiles vary in their default, effort ceiling and Fast metadata", () => {
+  const home = tempDir("vstui-models-")
+  const levels: AgentEffort[] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [
+    { slug: "gpt-6.3-astra", visibility: "list", default_reasoning_level: "medium",
+      supported_reasoning_levels: levels.map(effort => ({ effort })), service_tiers: [{ id: "priority" }] },
+    { slug: "gpt-6.2-sol", visibility: "list", default_reasoning_level: "low",
+      supported_reasoning_levels: levels.slice(0, 6), additional_speed_tiers: ["fast"] },
+    { slug: "gpt-6-luna", visibility: "list", default_reasoning_level: "medium",
+      supported_reasoning_levels: levels.slice(0, 5), service_tiers: ["priority"] },
+  ] }))
+  const [astra, sol, luna] = modelChoices("codex", home)
+  expect(astra).toMatchObject({ efforts: levels, defaultEffort: "medium", fast: true })
+  expect(sol).toMatchObject({ efforts: levels.slice(0, 6), defaultEffort: "low", fast: true })
+  expect(luna).toMatchObject({ efforts: levels.slice(0, 5), defaultEffort: "medium", fast: true })
+  expect(effortLabel("ultra")).toBe("Ultra")
+  expect(effortLabel("persistent")).toBe("Persistent")
+})
+
+test("Codex ignores unadvertised defaults, duplicate entries and unrelated service tiers", () => {
+  const home = tempDir("vstui-models-")
+  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [
+    { slug: "limited", visibility: "list", default_reasoning_level: "ultra",
+      supported_reasoning_levels: ["medium", null, "medium", "unknown"], service_tiers: [{ id: "standard", name: "Fast" }] },
+  ] }))
+  expect(modelChoices("codex", home)).toEqual([{ id: "limited", label: "limited", efforts: ["medium"], fast: false }])
+})
+
+test("context limits use only a visible model's positive default window from the profile", () => {
+  const home = tempDir("vstui-models-")
+  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [
+    { slug: "astra", visibility: "list", context_window: 272000, max_context_window: 872000, effective_context_window_percent: 95 },
+    { slug: "unknown", visibility: "list", max_context_window: 600000 },
+    { slug: "broken", visibility: "list", context_window: -1 },
+    { slug: "string", visibility: "list", context_window: "1234" },
+    { slug: "hidden", visibility: "hide", context_window: 8000 },
+  ] }))
+  expect(modelChoices("codex", home).map(model => model.contextWindow)).toEqual([272000, undefined, undefined, undefined])
+})
+
+test("a remote machine never inherits the local model cache and model IDs cannot be flags", async () => {
+  const menu = new Menu()
+  expect(modelChoices("codex", null)).toEqual([])
+  customModel(menu, model => menu.change({ model }))
+  await menu.type("--dangerously-bypass-approvals-and-sandbox")
+  expect(menu.title).toBe("Invalid model ID.")
+  expect(menu.updates).toHaveLength(0)
+  await menu.type("custom-123")
+  expect(menu.updates).toEqual([{ model: "custom-123" }])
+})
+
+test("Claude and custom agents advertise only supported controls", () => {
+  const choices = modelChoices("claude")
+  expect(choices.map(row => row.id)).toEqual(["opus", "sonnet", "haiku", "fable"])
+  expect(choices.filter(row => row.fast).map(row => row.id)).toEqual(["opus", "fable"])
+  for (const row of choices) {
+    expect(row.defaultEffort).toBe("medium")
+    expect(row.efforts).toEqual(["low", "medium", "high", "xhigh", "max"])
+  }
+  for (const id of ["claude-opus-5-5", "claude-fable-5-2", "claude-opus-5"]) expect(claudeModel(id).fast).toBe(true)
+  expect(claudeModel("claude-opus-4-8")).toMatchObject({ defaultEffort: "high", fast: false })
+  expect(claudeModel("claude-opus-4-7").defaultEffort).toBe("xhigh")
+  expect(claudeModel("claude-sonnet-4-6")).toMatchObject({ efforts: ["low", "medium", "high", "max"], fast: false })
+  expect(claudeModel("unknown")).toMatchObject({ efforts: [], fast: false })
+  expect(modelChoices("custom")).toEqual([])
+})
+
+test("a selected approval mode never stores a previous confirmation", async () => {
+  const menu = new Menu()
+  approvalMenu(menu, "claude", { model: "sonnet", confirmed: true }, menu.change, true)
+  expect(menu.title).toBe("Full access requires confirmation.")
+  expect(menu.labels).toEqual(["Default", "Ask for Approval", "Approve for Me", "Full Access"])
+  await menu.click("Full Access")
+  expect(menu.updates.at(-1)).toEqual({ model: "sonnet", approval: "full" })
+  expect(menu.sends).toHaveLength(0)
+})
+
+for (const approval of ["ask", "full"] as const) {
+  test(approval + " is cancelled by default and only one confirmed turn is sent", async () => {
+    const menu = new Menu()
+    const send = () => confirmAgentOptions(menu, "codex", { approval, confirmed: true }, menu.send)
+    await send()
+    expect(menu.labels[0]).toBe("Cancel")
+    await menu.accept(0)
+    await menu.accept(1)
+    expect(menu.sends).toHaveLength(0)
+    await send()
+    await Promise.all([menu.accept(1), menu.accept(1)])
+    expect(menu.sends).toEqual([{ approval, confirmed: true }])
+    await send()
+    expect(menu.sends).toHaveLength(1)
+  })
+}
+
+test("defaults and automatic review never forward the confirmation flag", async () => {
+  const menu = new Menu()
+  approvalMenu(menu, "custom", {}, menu.change)
+  expect(menu.items).toHaveLength(0)
+  await confirmAgentOptions(menu, "custom", { approval: "full", confirmed: true }, menu.send)
+  await confirmAgentOptions(menu, "claude", { approval: "auto", confirmed: true }, menu.send)
+  await confirmAgentOptions(menu, "codex", {}, menu.send)
+  expect(menu.sends).toEqual([{}, { approval: "auto" }, {}])
+})

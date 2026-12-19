@@ -242,7 +242,7 @@ pub fn schema() -> Vec<SettingSchema> {
         ),
         user_only(def(
             "workbench.chatAppearance",
-            "Customize Chat",
+            "Chat",
             "Workbench",
             "Icon size, toolbar position, accent color and chat width.",
             SettingKind::Object,
@@ -603,7 +603,7 @@ fn server_config(value: &Value) -> Option<Option<ServerConfig>> {
     Some(Some(ServerConfig { command, initialization_options, root_markers }))
 }
 
-const CHAT_ACTIONS: [&str; 5] = ["new", "chats", "chat", "git", "menu"];
+const CHAT_ACTIONS: [&str; 6] = ["new", "chats", "chat", "git", "host", "menu"];
 
 /// Checks one optional field. Omitted fields are inherited from the selected theme.
 fn validate_chat_option(field: &str, value: &Value) -> Result<(), String> {
@@ -616,21 +616,30 @@ fn validate_chat_option(field: &str, value: &Value) -> Result<(), String> {
         _ => Err(format!("expected {}", one_of(options))),
     };
     match field {
-        "iconSize" => integer(2, 4),
+        "fontFamily" => match value.as_str() {
+            Some(name) if name == name.trim()
+                && name.chars().count() <= 96
+                && name.starts_with(char::is_alphanumeric)
+                && name.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c)) => Ok(()),
+            _ => Err("expected a font family name".into()),
+        },
+        "fontScale" => integer(85, 120),
+        "iconSize" | "dockSize" => integer(2, 4),
         "sidebarWidth" => integer(5, 32),
-        "iconGap" => integer(0, 5),
+        "iconGap" | "dockGap" => integer(0, 5),
         "headerHeight" => integer(1, 5),
         "chatWidth" => integer(40, 160),
         "chatPadding" => integer(0, 12),
         "messagePadding" | "composerPadding" => integer(0, 8),
         "composerMargin" => integer(0, 6),
-        "iconStyle" => choice(&["line", "solid", "duo", "puppy", "cat", "folded"]),
-        "toolbar" => choice(&["top", "center", "bottom"]),
-        "chatAlign" => choice(&["left", "center", "right"]),
+        "iconStyle" => choice(&["line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear", "sheep"]),
+        "toolbar" => choice(&["top", "center", "bottom", "dock"]),
+        "sidebarPosition" => choice(&["top", "center", "bottom"]),
+        "chatAlign" | "dockAlign" => choice(&["left", "center", "right"]),
         "userAlign" => choice(&["left", "right"]),
         "welcomePosition" => choice(&["center", "bottom"]),
         "showBadge" | "showBranch" | "showProject" | "showMascot" | "showQuickActions" | "showAgentName" | "showPlaceholder" | "showProvider"
-        | "showContext" | "showSendButton" | "userBubble" => match value {
+        | "showContext" | "showSendButton" | "userBubble" | "groupChatsByProject" => match value {
             Value::Bool(_) => Ok(()),
             _ => Err("expected true or false".into()),
         },
@@ -641,9 +650,12 @@ fn validate_chat_option(field: &str, value: &Value) -> Result<(), String> {
         },
         "iconOrder" => {
             let complete = value.as_array().is_some_and(|items| {
-                items.len() == CHAT_ACTIONS.len() && CHAT_ACTIONS.into_iter().all(|action| items.iter().any(|item| item == action))
+                // The UI inserts Host before the pinned action in older settings.
+                let legacy = items.len() + 1 == CHAT_ACTIONS.len();
+                (legacy || items.len() == CHAT_ACTIONS.len())
+                    && CHAT_ACTIONS.into_iter().all(|action| (legacy && action == "host") || items.iter().any(|item| item == action))
             });
-            if complete { Ok(()) } else { Err("expected new, chats, chat, git and menu exactly once each".into()) }
+            if complete { Ok(()) } else { Err("expected new, chats, chat, git, host and menu exactly once each".into()) }
         }
         _ => Err("unknown chat appearance option".into()),
     }
@@ -1347,9 +1359,12 @@ mod tests {
         let setting = find("workbench.chatAppearance").ok_or("missing chat appearance")?;
         validate(&setting, &serde_json::json!({}))?;
         for (field, min, max) in [
+            ("fontScale", 85, 120),
             ("iconSize", 2, 4),
             ("sidebarWidth", 5, 32),
             ("iconGap", 0, 5),
+            ("dockSize", 2, 4),
+            ("dockGap", 0, 5),
             ("headerHeight", 1, 5),
             ("chatWidth", 40, 160),
             ("chatPadding", 0, 12),
@@ -1373,11 +1388,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("settings.json");
         let layout = serde_json::json!({
-            "iconStyle": "cat", "toolbar": "center", "accent": "#3F91ef",
+            "fontFamily": "Apple SD Gothic Neo", "fontScale": 110,
+            "iconStyle": "cat", "toolbar": "dock", "accent": "#3F91ef",
+            "sidebarPosition": "center", "dockSize": 3, "dockGap": 2, "dockAlign": "right",
             "iconStyles": {"git": "solid", "mark": "puppy", "new": "folded"},
             "iconOrder": ["menu", "new", "git", "chats", "chat"],
             "chatAlign": "left", "userAlign": "right", "welcomePosition": "bottom",
-            "showProject": false, "showBadge": true, "showBranch": false, "showMascot": false, "showQuickActions": true,
+            "showProject": false, "groupChatsByProject": false, "showBadge": true, "showBranch": false, "showMascot": false, "showQuickActions": true,
             "showAgentName": true, "showPlaceholder": false, "showProvider": true,
             "showContext": true, "showSendButton": false, "userBubble": false
         });
@@ -1391,16 +1408,27 @@ mod tests {
         assert_eq!(workspace.errors, ["workbench.chatAppearance: can only be set in user settings"]);
 
         let setting = find("workbench.chatAppearance").ok_or("missing chat appearance")?;
-        for style in ["line", "solid", "duo", "puppy", "cat", "folded"] {
+        validate(&setting, &serde_json::json!({"fontFamily": "나눔고딕"}))?;
+        for name in ["", " Font", ".Hidden", "x\n", "a,b", "x\"y", "../font", &"a".repeat(97)] {
+            let result = validate(&setting, &serde_json::json!({"fontFamily": name}));
+            assert_eq!(result, Err("workbench.chatAppearance.fontFamily: expected a font family name".into()));
+        }
+        for position in ["top", "center", "bottom", "dock"] {
+            validate(&setting, &serde_json::json!({"toolbar": position}))?;
+        }
+        for style in ["line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear", "sheep"] {
             validate(&setting, &serde_json::json!({"iconStyle": style, "accent": "coral"}))?;
         }
         for (field, invalid, message) in [
-            ("toolbar", "left", r#"expected "top", "center" or "bottom""#),
-            ("iconStyle", "cartoon", r#"expected "line", "solid", "duo", "puppy", "cat" or "folded""#),
+            ("toolbar", "left", r#"expected "top", "center", "bottom" or "dock""#),
+            ("iconStyle", "cartoon", r#"expected "line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear" or "sheep""#),
+            ("sidebarPosition", "dock", r#"expected "top", "center" or "bottom""#),
+            ("dockAlign", "bottom", r#"expected "left", "center" or "right""#),
             ("chatAlign", "bottom", r#"expected "left", "center" or "right""#),
             ("userAlign", "center", r#"expected "left" or "right""#),
             ("welcomePosition", "right", r#"expected "center" or "bottom""#),
             ("showProject", "false", "expected true or false"),
+            ("groupChatsByProject", "false", "expected true or false"),
             ("userBubble", "on", "expected true or false"),
             ("typo", "", "unknown chat appearance option"),
         ] {
@@ -1418,10 +1446,10 @@ mod tests {
     fn chat_icon_overrides_check_names_and_styles_independently() -> Result<(), String> {
         let setting = find("workbench.chatAppearance").ok_or("missing chat appearance")?;
         validate(&setting, &serde_json::json!({"iconStyles": {}}))?;
-        for icon in ["new", "chats", "chat", "git", "menu", "mark"] {
+        for icon in ["new", "chats", "chat", "git", "host", "menu", "mark"] {
             validate(&setting, &serde_json::json!({"iconStyles": {(icon): "cat"}}))?;
         }
-        let choices = r#"expected "line", "solid", "duo", "puppy", "cat" or "folded""#;
+        let choices = r#"expected "line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey", "bear" or "sheep""#;
         for invalid in [Value::from("unknown"), Value::from(true), Value::Null] {
             let overrides = serde_json::json!({"iconStyles": {"new": "line", "git": invalid}});
             assert_eq!(validate(&setting, &overrides), Err(format!("workbench.chatAppearance.iconStyles.git: {choices}")));
@@ -1438,7 +1466,11 @@ mod tests {
     #[test]
     fn chat_icon_order_requires_each_action_exactly_once() -> Result<(), String> {
         let setting = find("workbench.chatAppearance").ok_or("missing chat appearance")?;
+        validate(&setting, &serde_json::json!({"iconOrder": ["host", "new", "chats", "chat", "git", "menu"]}))?;
+        validate(&setting, &serde_json::json!({"iconOrder": ["chats", "new", "chat", "git", "menu"]}))?;
         for order in [
+            serde_json::json!(["new", "host", "chat", "git", "menu"]),
+            serde_json::json!(["new", "chats", "chat", "git", "host", "host"]),
             serde_json::json!("new,chats,chat,git,menu"),
             serde_json::json!(["new", "chats", "git", "menu"]),
             serde_json::json!(["new", "chats", "chat", "chat", "menu"]),
@@ -1447,7 +1479,7 @@ mod tests {
             serde_json::json!(["new", "chats", "chat", true, "menu"]),
         ] {
             let result = validate(&setting, &serde_json::json!({"iconOrder": order}));
-            assert_eq!(result, Err("workbench.chatAppearance.iconOrder: expected new, chats, chat, git and menu exactly once each".into()));
+            assert_eq!(result, Err("workbench.chatAppearance.iconOrder: expected new, chats, chat, git, host and menu exactly once each".into()));
         }
         Ok(())
     }

@@ -221,6 +221,7 @@ const workspaceBases = {
   "chat.background": "bg",
   accent: "chat.background",
   border: "chat.background",
+  glass: "chat.background",
   "sidebar.background": "panel",
   "sidebar.icon": "sidebar.background",
   "sidebar.activeIcon": "sidebar.background",
@@ -312,6 +313,8 @@ function workspaceColors(source: Record<string, string>, colors: ThemeColors, ty
   for (const key of WORKSPACE_COLORS) {
     const base = bases[workspaceBases[key]]!
     const value = source["vstui." + key]
+    // A completely transparent reflection opts out of the material entirely.
+    if (key === "glass" && value && rgba(value)?.[3] === 0) continue
     const color = value && opaque(value, base)
     if (color) result[key] = color
     bases[key] = color || base

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { SettingSchema, SettingsLayer, SettingsState, SettingValue } from "@vstui/protocol"
-import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import { ImageRenderable, type NativeImage } from "@opentui/core"
+import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import type { KeyInput } from "../src/keymap"
 import { formatValue, parseValue, SettingsModel, SettingsView, type SettingsEvents } from "../src/settings-view"
 import { wrap } from "../src/draw"
@@ -118,7 +119,7 @@ describe("SettingsModel rows", () => {
     expect(row("editor.tabSize")).toMatchObject({ value: 2, modified: false })
     expect(row("editor.insertSpaces")).toMatchObject({ value: false, modified: false })
     m.selected = 0
-    expect(m.key(key("return"))).toEqual({ kind: "openFile", scope: "workspace" })
+    expect(m.key(key("return"))).toBeNull()
     // A search lists settings only.
     m.query.set("tab")
     expect(labels(m)[0]).toBe("# Editor")
@@ -386,7 +387,7 @@ describe("SettingsView", () => {
   test("draws the title, the search field, the scopes and the settings", async () => {
     const { t } = await view(state({ "editor.tabSize": 2 }))
     const rows = t.captureCharFrame().split("\n")
-    expect(rows[0]).toContain("SETTINGS")
+    expect(rows[0]).toContain("Advanced Settings")
     expect(rows[1]).toContain("Search settings")
     expect(rows[2]).toContain("User")
     expect(rows[2]).toContain("Workspace")
@@ -394,6 +395,46 @@ describe("SettingsView", () => {
     expect(rows[4]).toMatch(/^▎ Tab Size\s+2 /)
     expect(rows[5]).toMatch(/^ {2}Insert Spaces\s+✓ /)
     expect(rows[8]).toMatch(/Exclude\s+1 glob /)
+  })
+
+  test("Kitty keeps advanced settings centered, with clickable rows, back and close buttons", async () => {
+    t = await createTestRenderer({ width: 112, height: 42 })
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    const m = model()
+    const clicks: string[] = []
+    const popup = new SettingsView(t.renderer, m, {
+      close: back => clicks.push(back ? "back" : "close"),
+      focus: field => clicks.push(field),
+      scope: scope => clicks.push(scope),
+      row: index => clicks.push("row " + index),
+      value: index => clicks.push("value " + index),
+    }, true)
+    t.renderer.root.add(popup)
+    popup.open()
+    const box = popup.place(112, 42)
+    expect(box).toEqual({ left: 14, top: 2, width: 84, height: 38 })
+    await t.renderOnce()
+    await t.renderOnce()
+    const card = popup.getChildren().find(child => child instanceof ImageRenderable)
+    if (!(card instanceof ImageRenderable) || !card.source) throw new Error("No advanced settings image")
+    const original = card.source as NativeImage
+    expect(original.raw("rgba8").width).toBe(box.width * 18)
+    await t.renderOnce()
+    expect(card.source).toBe(original)
+    await t.mockMouse.click(box.left + 8, box.top + 3)
+    await t.mockMouse.click(box.left + 17, box.top + 4)
+    await t.mockMouse.click(box.left + 8, box.top + 9)
+    await t.mockMouse.click(box.left + 3, box.top + 1)
+    await t.mockMouse.click(box.left + box.width - 3, box.top + 1)
+    expect(clicks).toEqual(["query", "workspace", "value 1", "back", "close"])
+    m.paste("tab size")
+    await t.renderOnce()
+    expect(card.source).not.toBe(original)
+    t.resize(38, 15)
+    popup.place(38, 15)
+    await t.renderOnce()
+    expect(card.source).toBeUndefined()
+    expect(t.captureCharFrame()).toContain("tab size")
   })
 
   test("the bottom shows the key and description of the selected setting", async () => {
@@ -497,13 +538,20 @@ describe("object settings", () => {
     userOnly: true,
   }
 
-  test("show a link to settings.json, which Enter opens", () => {
-    expect(formatValue(servers, { rust: { command: ["ra"] } })).toBe("Edit in settings.json")
-    const m = new SettingsModel()
-    m.setState({ schema: [servers], user: layer("/u/settings.json"), workspace: layer("/w/.vstui/settings.json"), workspaceBase: null, effective: { [servers.key]: {} } })
-    m.field = "list"
-    m.selected = 1
-    expect(m.activate()).toEqual({ kind: "openFile", scope: "user" })
+  test("JSON objects are editable inline, rejecting invalid input without leaving the field", () => {
+    expect(formatValue(servers, { rust: { command: ["ra"] } })).toContain("JSON")
+    const m = model({ ...state(), schema: [servers], effective: { [servers.key]: {} } })
+    select(m, "Language Servers")
+    expect(m.activate()).toBeNull()
+    expect(m.field).toBe("edit")
+    m.paste("[]")
+    expect(m.key(key("return"))?.kind).toBe("invalid")
+    expect(m.field).toBe("edit")
+    m.edit.selectFrom(0)
+    m.paste('{"rust":{"command":["ra"]}}')
+    expect(m.key(key("return"))).toEqual({
+      kind: "set", scope: "user", key: "vstui.languageServers", value: { rust: { command: ["ra"] } },
+    })
   })
 })
 

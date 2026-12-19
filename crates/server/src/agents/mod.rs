@@ -1,12 +1,12 @@
-//! The AGENTS view's chat: runs an agent CLI in the workspace, one turn
-//! at a time, and turns its output into `agents/event` notifications.
+//! The AGENTS view runs one regular agent or a group of read-only workers
+//! and turns their output into `agents/event` notifications.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use vstui_core::document::Document;
-use vstui_protocol::{AgentEvent, AgentsEventParams, AgentsSendParams, AgentsSendResult};
+use vstui_protocol::{AgentApproval, AgentEvent, AgentOptions, AgentsEventParams, AgentsSendParams, AgentsSendResult};
 
 use crate::Event;
 use crate::settings::AgentSettings;
@@ -14,7 +14,10 @@ use process::{Format, Handle, Launch};
 
 mod claude;
 mod codex;
+mod images;
+mod options;
 mod process;
+mod usage;
 
 pub(crate) use process::find_program;
 #[cfg(unix)]
@@ -36,6 +39,7 @@ pub struct Agents {
     /// Window-local chat number to (provider profile, CLI session id).
     sessions: BTreeMap<u32, (Profile, String)>,
     running: Option<Running>,
+    workers: BTreeMap<u32, Handle>,
     /// The server binary, which starts agents in a new session; see
     /// `process::exec_in_new_session`.
     pub launcher: Option<PathBuf>,
@@ -45,6 +49,7 @@ pub struct Agents {
 struct Profile {
     provider: String,
     home: Option<PathBuf>,
+    approval: Option<AgentApproval>,
 }
 
 struct Running {
@@ -52,11 +57,12 @@ struct Running {
     chat: u32,
     profile: Profile,
     handle: Handle,
+    _images: Vec<tempfile::NamedTempFile>,
 }
 
 impl Default for Agents {
     fn default() -> Self {
-        Self { next_turn: 1, sessions: BTreeMap::new(), running: None, launcher: None }
+        Self { next_turn: 1, sessions: BTreeMap::new(), running: None, workers: BTreeMap::new(), launcher: None }
     }
 }
 
@@ -72,8 +78,25 @@ impl Agents {
         file: Option<&ActiveFile>,
         tx: Sender<Event>,
     ) -> Result<AgentsSendResult, String> {
-        if self.running.is_some() {
+        let options = params.options.unwrap_or_default();
+        let worker = options.worker == Some(true);
+        if self.running.is_some() || (!worker && !self.workers.is_empty()) {
             return Err("The agent is still working. Stop it first with Escape or Agents: Stop.".into());
+        }
+        if worker {
+            if self.workers.len() >= 4 {
+                return Err("Up to four workers can run at once.".into());
+            }
+            if !matches!(params.provider.as_deref(), Some("codex" | "claude"))
+                || options.approval.is_some() || params.images.is_some() || params.chat_id.is_some() || params.buffer_id.is_some()
+            {
+                return Err("Workers require an isolated Codex or Claude session without attachments or approval overrides.".into());
+            }
+            settings.codex_sandbox = "read-only".into();
+            settings.permission_mode = "plan".into();
+        }
+        if options.approval.is_some() && params.provider.is_none() {
+            return Err("Approval requires an explicit provider.".into());
         }
         if let Some(provider) = params.provider {
             if !matches!(provider.as_str(), "claude" | "codex" | "custom") {
@@ -81,8 +104,10 @@ impl Agents {
             }
             settings.provider = provider;
         }
+        options::validate(&settings.provider, &options)?;
         let home = params.account_id.as_deref().map(|id| account_home(config_dir, &settings.provider, id)).transpose()?;
-        let profile = Profile { provider: settings.provider.clone(), home };
+        // Never resume a session created under a different approval policy.
+        let profile = Profile { provider: settings.provider.clone(), home, approval: options.approval };
         let chat = params.chat_id.unwrap_or_default();
         let turn = self.next_turn;
         self.next_turn += 1;
@@ -90,11 +115,24 @@ impl Agents {
             Some(file) => format!("{}\n\n{}", file.preamble(), params.prompt),
             None => params.prompt,
         };
-        let session = self.sessions.get(&chat).filter(|(previous, _)| previous == &profile);
-        match launch(&settings, session.map(|(_, id)| id.as_str())) {
-            Ok(launch) => {
+        let session = self.sessions.get(&chat).filter(|(previous, _)| !worker && previous == &profile);
+        match launch(&settings, session.map(|(_, id)| id.as_str()), &options) {
+            Ok(mut launch) => {
+                if worker {
+                    if settings.provider == "claude" {
+                        launch.args.extend(["--strict-mcp-config".into(), "--tools".into(), "Read,Glob,Grep".into()]);
+                    } else {
+                        let stdin = launch.args.len() - 1;
+                        launch.args.splice(stdin..stdin, ["-c".into(), "approval_policy=\"never\"".into()]);
+                    }
+                }
+                let (text, files) = images::attach(&mut launch, text, params.images.unwrap_or_default())?;
                 if let Some(handle) = process::start(launch, root, text, turn, tx, self.launcher.as_deref(), profile.home.as_deref()) {
-                    self.running = Some(Running { turn, chat, profile, handle });
+                    if worker {
+                        self.workers.insert(turn, handle);
+                    } else {
+                        self.running = Some(Running { turn, chat, profile, handle, _images: files });
+                    }
                 }
             }
             Err(message) => {
@@ -108,6 +146,9 @@ impl Agents {
 
     /// Stops the running turn; a new one can start at once.
     pub fn stop(&mut self) {
+        for handle in std::mem::take(&mut self.workers).into_values() {
+            handle.stop();
+        }
         if let Some(running) = self.running.take() {
             running.handle.stop();
         }
@@ -124,7 +165,7 @@ impl Agents {
         let Output { turn, parsed } = output;
         match parsed {
             Parsed::Session(id) => {
-                if let Some(run) = self.running.as_ref().filter(|run| run.turn == turn) {
+                if let Some(run) = self.running.as_ref().filter(|run| run.turn == turn && options::valid_id(&id)) {
                     self.sessions.insert(run.chat, (run.profile.clone(), id));
                     // The UI numbers chats in creation order and keeps the most recent 32.
                     if self.sessions.len() > 32 {
@@ -134,8 +175,11 @@ impl Agents {
                 None
             }
             Parsed::Event(event) => {
-                if matches!(event, AgentEvent::Done { .. }) && self.running.as_ref().is_some_and(|run| run.turn == turn) {
-                    self.running = None;
+                if matches!(event, AgentEvent::Done { .. }) {
+                    self.workers.remove(&turn);
+                    if self.running.as_ref().is_some_and(|run| run.turn == turn) {
+                        self.running = None;
+                    }
                 }
                 Some(AgentsEventParams { turn, event })
             }
@@ -193,20 +237,12 @@ fn private_directory(info: &std::fs::Metadata) -> bool {
 }
 
 /// The program for the provider in the settings, or why there is none.
-fn launch(settings: &AgentSettings, session: Option<&str>) -> Result<Launch, String> {
+fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOptions) -> Result<Launch, String> {
     let owned = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     match settings.provider.as_str() {
         "codex" => {
             let path = program_path(&settings.codex_path, "agents.codex.path", "Codex")?;
-            let sandbox = &settings.codex_sandbox;
-            // Codex refuses to run outside a git repository without
-            // --skip-git-repo-check; `exec resume` has no --sandbox flag.
-            let args = match session {
-                Some(id) => {
-                    owned(&["exec", "resume", "--json", "--skip-git-repo-check", "-c", &format!("sandbox_mode=\"{sandbox}\""), id, "-"])
-                }
-                None => owned(&["exec", "--json", "--skip-git-repo-check", "--sandbox", sandbox, "-"]),
-            };
+            let args = options::codex_args(choices, session, &settings.codex_sandbox);
             let missing = format!("{path} was not found. Install Codex, or change agents.codex.path or agents.provider.");
             Ok(Launch { program: path, args, format: Format::Codex, missing })
         }
@@ -218,10 +254,7 @@ fn launch(settings: &AgentSettings, session: Option<&str>) -> Result<Launch, Str
         }
         _ => {
             let mut args = owned(&["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
-            // "default" is Claude Code's own default: no flag.
-            if settings.permission_mode != "default" {
-                args.extend(["--permission-mode".to_string(), settings.permission_mode.clone()]);
-            }
+            options::claude_args(&mut args, choices, &settings.permission_mode);
             if let Some(id) = session {
                 args.extend(["--resume".to_string(), id.to_string()]);
             }

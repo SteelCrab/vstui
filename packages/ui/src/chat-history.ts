@@ -1,0 +1,220 @@
+import { createHash } from "node:crypto"
+import { lstatSync } from "node:fs"
+import { dirname, isAbsolute, join } from "node:path"
+import type { Chat, Conversations } from "./agent-workspace"
+import { restoreChatContext } from "./chat-context"
+import { isChatTitle } from "./chat-title"
+import { browserStatus, clean, type AgentEntry } from "./agents-view"
+import { t } from "./l10n"
+import { isPrivate, readPrivateJson, writePrivateJson } from "./private-config"
+import { projectPath } from "./projects"
+import { accountIdPattern } from "./provider-accounts"
+
+type Message = { kind: "user" | "agent"; text: string; summary?: true }
+type SavedChat = { id: string; provider: string; accountId?: string; title?: string; draft: string; messages: Message[] }
+type History = { version: 1; active: string | null; chats: SavedChat[] }
+type Observed = {
+  chat: Chat; last?: Message; text?: string; revision: number; provider: string; accountId?: string; title?: string
+}
+
+function invalid(path: string): never {
+  throw new Error(t("Invalid or unsafe project storage: {0}", path))
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
+function validText(value: unknown): value is string {
+  return typeof value === "string" && clean(value) === value
+}
+
+function parseHistory(value: unknown, file: string): History {
+  if (!record(value) || value.version !== 1 || !Array.isArray(value.chats) || value.chats.length > 32) invalid(file)
+  const seen = new Set<string>()
+  const chats: SavedChat[] = []
+  for (const row of value.chats) {
+    if (!record(row)) invalid(file)
+    const { id, provider, accountId, title, quote, draft } = row
+    if (typeof id !== "string" || !accountIdPattern.test(id) || seen.has(id) ||
+        (provider !== "claude" && provider !== "codex" && provider !== "custom") ||
+        (accountId !== undefined && (typeof accountId !== "string" || !accountIdPattern.test(accountId) || provider === "custom")) ||
+        (title !== undefined && !isChatTitle(title)) || (quote !== undefined && !validText(quote)) ||
+        !validText(draft) || !Array.isArray(row.messages)) invalid(file)
+    const messages: Message[] = []
+    for (const entry of row.messages) {
+      if (!record(entry) || (entry.kind !== "user" && entry.kind !== "agent") || !validText(entry.text)) invalid(file)
+      if (entry.summary !== undefined && (entry.kind !== "agent" || entry.summary !== true)) invalid(file)
+      messages.push({ kind: entry.kind, text: entry.kind === "agent" ? browserStatus(entry.text) : entry.text, summary: entry.summary })
+    }
+    seen.add(id)
+    // A previous version kept an unsent quote outside the composer. Restore
+    // it as visible, editable Markdown. New saves only contain the draft.
+    const prefix = quote?.trim() ? "> " + quote.replaceAll("\n", "\n> ") + "\n\n" : ""
+    chats.push({ id, provider, accountId, title, draft: prefix + draft, messages })
+  }
+  const active = value.active
+  if (active !== null && typeof active !== "string") invalid(file)
+  if (active === null ? chats.length > 0 : !seen.has(active)) invalid(file)
+  return { version: 1, active, chats }
+}
+
+function isMessage(entry: AgentEntry): entry is Extract<AgentEntry, Message> {
+  return entry.kind === "user" || entry.kind === "agent"
+}
+
+const bytes = (text: string) => Buffer.byteLength(JSON.stringify(text))
+
+/** Keep the first prompt (the tab title) and the newest replies. Bound work
+ * on very large streams and never split an emoji's UTF-16 surrogate pair. */
+function transcript(entries: AgentEntry[], budget: number): { messages: Message[]; used: number } {
+  const available = budget
+  const first = entries.find(isMessage)
+  if (!first) return { messages: [], used: 0 }
+  const messages: Message[] = []
+  const reserved = Math.min(4096, Math.floor(budget / 3))
+  function append(entry: Message, limit: number) {
+    let text = clean(entry.text.slice(0, limit)).toWellFormed()
+    let length = bytes(text)
+    if (entry.text.length > limit || length > limit) {
+      // Cleaned text uses at most three JSON bytes per UTF-16 code unit.
+      text = text.slice(0, Math.floor((limit - 6) / 3)).replace(/[\ud800-\udbff]$/, "") + "…"
+      length = bytes(text)
+    }
+    messages.push({ kind: entry.kind, text, summary: entry.summary })
+    budget -= length + 100
+  }
+  for (let i = entries.length - 1; i >= 0 && budget > reserved + 120; i--) {
+    const entry = entries[i]!
+    if (entry === first) break
+    if (isMessage(entry)) append(entry, budget - reserved - 100)
+  }
+  append(first, budget - 100)
+  return { messages: messages.reverse(), used: available - budget }
+}
+
+export class ChatHistory {
+  private readonly file: string
+  private readonly observed: Observed[] = []
+  private active: string | null = null
+  private timer?: ReturnType<typeof setTimeout>
+  private dirtySince?: number
+
+  constructor(settingsPath: string, root: string, private readonly onError?: (error: Error) => void) {
+    if (!isAbsolute(settingsPath)) invalid(settingsPath)
+    const key = createHash("sha256").update(projectPath(root)).digest("hex")
+    this.file = join(dirname(settingsPath), "history", key + ".json")
+  }
+
+  private read(): History | undefined {
+    const folder = dirname(this.file)
+    const base = lstatSync(dirname(folder), { throwIfNoEntry: false })
+    if (base && !base.isDirectory()) invalid(dirname(folder))
+    const dir = lstatSync(folder, { throwIfNoEntry: false })
+    if (dir && (!dir.isDirectory() || !isPrivate(dir))) invalid(folder)
+    const value = readPrivateJson(this.file, invalid)
+    return value === undefined ? undefined : parseHistory(value, this.file)
+  }
+
+  summaries() {
+    return this.read()?.chats.map(row => {
+      const first = row.messages[0]
+      const prompt = first?.kind === "user" ? first.text.slice(0, 256).replace(/\s+/g, " ").trim() : ""
+      return { layoutId: row.id, providerId: row.provider, title: row.title || prompt || t("New Chat") }
+    }) ?? []
+  }
+
+  restore(sessions: Conversations): void {
+    const history = this.read()
+    if (!history?.active) return
+    sessions.restore(history.chats, history.active, () => undefined)
+    for (const row of history.chats) {
+      const chat = sessions.chats.find(chat => chat.layoutId === row.id)!
+      // Keep even a removed profile's ID so sending cannot fall back to the system login.
+      chat.providerId = row.provider
+      chat.accountId = row.accountId
+      chat.accountLabel = undefined
+      chat.customTitle = row.title
+      chat.provider = sessions.name(row.provider)
+      chat.input.set(row.draft)
+      chat.entries = row.messages.map(m => m.kind === "user" ? { ...m, kind: "user", context: null } : { ...m, kind: "agent" })
+      restoreChatContext(chat)
+    }
+    this.observe(sessions)
+  }
+
+  /** Agents append entries and stream text into the last reply. Cursor
+   * movement, tools, timers and redraws require neither JSON nor disk I/O. */
+  private observe(sessions: Conversations): boolean {
+    let count = 0
+    let changed = false
+    let active: string | null = null
+    for (const chat of sessions.chats) {
+      if (chat.terminal) continue
+      const last = chat.entries.findLast(isMessage)
+      if (!last && chat.input.empty && !chat.customTitle) continue
+      if (chat === sessions.active) active = chat.layoutId
+      const old = this.observed[count]
+      const revision = chat.input.revision
+      if (!old || old.chat !== chat || old.last !== last || old.text !== last?.text ||
+          old.revision !== revision || old.provider !== chat.providerId || old.accountId !== chat.accountId ||
+          old.title !== chat.customTitle) {
+        this.observed[count] = { chat, last, text: last?.text, revision, provider: chat.providerId,
+          accountId: chat.accountId, title: chat.customTitle }
+        changed = true
+      }
+      count++
+    }
+    active ??= count ? this.observed[0]!.chat.layoutId : null
+    changed ||= count !== this.observed.length || active !== this.active
+    this.observed.length = count
+    this.active = active
+    return changed
+  }
+
+  track(sessions: Conversations): void {
+    if (!this.observe(sessions)) return
+    if (this.timer) clearTimeout(this.timer)
+    this.dirtySince ??= Date.now()
+    // Long conversations must reach disk even when the agent never pauses.
+    const delay = Math.min(350, Math.max(0, this.dirtySince + 2000 - Date.now()))
+    this.timer = setTimeout(() => {
+      try {
+        this.flush()
+      } catch (error) {
+        this.onError?.(error instanceof Error ? error : new Error(t("Could not write {0}", this.file)))
+      }
+    }, delay)
+    this.timer.unref()
+  }
+
+  flush(): void {
+    if (this.dirtySince === undefined) return
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = undefined
+    // Another process may have replaced the file since startup. Do not
+    // overwrite malformed, newer-format, linked or publicly readable data.
+    this.read()
+    const chats: SavedChat[] = []
+    // Leave room under private-config's 1 MiB limit for IDs and indentation.
+    let budget = 1024 * 1024 - 512
+    for (const { chat } of this.observed) {
+      const draft = clean(chat.input.text)
+      budget -= bytes(draft) + (chat.customTitle ? bytes(chat.customTitle) : 0) + 512
+      chats.push({ id: chat.layoutId, provider: chat.providerId, accountId: chat.accountId, title: chat.customTitle, draft, messages: [] })
+    }
+    // Never silently truncate a draft that may later be sent as a prompt.
+    if (budget < chats.length * 1024) throw new Error(t("Could not write {0}", this.file))
+    // Short chats return their unused space to larger ones without changing the tab order.
+    const order = this.observed.map(({ chat }, i) => ({
+      i, size: chat.entries.reduce((sum, entry) => sum + (isMessage(entry) ? entry.text.length + 100 : 0), 0),
+    })).sort((a, b) => a.size - b.size)
+    order.forEach(({ i }, position) => {
+      const { messages, used } = transcript(this.observed[i]!.chat.entries, Math.floor(budget / (order.length - position)))
+      chats[i]!.messages = messages
+      budget -= used
+    })
+    writePrivateJson(this.file, { version: 1, active: this.active, chats }, invalid)
+    this.dirtySince = undefined
+  }
+}

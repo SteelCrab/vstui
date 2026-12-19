@@ -347,11 +347,12 @@ async function settle(t: TestRendererSetup): Promise<void> {
 }
 
 /** Opens a file with Go to File (Ctrl+P). */
-async function quickOpen(t: TestRendererSetup, name: string, shown: string): Promise<void> {
+async function quickOpen({ t, wb }: Window, name: string, shown: string): Promise<void> {
+  const picker = wb["picker"]
   t.mockInput.pressKey("p", { ctrl: true })
-  await shows(t, "Go to file.")
+  await until(t, () => picker.open, "Go to File")
   await t.mockInput.typeText(name)
-  await shows(t, name)
+  await until(t, () => picker.input.text === name && picker.items[0]?.label === name, name)
   await t.renderOnce()
   t.mockInput.pressEnter()
   await shows(t, shown)
@@ -397,16 +398,17 @@ const SCENES: Scene[] = [
     dark: true,
     prepare: (root) => write(root, "src/count.rs", COUNT_RS_CHANGED),
     drive: async ({ t }) => {
-      await shows(t, "Claude Code")
+      await shows(t, "Usage")
     },
   },
   {
     name: "editor",
     dark: true,
     open: "src/count.rs",
-    drive: async ({ t }) => {
+    drive: async (window) => {
+      const { t } = window
       await shows(t, "pub struct Counts")
-      await quickOpen(t, "main.rs", "fn main() -> ExitCode")
+      await quickOpen(window, "main.rs", "fn main() -> ExitCode")
       await expandFolders(t, ["web", "src"])
       // The cursor on the loop's first line.
       for (let i = 0; i < 20; i++) t.mockInput.pressArrow("down")
@@ -418,12 +420,14 @@ const SCENES: Scene[] = [
     name: "command-palette",
     dark: true,
     open: "src/main.rs",
-    drive: async ({ t }) => {
+    drive: async ({ t, wb }) => {
       await shows(t, "fn main() -> ExitCode")
       t.mockInput.pressKey("p", { ctrl: true, shift: true })
-      await shows(t, ">")
+      // Graphic picker rows replace the characters in captureCharFrame().
+      const picker = wb["picker"]
+      await until(t, () => picker.open && picker.mode === "commands", "the command palette")
       await t.mockInput.typeText("toggle")
-      await shows(t, "View: Toggle Terminal")
+      await until(t, () => picker.input.text === ">toggle" && picker.items.length > 0, "filtered commands")
     },
   },
   {

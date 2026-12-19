@@ -4,6 +4,22 @@ import type { KeyInput } from "../src/keymap"
 import { Conversations } from "../src/agent-workspace"
 import { AgentsModel, AgentsView, providerName, wrapText } from "../src/agents-view"
 
+test("usage is scoped to the running turn and does not enter the transcript", () => {
+  const chat = new AgentsModel()
+  chat.begin(1, "hello", null, 0)
+  chat.apply(1, { type: "usage", used: 1337, limit: 4096, turnOnly: false })
+  chat.apply(1, { type: "done", ok: true, stopped: false })
+  expect(chat.contextUsage).toEqual({ used: 1337, limit: 4096, turnOnly: false })
+  expect(chat.entries).toHaveLength(1)
+  chat.begin(2, "next", null, 100)
+  chat.apply(1, { type: "usage", used: 999, limit: null, turnOnly: true })
+  expect(chat.contextUsage).toBeUndefined()
+  chat.apply(2, { type: "usage", used: 200, limit: null, turnOnly: true })
+  expect(chat.contextUsage?.turnOnly).toBe(true)
+  chat.clear()
+  expect(chat.contextUsage).toBeUndefined()
+})
+
 function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
   return { name, sequence: name.length === 1 ? name : "", ctrl: false, shift: false, meta: false, option: false, ...mods }
 }

@@ -16,7 +16,7 @@ pub const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
 /// Images larger than this are not shown.
 pub const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 /// The image formats the UI can decode.
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg"];
 
 /// The language of a fence name: a VS Code id (`rust`) or a file
 /// extension (`rs`).
@@ -157,6 +157,21 @@ mod tests {
             let err = image(&root, &params(&root.join("link.png"), &root.join("README.md"))).unwrap_err();
             assert!(err.message.contains("outside the workspace"), "{}", err.message);
         }
+    }
+
+    #[test]
+    fn svg_uses_the_same_workspace_boundary_as_raster_images() -> Result<(), std::io::Error> {
+        let root = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let doc = root.path().join("a.md");
+        for dir in [&root, &other] {
+            std::fs::write(dir.path().join("logo.SVG"), "<svg/>")?;
+        }
+        let logo = image(root.path(), &params(&root.path().join("logo.SVG"), &doc)).expect("in-project SVG");
+        assert_eq!(logo.data, base64::encode(b"<svg/>"));
+        let err = image(root.path(), &params(&other.path().join("logo.SVG"), &doc)).expect_err("outside project");
+        assert!(err.message.contains("outside the workspace"));
+        Ok(())
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { t } from "./l10n"
 import { readPrivateJson, writePrivateJson } from "./private-config"
 
-export type Project = { path: string; name: string; icon: string }
+export type Project = { path: string; name: string; icon: string; iconColor?: string }
 
 const maxProjects = 50
 const controls = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
@@ -24,6 +24,11 @@ function projectIcon(icon: unknown): string {
     throw new Error(t("Invalid project icon."))
   }
   return icon.trim()
+}
+
+function projectIconColor(value: unknown): string {
+  if (typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error(t("expected {0}", "#RRGGBB"))
+  return value
 }
 
 /** Resolve a requested local folder only when explicitly visited or opened. */
@@ -53,7 +58,9 @@ export class Projects {
       const { path, name, icon } = entry
       if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path || paths.has(path) || controls.test(path)) invalid(this.file)
       paths.add(path)
-      return { path, name: projectName(name), icon: projectIcon(icon) }
+      const project: Project = { path, name: projectName(name), icon: projectIcon(icon) }
+      if ("iconColor" in entry) project.iconColor = projectIconColor(entry.iconColor)
+      return project
     })
   }
 
@@ -78,11 +85,15 @@ export class Projects {
     this.update(path, { icon: projectIcon(icon) })
   }
 
+  iconColor(path: string, color?: string): void {
+    this.update(path, { iconColor: color === undefined || color === "" ? undefined : projectIconColor(color) })
+  }
+
   remove(path: string): void {
     this.update(path)
   }
 
-  private update(path: string, patch?: Pick<Project, "name"> | Pick<Project, "icon">): void {
+  private update(path: string, patch?: Partial<Omit<Project, "path">>): void {
     const projects = this.list()
     const root = projects.some(row => row.path === path) ? path : projectPath(path)
     const index = projects.findIndex(row => row.path === root)

@@ -3,13 +3,17 @@
 
 import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
 import type { FileMatch, SymbolItem } from "@vstui/protocol"
+import { accountGlyph, type AccountRow } from "./account-picker"
 import { fill, text, width } from "./draw"
 import type { QuickPickItemData } from "./extensions/protocol"
 import { fuzzyMatch } from "./fuzzy"
 import { t } from "./l10n"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
+import { agentGlyphs, drawPickerCard } from "./picker-card"
+import type { ThemeSwatch } from "./theme-swatch"
 import { color, currentTheme, theme } from "./theme"
+import { WorkspaceGraphic } from "./workspace-graphic"
 
 export type PickerItem = {
   /** What accepting the item means: a relative path, a command title, or
@@ -20,6 +24,14 @@ export type PickerItem = {
   labelMatches: number[]
   detail?: string
   detailMatches?: number[]
+  agentIcon?: "claude" | "codex" | "custom" | "accounts"
+  account?: AccountRow
+  projectMark?: { icon: string; color: string }
+  projectLabel?: string
+  projectColumns?: number
+  swatch?: ThemeSwatch
+  fontPreview?: { family?: string; scale?: number }
+  rename?: () => void
   keys?: string
   /** The label of the group the item starts, at the end of its row, as
    * VS Code's separators in the palette: "recently used". */
@@ -55,6 +67,7 @@ export class PickerModel {
   compareWith: string | null = null
   items: PickerItem[] = []
   selected = 0
+  gridColumns = 0
   /** A list given to pick from, which the picker filters itself. */
   private list: { placeholder: string; items: PickerItem[]; header: boolean } | null = null
   /** Set while an extension's picker shows. */
@@ -81,6 +94,19 @@ export class PickerModel {
 
   get headerMenu(): boolean {
     return this.list?.header === true
+  }
+
+  /** Keep the menu layout while the search narrows to zero matches. */
+  get agentMenu(): boolean {
+    return this.list?.items[0]?.agentIcon !== undefined
+  }
+
+  get fontMenu(): boolean {
+    return this.list?.items[0]?.fontPreview !== undefined
+  }
+
+  get accountMenu(): boolean {
+    return this.list?.items[0]?.account !== undefined
   }
 
   /** The given list, filtered by the query. */
@@ -219,6 +245,18 @@ export class PickerModel {
   }
 
   key(k: KeyInput): PickerIntent | null {
+    if (this.gridColumns && this.selected >= 2) {
+      if (k.name === "left") return this.move(-1)
+      if (k.name === "right") return this.move(1)
+      if (k.name === "up") {
+        this.selected = Math.max(1, this.selected - this.gridColumns)
+        return null
+      }
+      if (k.name === "down") {
+        this.selected = this.selected + this.gridColumns < this.items.length ? this.selected + this.gridColumns : 0
+        return null
+      }
+    }
     switch (k.name) {
       case "escape":
         return "close"
@@ -363,8 +401,13 @@ export const PICKER_ROWS = 10
 export const PICKER_WIDTH = 80
 
 export class PickerView extends Renderable {
+  private readonly graphic: WorkspaceGraphic
+  private caretColumn = 0
   private scrollTop = 0
   private workspace = false
+  private card = false
+  private scrollable = false
+  private capacity = PICKER_ROWS
   private pad = 0
   private step = 1
   private hover = -1
@@ -373,11 +416,35 @@ export class PickerView extends Renderable {
     return this.workspace ? currentTheme().workspace : {}
   }
 
-  /** The editor keeps its original compact quick picker. */
-  layoutFor(workspace: boolean, height: number): void {
+  /** Graphics palettes share settings typography. Other editor pickers stay compact. */
+  layoutFor(workspace: boolean, height: number, top = 1, width = this.width): void {
     this.workspace = workspace
-    this.pad = workspace && height >= 22 ? 1 : 0
-    this.step = workspace && height >= 31 ? 2 : 1
+    const graphic = this.graphic.supported && (workspace || this.model.mode === "commands")
+    this.scrollable = graphic || workspace && (this.model.fontMenu || this.model.accountMenu)
+    this.card = graphic || workspace && this.model.agentMenu
+    if (this.card) {
+      this.pad = height >= 14 ? 1 : 0
+      this.step = this.model.agentMenu && height >= 18 ? 3 : height >= 14 ? 2 : 1
+    } else {
+      this.pad = workspace && height >= 22 ? 1 : 0
+      this.step = workspace && height >= 31 ? 2 : 1
+    }
+    // Custom and Default occupy full rows above the icon or color grid.
+    const columns = this.model.items[2]?.projectColumns
+    const available = height - top - this.firstRow() - this.pad
+    this.model.gridColumns = 0
+    if (graphic && columns && !this.model.input.text && width >= 48) {
+      const rows = 2 + Math.ceil((this.model.items.length - 2) / columns)
+      if (available >= rows * 2) {
+        this.model.gridColumns = columns
+        this.step = available >= rows * 3 ? 3 : 2
+        this.capacity = this.model.items.length
+        this.scrollTop = 0
+        return
+      }
+    }
+    const room = Math.floor(available / this.step)
+    this.capacity = this.scrollable ? Math.max(1, Math.min(PICKER_ROWS, room)) : PICKER_ROWS
     if (!this.visible) this.hover = -1
   }
 
@@ -393,16 +460,36 @@ export class PickerView extends Renderable {
     ctx: RenderContext,
     private readonly model: PickerModel,
     events: { accept: (index: number) => void },
+    images = false,
   ) {
     super(ctx, { position: "absolute", top: 1, left: 0, width: PICKER_WIDTH, height: 2, zIndex: 20, visible: false })
+    this.graphic = new WorkspaceGraphic(ctx, this, images)
+    const rowAt = (x: number, y: number) => {
+      if (this.card && (x < this.x + this.pad || x >= this.x + this.width - this.pad)) return -1
+      const row = Math.floor((y - this.y - this.firstRow()) / this.step)
+      const columns = this.model.gridColumns
+      if (columns && row >= 2) {
+        const column = Math.floor((x - this.x - this.pad) * columns / (this.width - 2 * this.pad))
+        const index = 2 + (row - 2) * columns + column
+        return index < this.model.items.length ? index : -1
+      }
+      return row >= 0 && row < this.capacity && this.scrollTop + row < this.model.items.length ? row : -1
+    }
     this.onMouseDown = (e) => {
       if (this.model.custom?.kind === "input" || performance.now() < this.ignorePressesUntil) return
-      const row = Math.floor((e.y - this.y - this.firstRow()) / this.step)
-      if (row >= 0 && row < PICKER_ROWS && this.scrollTop + row < this.model.items.length) events.accept(this.scrollTop + row)
+      const row = rowAt(e.x, e.y)
+      if (row < 0) return
+      const index = this.scrollTop + row
+      const item = this.model.items[index]
+      if (item?.rename && (e.button === 2 || (e.button === 0 && this.width >= 18 && e.x >= this.x + this.width - 6))) {
+        e.stopPropagation()
+        return item.rename()
+      }
+      if (e.button === 0) events.accept(index)
     }
     this.onMouseMove = e => {
-      if (!this.workspace) return
-      const row = Math.floor((e.y - this.y - this.firstRow()) / this.step)
+      if (!this.workspace && !this.card) return
+      const row = rowAt(e.x, e.y)
       if (row === this.hover) return
       this.hover = row
       this.requestRender()
@@ -412,11 +499,27 @@ export class PickerView extends Renderable {
       this.hover = -1
       this.requestRender()
     }
+    this.onMouseScroll = e => {
+      if (!this.scrollable || this.model.items.length <= this.capacity) return
+      const direction = e.scroll?.direction
+      if (direction !== "up" && direction !== "down") return
+      const last = this.model.items.length - this.capacity
+      this.scrollTop = Math.min(last, Math.max(0, this.scrollTop + (direction === "up" ? -1 : 1)))
+      this.model.selected = Math.max(this.scrollTop, Math.min(this.model.selected, this.scrollTop + this.capacity - 1))
+      this.requestRender()
+    }
+  }
+
+  protected override destroySelf(): void {
+    this.graphic.dispose()
+    super.destroySelf()
   }
 
   /** Rows the picker needs: a title, the query line and at least one list row. */
   rows(): number {
-    const count = Math.max(1, Math.min(PICKER_ROWS, this.model.items.length))
+    const count = this.model.gridColumns ? 2 + Math.ceil((this.model.items.length - 2) / this.model.gridColumns)
+      : Math.max(1, Math.min(this.capacity, this.model.items.length))
+    if (this.card) return this.firstRow() + count * this.step + this.pad
     return this.firstRow() + (count - 1) * this.step + 1 + this.pad
   }
 
@@ -428,14 +531,34 @@ export class PickerView extends Renderable {
     const palette = this.palette
     const bg = color(palette["composer.background"] ?? theme.widget)
     fill(buf, this.x, this.y, this.width, this.height, bg)
+    const first = this.firstRow()
+    const { items, selected } = this.model
+    const visible = this.model.gridColumns ? items.length : Math.max(1, Math.ceil((this.height - this.pad - first) / this.step))
+    if (this.card || this.scrollable) this.scrollTop = Math.min(this.scrollTop, Math.max(0, items.length - visible))
+    if (selected < this.scrollTop) this.scrollTop = selected
+    if (selected >= this.scrollTop + visible) this.scrollTop = selected - visible + 1
+    const native = !!(this.model.prompt || this.model.custom) && !this.model.input.empty
+    if (this.card && this.graphic.supported && this.step >= 2 && this.width >= (this.model.headerMenu ? 26 : 34)
+      && (items.length || !native && !this.model.input.empty)) {
+      const editing = !this.model.input.empty && !(this.model.mode === "commands" && this.model.input.text === ">")
+      // Keep the palette's mode marker out of the query until the user edits or selects it.
+      const input = this.model.input
+      const skip = this.model.mode === "commands" && (input.selection()?.start ?? input.cursor) > 0 ? 1 : 0
+      const query = editing && !native ? input.view(this.width * 2, skip) : undefined
+      const layout = { first, visible, step: this.step, hover: this.hover, scrollTop: this.scrollTop, native, query,
+        caret: (column: number) => { this.caretColumn = column } }
+      if (drawPickerCard(this.graphic, this, this.model, layout)) {
+        // Passwords and free-form prompts keep their original terminal editor.
+        if (native) this.drawQuery(buf, this.y + this.pad)
+        else if (query) this._ctx.setCursorPosition(this.x + this.caretColumn + 1, this.y + this.pad + 1, false)
+        else this._ctx.setCursorPosition(0, 0, false)
+        return
+      }
+    }
+    this.graphic.hide()
     const title = this.model.custom?.title
     if (title) text(buf, this.x + 2, this.y + this.pad, title, this.width - 3, color(palette["composer.foreground"] ?? theme.bright), bg)
     this.drawQuery(buf, this.y + this.pad + this.titleRows())
-    const first = this.firstRow()
-    const { items, selected } = this.model
-    const visible = Math.max(1, Math.ceil((this.height - this.pad - first) / this.step))
-    if (selected < this.scrollTop) this.scrollTop = selected
-    if (selected >= this.scrollTop + visible) this.scrollTop = selected - visible + 1
     if (items.length === 0) {
       const empty = this.model.query() ? t("No results") : ""
       text(buf, this.x + 2, this.y + first, empty, this.width - 3, color(theme.faint), bg)
@@ -459,7 +582,9 @@ export class PickerView extends Renderable {
     const custom = this.model.custom
     const view = this.model.input.view(w - 2)
     const shown = custom?.kind === "input" && custom.password ? "•".repeat([...view.text].length) : view.text
-    const placeholder = custom ? (custom.placeholder ?? "") : this.model.placeholder()
+    const account = this.model.items[0]?.account
+    const prefix = account?.kind === "action" ? accountGlyph(account) + "  " : ""
+    const placeholder = custom ? (custom.placeholder ?? "") : prefix + this.model.placeholder()
     if (shown) buf.drawText(shown, this.x + 2, y, color(this.palette["chat.foreground"] ?? theme.bright), fieldBg)
     else text(buf, this.x + 2, y, placeholder, w - 2, color(this.palette["composer.placeholder"] ?? theme.faint), fieldBg)
     // The selected text, such as the palette's last input (preserveInput).
@@ -481,15 +606,45 @@ export class PickerView extends Renderable {
     const fg = color(selected ? p["chat.userForeground"] ?? theme.listSelectionFg : p["composer.foreground"] ?? theme.bright)
     const dim = color(p["composer.placeholder"] ?? theme.dim)
     const accent = color(p.accent ?? theme.accent)
+    if (item.agentIcon && this.workspace) {
+      fill(buf, this.x + this.pad, y, this.width - 2 * this.pad, this.step, bg)
+      const center = y + Math.floor(this.step / 2)
+      const start = this.width >= 18 ? 5 : 2
+      if (start === 5) text(buf, this.x + 1, center, agentGlyphs[item.agentIcon], 2, selected || hovered ? accent : fg, bg)
+      let room = this.width - start - 2
+      const detail = item.detail ?? (item.agentIcon === "accounts" ? "›" : "")
+      const detailWidth = width(detail)
+      if (detail && width(item.label) + detailWidth + 2 <= room) {
+        room -= detailWidth + 2
+        text(buf, this.x + this.width - detailWidth - 2, center, detail, detailWidth, selected ? fg : dim, bg)
+      }
+      matched(buf, this.x + start, center, item.label, item.labelMatches, room, fg, bg, accent)
+      return
+    }
     fill(buf, this.x + this.pad, y, this.width - 2 * this.pad, 1, bg)
+    if (item.swatch && this.width >= 24) {
+      matched(buf, this.x + 2, y, item.label, item.labelMatches, this.width - 16, fg, bg, accent)
+      item.swatch.colors.forEach((ink, i) => {
+        buf.drawText("██", this.x + this.width - 13 + 3 * i, y, color(ink), bg)
+      })
+      return
+    }
+    const badge = item.account && item.account.kind !== "action" && this.width >= 12 ? accountGlyph(item.account) : ""
+    const mark = item.projectMark
+    const projectIcon = mark && this.width >= 16 ? mark.icon || "◇" : ""
+    const lead = badge ? 3 : projectIcon ? width(projectIcon) + 2 : 0
+    if (mark && projectIcon) text(buf, this.x + 2, y, projectIcon, lead, color(mark.color), bg)
+    if (badge) text(buf, this.x + 1, y, badge, 2, selected ? fg : accent, bg)
     // Hide trailing metadata before it could overwrite the label.
     const group = item.group && width(item.group) + 8 <= this.width ? item.group : ""
-    const keys = item.keys && width(item.keys) + width(group) + 10 <= this.width ? item.keys : ""
+    const keys = item.rename && this.width >= 18 ? "✎" :
+      item.keys && width(item.keys) + width(group) + 10 + lead <= this.width ? item.keys : ""
     const groupWidth = group ? width(group) + 2 : 0
     const keysWidth = keys ? width(keys) + 2 : 0
     const room = this.width - 3 - keysWidth - groupWidth
-    let x = this.x + 2
-    x += matched(buf, x, y, item.label, item.labelMatches, room, fg, bg, accent)
+    let x = this.x + 2 + lead
+    const label = projectIcon ? item.projectLabel ?? item.label : item.label
+    x += matched(buf, x, y, label, label === item.label ? item.labelMatches : [], room - lead, fg, bg, accent)
     if (item.detail) matched(buf, x + 1, y, item.detail, item.detailMatches ?? [], this.x + 2 + room - x - 1, dim, bg, accent)
     if (keys) buf.drawText(keys, this.x + this.width - groupWidth - keysWidth, y, dim, bg)
     if (group) buf.drawText(group, this.x + this.width - groupWidth, y, selected ? fg : accent, bg)

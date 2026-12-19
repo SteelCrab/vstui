@@ -2,7 +2,9 @@ import { afterEach, expect, test } from "bun:test"
 import { BoxRenderable, ImageRenderable, type NativeImage, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { ChatWorkspace, Conversations, ProjectHeader, UsageBar, WorkspaceNav, type WorkspaceAction } from "../src/agent-workspace"
-import { appearance, AppearanceView } from "../src/chat-appearance"
+import { appearance } from "../src/chat-appearance"
+import { loadTheme, themeTemplate, userTheme } from "../src/color-theme"
+import { themePresets, themeVariants } from "../src/theme-presets"
 import { iconSet } from "../src/panels"
 import { applyTheme, currentTheme } from "../src/theme"
 import { parseAppearance } from "../src/workspace-layout"
@@ -41,6 +43,7 @@ async function setup(images = false) {
   async function render(settings: unknown = {}) {
     nav.appearance = chat.appearance = header.appearance = usageBar.appearance = appearance(settings)
     nav.layoutFor(t.renderer.width, t.renderer.height)
+    body.flexDirection = nav.dockRows ? "column-reverse" : "row"
     header.height = header.appearance.headerHeight
     await t.renderOnce()
     await t.renderOnce()
@@ -58,6 +61,16 @@ function pixels(view: ImageRenderable): Buffer {
   return Buffer.from(raw.data)
 }
 
+test("large windows enlarge the default sidebar while explicit user and theme sizes win", () => {
+  const large = { width: 160, height: 40 }
+  expect(appearance({}, large).iconSize).toBe(3)
+  expect(appearance({}, { width: 159, height: 40 }).iconSize).toBe(2)
+  expect(appearance({}, { width: 160, height: 39 }).iconSize).toBe(2)
+  expect(appearance({ iconSize: 2 }, large).iconSize).toBe(2)
+  applyTheme({ ...before, appearance: { iconSize: 4 } })
+  expect(appearance({}, large).iconSize).toBe(4)
+})
+
 test("theme layout parsing validates every field, discarding invalid or unknown dimensions and slots", () => {
   const invalid: string[] = []
   const parsed = parseAppearance({
@@ -70,39 +83,12 @@ test("theme layout parsing validates every field, discarding invalid or unknown 
   expect(parseAppearance({ sidebarWidth: 33, headerHeight: 6, userAlign: "center", accent: "##11" })).toEqual({})
 })
 
-test("the picker saves only overrides and keeps manual options and inherited per-slot styles on reset", async () => {
-  const { t } = await setup()
+test("per-slot overrides leave the inherited styles of other icons intact", () => {
   applyTheme({ ...before, appearance: { iconStyle: "puppy", chatWidth: 104, iconStyles: { chat: "line", git: "cat" } } })
-  const user = { showBranch: false, iconStyles: { chat: "duo" } } as const
-  const current = appearance(user)
+  const current = appearance({ showBranch: false, iconStyles: { chat: "duo" } })
   expect(current.iconStyles).toEqual({ chat: "duo", git: "cat" })
-  const picker = new AppearanceView(t.renderer, () => {})
-  t.renderer.root.add(picker)
-  picker.open(current, user)
-  const key = (name: string) => picker.key({ name, ctrl: false, shift: false, option: false, meta: false, sequence: "" })
-  key("right")
-  expect(picker.overrides()).toEqual({ ...user, iconSize: 3 })
-  key("up")
-  key("right")
-  key("enter")
-  expect(picker.draft).toEqual(current)
-  expect(picker.overrides()).toEqual(user)
-})
-
-test("the icon picker starts on cat and can select folded ears and return to inherited defaults", async () => {
-  const { t } = await setup()
-  const picker = new AppearanceView(t.renderer, () => {})
-  t.renderer.root.add(picker)
-  picker.open(appearance())
-  expect(picker.draft?.iconStyle).toBe("cat")
-  const press = (name: string) => picker.key({ name, ctrl: false, shift: false, option: false, meta: false, sequence: "" })
-  press("up")
-  press("up")
-  press("right")
-  expect(picker.overrides()).toEqual({ iconStyle: "folded" })
-  press("left")
-  expect(picker.draft?.iconStyle).toBe("cat")
-  expect(picker.overrides()).toBeNull()
+  expect(current.chatWidth).toBe(104)
+  expect(current.showBranch).toBe(false)
 })
 
 test("the compact sidebar keeps padding clickable when the user changes icon size", async () => {
@@ -113,9 +99,9 @@ test("the compact sidebar keeps padding clickable when the user changes icon siz
     expect(nav.width).toBe(2 * size + 4)
     expect(frame).toContain("23")
     const icons = images(nav)
-    expect(icons).toHaveLength(6)
-    expect(icons.slice(0, 5).every(icon => icon.width === size * 2 && icon.height === size)).toBe(true)
-    const gear = icons[5]!
+    expect(icons).toHaveLength(7)
+    expect(icons.slice(0, 6).every(icon => icon.width === size * 2 && icon.height === size)).toBe(true)
+    const gear = icons[6]!
     expect([gear.width, gear.height]).toEqual([4, 2])
     await t.mockMouse.click(gear.x + 1, gear.y + 1)
     expect(actions.splice(0)).toEqual(["settings"])
@@ -151,6 +137,35 @@ test("the persistent sidebar reorders actions without moving their clicks or los
   expect(nav.width).toBe(5)
 })
 
+test("Host appears before the pinned item for five-action orders and supports explicit placement and a remote hint", async () => {
+  const legacy = ["git", "new", "chats", "menu", "chat"] as const
+  expect(appearance({ iconOrder: legacy }).iconOrder).toEqual(["git", "new", "chats", "menu", "host", "chat"])
+  expect(legacy).toHaveLength(5)
+  const order = ["host", ...legacy] as const
+  const { nav, t, render, actions } = await setup(true)
+  const prefs = { iconOrder: order, iconStyles: { host: "duo" } }
+  expect(appearance(prefs).iconOrder).toEqual(order)
+  await render(prefs)
+  const [host] = images(nav).sort((a, b) => a.y - b.y)
+  if (!host) throw new Error("Missing Host icon")
+  await t.mockMouse.moveTo(1, host.y)
+  await render(prefs)
+  expect(nav.hint).toContain("Remote-SSH")
+  nav.host = "workbox"
+  await render(prefs)
+  expect(nav.hint).toContain("workbox")
+  await t.mockMouse.click(1, host.y)
+  expect(actions).toEqual(["host"])
+  t.resize(40, 5)
+  await render()
+  await t.mockMouse.click(1, 4)
+  expect(actions).toEqual(["host", "menu"])
+  t.resize(5, 10)
+  await render({ toolbar: "dock" })
+  await t.mockMouse.click(4, 9)
+  expect(actions).toEqual(["host", "menu", "menu"])
+})
+
 test("custom chat and composer alignment, labels, bubble and margin apply independently", async () => {
   const { sessions, chat, render } = await setup()
   const settings = {
@@ -177,10 +192,11 @@ test("custom chat and composer alignment, labels, bubble and margin apply indepe
 
 test("welcome graphics share their chat actions with text mode and respect visibility settings", async () => {
   const { chat, actions, t, render } = await setup(true)
-  const findStrip = () => images(chat).find(image => image.width > 20 && image.height === 2)
-  const first = await render()
-  expect(first).toContain("Ask Claude Code")
-  const title = images(chat).find(image => image.width === 84 && image.height === 3)
+  const findStrip = () => images(chat).find(image => image.width > 20 && image.width < 60 && image.height === 2)
+  await render()
+  const hint = images(chat).find(image => image.width > 60 && image.height === 2)
+  expect(hint?.source).toBeTruthy()
+  const title = images(chat).find(image => image.width >= 42 && image.height === 3)
   expect(title?.source).toBeTruthy()
   const strip = findStrip()
   if (!strip) throw new Error("missing welcome actions")
@@ -192,6 +208,7 @@ test("welcome graphics share their chat actions with text mode and respect visib
   setRendererCapabilities(t.renderer, { kitty_graphics: false })
   const text = await render()
   expect(title?.source).toBeFalsy()
+  expect(hint?.source).toBeFalsy()
   expect(text).toContain("What would you like to work on?")
   expect(text).toContain("Chats")
   expect(await render({ showQuickActions: false })).not.toContain("Chats")
@@ -255,6 +272,26 @@ test("the footer keeps the branch separate from the project and supports precise
   expect(short).toContain("89%")
 })
 
+test("context percentage and microphone use separate click targets and absent limits never imply zero", async () => {
+  const { t, chat, render, actions, sessions } = await setup()
+  sessions.active.contextUsage = { used: 20250, limit: 81000 }
+  const frame = (await render()).split("\n")
+  const y = frame.findIndex(line => line.includes("25%"))
+  expect(y).toBeGreaterThanOrEqual(0)
+  const x = frame[y]!.indexOf("25%")
+  const mic = frame[y]!.indexOf("◉")
+  expect(mic).toBeGreaterThan(x + 2)
+  await t.mockMouse.click(x + 2, y)
+  await t.mockMouse.click(mic, y)
+  expect(actions).toEqual(["chatContext", "voice"])
+  expect(chat.anchor("chatContext").width).toBe(9)
+  sessions.active.contextUsage = { used: 20250, turnOnly: true }
+  const fallback = await render()
+  expect(fallback).not.toContain("%")
+  expect(fallback).toContain("◌")
+  expect(chat.anchor("chatContext").width).toBe(5)
+})
+
 test("the detail panel toggle works independently of the project title and persistent sidebar", async () => {
   const { header, t, render, actions, nav } = await setup()
   const line = (await render()).split("\n")[1]!
@@ -277,14 +314,14 @@ test("Kitty masks change for only the selected action and welcome mascot, with g
   const { t, chat, nav, render } = await setup(true)
   await render()
   const original = images(nav).map(pixels)
-  expect(original).toHaveLength(6)
+  expect(original).toHaveLength(7)
   const mascot = pixels(images(chat).find(image => image.width === 12)!)
   const mixed = { iconStyles: { chat: "puppy", git: "line", mark: "puppy" } }
   await render(mixed)
-  expect(images(nav).map((image, i) => pixels(image).equals(original[i]!))).toEqual([true, true, false, false, true, true])
+  expect(images(nav).map((image, i) => pixels(image).equals(original[i]!))).toEqual([true, true, false, false, true, true, true])
   expect(pixels(images(chat).find(image => image.width === 12)!).equals(mascot)).toBe(false)
   await render({ iconStyle: "folded" })
-  expect(images(nav).map((image, i) => pixels(image).equals(original[i]!))).toEqual([false, false, false, false, false, true])
+  expect(images(nav).map((image, i) => pixels(image).equals(original[i]!))).toEqual([false, false, false, false, false, false, true])
   expect(pixels(images(chat).find(image => image.width === 12)!).equals(mascot)).toBe(false)
   const left = Array<string>(16).fill("########........")
   applyTheme({ ...before, icons: { new: left, mark: left } })
@@ -298,7 +335,9 @@ test("Kitty masks change for only the selected action and welcome mascot, with g
   const cat = await render()
   const puppy = await render({ iconStyle: "puppy" })
   expect(cat).toContain("◢╷ ◣")
-  expect(puppy).toContain("▛╷ ▜")
+  expect(puppy).not.toContain("▛╷ ▜")
+  expect(puppy).toContain("─┼─")
+  expect(puppy).toContain("▄████▄")
   expect(puppy).not.toEqual(cat)
   const folded = await render({ iconStyle: "folded" })
   expect(folded).toContain("▛╷ ◣")
@@ -356,7 +395,7 @@ test("the local project name and icon open Projects, while a remote header keeps
 })
 
 test("provider symbols stay distinct in both image and text modes and vanish when overlapped, resized or disabled", async () => {
-  const { usageBar, t, actions, render } = await setup(true)
+  const { header, usageBar, t, actions, render } = await setup(true)
   usageBar.usage = [
     { name: "Claude", percent: 89 }, { name: "Antigravity", percent: 30 },
     { name: "OpenAI", percent: 7 }, { name: "GitHub Copilot", percent: 1 },
@@ -380,7 +419,7 @@ test("provider symbols stay distinct in both image and text modes and vanish whe
   usageBar.pickerBottom = 0
   t.resize(42, 18)
   const narrow = await render({ headerHeight: 2 })
-  expect(narrow).toContain("sample")
+  expect(images(header).some(image => image.width > 4 && image.height === 2)).toBe(true)
   expect(narrow).toContain("↻")
   expect(images(usageBar).length).toBeLessThan(4)
   t.resize(120, 34)
@@ -394,4 +433,154 @@ test("provider symbols stay distinct in both image and text modes and vanish whe
   const fallback = await render()
   for (const symbol of ["✳ 89%", "∧ 30%", "◎ 7%", "⚇ 1%"]) expect(fallback).toContain(symbol)
   expect(images(usageBar)).toHaveLength(0)
+})
+
+test("Dock is an optional toolbar position in themes and settings", () => {
+  expect(appearance().toolbar).toBe("top")
+  expect(parseAppearance({ toolbar: "dock" })).toEqual({ toolbar: "dock" })
+  applyTheme({ ...before, appearance: { toolbar: "dock" } })
+  expect(appearance().toolbar).toBe("dock")
+  expect(appearance({ toolbar: "center" }).toolbar).toBe("center")
+})
+
+test("the floating bottom Dock keeps its seven hit targets aligned with the capsule, regardless of custom order", async () => {
+  const { t, nav, header, chat, usageBar, render, actions } = await setup(true)
+  nav.count = 23
+  const dock = { toolbar: "dock", iconSize: 3, iconOrder: ["git", "new", "chat", "menu", "chats"], iconStyles: { new: "folded" } }
+  await render(dock)
+  const [capsule] = images(nav)
+  if (!capsule) throw new Error("Missing Dock capsule")
+  expect(images(nav)).toHaveLength(1)
+  expect([nav.columns, nav.dockRows, nav.width, nav.y]).toEqual([0, 5, 120, 29])
+  expect([header.x, chat.x, chat.width]).toEqual([0, 0, 120])
+  expect(usageBar.y + usageBar.height).toBe(nav.y)
+  expect([capsule.x, capsule.y, capsule.width, capsule.height]).toEqual([28, 29, 64, 5])
+  const source = capsule.source
+  const copy = pixels(capsule)
+  await render(dock)
+  expect(capsule.source).toBe(source)
+  await t.mockMouse.click(2, 31)
+  await t.mockMouse.click(72, 31)
+  await t.mockMouse.moveTo(36, 31)
+  await render(dock)
+  expect(nav.hint).toBe("Git")
+  expect(pixels(capsule).equals(copy)).toBe(false)
+  for (const x of [35, 43, 51, 59, 67, 77, 85]) await t.mockMouse.click(x, 31)
+  expect(actions).toEqual(["git", "new", "chat", "menu", "host", "settings", "chats"])
+  nav.pickerBottom = nav.y + 1
+  const frame = await render(dock)
+  const row = frame.split("\n")[31]!
+  expect(frame).toContain("23")
+  expect(row[71]).toBe("│")
+  expect(frame.split("\n")[33]![51]).toBe("●")
+  expect(images(nav)).toHaveLength(0)
+  nav.pickerBottom = 0
+  await render({ iconSize: 3 })
+  expect(nav.dockRows).toBe(0)
+  expect(chat.x).toBe(nav.width)
+  expect(nav.height).toBe(34)
+  expect(images(nav)).toHaveLength(7)
+})
+
+test("the narrow text-only Dock stays on the bottom with a selected page, settings and a separator", async () => {
+  const { t, nav, render, actions } = await setup()
+  t.resize(28, 10)
+  nav.page = "review"
+  const frame = await render({ toolbar: "dock", iconSize: 4, iconGap: 5 })
+  expect([nav.width, nav.height, nav.y]).toEqual([28, 1, 9])
+  const row = frame.split("\n")[9]!
+  expect(row[12]).toBe("●")
+  expect(row[16]).toBe("▣")
+  expect(row[18]).toBe("│")
+  expect(row[20]).toBe("⚙")
+  for (const x of [4, 7, 10, 13, 16, 20, 23]) await t.mockMouse.click(x, 9)
+  expect(actions).toEqual(["new", "chats", "chat", "git", "host", "settings", "menu"])
+})
+
+test("Dock sizing and alignment move its buttons without changing the sidebar", async () => {
+  const { t, nav, render, actions } = await setup(true)
+  const options = { iconSize: 2, iconGap: 2, dockSize: 4, dockGap: 0 }
+  applyTheme({ ...before, appearance: { toolbar: "dock", dockAlign: "left" } })
+  for (const [dockAlign, left] of [[undefined, 0], ["center", 24], ["right", 49]] as const) {
+    await render({ ...options, dockAlign })
+    const [dock] = images(nav)
+    if (!dock) throw new Error("Missing Dock")
+    expect([dock.x, dock.y, dock.width, dock.height]).toEqual([left, 28, 71, 6])
+    await t.mockMouse.click(left + 8, 31)
+    await t.mockMouse.click(left + 54, 31)
+    expect(actions.splice(0)).toEqual(["new", "settings"])
+  }
+  await render({ ...options, toolbar: "bottom" })
+  const buttons = images(nav)
+  expect([buttons[0]!.height, buttons[1]!.y - buttons[0]!.y]).toEqual([2, 4])
+  expect(parseAppearance({ dockSize: 1, dockGap: 6, dockAlign: "top", sidebarPosition: "dock" })).toEqual({})
+})
+
+test("Liquid Glass tints inactive Dock tiles alike and keeps custom artwork on its own button", async () => {
+  const { nav, render } = await setup(true)
+  const dock = { toolbar: "dock", iconStyle: "line", dockSize: 3 }
+  await render(dock)
+  const normal = pixels(images(nav)[0]!)
+  const glass = { ...before, workspace: { ...before.workspace, accent: "#6d3aa2", glass: "#ffffff" } }
+  applyTheme(glass)
+  await render(dock)
+  const image = images(nav)[0]!
+  const original = pixels(image)
+  expect(original.equals(normal)).toBe(false)
+  const sample = (cell: number) => {
+    const offset = (48 * image.width * 18 + cell * 18) * 4
+    return original.subarray(offset, offset + 3).toString("hex")
+  }
+  expect(new Set([7, 15, 31, 39, 49, 57].map(sample)).size).toBe(1)
+  expect(sample(23)).not.toBe(sample(7))
+  // The front bubble has three white dots. A custom chat glyph replaces them.
+  const dots = (source: Buffer) => [396, 406, 416].map(x => {
+    const offset = (72 * image.width * 18 + x) * 4
+    return source.subarray(offset, offset + 3).every(channel => channel > 245)
+  })
+  expect(dots(original)).toEqual([true, true, true])
+  const artwork = Array<string>(16).fill("########........")
+  applyTheme({ ...glass, icons: { chat: artwork } })
+  await render(dock)
+  expect(dots(pixels(image))).not.toEqual([true, true, true])
+  applyTheme({ ...glass, icons: { new: artwork } })
+  await render(dock)
+  const changed = pixels(image)
+  expect(changed.equals(original)).toBe(false)
+  const stride = image.width * 18 * 4
+  for (let start = 11 * 18 * 4; start < original.length; start += stride) {
+    const end = start + stride - 11 * 18 * 4
+    if (!changed.subarray(start, end).equals(original.subarray(start, end))) throw new Error("A different tile changed")
+  }
+})
+
+test("Dock follows the active palette including grayscale glass, shadows, glyphs, hover and badges", async () => {
+  const { t, nav, render } = await setup(true)
+  const dock = { toolbar: "dock", dockSize: 3 }
+  nav.count = 23
+  for (const mode of ["light", "dark"] as const) {
+    const preset = themePresets(mode).find(p => p.name.startsWith("Liquid Glass"))!
+    const variants = themeVariants(themeTemplate(userTheme("", preset)), "line")
+    for (const name of ["Black", "Gray", "Lilac"]) {
+      const variant = variants.find(v => v.name.endsWith(" · " + name))!
+      applyTheme(loadTheme(userTheme("", variant)))
+      await render(dock)
+      const [image] = images(nav)
+      if (!image) throw new Error("Missing Dock")
+      await t.mockMouse.moveTo(image.x + 7, image.y + 2)
+      await render(dock)
+      const rgba = pixels(image)
+      let gray = true
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (rgba[i] !== rgba[i + 1] || rgba[i] !== rgba[i + 2]) {
+          gray = false
+          break
+        }
+      }
+      expect(gray).toBe(name !== "Lilac")
+      // Center of the active dot, in the gap under the active chat button.
+      const dot = (149 * image.width * 18 + 23 * 18) * 4
+      expect("#" + rgba.subarray(dot, dot + 3).toString("hex")).toBe(variant.colors["vstui.accent"])
+    }
+  }
 })

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { MenuHost } from "../src/menu-host"
 import type { PickerItem } from "../src/picker"
+import { projectColor, projectColors, projectMarks } from "../src/project-icons"
 import { Projects } from "../src/projects"
 import { showProjects } from "../src/projects-ui"
 
@@ -62,7 +63,10 @@ test("the project picker puts the current project first, keeps path and chat cou
   const { host, root, recent } = fixture()
   expect(host.title).toBe("Projects")
   expect(host.items[0]).toMatchObject({ detail: root, keys: "Active  ·  Chats  3" })
-  expect(host.items[1]).toMatchObject({ label: "✦  recent", detail: recent, keys: "Chats  0" })
+  expect(host.items[1]).toMatchObject({
+    label: "✦  recent", detail: recent, keys: "Chats  0",
+    projectLabel: "recent", projectMark: { icon: "✦", color: projectColor(recent) },
+  })
   await host.select("recent")
   expect(host.opened).toEqual([recent])
 })
@@ -88,6 +92,59 @@ test("current project supports symbols, custom marks, reset and rename without s
   expect(host.items[0]!.label).toContain("My app")
   expect(host.opened).toEqual([])
   expect(host.changes).toBe(4)
+})
+
+test("the project palette previews the selected icon and supports direct color entry and reset", async () => {
+  const { host, store, recent } = fixture()
+  const open = async () => {
+    await host.select("Edit")
+    await host.select("recent")
+    expect(host.items.map(i => i.label)).toEqual(["Project Icon", "Rename", "Open", "Remove", "Icon Color"])
+    await host.select("Icon Color")
+  }
+  await open()
+  expect(projectColors.length).toBeGreaterThanOrEqual(10)
+  expect(host.items[1]).toMatchObject({ label: "Default", keys: "Active", projectMark: { icon: "✦", color: projectColor(recent) } })
+  expect(host.items.slice(2).map(i => i.projectMark)).toEqual(projectColors.map(color => ({ icon: "✦", color })))
+  const color = projectColors[2]!
+  await host.select(color)
+  expect(host.items[1]?.projectMark).toEqual({ icon: "✦", color })
+  await open()
+  expect(host.items.find(i => i.keys === "Active")?.label).toBe(color)
+  await host.select("Custom")
+  expect(host.title).toContain("#RRGGBB")
+  await expect(host.submit!("invalid")).rejects.toThrow("#RRGGBB")
+  expect(store.list()[1]?.iconColor).toBe(color)
+  await host.submit!("  #0011cC ")
+  expect(host.items[1]?.projectMark).toEqual({ icon: "✦", color: "#0011cC" })
+  await open()
+  expect(host.items[0]).toMatchObject({ keys: "Active", detail: "#0011cC" })
+  await host.select("Default")
+  expect(host.items[1]?.projectMark).toEqual({ icon: "✦", color: projectColor(recent) })
+  expect(store.list()[1]).not.toHaveProperty("iconColor")
+  expect(host.changes).toBe(3)
+  expect(host.opened).toEqual([])
+})
+
+test("every preset has a selectable colored mark and a text fallback without a second graphical label", async () => {
+  const { host, store, root } = fixture()
+  const color = "#aa0088"
+  store.iconColor(root, color)
+  showProjects(host, store, root)
+  await host.select("current")
+  await host.select("Project Icon")
+  expect(projectMarks.length).toBeGreaterThan(10)
+  const icons = host.items.slice(2)
+  expect(icons.map(i => i.label)).toEqual([...projectMarks])
+  expect(icons.map(i => i.projectMark)).toEqual(projectMarks.map(icon => ({ icon, color })))
+  expect(icons.every(i => i.projectLabel === "")).toBe(true)
+  const icon = projectMarks.at(-1)!
+  await host.select(icon)
+  expect(host.items[0]).toMatchObject({ label: icon + "  current", projectLabel: "current", projectMark: { icon, color } })
+  await host.select("current")
+  await host.select("Project Icon")
+  await host.select("Default")
+  expect(host.items[0]?.projectMark).toEqual({ icon: "", color })
 })
 
 test("editing recent metadata and confirming removal never touches the project files", async () => {

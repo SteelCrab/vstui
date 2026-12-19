@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import type { RemoteSshSettings } from "@vstui/protocol"
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import {
@@ -64,6 +64,128 @@ function remoteFolder(ssh: FakeSsh, name: string): string {
 }
 
 const installed = (ssh: FakeSsh, rel = ".vstui/bin/vstui-server") => join(ssh.home, rel)
+
+// A synthetic ELF header followed by one program header. Never executed.
+function linuxImage(machine: number) {
+  const data = Buffer.alloc(120)
+  data.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0])
+  data.writeUInt16LE(3, 16)
+  data.writeUInt16LE(machine, 18)
+  data.writeUInt32LE(1, 20)
+  data.writeBigUInt64LE(0x400080n, 24)
+  data.writeBigUInt64LE(64n, 32)
+  data.writeUInt16LE(64, 52)
+  data.writeUInt16LE(56, 54)
+  data.writeUInt16LE(1, 56)
+  return data
+}
+
+describe("separate Linux server builds", () => {
+  const originalHome = process.env.HOME
+  const localArch = Bun.spawnSync(["uname", "-m"]).stdout.toString().trim()
+  const targets = [
+    { dir: "linux-arm64", arch: "aarch64", machine: 183 },
+    { dir: "linux-x64", arch: "x86_64", machine: 62 },
+  ].filter(target => process.platform !== "linux" || target.arch !== localArch)
+  const target = targets[0]!
+  let home: string
+  beforeEach(() => { process.env.HOME = home = tempDir("vstui-ssh-local-") })
+  afterEach(() => {
+    if (originalHome === undefined) delete process.env.HOME
+    else process.env.HOME = originalHome
+  })
+
+  function provision(image: Buffer, dir = target.dir): string {
+    const folder = join(home, ".vstui", "servers", dir)
+    mkdirSync(folder, { recursive: true })
+    const path = join(folder, "vstui-server")
+    writeFileSync(path, image, { mode: 0o700 })
+    return path
+  }
+
+  // Capture the exact bytes sent to ssh. Substitute a native executable for
+  // the fake host's version check and RPC handshake on this test machine.
+  function host(arch = target.arch, executable = SERVER) {
+    return fakeSsh({
+      uname: { os: "Linux", arch },
+      before: `case "$*" in *"cat >"*) cat > ${shellQuote(join(home, "upload"))}; exec < ${shellQuote(executable)} ;; esac`,
+    })
+  }
+
+  for (const { arch, dir, machine } of targets) {
+    test(`uploads the prepared ${dir} executable and opens the project`, async () => {
+      const ssh = host(arch)
+      const image = linuxImage(machine)
+      const file = provision(image, dir)
+      const project = remoteFolder(ssh, "project")
+      const session = await connectRemote({
+        host: "me@box", path: "~/project", settings: settings(ssh), localServer: SERVER, logPath: join(home, "log"),
+        onProgress: text => {
+          if (text.startsWith("Installing")) {
+            renameSync(file, file + ".original")
+            writeFileSync(file, "a different file")
+          }
+        },
+      })
+      sessions.push(session)
+      expect(readFileSync(join(home, "upload"))).toEqual(image)
+      expect(session.init.root).toBe(project)
+      expect(ssh.calls()).toHaveLength(3)
+      // The remote version is now correct. No new upload is needed.
+      const { progress } = await connect(ssh, "")
+      expect(progress).toEqual(["Connecting to me@box…"])
+      expect(ssh.calls()).toHaveLength(5)
+    })
+  }
+
+  test("a server reporting the wrong version leaves the previous installation intact", async () => {
+    provision(linuxImage(target.machine))
+    const candidate = join(home, "candidate")
+    writeFileSync(candidate, "#!/bin/sh\necho wrong-version\n")
+    const ssh = host(target.arch, candidate)
+    const dir = remoteFolder(ssh, ".vstui/bin")
+    const previous = "#!/bin/sh\necho previous-version\n"
+    writeFileSync(installed(ssh), previous, { mode: 0o700 })
+    expect(await failure(ssh, "")).toContain("Unexpected vstui-server version")
+    expect(readFileSync(installed(ssh), "utf8")).toBe(previous)
+    expect(readdirSync(dir).sort()).toEqual(["hello.txt", "vstui-server"])
+    expect(ssh.calls()).toHaveLength(2)
+  })
+
+  test("installServer off, unrecognized platforms and path-like names never upload files", async () => {
+    provision(linuxImage(target.machine))
+    const off = host()
+    expect(await failure(off, "", { installServer: false })).toContain("remote.SSH.installServer is off")
+    expect(off.calls()).toHaveLength(1)
+    for (const ssh of [host("../" + target.dir), host("arm64/../" + target.arch), fakeSsh({ uname: { os: "Other", arch: target.arch } })]) {
+      expect(await failure(ssh, "")).toContain("Put a vstui-server built for")
+      expect(ssh.calls()).toHaveLength(1)
+    }
+    expect(existsSync(join(home, "upload"))).toBe(false)
+  })
+
+  for (const invalid of ["missing", "not executable", "truncated", "wrong platform", "wrong CPU", "shared library", "symlink", "directory symlink"]) {
+    test("rejects a separate build before upload: " + invalid, async () => {
+      const ssh = host()
+      const image = linuxImage(target.machine)
+      if (invalid === "wrong platform") image[7] = 9
+      if (invalid === "wrong CPU") image.writeUInt16LE(target.machine === 183 ? 62 : 183, 18)
+      if (invalid === "shared library") image.writeBigUInt64LE(0n, 24)
+      if (invalid !== "missing") {
+        const file = provision(invalid === "truncated" ? image.subarray(0, 64) : image)
+        if (invalid === "not executable") chmodSync(file, 0o600)
+        if (invalid.endsWith("symlink")) {
+          const path = invalid === "symlink" ? file : join(home, ".vstui", "servers")
+          renameSync(path, path + ".real")
+          symlinkSync(path + ".real", path)
+        }
+      }
+      expect(await failure(ssh, "")).toContain("Put a vstui-server built for")
+      expect(ssh.calls()).toHaveLength(1)
+      expect(existsSync(join(home, "upload"))).toBe(false)
+    })
+  }
+})
 
 describe("quoting", () => {
   test("shellQuote keeps every char literal", () => {

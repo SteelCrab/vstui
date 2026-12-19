@@ -3,4 +3,4 @@
 /**
  * Something the agent did in a turn.
  */
-export type AgentEvent = { "type": "text", text: string, } | { "type": "tool", name: string, detail: string, } | { "type": "error", message: string, } | { "type": "done", ok: boolean, stopped: boolean, };
+export type AgentEvent = { "type": "text", text: string, } | { "type": "tool", name: string, detail: string, } | { "type": "image", data: string, mimeType: string, } | { "type": "error", message: string, } | { "type": "usage", used: number, limit: number | null, turnOnly: boolean, } | { "type": "done", ok: boolean, stopped: boolean, };

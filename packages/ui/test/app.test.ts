@@ -6,9 +6,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFi
 import { dirname, join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { App, type AppOptions } from "../src/app"
+import { Conversations } from "../src/agent-workspace"
+import { ChatHistory } from "../src/chat-history"
+import { Projects } from "../src/projects"
 import { killGroup } from "../src/rpc"
 import { processLauncher, type HostConnection } from "../src/extensions/client"
 import { currentLocale, setMessages } from "../src/l10n"
+import { currentTheme } from "../src/theme"
 import { STALL_MS } from "../src/workbench"
 import type { LaunchTarget } from "../src/cli"
 import { writeExtension } from "./extension-harness"
@@ -37,6 +41,7 @@ async function setup(
   target: LaunchTarget = { kind: "local" },
   sshOptions: FakeSshOptions = {},
   extensions: AppOptions["extensions"] = false,
+  userSettings: Record<string, unknown> = {},
 ): Promise<Env> {
   const ssh = fakeSsh(sshOptions)
   const local = realpathSync(tempDir("vstui-app-local-"))
@@ -48,7 +53,7 @@ async function setup(
   const sshConfig = join(config, "ssh_config")
   writeFileSync(sshConfig, "Host box\n  HostName box.example\n")
   // Workspace Trust off: these tests are not about its prompt.
-  const settings = { "remote.SSH.path": ssh.path, "remote.SSH.configFile": sshConfig, "security.workspace.trust.enabled": false }
+  const settings = { ...userSettings, "remote.SSH.path": ssh.path, "remote.SSH.configFile": sshConfig, "security.workspace.trust.enabled": false }
   writeFileSync(join(config, "settings.json"), JSON.stringify(settings))
   const t = await createTestRenderer({ ...SIZE, exitOnCtrlC: false })
   const e: Env = { t, ssh, local, remote, config, quits: 0, app: undefined as never }
@@ -98,6 +103,19 @@ async function palette(t: TestRendererSetup, command: string): Promise<void> {
   t.mockInput.pressEnter()
 }
 
+async function chatMenu(t: TestRendererSetup, label: string): Promise<void> {
+  t.mockInput.pressTab()
+  await shows(t, "Ctrl+U")
+  await t.mockInput.typeText(label)
+  t.mockInput.pressEnter()
+}
+
+function savedTheme(config: string): string | undefined {
+  const json = readFileSync(join(config, "settings.json"), "utf8")
+  // Polling may coincide with the server opening the file for writing.
+  return json ? JSON.parse(json)["workbench.colorTheme"] : undefined
+}
+
 /** Connect to Host from the palette: the config's host, then `folder`. */
 async function connect(t: TestRendererSetup, folder: string): Promise<void> {
   await palette(t, "Remote-SSH: Connect to Host...")
@@ -110,6 +128,44 @@ async function connect(t: TestRendererSetup, folder: string): Promise<void> {
 }
 
 describe("app", () => {
+  test("the project tree opens a selected chat from history, then from a retained session", async () => {
+    const { app, t, config, local } = await setup()
+    const other = realpathSync(tempDir("vstui-saved-"))
+    const settings = join(config, "settings.json")
+    const projects = new Projects(settings)
+    projects.visit(other)
+    projects.rename(other, "Other project")
+    projects.visit(local)
+    const history = new ChatHistory(settings, other)
+    const sessions = new Conversations()
+    sessions.active.customTitle = "Older topic"
+    sessions.active.input.set("older saved draft")
+    sessions.start()
+    sessions.active.customTitle = "Latest topic"
+    sessions.active.input.set("newer saved draft")
+    history.track(sessions)
+    history.flush()
+    const click = async (text: string) => {
+      const lines = (await shows(t, text)).split("\n")
+      const y = lines.findIndex(line => line.includes(text))
+      await t.mockMouse.click(lines[y]!.indexOf(text), y)
+    }
+    await shows(t, "What would you like")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await shows(t, "Other project")
+    await click("▸")
+    expect(await shows(t, "Older topic")).not.toContain("older saved draft")
+    await click("Older topic")
+    const frame = await until(t, f => app.current?.root === other && f.includes("older saved draft"), "selected history chat")
+    expect(frame).not.toContain("newer saved draft")
+    expect(frame).toContain("Projects")
+    await app.switchTo({ kind: "local", path: local })
+    await shows(t, "Other project")
+    await click("▸")
+    await click("Latest topic")
+    await until(t, f => app.current?.root === other && f.includes("newer saved draft"), "selected retained chat")
+  })
+
   test("project picker switches folders, restores independent drafts and persists its icon", async () => {
     const { t, app, local, config } = await setup()
     const other = realpathSync(tempDir("vstui-secondary-"))
@@ -163,6 +219,222 @@ describe("app", () => {
     expect(app.current?.root).toBe(dirname(path))
     t.mockInput.pressEnter()
     await until(t, f => f.includes("new line") && !f.includes("old line"), "the modified file")
+  })
+
+  test("Theme Colors previews a palette, restores on Escape and saves a separate theme on Enter", async () => {
+    const { t, config } = await setup()
+    const input = t.mockInput
+    const directory = join(config, "themes")
+    const setting = () => savedTheme(config)
+    await shows(t, "What would you like")
+    await chatMenu(t, "Theme Presets")
+    await shows(t, "Folded Dark")
+    await input.typeText("Folded Light")
+    input.pressEnter()
+    await until(t, () => setting() === "Folded Light", "the folded theme")
+    const source = join(directory, "folded-light.json")
+    const before = readFileSync(source, "utf8")
+    const base = currentTheme()
+    const preview = async () => {
+      await chatMenu(t, "Theme Colors")
+      expect(await shows(t, "Indigo")).toContain("██ ██ ██ ██")
+      await input.typeText("Indigo")
+      await until(t, () => currentTheme().workspace.accent === "#1d3db1", "Indigo preview")
+      expect(currentTheme().appearance).toEqual(base.appearance)
+      expect(currentTheme().type).toBe("light")
+    }
+    await preview()
+    input.pressEscape()
+    await until(t, () => currentTheme().workspace.accent === base.workspace.accent, "restored colors")
+    expect(setting()).toBe("Folded Light")
+    expect(readdirSync(directory)).toEqual(["folded-light.json"])
+    await preview()
+    input.pressEnter()
+    await until(t, () => setting() === "Folded Light · Indigo", "the saved palette")
+    expect(readFileSync(source, "utf8")).toBe(before)
+    const saved = JSON.parse(readFileSync(join(directory, "folded-light-indigo.json"), "utf8"))
+    expect(saved.appearance).toEqual(base.appearance)
+    expect(saved.colors["vstui.accent"]).toBe("#1d3db1")
+    expect(saved.colors["vstui.composer.background"]).not.toBe(base.workspace["composer.background"])
+    await preview()
+    input.pressEnter()
+    await until(t, f => !f.includes("Indigo"), "the picker closed")
+    expect(readdirSync(directory)).toHaveLength(2)
+  })
+
+  test("Settings offers Gray and saves Black with a pure black workspace in dark mode", async () => {
+    const { t, config } = await setup({ kind: "local" }, {}, false, { "workbench.colorTheme": "Default Dark Modern" })
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    await chatMenu(t, "Settings")
+    await shows(t, "Color Theme")
+    input.pressEnter()
+    await shows(t, "Indigo")
+    await input.typeText("Gray")
+    await until(t, () => currentTheme().workspace["chat.background"] === "#272727", "Gray preview")
+    input.pressEscape()
+    await until(t, f => !f.includes("Gray") && currentTheme().workspace["chat.background"] !== "#272727", "canceled Gray preview")
+    await chatMenu(t, "Theme Colors")
+    await shows(t, "Indigo")
+    await input.typeText("Black")
+    await until(t, () => currentTheme().workspace["chat.background"] === "#000000", "Black preview")
+    input.pressEnter()
+    await until(t, () => savedTheme(config) === "Dark Modern · Black", "Black saved")
+    expect(currentTheme().workspace["header.background"]).toBe("#000000")
+  })
+
+  test("rename a chat from the command, tab, sidebar and filtered list without changing the prompt", async () => {
+    const trace = join(tempDir("vstui-rename-"), "prompt")
+    const { t, app, local } = await setup({ kind: "local" }, {}, false, {
+      "agents.provider": "custom",
+      "agents.customCommand": ["sh", "-c", 'cat > "$1"; printf "local reply"', "agent", trace],
+    })
+    const input = t.mockInput
+    const editing = () => until(t, f => f.includes("Rename Chat") && !f.includes("/rename"), "the title input")
+    const renamed = (title: string) => until(t, f => !f.includes("Rename Chat") && f.split(title).length >= 3, "matching tab and sidebar titles")
+    const click = async (frame: string, text: string, last = false) => {
+      const lines = frame.split("\n")
+      const y = last ? lines.findLastIndex(l => l.includes(text)) : lines.findIndex(l => l.includes(text))
+      expect(y).toBeGreaterThanOrEqual(0)
+      const line = lines[y]!
+      await t.mockMouse.click(Bun.stringWidth(line.slice(0, line.indexOf(text))), y, text === "✎" ? 0 : 2)
+    }
+
+    await shows(t, "sh  ▾")
+    await input.typeText("/rename")
+    input.pressEnter()
+    await editing()
+    await input.typeText(" Sprint ")
+    input.pressEnter()
+    await until(t, f => f.includes("Sprint") && !f.includes("Rename Chat"), "new tab title")
+    await input.typeText("real prompt")
+    input.pressEnter()
+    await shows(t, "local reply")
+    expect(readFileSync(trace, "utf8")).not.toContain("Sprint")
+    input.pressKey("b", { ctrl: true })
+    await click(await renamed("Sprint"), "Sprint")
+    await editing()
+    await input.typeText("canceled")
+    input.pressEscape()
+    await click(await renamed("Sprint"), "Sprint", true)
+    await editing()
+    await input.typeText("   ")
+    input.pressEnter()
+    await click(await renamed("Sprint"), "Sprint", true)
+    await editing()
+    await input.typeText("Release")
+    input.pressEnter()
+    await renamed("Release")
+
+    input.pressKey("r", { ctrl: true })
+    await shows(t, "✎")
+    await input.typeText("Rel")
+    await click(await shows(t, "✎"), "✎")
+    await editing()
+    await input.typeText("Planning")
+    input.pressEnter()
+    await renamed("Planning")
+    await app.switchTo({ kind: "local", path: realpathSync(tempDir("vstui-other-")) })
+    await app.switchTo({ kind: "local", path: local })
+    const frame = await shows(t, "local reply")
+    expect(frame).toContain("Planning")
+    expect(frame).toContain("real prompt")
+  })
+
+  test("Context sends restored messages to a new agent once, only after explicit selection", async () => {
+    const trace = join(tempDir("vstui-prompt-"), "input")
+    const { t, app, local } = await setup({ kind: "local" }, {}, false, {
+      "agents.provider": "custom",
+      "agents.customCommand": ["sh", "-c", 'cat > "$1"; printf "local reply"', "agent", trace],
+    })
+    const input = t.mockInput
+    const other = realpathSync(tempDir("vstui-other-"))
+    const reopen = async () => {
+      await app.switchTo({ kind: "local", path: other })
+      await app.switchTo({ kind: "local", path: local })
+      await shows(t, "local reply")
+    }
+    const send = async (prompt: string) => {
+      await input.typeText(prompt)
+      input.pressEnter()
+      await until(t, f => f.includes("local reply") && existsSync(trace) && readFileSync(trace, "utf8").includes(prompt), "the agent's input")
+      return readFileSync(trace, "utf8")
+    }
+    await shows(t, "sh  ▾")
+    await send("earlier prompt")
+    await reopen()
+    expect(await send("second request")).not.toMatch(/earlier prompt|local reply/)
+    await reopen()
+    await chatMenu(t, "Context")
+    const usage = await shows(t, "Not reported by CLI")
+    expect(usage).not.toMatch(/Restored Messages|Include Active File|Preview Context/)
+    input.pressEscape()
+    await until(t, f => !f.includes("Not reported by CLI"), "the conversation")
+    await chatMenu(t, "Settings")
+    await shows(t, "Theme Colors")
+    input.pressArrow("up")
+    input.pressArrow("up")
+    await shows(t, "Context")
+    input.pressEnter()
+    await shows(t, "Restored Messages")
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, f => f.split("\n").some(line => /Restored Messages.*Enabled/.test(line)), "the enabled history option")
+    input.pressEscape()
+    await until(t, f => !f.includes("Restored Messages"), "the conversation")
+    const extended = await send("continue please")
+    expect(extended).toContain("earlier prompt")
+    expect(extended).toContain("local reply")
+    expect(extended).toContain("second request")
+    expect(await send("final prompt")).not.toMatch(/earlier prompt|second request|local reply|continue please/)
+  })
+
+  test("the Host menu switches between local and SSH without exposing local chat or losing its draft", async () => {
+    const { t, app, local, remote } = await setup({ kind: "local" }, {}, false, {
+      "agents.provider": "custom",
+      "agents.customCommand": ["sh", "-c", "cat >/dev/null; printf 'local-only reply'"],
+    })
+    const input = t.mockInput
+    const hostMenu = async () => {
+      await chatMenu(t, "Host")
+      const frame = await shows(t, "Remote-SSH")
+      expect(frame).toContain("Local Machine")
+      return frame
+    }
+    await shows(t, "sh  ▾")
+    await input.typeText("local-only prompt")
+    input.pressEnter()
+    await shows(t, "local-only reply")
+    await input.typeText("local-only draft")
+    expect(await hostMenu()).toContain("Active")
+    input.pressEnter()
+    await until(t, f => f.includes("local-only draft") && !f.includes("Remote-SSH"), "the unchanged local draft")
+    expect(await hostMenu()).toContain("Connect to Host...")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Select a host")
+    await shows(t, "box")
+    input.pressEnter()
+    await shows(t, "Folder on box")
+    await input.typeText("~/proj")
+    input.pressEnter()
+    const connected = await until(t, f => app.current?.root === remote && f.includes("SSH: box") && f.includes("What would you like"), "the SSH workspace")
+    expect(connected).not.toContain("local-only")
+    await input.typeText("remote-only draft")
+    await shows(t, "remote-only draft")
+    expect(await hostMenu()).toContain("Close Remote Connection")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Connect to Host...")
+    input.pressEscape()
+    await until(t, f => f.includes("remote-only draft") && !f.includes("Connect to Host..."), "the unchanged remote draft")
+    await hostMenu()
+    input.pressEnter()
+    const back = await until(t, f => app.current?.root === local && f.includes("local-only draft"), "the local conversation")
+    expect(back).toContain("local-only prompt")
+    expect(back).toContain("local-only reply")
+    expect(back).not.toContain("remote-only")
+    expect(back).not.toContain("SSH: box")
   })
 
   test("connect to a host, edit and save a remote file, then close the connection", async () => {
@@ -397,10 +669,11 @@ describe("app", () => {
     /** The palette's first rows, once it shows `first` with "recently used". */
     async function recentRows(t: TestRendererSetup, first: string): Promise<string[]> {
       t.mockInput.pressKey("F1")
-      const frame = await until(t, (f) => /recently used/.test(f.split("\n")[2] ?? "") && f.split("\n")[2]!.includes(first), "recently used")
+      const isFirst = (row: string) => row.includes("recently used") && row.includes(first)
+      const frame = await until(t, f => f.split("\n").some(isFirst), "recently used")
       const rows = frame.split("\n")
       t.mockInput.pressEscape()
-      return rows
+      return rows.slice(rows.findIndex(isFirst))
     }
 
     test("a remote window's palette commands go to this machine's history, never the remote host's", async () => {
@@ -412,7 +685,7 @@ describe("app", () => {
       const list = await localHistory(config, "workbench.action.files.saveAll")
       expect(list).toEqual(["workbench.action.files.saveAll", "opensshremotes.openEmptyWindowInCurrentWindow"])
       const rows = await recentRows(t, "File: Save All")
-      expect(rows[3]).toContain("Remote-SSH: Connect to Host...")
+      expect(rows[1]).toContain("Remote-SSH: Connect to Host...")
       expect(historyFiles(ssh.home)).toEqual([])
     })
 

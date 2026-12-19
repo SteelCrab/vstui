@@ -1,10 +1,13 @@
-import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import { ImageRenderable, type NativeImage } from "@opentui/core"
+import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { afterEach, expect, test } from "bun:test"
 import { Conversations, type Chat, type WorkspaceAction } from "../src/agent-workspace"
 import { DetailSidebar } from "../src/detail-sidebar"
 import { width } from "../src/draw"
 import type { KeyInput } from "../src/keymap"
+import { projectColor } from "../src/project-icons"
 import { applyTheme, color, currentTheme, theme } from "../src/theme"
+import { usageInk } from "../src/usage-icons"
 
 const original = currentTheme()
 let screen: TestRendererSetup | undefined
@@ -32,12 +35,18 @@ const projects = [
 
 const key = (name: string): KeyInput => ({ name, sequence: "", ctrl: false, meta: false, shift: false, option: false })
 
-async function setup(cols = 31, rows = 18) {
+async function setup(cols = 31, rows = 18, images = false, grouped = false) {
   const t = await createTestRenderer({ width: cols + 4, height: rows })
   screen = t
   const sessions = new Conversations()
   const actions: WorkspaceAction[] = []
-  const panel = new DetailSidebar(t.renderer, action => actions.push(action))
+  if (images) setRendererCapabilities(t.renderer, { kitty_graphics: true })
+  const reads: string[] = []
+  const panel = new DetailSidebar(t.renderer, action => actions.push(action), images, path => {
+    reads.push(path)
+    return [{ layoutId: "123", providerId: "codex", title: "Saved discussion" }]
+  })
+  if (!grouped) panel.appearance = { ...panel.appearance, groupChatsByProject: false }
   panel.visible = true
   panel.width = cols
   panel.height = rows
@@ -45,6 +54,7 @@ async function setup(cols = 31, rows = 18) {
   async function render(other?: Chat, currentRoot = "/work/project") {
     panel.sync(projects, currentRoot, sessions.chats, sessions.active, other)
     await t.renderOnce()
+    if (images) await t.renderOnce()
     return t.captureCharFrame().split("\n").map(s => s.trimEnd())
   }
   function add(title: string) {
@@ -54,8 +64,83 @@ async function setup(cols = 31, rows = 18) {
     chat.apply(1, { type: "done", ok: true, stopped: false })
     return chat
   }
-  return { t, sessions, actions, panel, render, add }
+  return { t, sessions, actions, panel, render, add, reads }
 }
+
+test("default tree groups chats under their projects and reads history only on expansion", async () => {
+  const { t, render, actions, add, panel, reads, sessions } = await setup(31, 18, false, true)
+  const first = add("Active topic")
+  sessions.start()
+  sessions.active.input.set("Unsent text")
+  const initial = await render()
+  const header = initial.findIndex(s => s.includes("Projects"))
+  expect(initial.join("")).not.toMatch(/Chats|Unsent text|Saved discussion/)
+  expect(initial[header + 1]).toContain("Current")
+  expect(initial[header + 2]).toContain("New Chat")
+  expect(initial[header + 3]).toContain("Active topic")
+  expect(initial[header + 4]).toContain("Orchard")
+  expect(initial[header + 3]!.indexOf("Active topic")).toBeGreaterThan(initial[header + 1]!.indexOf("Current"))
+  expect(initial.join("")).toContain("Older Project")
+  expect(reads).toEqual([])
+  await t.mockMouse.click(initial[header]!.indexOf("+"), header)
+  await t.mockMouse.click(10, header + 3)
+  await t.mockMouse.click(initial[header + 4]!.indexOf("▸"), header + 4)
+  expect(actions).toEqual(["new", first, { projectPath: "/work/other", toggle: true }])
+  panel.toggleProject("/work/other")
+  const expanded = await render()
+  expect(expanded[header + 5]).toContain("Saved discussion")
+  await t.mockMouse.click(10, header + 5)
+  expect(actions.at(-1)).toEqual({ projectPath: "/work/other", chatId: "123" })
+  panel.toggleProject("/work/project")
+  const collapsed = (await render()).join("")
+  expect(collapsed).not.toContain("Active topic")
+  expect(collapsed).toContain("Saved discussion")
+  expect(reads).toEqual(["/work/other"])
+  panel.appearance = { ...panel.appearance, groupChatsByProject: false }
+  const separate = (await render()).join("")
+  expect(separate).toContain("Chats")
+  expect(separate).toContain("Active topic")
+  expect(separate).not.toContain("Saved discussion")
+})
+
+test("Kitty tree arrows and indented provider logos have separate two-line hit areas", async () => {
+  const { panel, t, actions, render, add } = await setup(31, 28, true, true)
+  const chat = add("Current topic")
+  await render()
+  const mark = (y: number) => panel.getChildren().find(view => view instanceof ImageRenderable && !!view.source && view.width === 4 && view.y === y)
+  const project = mark(3)
+  const active = mark(5)
+  if (!project || !active) throw new Error("Missing project or chat icon")
+  expect(active.x).toBeGreaterThan(project.x)
+  await t.mockMouse.click(active.x + 1, 6)
+  await t.mockMouse.click(2, 8)
+  expect(actions).toEqual([chat, { projectPath: "/work/other", toggle: true }])
+  panel.toggleProject("/work/other")
+  await render()
+  expect(mark(9)?.x).toBe(active.x)
+  await t.mockMouse.click(active.x, 10)
+  expect(actions.at(-1)).toEqual({ projectPath: "/work/other", chatId: "123" })
+})
+
+test("the grouped tree scrolls through all projects and supports keyboard traversal", async () => {
+  const { panel, actions, render } = await setup(31, 5, false, true)
+  await render()
+  panel.key(key("end"))
+  expect((await render()).join("")).toContain("Older Project")
+  panel.key(key("right"))
+  expect(actions.pop()).toEqual({ projectPath: "/work/old", toggle: true })
+  panel.toggleProject("/work/old")
+  panel.key(key("right"))
+  expect((await render()).join("")).toContain("Saved discussion")
+  panel.key(key("enter"))
+  expect(actions.pop()).toEqual({ projectPath: "/work/old", chatId: "123" })
+  panel.key(key("end"))
+  panel.key(key("left"))
+  panel.key(key("left"))
+  expect(actions.pop()).toEqual({ projectPath: "/work/old", toggle: true })
+  panel.key(key("home"))
+  expect((await render()).join("")).toContain("Current")
+})
 
 test("current project stays above recent projects, with exact project and section targets", async () => {
   const { t, render, actions } = await setup()
@@ -98,6 +183,74 @@ test("chat titles never expose unsent drafts, and split, selected and running ma
   expect(actions).toEqual([first, active])
 })
 
+test("chat marks follow the provider ID, preserve titles and select the right conversation", async () => {
+  const { t, sessions, add, render, actions } = await setup()
+  const claude = add("Plan updates")
+  sessions.start("codex", { id: "a", label: "Claude" })
+  const codex = add("Run tests")
+  sessions.start("custom")
+  const custom = add("My agent")
+  sessions.start("claude")
+  const shell = sessions.active
+  shell.terminal = {}
+  const lines = await render()
+  for (const [chat, mark] of [[claude, "✳"], [codex, "◎"], [custom, "⚇"], [shell, ">_"]] as const) {
+    const y = lines.findIndex(s => s.includes(chat.title()))
+    expect(lines[y]).toContain(mark)
+    expect(lines[y]!.indexOf(chat.title())).toBe(5)
+    await t.mockMouse.click(lines[y]!.indexOf(mark), y)
+  }
+  expect(actions).toEqual([claude, codex, custom, shell])
+  const y = lines.findIndex(s => s.includes(claude.title()))
+  expect(cell(t, 2, y).fg.toInts()).toEqual(color(usageInk("claude", theme.fg, currentTheme().type === "light")).toInts())
+})
+
+test("Kitty shows four distinct, clickable marks and clears hidden or removed chat images", async () => {
+  const { t, panel, sessions, add, render, actions } = await setup(31, 28, true)
+  const claude = add("Plan updates")
+  sessions.start("codex")
+  const codex = add("Run tests")
+  sessions.start("custom")
+  const custom = add("My agent")
+  sessions.start()
+  const shell = sessions.active
+  shell.terminal = {}
+  const marks = () => panel.getChildren().filter((view): view is ImageRenderable => view instanceof ImageRenderable && !!view.source)
+  await render()
+  const initial = marks().map(m => m.source)
+  expect(initial).toHaveLength(22)
+  panel.popup = { left: 33, top: 1, width: 40, height: 21 }
+  await render()
+  expect(marks().every((m, i) => m.source === initial[i])).toBe(true)
+  panel.popup = undefined
+  const shapes = new Set<string>()
+  for (const chat of [claude, codex, custom, shell]) {
+    const y = 15 + sessions.chats.indexOf(chat) * 2
+    const mark = marks().find(image => image.y === y && image.width === 4)
+    if (!mark) throw new Error("Missing chat logo for " + chat.title())
+    const raw = (mark.source as NativeImage).raw("rgba8")
+    expect(raw.width).toBe(72)
+    expect(raw.height).toBe(72)
+    shapes.add(Buffer.from(raw.data).toString("base64"))
+    await t.mockMouse.click(mark.x + 1, y + 1)
+  }
+  expect(shapes.size).toBe(4)
+  expect(actions).toEqual([claude, codex, custom, shell])
+  panel.pickerBottom = 28
+  expect((await render()).join("\n")).toContain("◎")
+  expect(marks()).toHaveLength(0)
+  panel.pickerBottom = 0
+  sessions.close(codex)
+  panel.height = 16
+  await render()
+  expect(marks()).toHaveLength(20)
+  expect((await render()).join("")).not.toContain("Plan updates")
+  expect(marks().every(mark => mark.height === 1)).toBe(true)
+  panel.width = 7
+  await render()
+  expect(marks()).toHaveLength(0)
+})
+
 test("selected and hovered rows use distinct backgrounds inside one-cell margins", async () => {
   const palette = {
     "sidebar.background": "#202123", "sidebar.hoverBackground": "#343638", "sidebar.activeIcon": "#9cbbff",
@@ -115,7 +268,7 @@ test("selected and hovered rows use distinct backgrounds inside one-cell margins
   const divider = lines.findIndex(s => s.includes("──"))
   expect(cell(t, 2, header).fg.toInts()).toEqual(color(palette["header.branch"]).toInts())
   expect(cell(t, 2, divider).fg.toInts()).toEqual(color(palette.border).toInts())
-  expect(cell(t, 2, project).fg.toInts()).toEqual(color(palette["sidebar.activeIcon"]).toInts())
+  expect(cell(t, 2, project).fg.toInts()).toEqual(color(projectColor("/work/project")).toInts())
   const base = color(palette["sidebar.background"]).toInts()
   const selected = color(palette["chat.userBackground"]).toInts()
   for (const row of [project, active]) {

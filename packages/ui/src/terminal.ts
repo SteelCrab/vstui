@@ -94,11 +94,22 @@ export class TerminalModel {
    * it takes that terminal's place in the list instead. */
   add(id: number, name: string, command: boolean, activate = true, replace?: number): TerminalEntry {
     const entry: TerminalEntry = { id, name, ownName: name, screen: new TerminalScreen(), command, exited: false, code: null }
+    this.attach(entry, activate, replace)
+    return entry
+  }
+
+  /** A workspace group indexes the original PTYs and remembers its own
+   * selection while a task, editor or split has focus. */
+  attach(entry: TerminalEntry, activate = true, replace?: number): void {
     const at = replace === undefined ? -1 : this.list.findIndex((t) => t.id === replace)
     if (at >= 0) this.list[at] = entry
     else this.list.push(entry)
     if (activate || this.list.length === 1) this.active = at >= 0 ? at : this.list.length - 1
-    return entry
+  }
+
+  select(id: number): void {
+    const index = this.list.findIndex(t => t.id === id)
+    if (index >= 0) this.active = index
   }
 
   remove(id: number): void {
@@ -125,6 +136,10 @@ export class TerminalModel {
   labels(): string[] {
     return this.list.map((t, i) => `${i + 1}: ${t.name}`)
   }
+
+  actions(): PanelAction[] {
+    return this.labels().map((label, i) => ({ id: String(this.list[i]!.id), label, active: i === this.active }))
+  }
 }
 
 export type TerminalContentEvents = {
@@ -138,6 +153,7 @@ export class TerminalContent implements PanelContent {
     return upper(t("Terminal"))
   }
   private reported = { cols: 0, rows: 0 }
+  private needsResize = false
 
   constructor(
     private readonly model: TerminalModel,
@@ -150,9 +166,7 @@ export class TerminalContent implements PanelContent {
 
   /** The terminals, when there are several (VS Code's terminal list). */
   actions(): PanelAction[] {
-    const { list, active } = this.model
-    if (list.length < 2) return []
-    return this.model.labels().map((label, i) => ({ id: String(list[i]!.id), label, active: i === active }))
+    return this.model.list.length < 2 ? [] : this.model.actions()
   }
 
   /** The cells the content had when last drawn. */
@@ -160,26 +174,37 @@ export class TerminalContent implements PanelContent {
     return this.reported
   }
 
+  /** A released split may have changed a session's size while this panel was hidden. */
+  invalidateSize(): void {
+    this.needsResize = true
+  }
+
   draw(buf: OptimizedBuffer, x: number, y: number, w: number, h: number, focused: boolean): { x: number; y: number } | null {
-    if (w !== this.reported.cols || h !== this.reported.rows) {
+    if (this.needsResize || w !== this.reported.cols || h !== this.reported.rows) {
+      this.needsResize = false
       this.reported = { cols: w, rows: h }
       queueMicrotask(() => this.events.resize(w, h))
     }
+    const entry = this.model.current()
+    if (entry) return drawTerminalScreen(buf, entry.screen, x, y, w, h, focused)
     const bg = color(theme.terminalBg)
     fill(buf, x, y, w, h, bg)
-    const entry = this.model.current()
-    if (!entry) {
-      text(buf, x + 2, y, t("Ctrl+Shift+` opens a terminal."), w - 3, color(theme.dim), bg)
-      return null
-    }
-    const { lines, cursor } = entry.screen
-    for (let row = 0; row < Math.min(h, lines.length); row++) drawRow(buf, x, y + row, w, lines[row]!)
-    if (!cursor.visible || cursor.row >= h || cursor.col >= w) return null
-    if (focused) return { x: x + cursor.col, y: y + cursor.row }
-    const under = charAt(lines[cursor.row] ?? [], cursor.col)
-    buf.drawText(under, x + cursor.col, y + cursor.row, bg, color(theme.terminalCursor))
+    text(buf, x + 2, y, t("Ctrl+Shift+` opens a terminal."), w - 3, color(theme.dim), bg)
     return null
   }
+}
+
+/** Both the panel and a split paint a session without changing the selected PTY. */
+export function drawTerminalScreen(buf: OptimizedBuffer, screen: TerminalScreen, x: number, y: number, w: number, h: number, focused: boolean) {
+  const bg = color(theme.terminalBg)
+  fill(buf, x, y, w, h, bg)
+  const { lines, cursor } = screen
+  for (let row = 0; row < Math.min(h, lines.length); row++) drawRow(buf, x, y + row, w, lines[row]!)
+  if (!cursor.visible || cursor.row >= h || cursor.col >= w) return null
+  if (focused) return { x: x + cursor.col, y: y + cursor.row }
+  const under = charAt(lines[cursor.row] ?? [], cursor.col)
+  buf.drawText(cursor.col + width(under) <= w ? under : " ", x + cursor.col, y + cursor.row, bg, color(theme.terminalCursor))
+  return null
 }
 
 /** Draws a row's runs, cut at `w` cells. */

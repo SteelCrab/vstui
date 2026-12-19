@@ -1,0 +1,574 @@
+import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
+import type { SKRSContext2D } from "@napi-rs/canvas"
+import type { AgentEffort, AgentOptions } from "@vstui/protocol"
+import { fill, text, width } from "./draw"
+import type { KeyInput } from "./keymap"
+import { t } from "./l10n"
+import { LineInput } from "./line-input"
+import { claudeModel, effortLabel, modelChoices, type ModelChoice } from "./model-options"
+import { color, currentTheme, theme } from "./theme"
+import { usageGlyphs, usageIcon, usageInk, usageLogo } from "./usage-icons"
+import { fitGraphicText, popupFont, roundedBox, menuSurface, WorkspaceGraphic } from "./workspace-graphic"
+import { settingsIcon } from "./workspace-settings-icons"
+
+type Row = ModelChoice & { provider: string; custom?: boolean }
+type Anchor = { x: number; y: number; width: number }
+const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max))
+const extendedEfforts: AgentEffort[] = ["max", "ultra", "persistent"]
+
+function palette() {
+  const { workspace: p, type } = currentTheme()
+  return {
+    light: type === "light", glass: p.glass, outside: p["chat.background"] ?? theme.bg,
+    base: p["sidebar.background"] ?? theme.panel, border: p.border ?? theme.border,
+    ink: p["chat.foreground"] ?? theme.bright, muted: p["header.branch"] ?? theme.dim,
+    selected: p["chat.userBackground"] ?? theme.treeSelected, active: p["chat.userForeground"] ?? theme.bright,
+    accent: p.accent ?? theme.accent, hover: p["sidebar.hoverBackground"] ?? theme.input,
+  }
+}
+
+/** The model list, filter and provider rail share one selection. Options stay
+ * local until Enter, a model click, or the footer's check button. */
+export class ModelPicker extends Renderable {
+  private readonly graphic: WorkspaceGraphic
+  private readonly query = new LineInput()
+  private providers: string[] = []
+  private provider = ""
+  private active = ""
+  private current: AgentOptions = {}
+  private all: Row[] = []
+  private rows: Row[] = []
+  private selected = 0
+  private first = 0
+  private hover = -1
+  private effort?: AgentEffort
+  private codexModes: AgentEffort[] = []
+  private modeFilter?: AgentEffort
+  private fast = false
+  private dirty = false
+  private dragging = false
+  private step = 2
+  private header = 2
+  private footer = 2
+  private slots = 6
+
+  constructor(ctx: RenderContext, images: boolean,
+    private accept: (provider: string, options: AgentOptions, custom: boolean) => void,
+    private cancel: () => void,
+  ) {
+    super(ctx, { position: "absolute", top: 0, left: 0, width: 48, height: 16, zIndex: 18, visible: false })
+    this.graphic = new WorkspaceGraphic(ctx, this, images)
+    this.onMouseDown = e => {
+      e.stopPropagation()
+      if (this.visible && e.button === 0) this.click(e.x - this.x, e.y - this.y)
+    }
+    this.onMouseUp = e => { e.stopPropagation(); this.dragging = false }
+    this.onMouseDrag = e => {
+      e.stopPropagation()
+      if (this.visible && this.dragging) this.setEffort(e.x - this.x)
+    }
+    this.onMouseDragEnd = () => { this.dragging = false }
+    this.onMouseMove = e => {
+      const x = e.x - this.x
+      const y = e.y - this.y
+      const row = x >= this.rail && y >= this.header && y < this.header + this.capacity * this.step
+        ? this.first + Math.floor((y - this.header) / this.step) : -1
+      if (row !== this.hover) { this.hover = row; this.requestRender() }
+    }
+    this.onMouseOut = () => { this.hover = -1; this.requestRender() }
+    this.onMouseScroll = e => {
+      e.stopPropagation()
+      const dy = e.scroll?.direction
+      if (dy === "down" || dy === "up") this.select(this.selected + (dy === "down" ? 1 : -1))
+    }
+  }
+
+  protected override destroySelf(): void {
+    this.graphic.dispose()
+    super.destroySelf()
+  }
+
+  open(providers: string[], active: string, current: AgentOptions, home?: string | null): void {
+    this.providers = [...new Set(providers)]
+    this.active = active
+    this.current = { ...current }
+    this.provider = this.providers.includes(active) ? active : this.providers[0] ?? ""
+    // Read each CLI's cache at most once, including when a search spans providers.
+    this.all = this.providers.flatMap(provider => {
+      const choices: Row[] = modelChoices(provider, home).map(choice => ({ ...choice, provider }))
+      if (provider === "codex" || provider === "claude") {
+        if (active === provider && current.model && !choices.some(row => row.id === current.model)) {
+          const model = provider === "claude" ? claudeModel(current.model)
+            : { id: current.model, label: current.model, efforts: [], fast: false }
+          choices.push({ provider, ...model })
+        }
+        choices.push({ provider, id: "", label: t("Custom") + " · " + t("Model ID") + "…", efforts: [], fast: false, custom: true })
+      } else if (provider === "custom") {
+        choices.push({ provider, id: "", label: t("Custom"), efforts: [], fast: false })
+      }
+      return choices
+    })
+    this.codexModes = extendedEfforts.filter(mode => this.all.some(row => row.provider === "codex" && row.efforts.includes(mode)))
+    this.dragging = false
+    this.visible = true
+    this.query.set("")
+    this.filter()
+  }
+
+  place(anchor: Anchor, screenWidth: number, screenHeight: number) {
+    const width = Math.max(1, Math.min(48, screenWidth))
+    const left = clamp(anchor.x + anchor.width - width, screenWidth - width)
+    const above = clamp(anchor.y, screenHeight)
+    const below = Math.max(0, screenHeight - above - 1)
+    const up = above >= 8 || above >= below
+    const room = Math.max(1, up ? above : below)
+    this.step = room >= 8 && width >= 32 ? 2 : 1
+    this.header = room >= 2 ? this.step : 0
+    this.footer = room >= 3 ? this.step : 0
+    this.slots = Math.max(1, Math.min(6, Math.floor((room - this.header - this.footer) / this.step)))
+    const height = this.slots * this.step + this.header + this.footer
+    const top = up ? Math.max(0, above - height) : Math.min(above + 1, screenHeight - height)
+    this.left = left
+    this.top = top
+    this.width = width
+    this.height = height
+    this.reveal()
+    return { left, top, width, height }
+  }
+
+  private get row(): Row | undefined { return this.rows[this.selected] }
+  private get showModes(): boolean {
+    return this.slots >= 3 && this.width >= 26 && this.codexModes.length > 0 && (this.row?.provider ?? this.provider) === "codex"
+  }
+  private get capacity(): number { return this.slots - Number(this.showModes) }
+  private get rail(): number { return this.width >= 16 ? 5 : 0 }
+  private get providerStart(): number {
+    return Math.max(0, this.providers.indexOf(this.row?.provider ?? this.provider) - this.capacity + 1)
+  }
+  private get controls() {
+    const apply = this.width - 5
+    const fast = apply - (this.width >= 32 ? 9 : 4)
+    const persistent = this.row?.efforts.includes("persistent") ? fast - 4 : undefined
+    const levels = (this.row?.efforts.length ?? 0) - (persistent === undefined ? 0 : 1)
+    const start = this.width >= 38 ? 12 : 7
+    return { start, end: (persistent ?? fast) - 2, persistent, levels, fast, apply }
+  }
+
+  private isActive(row: Row): boolean {
+    return !row.custom && row.provider === this.active && row.id === (this.current.model ?? "")
+  }
+
+  private filter(mode?: AgentEffort): void {
+    this.modeFilter = mode
+    const terms = this.query.text.toLowerCase().trim().split(/\s+/).filter(Boolean)
+    this.rows = this.all.filter(row => {
+      if (mode) return row.provider === "codex" && row.efforts.includes(mode)
+      if (!terms.length) return row.provider === this.provider
+      const name = (row.provider + " " + row.label + " " + row.id).toLowerCase()
+      return terms.every(term => name.includes(term))
+    })
+    this.first = 0
+    const active = this.rows.findIndex(row => this.isActive(row))
+    // Without an explicit model, keep the CLI in charge until the user
+    // navigates, searches or clicks. The first advertised model can be costly.
+    this.select(mode || (active < 0 && !terms.length && this.rows[0]?.id) ? undefined : active)
+  }
+
+  private chooseProvider(provider: string): void {
+    this.provider = provider
+    this.query.set("")
+    this.filter()
+  }
+
+  private reveal(): void {
+    this.first = clamp(this.first, Math.min(this.selected, this.rows.length - this.capacity))
+    this.first = Math.max(this.first, this.selected - this.capacity + 1)
+  }
+
+  private select(index?: number): void {
+    this.selected = index === undefined ? -1 : clamp(index, this.rows.length - 1)
+    this.hover = -1
+    this.reveal()
+    const row = this.row
+    const initial = row && this.isActive(row) ? this.current : {}
+    this.effort = row && this.modeFilter ? this.modeFilter
+      : initial.effort && row?.efforts.includes(initial.effort) ? initial.effort : undefined
+    this.fast = !!row?.fast && initial.speed === "fast"
+    this.dirty = !!(row && this.modeFilter)
+    this.requestRender()
+  }
+
+  private chooseMode(mode: AgentEffort): void {
+    if (!this.row && this.modeFilter === mode) return this.filter()
+    const index = this.row?.efforts.indexOf(mode) ?? -1
+    if (index >= 0) return this.changeEffort(index + 1)
+    // Unsupported here. Show compatible models, but never switch models or
+    // start an expensive mode until the user picks a model explicitly.
+    this.provider = "codex"
+    this.query.set("")
+    this.filter(mode)
+  }
+
+  private changeEffort(index: number): void {
+    const levels = this.row?.efforts
+    if (!levels?.length) return
+    this.effort = levels[clamp(index, levels.length) - 1]
+    this.dirty = true
+    this.requestRender()
+  }
+
+  private setEffort(x: number): void {
+    const { start, end, levels } = this.controls
+    // Dragging past Ultra must never turn on long-running work.
+    if (end > start && levels) this.changeEffort(Math.round(clamp(x - start, end - start) * levels / (end - start)))
+  }
+
+  private toggleFast(): void {
+    if (!this.row?.fast) return
+    this.fast = !this.fast
+    this.dirty = true
+    this.requestRender()
+  }
+
+  private commit(): void {
+    const row = this.row
+    if (!row) return
+    const options: AgentOptions = {}
+    if (row.provider === this.active && this.current.approval) options.approval = this.current.approval
+    if (row.id) options.model = row.id
+    if (this.effort) options.effort = this.effort
+    if (this.fast) options.speed = "fast"
+    else if (row.fast && row.provider === "claude" && this.isActive(row) && this.current.speed) options.speed = "standard"
+    this.visible = false
+    this.accept(row.provider, options, !!row.custom)
+  }
+
+  private close(): void {
+    this.visible = false
+    this.cancel()
+  }
+
+  private click(x: number, y: number): void {
+    this.requestRender()
+    if (y < this.header) {
+      if (x >= this.width - 4) this.close()
+      return
+    }
+    if (y >= this.height - this.footer) {
+      const { start, end, fast, apply, persistent, levels } = this.controls
+      if (x >= apply) return this.commit()
+      if (x >= fast) return this.toggleFast()
+      if (persistent !== undefined && x >= persistent) return this.changeEffort(this.effort === "persistent" ? 0 : levels + 1)
+      if (x >= start - 1 && x <= end + 1) {
+        this.dragging = true
+        this.setEffort(x)
+      }
+      return
+    }
+    if (this.showModes && y >= this.header + this.capacity * this.step) {
+      const mode = this.codexModes[Math.floor(x * this.codexModes.length / this.width)]
+      if (mode) this.chooseMode(mode)
+      return
+    }
+    const index = Math.floor((y - this.header) / this.step)
+    if (x < this.rail) {
+      const provider = this.providers[index + this.providerStart]
+      if (provider) this.chooseProvider(provider)
+    } else if (this.rows[this.first + index]) {
+      if (this.selected !== this.first + index) this.select(this.first + index)
+      this.commit()
+    }
+  }
+
+  paste(value: string): void {
+    if (!this.visible) return
+    this.query.insert(value.slice(0, Math.max(0, 256 - this.query.text.length)).replace(/[\u0000-\u001f\u007f-\u009f]/g, " "))
+    this.filter()
+  }
+
+  key(k: KeyInput): void {
+    if (!this.visible) return
+    if (k.name === "escape") return this.close()
+    if (k.ctrl || k.meta || k.option || k.super) return
+    const count = this.rows.length
+    switch (k.name) {
+      case "enter":
+      case "return": return this.commit()
+      case "tab": {
+        const n = this.providers.length
+        const i = this.providers.indexOf(this.row?.provider ?? this.provider)
+        if (n) this.chooseProvider(this.providers[(i + n + (k.shift ? -1 : 1)) % n]!)
+        return
+      }
+      case "up": return this.select(this.selected > 0 ? this.selected - 1 : count - 1)
+      case "down": return this.select(this.selected + 1 < count ? this.selected + 1 : 0)
+      case "home":
+      case "end":
+        if (this.query.empty) return this.select(k.name === "home" ? 0 : count - 1)
+        break
+      case "pageup": return this.select(this.selected - this.capacity)
+      case "pagedown": return this.select(this.selected + this.capacity)
+      case "left":
+      case "right":
+        if (this.query.empty || k.shift || (this.query.cursor === [...this.query.text].length && (this.dirty || k.name === "right"))) {
+          return this.changeEffort(this.level + (k.name === "right" ? 1 : -1))
+        }
+        break
+      case "space":
+        if (this.query.empty || k.shift) return this.toggleFast()
+        break
+    }
+    if (this.query.text.length >= 256 && k.sequence && !["backspace", "delete"].includes(k.name)) return
+    const before = this.query.revision
+    if (this.query.key(k)) {
+      if (before !== this.query.revision) this.filter()
+      else this.requestRender()
+    }
+  }
+
+  private get level(): number { return this.effort && this.row ? this.row.efforts.indexOf(this.effort) + 1 : 0 }
+
+  protected override renderSelf(buf: OptimizedBuffer): void {
+    const p = palette()
+    const items = this.rows.slice(this.first, this.first + this.capacity)
+    const rail = this.providers.slice(this.providerStart, this.providerStart + this.capacity)
+    const selected = this.selected - this.first
+    const provider = this.row?.provider ?? this.provider
+    const query = this.query.view(Math.max(1, this.width - 10))
+    const mode = this.row ? this.effort : this.modeFilter
+    const title = query.text || (mode === "persistent" ? t("Persistent can use more tokens.")
+      : this.fast && this.dirty ? t("Fast mode may cost more.")
+      : mode === "ultra" ? t("Ultra can delegate tasks.") : t("Search models and agents"))
+    const label = effortLabel(this.effort)
+    const hint = this.effort ? label : this.row?.defaultEffort ? t("Default") + " · " + effortLabel(this.row.defaultEffort) : ""
+    const modes = this.showModes ? this.codexModes.map(value => ({
+      label: effortLabel(value), selected: value === mode, available: !!this.row?.efforts.includes(value),
+    })) : []
+    const fast = t("Fast")
+    const search = !this.query.empty
+    const many = search && items.some(item => item.provider !== provider)
+    const controls = this.controls
+    const { levels, persistent } = controls
+    const extended = this.effort === "persistent"
+    const available = !!this.row?.fast
+    const key = JSON.stringify([p, items, rail, provider, selected, this.first, this.rows.length, this.hover, query, title, this.active,
+      this.current.model, label, hint, modes, fast, this.fast, this.dirty, this.level, t("No results")])
+    if (this.step === 2 && this.graphic.draw(this.x, this.y, this.width, this.height, key, (ctx, w, h) => {
+      const left = this.rail * 9
+      const top = this.header * 18
+      const row = this.step * 18
+      const bottom = top + this.capacity * row
+      menuSurface(ctx, w, h, p.base, p.border, p.glass)
+      ctx.fillStyle = p.border
+      ctx.fillRect(3, top, w - 6, 1)
+      ctx.fillRect(left, top, 1, bottom - top)
+      ctx.fillRect(3, bottom, w - 6, 1)
+      ctx.strokeStyle = p.muted
+      ctx.lineWidth = 1.8
+      ctx.lineCap = "round"
+      ctx.beginPath()
+      ctx.arc(19, 16, 6.5, 0, Math.PI * 2)
+      ctx.moveTo(24, 21)
+      ctx.lineTo(29, 26)
+      ctx.stroke()
+      ctx.font = popupFont("label")
+      ctx.fillStyle = search ? p.ink : p.muted
+      ctx.fillText(fitGraphicText(ctx, title, w - 82), 38, top / 2)
+      if (search) {
+        let cells = 0
+        let prefix = ""
+        for (const ch of query.text) {
+          cells += width(ch)
+          if (cells > query.cursor) break
+          prefix += ch
+        }
+        ctx.fillRect(Math.min(w - 40, 39 + ctx.measureText(prefix).width), 9, 1.5, 18)
+      }
+      settingsIcon(ctx, "close", w - 21, top / 2, p.muted)
+      rail.forEach((name, i) => {
+        const y = top + row * (i + 0.5)
+        if (provider === name) roundedBox(ctx, 6, y - 16, left - 12, 32, 9, p.selected)
+        logo(ctx, name, left / 2, y, p.ink, p.light)
+      })
+      if (!items.length) {
+        ctx.fillStyle = p.muted
+        ctx.fillText(t("No results"), left + 14, top + row / 2)
+      }
+      items.forEach((item, i) => {
+        const hover = this.hover === i + this.first
+        const y = top + row * (i + 0.5)
+        if (selected === i || hover) roundedBox(ctx, left + 3, y - 17, w - left - 8, 34, 7, selected === i ? p.selected : p.hover)
+        if (many) logo(ctx, item.provider, left + 22, y, p.ink, p.light)
+        const x = left + (many ? 43 : 14)
+        let room = w - x - 46
+        if (selected === i && hint) {
+          ctx.font = popupFont("detail")
+          ctx.fillStyle = p.muted
+          const detail = fitGraphicText(ctx, hint, room * 0.48)
+          const size = ctx.measureText(detail).width
+          ctx.fillText(detail, w - 42 - size, y)
+          room -= size + 8
+        }
+        ctx.font = popupFont("label", selected === i)
+        ctx.fillStyle = selected === i ? p.active : item.custom ? p.muted : p.ink
+        ctx.fillText(fitGraphicText(ctx, item.label, room), x, y)
+        if (this.isActive(item)) check(ctx, w - 23, y, p.accent)
+      })
+      if (this.rows.length > this.capacity) {
+        const track = bottom - top - 4
+        roundedBox(ctx, w - 5, top + 2 + track * this.first / this.rows.length, 3, track * this.capacity / this.rows.length, 1.5, p.muted)
+      }
+      modes.forEach((item, i) => {
+        const size = w / modes.length
+        const x = size * i
+        const y = bottom + row / 2
+        const bg = item.selected ? p.accent : item.available ? p.selected : p.hover
+        roundedBox(ctx, x + 5, bottom + 5, size - 10, row - 9, 8, bg)
+        ctx.fillStyle = item.selected ? p.base : item.available ? p.active : p.muted
+        ctx.font = popupFont("detail", item.selected)
+        const text = fitGraphicText(ctx, item.label + (!item.available && !item.selected ? " ›" : ""), size - 18)
+        ctx.fillText(text, x + (size - ctx.measureText(text).width) / 2, y)
+      })
+      const y = h - this.footer * 9
+      const { start, end } = controls
+      if (levels || persistent !== undefined) {
+        ctx.font = popupFont("detail", true)
+        ctx.fillStyle = p.ink
+        ctx.fillText(fitGraphicText(ctx, label, start * 9 - 20), 12, y)
+      }
+      if (levels && end > start) {
+        const a = (start + 0.5) * 9
+        const b = (end + 0.5) * 9
+        const cx = a + (b - a) * Math.min(this.level, levels) / levels
+        roundedBox(ctx, a - 7, y - 6, b - a + 14, 12, 6, p.border)
+        roundedBox(ctx, a - 7, y - 6, cx - a + 14, 12, 6, p.accent)
+        for (let i = 0; i <= levels; i++) roundedBox(ctx, a + i * (b - a) / levels - 1.7, y - 1.7, 3.4, 3.4, 2, i <= this.level ? p.base : p.muted)
+        if (!extended) {
+          roundedBox(ctx, cx - 10, y - 10, 20, 20, 10, p.accent)
+          roundedBox(ctx, cx - 8, y - 8, 16, 16, 8, p.base)
+        }
+      }
+      if (persistent !== undefined) {
+        const x = persistent * 9 + 16
+        if (extended) roundedBox(ctx, x - 15, y - 13, 30, 26, 8, p.accent)
+        ctx.save()
+        ctx.textAlign = "center"
+        ctx.fillStyle = extended ? p.base : p.muted
+        ctx.font = popupFont("title")
+        ctx.fillText("∞", x, y)
+        ctx.restore()
+      }
+      if (available) {
+        const x = controls.fast * 9
+        const fg = this.fast ? p.base : p.muted
+        roundedBox(ctx, x, y - 13, 76, 26, 8, this.fast ? p.accent : p.border)
+        if (!this.fast) roundedBox(ctx, x + 1, y - 12, 74, 24, 7, p.base)
+        ctx.strokeStyle = fg
+        ctx.lineWidth = 1.7
+        ctx.lineJoin = "round"
+        ctx.beginPath()
+        ctx.moveTo(x + 18, y - 8)
+        for (const [dx, dy] of [[9, 1], [15, 1], [14, 8], [23, -2], [17, -2]] as const) ctx.lineTo(x + dx, y + dy)
+        ctx.closePath()
+        ctx.stroke()
+        ctx.font = popupFont("detail", true)
+        ctx.fillStyle = fg
+        ctx.fillText(fitGraphicText(ctx, fast, 42), x + 29, y)
+      }
+      if (this.row) {
+        const x = w - 23
+        if (this.dirty) roundedBox(ctx, x - 15, y - 14, 30, 28, 10, p.accent)
+        check(ctx, x, y, this.dirty ? p.base : p.muted)
+      }
+    }, p.outside)) {
+      this._ctx.setCursorPosition(0, 0, false)
+      return
+    }
+    this.graphic.hide()
+    const bg = color(p.base)
+    const fg = color(p.ink)
+    const dim = color(p.muted)
+    const accent = color(p.accent)
+    const put = (x: number, y: number, value: string, n: number, ink = fg, back = bg) => {
+      if (x >= 0 && x < this.width) text(buf, this.x + x, this.y + y, value, Math.min(n, this.width - x), ink, back)
+    }
+    fill(buf, this.x, this.y, this.width, this.height, bg)
+    if (this.header) {
+      put(1, 0, "⌕", 1, dim)
+      put(4, 0, title, this.width - 9, search ? fg : dim)
+      if (this.width >= 10) put(this.width - 3, 0, "×", 1, dim)
+      if (search && this.width >= 12) this._ctx.setCursorPosition(this.x + 5 + query.cursor, this.y + 1, true)
+      else this._ctx.setCursorPosition(0, 0, false)
+    }
+    const glyph = (name: string) => {
+      const icon = usageIcon(name)
+      return icon ? usageGlyphs[icon][0]! : " ⚇"
+    }
+    rail.forEach((name, i) => {
+      if (!this.rail) return
+      const y = this.header + i * this.step
+      const icon = usageIcon(name)
+      const ink = icon ? color(usageInk(icon, p.ink, p.light)) : dim
+      const back = name === provider ? color(p.selected) : bg
+      fill(buf, this.x, this.y + y, this.rail - 1, this.step, back)
+      put(0, y, glyph(name), 2, ink, back)
+      if (name === provider) put(3, y, "›", 1, accent, back)
+    })
+    if (!items.length) put(this.rail + 1, this.header, t("No results"), this.width - this.rail - 1, dim)
+    items.forEach((item, i) => {
+      const y = this.header + i * this.step
+      const back = i === selected ? color(p.selected) : this.hover === this.first + i ? color(p.hover) : bg
+      fill(buf, this.x + this.rail, this.y + y, this.width - this.rail, this.step, back)
+      const start = this.rail + (this.width >= 12 ? 1 : 0)
+      let room = this.width - start - (this.width >= 12 ? 4 : 0)
+      if (i === selected && hint && width(hint) <= room / 2) {
+        put(start + room - width(hint), y, hint, width(hint), dim, back)
+        room -= width(hint) + 1
+      }
+      put(start, y, (many ? glyph(item.provider) + " " : "") + item.label, room, i === selected ? color(p.active) : fg, back)
+      if (this.width >= 12 && this.isActive(item)) put(this.width - 3, y, "✓", 1, accent, back)
+    })
+    if (!this.footer) return
+    const y = this.height - this.footer
+    modes.forEach((item, i) => {
+      const size = this.width / modes.length
+      const x = Math.ceil(size * i)
+      const cells = Math.ceil(size * (i + 1)) - x
+      const caption = item.label + (!item.available && !item.selected ? " ›" : "")
+      const start = x + Math.max(0, Math.floor((cells - width(caption)) / 2))
+      const back = item.selected ? accent : bg
+      fill(buf, this.x + x, this.y + y - this.step, cells, 1, back)
+      put(start, y - this.step, caption, x + cells - start, item.selected ? bg : item.available ? fg : dim, back)
+    })
+    if (levels || persistent !== undefined) put(1, y, label, controls.start - 2)
+    if (levels && controls.end > controls.start) {
+      for (let i = 0; i <= levels; i++) {
+        const x = controls.start + Math.round((controls.end - controls.start) * i / levels)
+        put(x, y, this.level === i ? "●" : "·", 1, this.level >= i ? accent : dim)
+      }
+    }
+    if (persistent !== undefined && persistent > controls.start) put(persistent, y, extended ? "[∞]" : " ∞", 3, extended ? accent : dim)
+    if (available && controls.fast > controls.start) put(controls.fast, y, "⚡ " + fast, controls.apply - controls.fast, this.fast ? accent : dim)
+    if (this.width >= 10 && this.row) put(this.width - 3, y, "✓", 1, this.dirty ? accent : dim)
+  }
+}
+
+function logo(ctx: SKRSContext2D, provider: string, x: number, y: number, ink: string, light: boolean): void {
+  const icon = usageIcon(provider)
+  if (icon) return usageLogo(ctx, icon, x, y, usageInk(icon, ink, light), 24)
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.scale(0.72, 0.72)
+  settingsIcon(ctx, "provider", 0, 0, ink)
+  ctx.restore()
+}
+
+function check(ctx: SKRSContext2D, x: number, y: number, ink: string): void {
+  ctx.strokeStyle = ink
+  ctx.lineWidth = 2.2
+  ctx.beginPath()
+  ctx.moveTo(x - 7, y)
+  ctx.lineTo(x - 2.5, y + 4.5)
+  ctx.lineTo(x + 7, y - 5)
+  ctx.stroke()
+}

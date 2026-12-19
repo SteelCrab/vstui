@@ -11,32 +11,45 @@ use super::{Paragraphs, Parsed, shown_path};
 pub struct CodexParser {
     root: PathBuf,
     text: Paragraphs,
+    images: super::images::ToolImages,
 }
 
 impl CodexParser {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, text: Paragraphs::default() }
+        Self { root, text: Paragraphs::default(), images: Default::default() }
     }
 
     /// What one event says. A command shows when it starts, a file change
     /// and a message when they are done; reasoning and plans are not shown.
     pub fn line(&mut self, line: &str) -> Vec<Parsed> {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Vec::new();
+        };
         let str_at = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
         let item = &v["item"];
         match (v.get("type").and_then(Value::as_str), item.get("type").and_then(Value::as_str)) {
             (Some("thread.started"), _) => vec![Parsed::Session(str_at(&v, "thread_id"))],
+            (Some("turn.completed"), _) => super::usage::codex(&v["usage"]).into_iter().collect(),
             (Some("error"), _) => vec![error(str_at(&v, "message"))],
             (Some("turn.failed"), _) => vec![error(str_at(&v["error"], "message"))],
             (Some("item.completed"), Some("agent_message")) => {
                 self.text.new_message();
                 self.text.add(&str_at(item, "text")).into_iter().collect()
             }
-            (Some("item.started"), Some("command_execution")) => vec![self.tool("Run", str_at(item, "command"))],
+            (Some("item.started"), Some("command_execution")) => {
+                vec![self.tool("Run", str_at(item, "command"))]
+            }
             (Some("item.started"), Some("mcp_tool_call")) => {
                 vec![self.tool("MCP", format!("{}.{}", str_at(item, "server"), str_at(item, "tool")))]
             }
-            (Some("item.started"), Some("web_search")) => vec![self.tool("Search", str_at(item, "query"))],
+            (Some("item.completed"), Some("mcp_tool_call")) => {
+                let mut out = Vec::new();
+                self.images.collect(&item["result"]["content"], &mut out);
+                out
+            }
+            (Some("item.started"), Some("web_search")) => {
+                vec![self.tool("Search", str_at(item, "query"))]
+            }
             (Some("item.completed"), Some("file_change")) => {
                 let changes = item.get("changes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
                 changes
@@ -116,6 +129,7 @@ mod tests {
                 text("Done."),
                 tool("MCP", "docs.search"),
                 tool("Search", "rust mpsc"),
+                Parsed::Event(AgentEvent::Usage { used: 24885, limit: None, turn_only: true }),
             ]
         );
     }

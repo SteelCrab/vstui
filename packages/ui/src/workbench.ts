@@ -21,22 +21,45 @@ import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { AgentsView, type AgentsIntent } from "./agents-view"
+import { AgentsView, clean, type AgentsIntent } from "./agents-view"
+import { MAX_THEME_RESPONSE, themePrompt, themeResponse, type GeneratedTheme } from "./agent-theme"
+import { projectColor } from "./project-icons"
 import { iconPrompt, iconResponse, iconSlots, iconText, type IconSlot } from "./agent-icons"
 import { runComputerUse } from "./computer-use"
 import { ModelUsageReader, type ModelUsage } from "./model-usage"
 import { antigravityProgram, readAntigravityUsage } from "./antigravity-usage"
 import { DetailSidebar } from "./detail-sidebar"
 import { UsageDetails } from "./usage-details"
+import { setWorkspaceFont, workspaceFonts } from "./workspace-graphic"
+import { parseAppearance } from "./workspace-layout"
+import { pickMenu } from "./menu-host"
 import { WorkspaceSettings } from "./workspace-settings"
 import { activeUsage, showAccounts, signInCommand } from "./accounts-ui"
 import { ProviderAccounts } from "./provider-accounts"
 import { Projects, projectPath, type Project } from "./projects"
 import { showProjects } from "./projects-ui"
-import { themePresets } from "./theme-presets"
+import { themeSwatch } from "./theme-swatch"
+import { themePresets, themeVariants } from "./theme-presets"
 import { ChatTabs } from "./chat-tabs"
-import { APPEARANCE_KEY, AppearanceView, appearance, defaults as chatDefaults } from "./chat-appearance"
-import { Chat, ChatWorkspace, Conversations, ProjectHeader, UsageBar, WorkspaceNav, type WorkspaceAction } from "./agent-workspace"
+import { APPEARANCE_KEY, appearance, defaults as chatDefaults } from "./chat-appearance"
+import { imageMenu } from "./chat-images"
+import { slashItems } from "./slash-commands"
+import type { AgentOptions } from "@vstui/protocol"
+import { AgentTeam, teamPlan } from "./agent-team"
+import { chatContext, restoreChatContext } from "./chat-context"
+import { ChatVoice } from "./chat-voice"
+import { committedKey, inputSourceKey, switchInputSource } from "./input-source"
+import { approvalMenu, confirmAgentOptions, customModel, modelChoices } from "./model-options"
+import { ComposerMenu } from "./composer-menu"
+import { ModelPicker } from "./model-picker"
+import { ChatHistory } from "./chat-history"
+import { isChatTitle } from "./chat-title"
+import { ChatLayout } from "./chat-layout"
+import { ChatPanes } from "./chat-panes"
+import type { SavedLayout } from "./saved-layouts"
+import { MAX_PANES, parentSplit, resizeSplit, splitTabs, type SplitDirection } from "./split-tree"
+import { Chat, Conversations, ProjectHeader, UsageBar, WorkspaceNav, type WorkspaceAction } from "./agent-workspace"
+import { isChatNewline } from "./line-input"
 import {
   userTheme,
   userThemes,
@@ -88,11 +111,13 @@ import type { WorkspaceSymbolSet } from "./language-providers"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
 import { markdownProvider, readMarkdownText } from "./markdown-language"
+import { isArtworkPath } from "./chat-artwork"
 import { isMarkdownPath, lineFragment, resolveLink, slugMatches } from "./markdown-links"
 import { diffTitle, type DiffCommand, type DiffTab } from "./diff-editor"
 import { DiffView } from "./diff-view"
 import { DOUBLE_CLICK_MS, MarkdownPreview, PreviewView } from "./markdown-preview"
 import { lineForRow, markdownHeadings } from "./markdown-render"
+import { WorkspaceMarkdown } from "./workspace-markdown"
 import { MarkdownUi } from "./markdown-ui"
 import { openWithSystem } from "./open-external"
 import { PanelView, type PanelEvents } from "./panel"
@@ -136,6 +161,7 @@ import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-vie
 import { applyTheme, color, currentTheme, theme } from "./theme"
 import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntries, shortcutItems } from "./workbench-keys"
 import { TerminalUi } from "./terminal-ui"
+import { TerminalModel } from "./terminal"
 import { SnippetsUi } from "./snippets-ui"
 import type { TaskTerminal, TaskTerminalSpec } from "./task-runner"
 import { TasksUi } from "./tasks-ui"
@@ -146,6 +172,8 @@ export type Clipboard = { write: (text: string) => void }
 export type WorkbenchOptions = {
   onQuit: () => void
   projectChats?: Map<string, Conversations>
+  initialChatId?: string
+  switchInputSource?: typeof switchInputSource
   /** The system clipboard. By default copies go to the terminal with OSC 52. */
   clipboard?: Clipboard
   /** Activity bar icons; see `iconSet`. */
@@ -188,13 +216,13 @@ type Asking =
   | { kind: "remoteMenu" }
   /** Preferences: Color Theme; closing without an answer goes back to `previous`. */
   | { kind: "theme"; previous: LoadedTheme; presets?: ThemeInfo[] }
-  | { kind: "icon"; previous: LoadedTheme; icon: GeneratedIcon }
+  | { kind: "design"; previous: LoadedTheme; design: GeneratedDesign }
   /** Preferences: Open Keyboard Shortcuts. */
   | { kind: "shortcuts" }
   /** The keys for the shortcuts row `row`, as they are pressed. */
   | { kind: "record"; row: string; recorder: KeyRecorder }
   /** Terminal: Rename; an empty name gives the terminal its own back. */
-  | { kind: "renameTerminal" }
+  | { kind: "renameTerminal"; id: number }
   /** A link of a Markdown preview to a web site or a mail address. */
   | { kind: "openExternal"; url: string }
   /** Configure Display Language: which language. */
@@ -214,6 +242,7 @@ export type { TaskTerminalSpec }
 /** A place to go back to: a line and char of a file. */
 type Location = { path: string; line: number; col: number }
 type GeneratedIcon = { slot: IconSlot; rows: string[] }
+type GeneratedDesign = GeneratedIcon | { theme: GeneratedTheme }
 type Confirm =
   | { kind: "close"; bufferId: number }
   | { kind: "quit" }
@@ -255,6 +284,8 @@ export class Workbench {
   /** The group the editor focus is in. */
   private activeGroup: GroupName = "main"
   private readonly markdown: MarkdownUi
+  private readonly workspaceMarkdown: WorkspaceMarkdown
+  private readonly content: BoxRenderable
   /** The main group's preview, shown when a preview is its active tab. */
   private readonly mainPreview: PreviewView
   private readonly diffView: DiffView
@@ -285,6 +316,7 @@ export class Workbench {
 
   private readonly tree: FileTree
   private readonly activity: ActivityBar
+  private chatBrowser?: ExplorerView | SearchView
   private readonly explorer: ExplorerView
   /** Shows the views that later stages build. */
   private readonly placeholder: PlaceholderView
@@ -297,12 +329,16 @@ export class Workbench {
   /** The status the explorer's decorations come from. */
   private decorated: ScmStatus | null = null
   private readonly sessions: Conversations
+  private readonly reusedChats: boolean
+  private chatHistory?: ChatHistory
   private projects?: Projects
   private project?: Project
   private accounts?: ProviderAccounts
   private usageItems: ModelUsage[] = []
   private usageRequest = 0
   private antigravity?: { items: ModelUsage[]; expires: number }
+  private readonly navigation: BoxRenderable
+  private readonly dockArea: BoxRenderable
   private readonly workspaceNav: WorkspaceNav
   private readonly workspaceHeader: BoxRenderable
   private readonly projectHeader: ProjectHeader
@@ -315,19 +351,21 @@ export class Workbench {
   private detailsFocused = false
   private recentProjects: (Project & { chatCount: number })[] = []
   private usageReader: ModelUsageReader | null = null
-  private generating: { turn: number; slot: IconSlot; text: string } | null = null
-  private readonly generated = new WeakMap<Chat, GeneratedIcon>()
-  private readonly customize: AppearanceView
+  private team?: AgentTeam
+  private compacting?: { turn: number; text: string; failed: boolean }
+  private generating: { turn: number; slot: IconSlot | "theme"; text: string } | null = null
+  private readonly generated = new WeakMap<Chat, GeneratedDesign>()
   private get appearance() {
-    return appearance(this.settingsModel.state?.effective[APPEARANCE_KEY])
+    return appearance(this.settingsModel.state?.effective[APPEARANCE_KEY], this.renderer)
   }
-  private readonly chat: ChatWorkspace
+  private readonly composerOverlay: BoxRenderable
+  private readonly composerMenu: ComposerMenu
+  private readonly modelPicker: ModelPicker
+  private composerSource: WorkspaceAction = "modelOptions"
+  private slashChat?: Chat
+  private readonly panes: ChatPanes
   private readonly chatTabs: ChatTabs
-  private readonly rightChat: ChatWorkspace
-  private readonly chatDivider: BoxRenderable
-  private otherChat?: Chat
-  private splitAxis?: "row" | "column"
-  private focusRight = false
+  private readonly layout: ChatLayout
   private readonly git: ScmView
   private readonly workspace: BoxRenderable
   private readonly workbench: BoxRenderable
@@ -338,7 +376,8 @@ export class Workbench {
   }
 
   private get atHome(): boolean {
-    return this.focus === "chat" || this.focus === "git" || (this.terminalFromChat && this.terminalFocused())
+    return this.focus === "chat" || this.focus === "git" || (this.focus === "sidebar" && !!this.chatBrowser)
+      || (this.terminalFromChat && this.terminalFocused())
   }
 
   private readonly agentsView: AgentsView
@@ -384,6 +423,7 @@ export class Workbench {
   private readonly trust: WorkspaceTrust
   private readonly panel: PanelView
   private readonly workspaceTerminal: PanelView
+  private readonly shellGroup = new TerminalModel()
   private panelOpen = false
   private terminalFromChat = false
   private readonly term: TerminalUi
@@ -416,7 +456,12 @@ export class Workbench {
   private readonly local: RpcClient
   /** The whole window, taken off the screen by `destroy`. */
   private readonly window: BoxRenderable
+  private readonly workspaceFrame: BoxRenderable
   private destroyed = false
+  private readonly voice = new ChatVoice({
+    changed: () => { if (!this.destroyed) this.sync() },
+    failed: message => { if (!this.destroyed) { this.flash(message, true); this.sync() } },
+  })
   /** Tasks queued or running; see `run`. */
   private pending = 0
   /** When the running task started. */
@@ -456,15 +501,24 @@ export class Workbench {
   private readonly loadedThemes = new Map<string, LoadedTheme>()
   private customThemes: ThemeInfo[] = []
   private themeDirectory = ""
-  private readonly onKeypress = (k: KeyEvent) => {
+  private readonly onKeypress = (key: KeyEvent) => {
+    const k = committedKey(key)
     // Quit must work when a request never comes back: it does not queue.
     if (this.isQuitKey(k) && this.stalled()) return this.quitStalled()
     // A key between two presses: they are no double click.
     this.mainPreview.forgetPress()
     this.sidePreview.forgetPress()
+    if (this.workspaceMarkdown.visible && !this.isQuitKey(k)) {
+      if (this.chatBrowser && k.ctrl && k.name === "l") return this.workspaceMarkdown.close(this.chatBrowser.closeBrowser)
+      void this.workspaceMarkdown.key(k).catch(error => this.flash(errorText(error), true))
+      return
+    }
     this.input((confirm) => this.onKey(k, confirm))
   }
-  private readonly onPasteEvent = (e: PasteEvent) => this.input(() => this.onPaste(e))
+  private readonly onPasteEvent = (e: PasteEvent) => {
+    if (this.workspaceMarkdown.visible) return this.workspaceMarkdown.paste(new TextDecoder().decode(e.bytes))
+    this.input(() => this.onPaste(e))
+  }
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -479,20 +533,19 @@ export class Workbench {
     this.tree = new FileTree(root, async (path) => (await rpc.call("fs/list", { path })).entries)
     this.remote = options.remote ?? null
     const history = !this.remote ? options.projectChats?.get(root) : undefined
+    this.reusedChats = !!history
     this.sessions = history ?? new Conversations()
-    if (history) {
-      for (const chat of history.chats) {
-        const last = chat.entries.at(-1)
-        if (last && last.kind !== "note") chat.entries.push({ kind: "note", text: t("Reopened project. The agent starts a new session.") })
-      }
-    }
+    this.layout = new ChatLayout(this.sessions, (message, error) => {
+      this.flash(message, error)
+      if (error && !this.destroyed) this.sync()
+    })
     if (options.projectChats && !this.remote) {
       options.projectChats.delete(root)
       options.projectChats.set(root, this.sessions)
       // Match the recent project limit. Keep unsent drafts until the app closes.
       if (options.projectChats.size > 50) {
         for (const [path, chats] of options.projectChats) {
-          if (path === root || chats.chats.some(chat => chat.input.text)) continue
+          if (path === root || chats.chats.some(chat => chat.hasDraft)) continue
           options.projectChats.delete(path)
           if (options.projectChats.size <= 50) break
         }
@@ -513,7 +566,7 @@ export class Workbench {
         if (this.picker.open) {
           // A dropdown below the header cannot receive a second press on the header button.
           const belowHeader = this.picker.headerMenu && this.renderer.height >= 22
-          this.pickerView.ignorePressesUntil = belowHeader ? 0 : performance.now() + DOUBLE_CLICK_MS
+          this.pickerView.ignorePressesUntil = belowHeader || this.picker.custom?.kind === "input" ? 0 : performance.now() + DOUBLE_CLICK_MS
         }
       })
     this.icons = options.icons ?? iconSet(undefined)
@@ -599,48 +652,56 @@ export class Workbench {
     this.scmView = sourceControl("sidebar")
     this.git = sourceControl("git")
     this.git.workspace = true
-    this.customize = new AppearanceView(renderer, (command) => {
-      this.input(async () => {
-        const draft = this.customize.draft
-        if (!draft || command === "preview") return
-        if (command === "save") {
-          await this.setSetting("user", APPEARANCE_KEY, this.customize.overrides())
-        }
-        this.customize.draft = null
-      })
-    })
+    this.workspaceMarkdown = new WorkspaceMarkdown(renderer, rpc, root, () => this.sync(), this.icons.images)
     const workspaceClick = (action: WorkspaceAction) => {
-      if (!this.customize.draft) click(() => this.workspaceAction(action))
+      if (this.workspaceMarkdown.visible) return this.workspaceMarkdown.close()
+      click(() => this.workspaceAction(action))
     }
-    const paneClick = (right: boolean) => (action: WorkspaceAction) => {
-      if (this.customize.draft) return
+    this.term = new TerminalUi(rpc, {
+      run: (task) => this.run(task),
+      flash: (text, error) => this.flash(text, error),
+      removed: id => this.terminalRemoved(id),
+    })
+    this.panes = new ChatPanes(renderer, this.sessions, this.icons, this.term, (chat, action) => {
       click(async () => {
-        if (this.otherChat && this.rightChat.visible && this.focusRight !== right) this.activateChat(this.otherChat)
+        if (chat !== this.agentsModel) this.activateChat(chat)
         await this.workspaceAction(action)
       })
-    }
-    this.chat = new ChatWorkspace(renderer, this.sessions, this.icons, paneClick(false))
-    this.rightChat = new ChatWorkspace(renderer, this.sessions, this.icons, paneClick(true))
-    this.chatDivider = new BoxRenderable(renderer, { width: 1, flexShrink: 0, visible: false })
+    }, tree => {
+      this.layout.tree = tree
+      this.sync()
+      this.layout.flush()
+    }, { rpc, root })
     this.chatTabs = new ChatTabs(renderer, workspaceClick, this.icons.images)
     this.workspaceNav = new WorkspaceNav(renderer, this.icons, workspaceClick)
+    this.workspaceNav.host = this.remote?.host
     this.projectHeader = new ProjectHeader(renderer, this.workspaceNav, workspaceClick)
     this.usageBar = new UsageBar(renderer, this.workspaceNav, workspaceClick)
-    this.details = new DetailSidebar(renderer, workspaceClick)
+    this.details = new DetailSidebar(renderer, workspaceClick, this.icons.images, path => this.projectChatSummaries(path))
     this.projectHeader.projectsEnabled = this.usageBar.usageEnabled = !this.remote
     this.settingsBackdrop = new BoxRenderable(renderer, {
       position: "absolute", top: 0, left: 0, width: "100%", height: "100%", zIndex: 19, visible: false,
-      backgroundColor: color("#00000055"),
+      backgroundColor: color(theme.bg),
     })
     this.settingsBackdrop.onMouseDown = e => {
-      if (e.button === 0) this.input(async () => { this.workspaceSettings.visible = false })
+      if (e.button === 0) this.input(async () => { this.closeSettings() })
     }
     this.workspaceSettings = new WorkspaceSettings(renderer, action => {
       this.input(async () => {
         if (!this.workspaceSettings.visible) return
+        if (action === "groupChats") return this.updateAppearance(user => {
+          user.groupChatsByProject = !this.appearance.groupChatsByProject
+        })
         this.workspaceSettings.visible = false
         if (action === "close") return
-        if (action === "editorSettings") return this.showView("settings")
+        if (action === "font") return this.fontMenu()
+        if (action === "dock") return this.dockMenu()
+        if (action === "context") {
+          const tab = this.activeTab()
+          return chatContext(this.agentsModel).menu(this.menuHost, tab ? basename(tab.path) : undefined,
+            this.settingsModel.state?.effective["agents.includeActiveFile"] !== false)
+        }
+        if (action === "advanced") return this.settingsView.open()
         await this.workspaceAction(action)
       })
     }, this.icons.images)
@@ -653,11 +714,9 @@ export class Workbench {
           this.refreshUsage(true, this.usageDetails.provider)
         }
       })
-    })
+    }, this.icons.images)
     this.workspace = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1, visible: false })
-    this.workspace.add(this.chat)
-    this.workspace.add(this.chatDivider)
-    this.workspace.add(this.rightChat)
+    this.workspace.add(this.panes)
     this.workspace.add(this.git)
     this.agentsView = new AgentsView(renderer, this.agentsModel, {
       focus: () =>
@@ -666,31 +725,32 @@ export class Workbench {
         }),
     })
     this.settingsView = new SettingsView(renderer, this.settingsModel, {
+      close: back => this.input(async () => {
+        this.closeSettings()
+        if (back) this.workspaceSettings.open()
+      }),
       focus: (field) =>
         click(async () => {
-          this.focus = "sidebar"
           this.settingsModel.field = field
         }),
       scope: (scope) =>
         click(async () => {
-          this.focus = "sidebar"
+          this.settingsModel.field = "query"
           this.settingsModel.showScope(scope)
         }),
       row: (index) =>
         click(async () => {
-          this.focus = "sidebar"
           this.settingsModel.field = "list"
           if (this.settingsModel.rows()[index]?.kind !== "group") this.settingsModel.selected = index
         }),
       value: (index) =>
         click(async () => {
-          this.focus = "sidebar"
           this.settingsModel.field = "list"
           this.settingsModel.selected = index
           const intent = this.settingsModel.activate()
           if (intent) await this.onSettings(intent)
         }),
-    })
+    }, this.icons.images)
     const tabBar = (group: GroupName) =>
       new TabBar(renderer, {
         select: (i) => click(() => this.activateIn(group, i)),
@@ -817,11 +877,6 @@ export class Workbench {
       // A focused terminal has the keys: the question would take them.
       busy: () => this.picker.open || this.terminalFocused(),
     })
-    this.term = new TerminalUi(rpc, {
-      run: (task) => this.run(task),
-      flash: (text, error) => this.flash(text, error),
-      empty: () => this.leaveEmptyTerminal(),
-    })
     this.debug = new DebugUi(rpc, {
       run: (task) => this.run(task),
       flash: (text, error) => this.flash(text, error),
@@ -929,7 +984,11 @@ export class Workbench {
     this.panel = new PanelView(renderer, panelEvents)
     this.panel.tabs = [this.lang.problemsContent, this.debug.consoleContent, this.term.content]
     // Both views use the same terminal sessions. Only the visible view reports a size.
-    this.workspaceTerminal = new PanelView(renderer, panelEvents)
+    this.workspaceTerminal = new PanelView(renderer, {
+      ...panelEvents,
+      action: id => click(async () => this.shellAction(id)),
+    })
+    this.workspaceTerminal.sessionStrip = () => this.shellGroup.actions()
     this.workspaceTerminal.tabs = [this.term.content]
     this.workspaceTerminal.height = 1
     this.workspaceTerminal.flexGrow = 1
@@ -979,7 +1038,7 @@ export class Workbench {
           this.picker.selected = index
           await this.onPicker("accept")
         }),
-    })
+    }, this.icons.images)
 
     // The editor groups side by side: the main one, and the side one of
     // Open Preview to the Side, each half wide.
@@ -1009,36 +1068,76 @@ export class Workbench {
     main.add(this.scmView)
     main.add(this.debugView)
     main.add(this.agentsView)
-    main.add(this.settingsView)
     main.add(this.extensionsView)
     main.add(this.remoteView)
     main.add(editorColumn)
     this.window = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
-    const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
-    const content = new BoxRenderable(renderer, { flexDirection: "column", flexGrow: 1 })
+    this.dockArea = new BoxRenderable(renderer, { flexDirection: "column", justifyContent: "flex-end", flexGrow: 1 })
+    const content = this.content = new BoxRenderable(renderer, { flexDirection: "column", flexGrow: 1 })
     this.workspaceHeader = new BoxRenderable(renderer, { flexShrink: 0 })
     this.workspaceHeader.add(this.projectHeader)
     this.workspaceHeader.add(this.chatTabs)
     content.add(this.workspaceHeader)
-    content.add(this.customize)
     content.add(this.workspace)
     content.add(this.workspaceTerminal)
     content.add(main)
     content.add(this.usageBar)
-    body.add(this.workspaceNav)
-    body.add(this.details)
-    body.add(content)
-    this.window.add(body)
-    this.window.add(this.status)
-    this.window.add(this.usageDetails)
+    this.dockArea.add(content)
+    this.workspaceFrame = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" })
+    // The Dock may draw after the focused input. Clear stale cursors before
+    // painting the workspace so only the focused child sets the final position.
+    this.workspaceFrame.renderBefore = () => {
+      if (this.workspaceNav.visible) renderer.setCursorPosition(0, 0, false)
+    }
+    this.navigation = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 })
+    this.navigation.add(this.workspaceNav)
+    this.navigation.add(this.details)
+    this.navigation.add(this.dockArea)
+    this.workspaceFrame.add(this.navigation)
+    this.workspaceFrame.add(this.status)
+    this.workspaceFrame.add(this.usageDetails)
+    this.workspaceFrame.add(this.workspaceMarkdown)
+    this.composerOverlay = new BoxRenderable(renderer, {
+      position: "absolute", left: 0, top: 0, width: "100%", height: "100%", zIndex: 17, visible: false,
+    })
+    const cancel = () => this.input(async () => this.closeComposerMenu())
+    this.composerOverlay.onMouseDown = e => {
+      const menu = this.modelPicker.visible ? this.modelPicker : this.composerMenu
+      if (e.x < menu.x || e.x >= menu.x + menu.width || e.y < menu.y || e.y >= menu.y + menu.height) cancel()
+    }
+    this.composerMenu = new ComposerMenu(renderer, this.icons.images, run => {
+      this.input(async () => {
+        this.closeComposerMenu()
+        await run()
+      })
+    }, cancel)
+    this.modelPicker = new ModelPicker(renderer, this.icons.images, (provider, options, custom) => {
+      this.input(async () => {
+        this.closeComposerMenu()
+        const apply = (next: AgentOptions) => {
+          if (this.agentsModel.running) return this.flash(t("Wait for the agent to finish."), false)
+          this.selectChatProvider(provider)
+          if (this.agentsModel.options.model !== next.model) this.agentsModel.contextUsage = undefined
+          this.agentsModel.options = next
+          this.focus = "chat"
+        }
+        if (custom) return customModel(this.menuHost, model => apply({ model, approval: options.approval }))
+        apply(options)
+      })
+    }, cancel)
+    this.composerOverlay.add(this.composerMenu)
+    this.composerOverlay.add(this.modelPicker)
+    this.workspaceFrame.add(this.composerOverlay)
+    this.workspaceFrame.add(this.pickerView)
+    this.workspaceFrame.add(this.lang.hoverWidget)
+    this.workspaceFrame.add(this.lang.completionWidget)
+    this.workspaceFrame.add(this.lang.renameWidget)
+    this.workspaceFrame.add(this.lang.actions.menuWidget)
+    this.workspaceFrame.add(this.lang.actions.hintsWidget)
+    this.window.add(this.workspaceFrame)
     this.window.add(this.settingsBackdrop)
     this.window.add(this.workspaceSettings)
-    this.window.add(this.pickerView)
-    this.window.add(this.lang.hoverWidget)
-    this.window.add(this.lang.completionWidget)
-    this.window.add(this.lang.renameWidget)
-    this.window.add(this.lang.actions.menuWidget)
-    this.window.add(this.lang.actions.hintsWidget)
+    this.window.add(this.settingsView)
     renderer.root.add(this.window)
   }
 
@@ -1046,7 +1145,16 @@ export class Workbench {
    * The app calls it before it builds the window of another folder. */
   destroy(): void {
     if (this.destroyed) return
+    this.layout.flush()
+    try {
+      this.chatHistory?.track(this.sessions)
+      this.chatHistory?.flush()
+    } catch (error) {
+      this.flash(errorText(error), true)
+    }
+    for (const chat of this.sessions.chats) if (chat.terminal) chat.terminal = {}
     this.destroyed = true
+    this.voice.dispose()
     const running = this.sessions.running
     if (running?.running) running.apply(running.running.turn, { type: "done", ok: false, stopped: true })
     this.lang.actions.dispose()
@@ -1116,6 +1224,7 @@ export class Workbench {
     if (!open || (typeof open !== "string" && open.home)) this.focus = "chat"
     this.run(async () => {
       await this.applySettings(await this.rpc.call("settings/get", {}))
+      const homePage = this.focus === "git" ? "git" : "chat"
       this.applyKeybindings(await this.rpc.call("keybindings/get", {}))
       // Without an answer the trust stays unknown: extensions see an untrusted folder.
       await this.trust.load().catch((e: unknown) => this.flash(t("Workspace Trust: {0}", errorText(e)), true))
@@ -1128,7 +1237,7 @@ export class Workbench {
         for (const file of open.files) await this.openFile(file).catch(() => {})
         if (open.active) await this.openFile(open.active).catch(() => {})
         if (open.diff) this.compareFiles(open.diff.original, open.diff.modified)
-        else if (open.home) this.focus = "chat"
+        else if (open.home) this.focus = homePage
       }
     })
     await this.queue
@@ -1354,7 +1463,7 @@ export class Workbench {
   /** Ctrl+Q while the server does not answer: nothing can be saved, so it
    * quits, after a second press when changes are unsaved. */
   private quitStalled(): void {
-    const dirty = this.tabs.filter((t) => t.dirty).length
+    const dirty = this.tabs.filter((t) => t.dirty).length + Number(this.workspaceMarkdown.dirty)
     if (dirty > 0 && !this.stalledQuit) {
       this.stalledQuit = true
       const text = plural(
@@ -1382,6 +1491,45 @@ export class Workbench {
   }
 
   private async onKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
+    if (this.workspaceMarkdown.visible) {
+      if (!this.isQuitKey(k)) return this.workspaceMarkdown.key(k)
+      if (this.workspaceMarkdown.dirty) return this.workspaceMarkdown.close(() => this.input(() => this.quit(confirm)))
+      this.workspaceMarkdown.discard()
+      return this.quit(confirm)
+    }
+    if (this.slashChat) {
+      const input = this.slashChat.input
+      if (isChatNewline(k)) {
+        input.insert("\n")
+        return this.closeComposerMenu()
+      }
+      if (k.name === "escape") {
+        if (input.text === "/") input.set("")
+        return this.closeComposerMenu()
+      }
+      const enter = k.name === "return" || k.name === "enter"
+      if (this.composerMenu.visible && (enter || ["up", "down", "pageup", "pagedown"].includes(k.name))) {
+        return this.composerMenu.key(k)
+      }
+      // Leave an unmatched agent command editable on the first Enter.
+      if (enter) return this.closeComposerMenu()
+      if (input.key(k)) return this.completeSlash(this.slashChat)
+      this.closeComposerMenu()
+    }
+    if (this.composerOverlay.visible) {
+      if (this.isQuitKey(k)) {
+        this.closeComposerMenu()
+        return this.quit(confirm)
+      }
+      if (this.modelPicker.visible) return this.modelPicker.key(k)
+      return this.composerMenu.key(k)
+    }
+    if (this.voice.chat && k.name === "escape" && !this.picker.open && !this.settingsBackdrop.visible) return this.voice.cancel()
+    if (this.settingsView.visible && !this.isQuitKey(k)) {
+      const intent = this.settingsModel.key(k)
+      if (intent) await this.onSettings(intent)
+      return
+    }
     if (this.workspaceSettings.visible && !this.isQuitKey(k)) return this.workspaceSettings.key(k)
     if (this.usageDetails.visible && !this.isQuitKey(k)) {
       if (k.name === "up" || k.name === "down") return this.usageDetails.scroll(k.name === "up" ? -1 : 1)
@@ -1390,11 +1538,11 @@ export class Workbench {
       if (k.name === "enter" || k.name === "return") return this.openAccounts()
     }
     if (this.detailsFocused && this.details.visible && !this.picker.open && !k.ctrl && !k.meta) {
+      if (this.appearance.groupChatsByProject && (k.name === "left" || k.name === "right")) return this.details.key(k)
       if (["up", "down", "enter", "return", "escape", "home", "end", "pageup", "pagedown", "+"].includes(k.name)) return this.details.key(k)
       this.detailsFocused = false
     }
     if (this.asking?.kind === "record") return this.onRecordKey(k, this.asking)
-    if (this.customize.draft && !this.picker.open && !this.isQuitKey(k)) return this.customize.key(k)
     const picker = this.picker.open
     const waiting = this.resolver.pending !== null
     if (!picker && !waiting && this.focus === "editor") {
@@ -1406,7 +1554,21 @@ export class Workbench {
     }
     if (!picker) this.leaveEmptyTerminal()
     const chord = chordOf(k)
-    const terminal = !picker && this.terminalFocused()
+    if (!picker && this.focus === "chat" && !this.agentsModel.terminal && this.agentsModel.selection.active) {
+      const chat = this.agentsModel
+      if ((k.ctrl || k.super) && k.name === "c") return this.copyMessage(chat.selection.selected(chat.transcript()))
+      if (k.name !== "pageup" && k.name !== "pagedown") chat.selection.clear()
+      if (k.name === "escape") return
+    }
+    const pane = !picker && this.focus === "chat" ? this.agentsModel.terminal : undefined
+    if (!picker && (pane || this.terminalFromChat) && k.ctrl && k.name === "\\") return this.splitTerminal()
+    if (!picker && (pane || this.terminalFromChat) && k.ctrl && (k.name === "pageup" || k.name === "pagedown" || k.name === "tab")) {
+      const previous = k.name === "pageup" || k.shift
+      if (this.terminalFromChat) return this.onTerminal(previous ? "previous" : "next")
+      return this.workspaceAction(previous ? "previousChat" : "nextChat")
+    }
+    if (pane?.id !== undefined) this.term.select(pane.id)
+    const terminal = !picker && (this.terminalFocused() || !!pane)
     const resolved = chord ? this.resolver.press(chord, bindingFilter(this.contextKeys(), picker, terminal)) : ({ kind: "none" } as const)
     if (waiting && this.message !== null && this.message === this.chordNote) this.message = null
     switch (resolved.kind) {
@@ -1417,14 +1579,27 @@ export class Workbench {
       case "noCommand":
         return this.flash(t("The key combination ({0}) is not a command.", resolved.keys.map(chordLabel).join(", ")), false)
       case "run":
+        // Chat accepts Ctrl+J in place of the default panel toggle. Explicit shortcuts still win.
+        if (!picker && !terminal && !waiting && this.focus === "chat" && resolved.binding.source === "default" && isChatNewline(k)) break
         return this.runCommand(resolved.binding.command, resolved.binding.args, confirm)
+    }
+    if (!terminal && (picker || this.focus === "chat") && this.inputSource && inputSourceKey(k)) {
+      return this.changeInputSource()
     }
     if (picker) return this.pickerKey(k)
     // A focused terminal gets every key no binding took.
+    if (pane && pane.id === undefined) {
+      if (k.name === "return" || k.name === "enter") return this.workspaceAction("paneTerminal")
+      return
+    }
     if (terminal) return this.term.key(k)
     if (this.focus === "chat") {
       if (k.name === "tab") return this.workspaceAction(k.ctrl ? (k.shift ? "previousChat" : "nextChat") : "menu")
-      if (k.ctrl && k.name === "\\") return this.workspaceAction(this.otherChat ? "unsplit" : "split")
+      if (k.ctrl && k.name === "\\") return this.workspaceAction(this.layout.split ? "unsplit" : "split")
+      if (k.sequence === "/" && !k.ctrl && !k.meta && !k.super && this.agentsModel.input.empty) {
+        this.agentsModel.input.insert("/")
+        return this.completeSlash(this.agentsModel)
+      }
       const intent = this.agentsModel.key(k)
       if (intent) await this.onAgents(intent)
       return
@@ -1469,7 +1644,7 @@ export class Workbench {
     return contextKeys({
       focus: this.focus,
       pickerOpen: this.picker.open,
-      sidebarOpen: this.atHome ? this.focus === "git" : this.sidebarOpen,
+      sidebarOpen: this.atHome ? this.focus === "git" || !!this.chatBrowser : this.sidebarOpen,
       sidebarView: this.focus === "git" ? "scm" : this.sidebarView,
       sidebarTextInput: this.focus === "git" ? this.scmModel.field === "message" : this.sidebarTextInput(),
       findOpen: this.findModel.open && this.activeTab() !== undefined,
@@ -1510,8 +1685,6 @@ export class Workbench {
     switch (this.sidebarView) {
       case "search":
         return this.searchModel.field !== "results"
-      case "settings":
-        return this.settingsModel.field !== "list"
       case "scm":
         return this.scmModel.field === "message"
       case "extensions":
@@ -1521,6 +1694,7 @@ export class Workbench {
       case "debug":
         return this.debug.model.editing !== null
       case "explorer":
+      case "settings":
       case "remote":
         return false
     }
@@ -1681,24 +1855,42 @@ export class Workbench {
     if (info) await this.chooseTheme(choice(info.label, info.label))
   }
 
-  private selectPreset(): void {
+  private selectPreset(colorsOnly = false): void {
     this.refreshThemes()
     if (!this.themeDirectory) return
-    const light = currentTheme().type === "light"
-    const options = [...themePresets(light ? "light" : "dark"), ...themePresets(light ? "dark" : "light")]
+    const previous = currentTheme()
+    const light = previous.type === "light"
+    const base = findTheme(this.themeName, this.customThemes) ?? fallbackTheme(this.themeName)
+    const options = colorsOnly
+      ? themeVariants(themeTemplate(base), this.appearance.iconStyle)
+      : [...themePresets(light ? "light" : "dark"), ...themePresets(light ? "dark" : "light")]
+    const selected = colorsOnly ? options.find(option => option.colors["vstui.accent"] === previous.workspace.accent)?.name : undefined
     const presets = options.map(value => userTheme("", value))
     this.ask(
-      { kind: "theme", previous: currentTheme(), presets },
-      { placeholder: t("Theme Presets"), items: presets.map(info => choice(info.label, info.label)) },
+      { kind: "theme", previous, presets },
+      { placeholder: colorsOnly ? t("Theme Colors") + "  ·  " + base.label : t("Theme Presets"), selected, items: presets.map((info, i) => ({
+        ...choice(info.label, colorsOnly ? info.label.split(" · ").at(-1)! : info.label), swatch: themeSwatch(options[i]!),
+      })) },
     )
     this.previewTheme()
   }
 
+  private createTheme(): void {
+    if (!this.themeDirectory) return
+    if (this.generated.has(this.agentsModel)) return this.previewDesign(this.agentsModel)
+    if (this.sessions.running) return this.flash(t("Wait for the agent to finish."), false)
+    this.promptText(t("Describe the theme"), async description => {
+      this.startChat()
+      this.focus = "chat"
+      await this.agentsSend(description.trim(), "theme")
+    })
+  }
+
   private createIcon(): void {
     if (!this.themeDirectory) return
-    if (this.generated.has(this.agentsModel)) return this.previewIcon(this.agentsModel)
+    if (this.generated.has(this.agentsModel)) return this.previewDesign(this.agentsModel)
     if (this.sessions.running) return this.flash(t("Wait for the agent to finish."), false)
-    const labels = { new: t("New Chat"), chats: t("Chats"), chat: t("Chat"), git: "Git", menu: t("Menu"), mark: t("Agents") }
+    const labels = { new: t("New Chat"), chats: t("Chats"), chat: t("Chat"), git: "Git", host: t("Host"), menu: t("Menu"), mark: t("Agents") }
     const items = iconSlots.map((slot, i) => choice(String(i), labels[slot], slot))
     this.showPick(t("Create Icon with Agent"), items, async index => {
       const slot = iconSlots[index]
@@ -1711,16 +1903,19 @@ export class Workbench {
     })
   }
 
-  private previewIcon(chat: Chat): void {
-    const icon = this.generated.get(chat)
-    if (!icon) return
+  private previewDesign(chat: Chat): void {
+    const design = this.generated.get(chat)
+    if (!design) return
     this.generated.delete(chat)
     const previous = currentTheme()
+    const preview = "theme" in design ? loadTheme(userTheme("", design.theme))
+      : { ...previous, icons: { ...previous.icons, [design.slot]: design.rows } }
     this.ask(
-      { kind: "icon", icon, previous },
-      { placeholder: t("Apply this icon?"), items: [choice("cancel", t("Cancel")), choice("apply", t("Apply"))] },
+      { kind: "design", design, previous },
+      { placeholder: "theme" in design ? t("Apply this theme?") : t("Apply this icon?"),
+        items: [choice("cancel", t("Cancel")), choice("apply", t("Apply"))] },
     )
-    applyTheme({ ...previous, icons: { ...previous.icons, [icon.slot]: icon.rows } })
+    applyTheme(preview)
   }
 
   private async saveIcon(icon: GeneratedIcon): Promise<void> {
@@ -1757,7 +1952,7 @@ export class Workbench {
     const value = this.settingsModel.state?.effective["workbench.colorTheme"]
     const name = typeof value === "string" ? value : DEFAULT_THEME
     if (name === this.themeName && !force) return
-    if (this.asking?.kind === "theme" || this.asking?.kind === "icon") return
+    if (this.asking?.kind === "theme" || this.asking?.kind === "design") return
     this.themeName = name
     // An extension may have changed its theme files.
     if (force) this.loadedThemes.clear()
@@ -1882,6 +2077,23 @@ export class Workbench {
     await this.openAt(current.path, line, column, column)
   }
 
+  /** Restored terminal slots have no process id until the user starts them. */
+  private terminalRemoved(id: number): void {
+    this.shellGroup.remove(id)
+    if (this.terminalFromChat) {
+      const next = this.shellGroup.current()
+      if (next) this.term.select(next.id)
+      else this.hidePanel()
+    }
+    const tab = this.sessions.chats.find(chat => chat.terminal?.id === id)
+    if (tab) {
+      this.layout.close(tab)
+      const active = this.agentsModel.terminal?.id
+      if (this.focus === "chat" && active !== undefined) this.term.select(active)
+    }
+    this.leaveEmptyTerminal()
+  }
+
   /** Return to the original conversation when a shell opened from + exits.
    * The editor keeps its existing empty-terminal prompt. */
   private leaveEmptyTerminal(): void {
@@ -1900,24 +2112,71 @@ export class Workbench {
   private async toggleTerminal(): Promise<void> {
     if (this.terminalFocused()) return this.hidePanel()
     const fromChat = this.atHome
-    if (!this.term.model.current()) await this.newTerminal()
-    else this.showPanel("terminal")
+    const entry = fromChat ? this.shellGroup.current() : this.term.model.current()
+    if (!entry) return this.newTerminal()
+    this.term.select(entry.id)
+    this.showPanel("terminal")
     this.terminalFromChat = fromChat
   }
 
   /** Terminal: Create New Terminal. */
   private async newTerminal(): Promise<void> {
-    this.term.guessWidth(this.atHome ? this.workspaceHeader.width : this.editor.width)
-    await this.term.create()
+    const fromChat = this.atHome
+    this.term.guessWidth(fromChat ? this.workspaceHeader.width : this.editor.width)
+    const entry = await this.term.create()
+    if (fromChat) this.shellGroup.attach(entry)
     this.showPanel("terminal")
+    this.terminalFromChat = fromChat
+  }
+
+  private async shellAction(id: string): Promise<void> {
+    if (!this.terminalFromChat) return
+    if (id === "new") return this.newTerminal()
+    if (id === "next" || id === "previous" || id === "rename" || id === "kill") return this.onTerminal(id)
+    if (id === "list") {
+      const current = this.shellGroup.current()
+      const actions = this.shellGroup.actions()
+      actions.push({ id: "new", label: t("Create New Terminal"), active: false },
+        { id: "rename", label: t("Rename the terminal"), active: false },
+        { id: "kill", label: t("Kill the Active Terminal Instance"), active: false })
+      const items = actions.map((action, i) => choice(String(i), action.label, action.active ? "✓" : ""))
+      return this.showPick(t("Terminal"), items, async index => {
+        const item = actions[index]
+        if ((item?.id === "rename" || item?.id === "kill") && current !== this.shellGroup.current()) return
+        if (item) await this.shellAction(item.id)
+      }, { header: true, selected: this.shellGroup.active })
+    }
+    const entry = this.shellGroup.find(Number(id))
+    if (!entry) return
+    this.shellGroup.select(entry.id)
+    this.term.select(entry.id)
+  }
+
+  private confirmCloseShell(id: number): void {
+    const entry = this.term.model.find(id)
+    if (!entry) return
+    this.showPick(t("Kill the Active Terminal Instance"), [choice("0", t("Cancel")), choice("1", t("Close tab"), entry.name)], async index => {
+      if (index === 1 && this.term.model.find(id) === entry) await this.term.close(id)
+    })
   }
 
   private async onTerminal(command: TerminalCommand): Promise<void> {
     switch (command) {
       case "kill":
+        if (this.terminalFromChat) {
+          const shell = this.shellGroup.current()
+          if (shell) this.confirmCloseShell(shell.id)
+          return
+        }
         return this.term.kill()
       case "next":
       case "previous":
+        if (this.terminalFromChat) {
+          this.shellGroup.next(command === "next" ? 1 : -1)
+          const shell = this.shellGroup.current()
+          if (shell) this.term.select(shell.id)
+          return
+        }
         this.showPanel("terminal")
         this.term.model.next(command === "next" ? 1 : -1)
         return
@@ -1928,7 +2187,7 @@ export class Workbench {
         if (!entry) return
         const typed = (text: string) =>
           choice(text, text.trim() || entry.ownName, text.trim() ? t("Rename the terminal") : t("Give the terminal its own name back"))
-        this.ask({ kind: "renameTerminal" }, { placeholder: t("Enter terminal name"), items: [], typed, typedFirst: true }, entry.name)
+        this.ask({ kind: "renameTerminal", id: entry.id }, { placeholder: t("Enter terminal name"), items: [], typed, typedFirst: true }, entry.name)
         return
       }
     }
@@ -2000,6 +2259,7 @@ export class Workbench {
 
   /** A key for the focused sidebar view. */
   private async onSidebarKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
+    if (this.chatBrowser && k.name === "escape") return this.focusChat()
     if (this.sidebarView === "explorer" && this.outlineFocus && this.outlineOpen) {
       const intent = this.outline.key(k)
       if (intent?.kind === "leave") this.focus = "editor"
@@ -2019,11 +2279,6 @@ export class Workbench {
     if (this.sidebarView === "scm") {
       const intent = this.scmModel.key(k)
       if (intent) await this.onScm(intent, confirm)
-      return
-    }
-    if (this.sidebarView === "settings") {
-      const intent = this.settingsModel.key(k)
-      if (intent) await this.onSettings(intent)
       return
     }
     if (this.sidebarView === "agents") {
@@ -2240,7 +2495,7 @@ export class Workbench {
     this.asking = null
     if (asking?.kind === "leave") asking.done(false)
     // The theme picker closed without a theme: back to the one before.
-    if (asking?.kind === "theme" || asking?.kind === "icon") applyTheme(asking.previous)
+    if (asking?.kind === "theme" || asking?.kind === "design") applyTheme(asking.previous)
   }
 
   /** Remote-SSH: Connect to Host...: a host of the SSH config, a recent
@@ -2336,6 +2591,8 @@ export class Workbench {
   /** Shows a terminal in the panel; with `focus`, it gets the keys. */
   revealTerminal(id: number, focus: boolean): void {
     if (!this.term.model.find(id)) return
+    if (!this.shellGroup.find(id)) this.terminalFromChat = false
+    else if (this.terminalFromChat) this.shellGroup.select(id)
     this.term.select(id)
     this.panelOpen = true
     this.panel.activeId = "terminal"
@@ -2441,16 +2698,23 @@ export class Workbench {
         if (preset) await this.installTheme(preset.id, themeTemplate(preset))
         return
       }
-      case "icon":
+      case "design":
         applyTheme(asking.previous)
-        if (item.id === "apply") await this.saveIcon(asking.icon)
+        if (item.id !== "apply") return
+        if ("theme" in asking.design) return this.installTheme(asking.design.theme.name, asking.design.theme)
+        await this.saveIcon(asking.design)
         return
       case "shortcuts":
         return this.recordKeys(item)
       case "record":
         return
-      case "renameTerminal":
-        return this.term.rename(item.id)
+      case "renameTerminal": {
+        const title = item.id.trim()
+        if (title && !isChatTitle(title)) return this.flash(t("Enter a single line of up to 256 characters."), true)
+        const tab = this.sessions.chats.find(chat => chat.terminal?.id === asking.id)
+        if (tab) tab.customTitle = title || undefined
+        return this.term.rename(title, asking.id)
+      }
       case "openExternal":
         return this.openExternal(asking.url, item.id)
       case "locale":
@@ -2471,64 +2735,226 @@ export class Workbench {
     }
   }
 
+  private focusChat(): void {
+    if (this.agentsModel.terminal) {
+      const chat = this.sessions.chats.find(tab => !tab.terminal)
+      if (chat) return this.activateChat(chat)
+      this.startChat(this.agentsModel.providerId, true)
+    }
+    this.focus = "chat"
+  }
+
   private activateChat(chat: Chat): void {
-    if (this.otherChat === chat) {
-      this.otherChat = this.agentsModel
-      this.focusRight = !this.focusRight
-    }
-    this.sessions.active = chat
+    this.layout.select(chat)
     this.focus = "chat"
-    this.previewIcon(chat)
+    this.previewDesign(chat)
   }
 
-  private singleChat(): void {
-    this.otherChat = undefined
-    this.splitAxis = undefined
-    this.focusRight = false
+  private get inputSource() {
+    if (this.remote) return undefined
+    return this.options.switchInputSource ?? (process.platform === "darwin" ? switchInputSource : undefined)
   }
 
-  private splitChat(direction?: "left" | "right" | "up" | "down"): void {
-    this.focus = "chat"
-    const before = direction === "left" || direction === "up"
-    if (this.otherChat) {
-      if (!direction) return
-      // Move the other conversation around the focused chat, keeping both drafts.
-      this.focusRight = before
-    } else {
-      const current = this.agentsModel
-      const next = this.sessions.chats.find(chat => chat !== current)
-      if (next) this.sessions.active = next
-      else this.startChat(current.providerId, true)
-      this.otherChat = current
-      this.focusRight = !before
+  private async changeInputSource(): Promise<void> {
+    const result = await this.inputSource?.()
+    if (result === "missing") this.flash(t("Add Korean and English in macOS Keyboard settings."), true)
+    else if (result === "failed") this.flash(t("Unable to switch the input source."), true)
+    else if (result) this.flash(result === "ko" ? "한글" : "ABC", false)
+  }
+
+  private async updateAppearance(edit: (user: Partial<typeof chatDefaults>) => void): Promise<void> {
+    if (this.remote) return
+    const user = parseAppearance(this.settingsModel.state?.user?.values[APPEARANCE_KEY])
+    edit(user)
+    await this.setSetting("user", APPEARANCE_KEY, Object.keys(user).length ? user : null)
+  }
+
+  private toggleDock(): Promise<void> {
+    const enabled = this.appearance.toolbar === "dock"
+    return this.updateAppearance(user => {
+      if (enabled) {
+        if (user.sidebarPosition) user.toolbar = user.sidebarPosition
+        else if (appearance().toolbar === "dock") user.toolbar = "top"
+        else delete user.toolbar
+        delete user.sidebarPosition
+      } else {
+        if (user.toolbar && user.toolbar !== "dock") user.sidebarPosition = user.toolbar
+        user.toolbar = "dock"
+      }
+    })
+  }
+
+  private dockMenu(): void {
+    const current = this.appearance
+    const user = parseAppearance(this.settingsModel.state?.user?.values[APPEARANCE_KEY])
+    const alignment = { left: t("Left"), center: t("Center"), right: t("Right") }
+    const option = <K extends "dockSize" | "dockGap" | "dockAlign">(
+      field: K, label: string, values: readonly (typeof chatDefaults)[K][], display: (value: (typeof chatDefaults)[K]) => string,
+    ) => ({
+      label, keys: display(current[field]), run: () => {
+        const items = [choice("0", t("Default")), ...values.map((value, i) => choice(String(i + 1), display(value)))]
+        this.showPick(label, items, async index => {
+          await this.updateAppearance(settings => {
+            if (index === 0) delete settings[field]
+            else settings[field] = values[index - 1]
+          })
+          this.dockMenu()
+        }, { selected: values.findIndex(value => value === user[field]) + 1 })
+      },
+    })
+    pickMenu(this.menuHost, t("Dock"), [
+      { label: current.toolbar === "dock" ? t("Disable Dock") : t("Enable Dock"), run: async () => {
+        await this.toggleDock()
+        this.dockMenu()
+      } },
+      option("dockSize", t("Icon Size"), [2, 3, 4], value => String(value ?? current.iconSize)),
+      option("dockGap", t("Icon Spacing"), [0, 1, 2, 3, 4, 5], value => String(value ?? current.iconGap)),
+      option("dockAlign", t("Alignment"), ["left", "center", "right"], value => alignment[value ?? "center"]),
+    ])
+  }
+
+  private fontMenu(): void {
+    const current = this.appearance
+    const overrides = parseAppearance(this.settingsModel.state?.effective[APPEARANCE_KEY])
+    const save = async (family?: string, scale?: number) => {
+      const settings = { ...overrides }
+      if (family) settings.fontFamily = family
+      else delete settings.fontFamily
+      if (scale !== undefined) settings.fontScale = scale
+      else delete settings.fontScale
+      await this.setSetting("user", APPEARANCE_KEY, Object.keys(settings).length ? settings : null)
     }
-    this.splitAxis = !direction ? undefined : direction === "up" || direction === "down" ? "column" : "row"
+    pickMenu(this.menuHost, t("Font"), [
+      { label: t("Font Family"), keys: current.fontFamily, run: () => {
+        const names = workspaceFonts()
+        this.showPick(t("Font Family"), [
+          { ...choice("0", t("Use Theme Font")), fontPreview: { family: currentTheme().appearance?.fontFamily, scale: current.fontScale } },
+          ...names.map((name, i) => ({ ...choice(String(i + 1), name), fontPreview: { family: name, scale: current.fontScale } })),
+        ],
+          async i => save(names[i - 1], overrides.fontScale), { selected: names.indexOf(current.fontFamily ?? "") + 1 })
+      } },
+      { label: t("Font Size"), keys: (current.fontScale ?? 100) + "%", run: () => {
+        const sizes = [85, 90, 95, 100, 105, 110, 115, 120]
+        const value = current.fontScale ?? 100
+        if (!sizes.includes(value)) sizes.push(value)
+        sizes.sort((a, b) => a - b)
+        this.showPick(t("Font Size"), sizes.map((size, index) => ({ ...choice(String(index), size + "%"), fontPreview: { family: current.fontFamily, scale: size } })),
+          async i => save(overrides.fontFamily, sizes[i]), { selected: sizes.indexOf(value) })
+      } },
+      { label: t("Use Theme Font"), run: () => save() },
+    ])
   }
 
-  private splitMenu(): void {
+  private restoreLayout(layout: SavedLayout, onStartup = false): void {
+    this.sessions.restore(layout.tabs, layout.active,
+      id => id === "codex" || id === "claude" ? this.accounts?.active(id) : undefined)
+    this.layout.tree = layout.tree
+    this.detailsOpen = layout.details
+    this.detailsFocused = false
+    if (!onStartup || this.atHome) this.focus = layout.view
+  }
+
+  private splitChat(direction: SplitDirection | "auto" = "auto"): void {
+    this.focus = "chat"
+    this.layout.divide(direction, () => this.startChat(this.agentsModel.providerId, true, true))
+  }
+
+  /** Move the shell opened from + into the tree without restarting its process. */
+  private dockTerminal(): void {
+    if (!this.terminalFromChat || !this.terminalFocused()) return
+    const id = this.term.model.current()?.id
+    if (id === undefined) return
+    const existing = this.sessions.chats.find(tab => tab.terminal?.id === id)
+    if (existing) this.activateChat(existing)
+    else {
+      this.startChat(this.agentsModel.providerId, true)
+      this.agentsModel.terminal = { id }
+      const entry = this.term.model.find(id)
+      if (entry && entry.name !== entry.ownName && isChatTitle(entry.name)) this.agentsModel.customTitle = entry.name
+    }
+    this.shellGroup.remove(id)
+    this.hidePanel()
+    this.focus = "chat"
+  }
+
+  private async splitTerminal(direction: SplitDirection | "auto" = "auto"): Promise<void> {
+    if (splitTabs(this.layout.tree).length >= MAX_PANES) return
+    this.dockTerminal()
+    const entry = await this.term.create()
+    try {
+      this.layout.divide(direction, () => {
+        this.startChat(this.agentsModel.providerId, true, true)
+        this.agentsModel.terminal = { id: entry.id }
+      }, true)
+      this.focus = "chat"
+    } catch (error) {
+      await this.term.close(entry.id)
+      throw error
+    }
+  }
+
+  private splitMenu(add?: "chat" | "terminal"): void {
+    const shell = this.terminalFromChat || !!this.agentsModel.terminal
+    const terminal = add === "terminal" || (!add && shell)
+    const moving = this.layout.split && !add && !this.terminalFromChat
+    const space = splitTabs(this.layout.tree).length < MAX_PANES
     const directions = [
       ["left", "←  " + t("Left")], ["right", "→  " + t("Right")],
       ["up", "↑  " + t("Up")], ["down", "↓  " + t("Down")],
     ] as const
-    const items = directions.map(([, title], i) => choice(String(i), title))
-    if (this.otherChat) items.push(choice(String(items.length), "▣  " + t("Single View")))
-    this.showPick(t("Split Chat"), items, async index => {
-      const item = directions[index]
-      if (item) this.splitChat(item[0])
-      else if (this.otherChat && index === directions.length) await this.workspaceAction("unsplit")
+    const items: [string, () => void | Promise<void>][] = directions.map(([direction, title]) => [
+      title, () => {
+        if (moving) {
+          this.focus = "chat"
+          return this.layout.move(direction)
+        }
+        if (terminal) return this.splitTerminal(direction)
+        this.dockTerminal()
+        this.splitChat(direction)
+      },
+    ])
+    if (moving) {
+      items.push(["▣  " + t("Single View"), () => this.workspaceAction("unsplit")])
+      if (space) items.push([t("Add Pane"), () => this.splitMenu("chat")])
+      items.push([t("Split Ratio"), () => {
+        const branch = parentSplit(this.layout.tree, this.agentsModel.layoutId)
+        if (!branch) return
+        const ratios = [20, 30, 40, 50, 60, 70, 80]
+        if (!ratios.includes(branch.ratio)) {
+          ratios.push(branch.ratio)
+          ratios.sort((a, b) => a - b)
+        }
+        this.showPick(t("Split Ratio"), ratios.map((r, index) => choice(String(index), r + "% / " + (100 - r) + "%")), async i => {
+          this.layout.tree = resizeSplit(this.layout.tree, branch, ratios[i]!)
+        }, { header: true, selected: ratios.indexOf(branch.ratio) })
+      }])
+    }
+    if (!add && space) {
+      if (!moving && shell) items.push([t("New Chat"), () => this.splitMenu("chat")])
+      if (moving || !shell) items.push([">_  " + t("Terminal"), () => this.splitMenu("terminal")])
+    }
+    if (!add && !this.remote) items.push([t("Layouts"), () => this.workspaceAction("layouts")])
+    this.showPick(terminal && !moving ? t("Terminal") : add ? t("Add Pane") : t("Split Chat"), items.map(([title], i) => choice(String(i), title)), async index => {
+      await items[index]?.[1]()
     }, { header: true, selected: 1 })
   }
 
   private closeChat(): void {
+    if (this.terminalFromChat) {
+      const shell = this.shellGroup.current()
+      if (shell) this.confirmCloseShell(shell.id)
+      return
+    }
     const chat = this.agentsModel
     if (chat.running) return this.flash(t("Wait for the agent to finish."), false)
     const close = () => {
-      if (!this.sessions.close(chat)) return
-      if (this.otherChat) this.sessions.active = this.otherChat
-      this.singleChat()
+      if (this.voice.chat === chat) this.voice.cancel()
+      this.layout.close(chat)
       this.focus = "chat"
     }
-    if (!chat.entries.length && !chat.input.text) return close()
+    const id = chat.terminal?.id
+    if (id !== undefined && this.term.model.find(id)) return this.confirmCloseShell(id)
+    if (!chat.entries.length && !chat.hasDraft) return close()
     this.showPick(t("Close this chat and discard its draft?"), [choice("0", t("Cancel")), choice("1", t("Close tab"))], async index => {
       if (index === 1) close()
     })
@@ -2538,11 +2964,13 @@ export class Workbench {
     const items: [WorkspaceAction, string][] = [
       ["new", t("New Chat")], ["chats", t("Chats")],
       ["splitMenu", "◫  " + t("Split Chat") + "…"],
-      ["nextChat", t("Next Tab")], ["previousChat", t("Previous Tab")],
-      ["closeChat", t("Close tab")],
+      ["nextChat", this.terminalFromChat ? t("Focus Next Terminal") : t("Next Tab")],
+      ["previousChat", this.terminalFromChat ? t("Focus Previous Terminal") : t("Previous Tab")],
+      [this.terminalFromChat ? "renameShell" : "renameChat", this.terminalFromChat || this.agentsModel.terminal ? t("Rename the terminal") : t("Rename Chat")],
+      ["closeChat", this.terminalFromChat ? t("Kill the Active Terminal Instance") : t("Close tab")],
     ]
-    if (this.otherChat) {
-      const stacked = this.rightChat.visible ? this.rightChat.y > this.chat.y : this.splitAxis === "column"
+    if (this.layout.split) {
+      const stacked = this.panes.stacked
       items.splice(3, 0, ["unsplit", t("Single View")],
         ["focusLeft", stacked ? "↑  " + t("Up") : "←  " + t("Left")],
         ["focusRight", stacked ? "↓  " + t("Down") : "→  " + t("Right")])
@@ -2553,10 +2981,67 @@ export class Workbench {
     }, { header: true })
   }
 
-  private startChat(provider = this.agentsModel.providerId, force = false): void {
+  private startChat(provider = this.agentsModel.providerId, force = false, dividing = false): void {
+    const previous = this.agentsModel
     const account = provider === "codex" || provider === "claude" ? this.accounts?.active(provider) : undefined
     this.sessions.start(provider, account, force)
-    if (this.otherChat && !this.sessions.chats.includes(this.otherChat)) this.singleChat()
+    if (!dividing) this.layout.started(previous)
+  }
+
+  private selectChatProvider(provider: string): void {
+    if (this.agentsModel.terminal) return this.startChat(provider)
+    if (provider === this.agentsModel.providerId) return
+    const account = provider === "codex" || provider === "claude" ? this.accounts?.active(provider) : undefined
+    this.sessions.switchProvider(provider, account)
+  }
+
+  private completeSlash(chat: Chat): void {
+    const query = chat.input.text
+    if (!query.startsWith("/") || /^\/(?:parallel|orchestrate)\s/i.test(query)) return this.closeComposerMenu()
+    this.slashChat = chat
+    this.composerSource = "chat"
+    const matches = slashItems(query, !!this.remote)
+    this.composerOverlay.visible = matches.length > 0
+    if (!matches.length) return this.composerMenu.close()
+    this.composerMenu.open("", matches, async index => {
+      const command = matches[index]
+      if (!command || this.agentsModel !== chat || chat.input.text !== query) return
+      chat.input.set("")
+      await this.workspaceAction(command.action)
+    })
+  }
+
+  private closeComposerMenu(): void {
+    this.slashChat = undefined
+    this.composerOverlay.visible = this.modelPicker.visible = false
+    this.composerMenu.close()
+  }
+
+  private contextWindow(chat: Chat): number | undefined {
+    if (this.remote || chat.providerId !== "codex" || !chat.options.model) return
+    if (chat.contextUsage && !chat.contextUsage.turnOnly) return
+    let home: string | undefined
+    if (chat.accountId) {
+      // A missing or removed profile must never inherit the system catalog.
+      try {
+        home = this.accounts?.directory(chat.accountId)
+      } catch {
+        return
+      }
+      if (!home) return
+    }
+    return modelChoices("codex", home).find(model => model.id === chat.options.model)?.contextWindow
+  }
+
+  private inlineMenu(source: WorkspaceAction) {
+    return {
+      pick: (title: string, items: PickerItem[], accept: (index: number) => Promise<void>) => {
+        this.composerSource = source
+        this.composerMenu.open(title, items, accept)
+        this.composerOverlay.visible = true
+      },
+      input: this.menuHost.input,
+    }
   }
 
   private get menuHost() {
@@ -2566,8 +3051,18 @@ export class Workbench {
     }
   }
 
+  private projectChatSummaries(path: string) {
+    if (this.remote) return []
+    const sessions = this.options.projectChats?.get(path)
+    if (sessions) return sessions.chats.filter(chat => chat.hasContent || chat.terminal).map(chat => ({
+      layoutId: chat.layoutId, providerId: chat.providerId, title: chat.sidebarTitle(), terminal: !!chat.terminal,
+    }))
+    const settings = this.settingsModel.state?.user?.path
+    return settings ? new ChatHistory(settings, path).summaries() : []
+  }
+
   private chatCount(path: string): number {
-    return this.options.projectChats?.get(path)?.chats.filter(chat => chat.entries.length || chat.input.text).length ?? 0
+    return this.options.projectChats?.get(path)?.chats.filter(chat => chat.hasContent).length ?? 0
   }
 
   private loadProjects(): void {
@@ -2575,11 +3070,11 @@ export class Workbench {
     this.project = this.recentProjects.find(p => p.path === this.root)
   }
 
-  private switchProject(path: string): void {
+  private switchProject(path: string, chatId?: string): void {
     if (this.remote) return
     if (this.sessions.running) return this.flash(t("Wait for the agent to finish."), false)
     if (path === this.root) this.focus = "chat"
-    else if (projectPath(path) === path) this.leave({ kind: "local", path })
+    else if (projectPath(path) === path) this.leave({ kind: "local", path, ...(chatId ? { chatId } : {}) })
     else this.flash(t("{0} not found", path), true)
   }
 
@@ -2696,46 +3191,113 @@ export class Workbench {
     }
   }
 
+  private renameChat(chat: Chat): void {
+    if (!this.sessions.chats.includes(chat)) return
+    this.closePicker()
+    const prompt = chat.terminal ? t("Rename the terminal") : t("Rename Chat")
+    const value = chat.customTitle ?? (chat.entries.length ? chat.title() : "")
+    this.picker.showInput({ title: null, prompt, placeholder: prompt, value, password: false, message: null })
+    this.picker.input.selectFrom(0)
+    this.pickDone = answer => {
+      if (typeof answer !== "string" || !this.sessions.chats.includes(chat)) return
+      const title = answer.trim()
+      if (!title || title === value) return
+      if (!isChatTitle(title)) return this.flash(t("Enter a single line of up to 256 characters."), true)
+      chat.customTitle = title
+      if (chat.terminal?.id !== undefined) this.term.rename(title, chat.terminal.id)
+    }
+  }
+
+  private copyMessage(text: string): void {
+    if (!text) return
+    this.clipboard.write(text)
+    this.clip = { text, linewise: false }
+    this.flash(t("Copied"), false)
+  }
+
   private async workspaceAction(action: WorkspaceAction): Promise<void> {
     this.lang.closeAll()
-    this.detailsFocused = false
+    if (action !== "settings") this.detailsFocused = false
     this.usageDetails.visible = false
     if (action instanceof Chat) return this.activateChat(action)
     if (typeof action === "object") {
-      if ("projectPath" in action) return this.switchProject(action.projectPath)
+      if ("openFile" in action) {
+        const file = action.openFile
+        if (!file.external) return this.workspaceMarkdown.openFile(file.path, file.line)
+        const target = resolveLink(file.path, join(this.root, ".vstui-chat.md"), this.root)
+        if (target.kind === "external") this.askExternal(target.url)
+        return
+      }
+      if ("openPicture" in action) return this.workspaceMarkdown.openPicture(action.openPicture)
+      if ("openSvg" in action) return this.workspaceMarkdown.openSvg(action.openSvg)
+      if ("message" in action) {
+        const chat = this.agentsModel
+        const entry = action.entry
+        if ((entry.kind !== "user" && entry.kind !== "agent") || !chat.entries.includes(entry)) return
+        const selected = chat.selection.active ? chat.selection.selected(chat.transcript(), entry) : ""
+        if (action.message === "copy") return this.copyMessage(selected || entry.text)
+        const value = (selected || entry.text).trimEnd()
+        const draft = chat.input.text
+        chat.input.set(draft ? draft + "\n" + value : value)
+        chat.selection.clear()
+        this.focus = "chat"
+        return
+      }
+      if ("renameChat" in action) return this.renameChat(action.renameChat)
+      if ("projectPath" in action) {
+        if (!action.toggle) return this.switchProject(action.projectPath, action.chatId)
+        this.detailsFocused = true
+        return this.details.toggleProject(action.projectPath)
+      }
       const entry = this.usageBar.usage.find(row => row.name === action.usageProvider)
       if (!entry) return
       const account = entry.accountId ? this.accounts?.list().find(row => row.id === entry.accountId) : undefined
       return this.usageDetails.show(entry.name, account?.label ?? t("System default"), entry.accountId, this.usageItems)
     }
     switch (action) {
+      case "paneTerminal": {
+        const pane = this.agentsModel.terminal
+        if (!pane) return
+        if (pane.id === undefined || !this.term.model.find(pane.id)) {
+          pane.id = (await this.term.create()).id
+          if (this.agentsModel.customTitle) this.term.rename(this.agentsModel.customTitle, pane.id)
+        }
+        this.term.select(pane.id)
+        this.focus = "chat"
+        return
+      }
       case "terminal":
         return this.toggleTerminal()
       case "addTab":
-        return this.showPick(t("Open"), [choice("0", t("New Chat")), choice("1", t("Terminal"))], async index => {
+        return this.showPick(t("Open"), [choice("0", t("New Chat")), choice("1", t("Terminal")), choice("2", t("Markdown"))], async index => {
           if (index === 0) return this.workspaceAction("new")
-          if (index === 1) {
-            await this.newTerminal()
-            this.terminalFromChat = true
-          }
+          if (index === 2) return this.workspaceAction("markdown")
+          if (index === 1) return this.newTerminal()
         }, { header: true })
       case "tabs":
         return this.tabMenu()
+      case "layouts":
+        return this.layout.menu(this.menuHost, this.detailsOpen, layout => this.restoreLayout(layout))
       case "splitMenu":
         return this.splitMenu()
       case "split":
-        return this.splitChat()
+        return this.terminalFromChat || this.agentsModel.terminal ? this.splitTerminal() : this.splitChat()
       case "unsplit":
         this.focus = "chat"
-        return this.singleChat()
+        return this.layout.single()
       case "focusLeft":
-      case "focusRight":
-        if (this.otherChat && this.focusRight !== (action === "focusRight")) this.activateChat(this.otherChat)
+      case "focusRight": {
+        const tabs = splitTabs(this.layout.tree)
+        const id = action === "focusLeft" ? tabs[0] : tabs.at(-1)
+        const chat = this.sessions.chats.find(tab => tab.layoutId === id)
+        if (chat) this.activateChat(chat)
         return
+      }
       case "closeChat":
         return this.closeChat()
       case "nextChat":
       case "previousChat": {
+        if (this.terminalFromChat) return this.onTerminal(action === "nextChat" ? "next" : "previous")
         const active = this.agentsModel
         this.sessions.cycle(action === "nextChat" ? 1 : -1)
         const target = this.agentsModel
@@ -2743,49 +3305,70 @@ export class Workbench {
         return this.activateChat(target)
       }
       case "settings":
-        if (!this.atHome) this.focus = "chat"
         this.workspaceSettings.open()
         return
       case "menu": {
         const items: [WorkspaceAction, string, string][] = [
           ["git", t("Git") + "  ·  " + t("Changes"), "Ctrl+G"],
           ["provider", t("Agents"), "Ctrl+U"],
+          ["host", t("Host"), this.remote?.host ?? t("Local Machine")],
           ["new", t("New Chat"), "Ctrl+N"],
           ["chats", t("Chats"), "Ctrl+R"],
           ["chat", t("Chat"), "Ctrl+L"],
           ["settings", t("Settings"), "Ctrl+,"],
-          ["customize", t("Customize Chat"), ""],
           ["theme", t("Color Theme"), ""],
           ["tabs", t("Tabs"), ""],
-          this.otherChat ? ["unsplit", t("Single View"), ""] : ["split", t("Split Chat"), ""],
+          this.layout.split ? ["unsplit", t("Single View"), ""] : ["split", t("Split Chat"), ""],
+          ["markdown", t("Markdown"), ""],
           ["files", t("Open File"), "Ctrl+P"],
+          ["tree", t("Explorer"), keyLabelOf(this.bindings, "workbench.view.explorer") ?? ""],
+          ["search", t("Search"), keyLabelOf(this.bindings, "workbench.view.search") ?? ""],
           ["editor", t("Editor"), "Ctrl+1"],
           ["commands", t("Commands"), "Ctrl+Shift+P"],
         ]
         if (!this.remote) {
-          items.splice(10, 0, ["projects", t("Projects"), ""], ["accounts", t("Provider Accounts"), ""],
+          items.splice(7, 0, ["themeColors", t("Theme Colors"), ""])
+          items.splice(11, 0, ["projects", t("Projects"), ""], ["accounts", t("Provider Accounts"), ""],
             ["themePresets", t("Theme Presets"), ""], ["themeJson", t("Theme JSON"), ""],
             ["agentIcon", t("Create Icon with Agent"), ""], ["computerUse", "Computer Use", ""])
           items.push(["details", this.detailsOpen ? t("Hide Sidebar") : t("Show Sidebar"), "Ctrl+B"])
           items.push(["refreshUsage", t("Usage") + "  ·  " + t("Refresh"), ""])
+          items.push(["dock", "Dock", this.appearance.toolbar === "dock" ? t("Enabled") : t("Disabled")])
+          if (this.inputSource) items.push(["inputSource", t("Switch Korean / English"), "Ctrl+Space"])
+          items.push(["layouts", t("Layouts"), ""], ["agentTheme", t("Create Theme with Agent"), ""])
+        }
+        if (!this.agentsModel.terminal) {
+          items.push(["images", t("Attachments"), ""])
+          items.push(["modelOptions", t("Model Options"), ""])
+          if (this.agentsModel.providerId !== "custom") items.push(["approval", t("Approval"), ""])
+          items.push(["chatContext", t("Context"), ""], ["voice", t("Voice Input"), ""])
         }
         if (this.agentsModel.entries.some((e) => e.kind === "tool")) items.push(["tools", t("Output"), ""])
+        items.push(["quit", t("Quit"), keyLabelOf(this.bindings, "workbench.action.quit") ?? ""])
         return this.showPick(t("Menu"), items.map(([, label, keys], i) => ({ ...choice(String(i), label), keys })), async (i) => {
           const selected = items[i]
           if (selected) await this.workspaceAction(selected[0])
         })
       }
-      case "customize":
-        this.focus = "chat"
-        this.customize.open(this.appearance, this.settingsModel.state?.effective[APPEARANCE_KEY])
-        return
+      case "dock":
+        return this.toggleDock()
+      case "quit":
+        return this.quit(null)
       case "details":
-        if (!this.atHome) this.focus = "chat"
+        if (!this.atHome || this.chatBrowser) this.focus = "chat"
         if (this.renderer.width < 56) return this.openProjects()
-        this.detailsOpen = !this.detailsOpen
+        this.detailsOpen = !!this.chatBrowser || !this.detailsOpen
         if (this.detailsOpen) this.loadProjects()
         this.detailsFocused = this.detailsOpen
         return
+      case "host":
+        return this.showPick(t("Host"), [
+          choice("0", t("Local Machine"), this.remote ? t("Close Remote Connection") : t("Active")),
+          choice("1", t("Remote-SSH"), this.remote?.host ?? t("Connect to Host...")),
+        ], async index => {
+          if (index === 1) return this.remoteMenu()
+          if (this.remote) return this.remoteClose()
+        })
       case "projects":
         return this.openProjects()
       case "accounts":
@@ -2798,13 +3381,17 @@ export class Workbench {
           ...this.menuHost,
           flash: (message, error) => this.flash(message, error),
           attach: (text) => {
-            this.focus = "chat"
+            this.focusChat()
             const input = this.agentsModel.input
             input.insert((input.text ? " " : "") + text)
           },
         })
       case "themePresets":
         return this.selectPreset()
+      case "themeColors":
+        return this.selectPreset(true)
+      case "agentTheme":
+        return this.createTheme()
       case "agentIcon":
         return this.createIcon()
       case "themeJson":
@@ -2812,13 +3399,13 @@ export class Workbench {
       case "theme":
         return this.selectTheme()
       case "tools":
+        this.agentsModel.selection.clear()
         this.agentsModel.showTools = !this.agentsModel.showTools
         return
       case "commands":
         return this.openPalette()
       case "chat":
-        this.focus = "chat"
-        return
+        return this.focusChat()
       case "git": {
         this.focus = "git"
         await this.refreshScm()
@@ -2831,42 +3418,122 @@ export class Workbench {
         }
         return
       }
+      case "copyReply": {
+        const reply = this.agentsModel.entries.findLast(entry => entry.kind === "agent")
+        if (!reply) return this.flash(t("No reply to copy."), false)
+        return this.copyMessage(reply.text)
+      }
+      case "clearChat": {
+        const chat = this.agentsModel
+        if (chat.running || chat.voiceLabel) return this.flash(t("Wait for the agent to finish."), false)
+        if (!chat.hasContent) return
+        const account = chat.accountId ? { id: chat.accountId, label: chat.accountLabel ?? "" } : undefined
+        this.sessions.start(chat.providerId, account, true)
+        this.agentsModel.options = { ...chat.options }
+        this.layout.started(chat)
+        this.focus = "chat"
+        return
+      }
+      case "parallel":
+      case "orchestrate":
+        this.agentsModel.input.set("/" + action + " ")
+        this.flash(t("Enter a goal or separate tasks with |."), false)
+        return
+      case "compactChat": {
+        const chat = this.agentsModel
+        if (this.sessions.running || chat.voiceLabel) return this.flash(t("Wait for the agent to finish."), false)
+        const context = chatContext(chat)
+        const prompt = context.compactPrompt(chat.entries)
+        if (!prompt) return this.flash(context.summary().count
+          ? t("Enable Restored Messages in {0} first.", t("Settings") + " → " + t("Context"))
+          : t("No messages to summarize."), false)
+        return this.agentsSend(prompt, "compact")
+      }
       case "new":
         this.startChat(this.agentsModel.providerId, true)
         this.focus = "chat"
         return
       case "provider": {
         const ids = this.sessions.providers()
-        const items = ids.map((id, i) => choice(String(i), this.sessions.name(id), id === this.agentsModel.providerId ? t("Active") : t("New Chat")))
-        if (this.accounts) items.push(choice(String(ids.length), t("Provider Accounts")))
+        const items: PickerItem[] = ids.map((id, i) => ({
+          ...choice(String(i), this.sessions.name(id), this.agentsModel.terminal ? t("New Chat") : id === this.agentsModel.providerId ? t("Active") : ""),
+          agentIcon: id === "codex" || id === "claude" ? id : "custom",
+        }))
+        if (this.accounts) items.push({ ...choice(String(ids.length), t("Provider Accounts")), agentIcon: "accounts" })
         return this.showPick(t("Agents"), items, async (i) => {
           const id = ids[i]
-          if (id && id !== this.agentsModel.providerId) this.startChat(id)
+          if (id) this.selectChatProvider(id)
           if (!id && this.accounts) return this.openAccounts()
           this.focus = "chat"
         }, { selected: ids.indexOf(this.agentsModel.providerId) })
       }
+      case "renameShell":
+        return this.onTerminal("rename")
+      case "renameChat":
+        return this.renameChat(this.agentsModel)
       case "chats": {
         const chats = this.sessions.chats
-        const items = chats.map((chat, i) => choice(String(i), chat.title(), (chat.running ? "● " : "") + chat.provider))
+        const items = chats.map((chat, i) => ({
+          ...choice(String(i), chat.title(), (chat.running ? "● " : "") + chat.provider),
+          rename: () => this.input(async () => this.renameChat(chat)),
+        }))
         return this.showPick(t("Chats"), items, async (i) => {
           const chat = chats[i]
           if (chat) await this.workspaceAction(chat)
         }, { selected: chats.indexOf(this.agentsModel) })
       }
+      case "markdown":
+        return this.workspaceMarkdown.pick(this.menuHost)
       case "files":
         return this.openPicker("")
+      case "tree":
+        return this.showView("explorer")
+      case "search":
+        return this.showView("search")
       case "editor":
         this.focus = "editor"
         this.reviewing = false
         return
+      case "modelOptions": {
+        const chat = this.agentsModel
+        if (chat.terminal) return
+        const account = chat.providerId === "codex" ? chat.accountId : this.accounts?.active("codex")?.id
+        const home = this.remote ? null : account ? this.accounts?.directory(account) : undefined
+        this.composerSource = "modelOptions"
+        this.modelPicker.open(this.sessions.providers(), chat.providerId, chat.options, home)
+        this.composerOverlay.visible = true
+        return
+      }
+      case "approval": {
+        const chat = this.agentsModel
+        if (chat.terminal || chat.providerId === "custom") return
+        const settings = this.settingsModel.state?.user?.values
+        const unsafe = chat.providerId === "codex" ? settings?.["agents.codex.sandbox"] === "danger-full-access"
+          : settings?.["agents.claude.permissionMode"] === "bypassPermissions"
+        return approvalMenu(this.inlineMenu("approval"), chat.providerId, chat.options, options => { chat.options = options }, unsafe)
+      }
+      case "inputSource":
+        return this.changeInputSource()
+      case "voice":
+        if (!this.agentsModel.terminal) return this.voice.toggle(this.agentsModel)
+        return
+      case "chatContext": {
+        if (this.agentsModel.terminal) return
+        this.composerSource = "chatContext"
+        this.composerMenu.openContext(this.agentsModel, this.contextWindow(this.agentsModel))
+        this.composerOverlay.visible = true
+        return
+      }
+      case "images":
+        if (this.agentsModel.terminal) return
+        return imageMenu(this.inlineMenu("images"), this.agentsModel.images, this.remote ? process.cwd() : this.root, this.agentsModel.files)
       case "send": {
-        const prompt = this.agentsModel.input.text.trim()
+        const prompt = this.agentsModel.draftPrompt()
         if (prompt) await this.agentsSend(prompt)
         return
       }
       case "stop":
-        if (this.agentsModel.running) await this.rpc.call("agents/stop", {})
+        if (this.agentsModel.running) await this.stopAgentGroup()
         return
     }
   }
@@ -2880,16 +3547,35 @@ export class Workbench {
       case "send":
         return this.agentsSend(intent.prompt)
       case "stop":
-        await this.rpc.call("agents/stop", {})
+        await this.stopAgentGroup()
         return
     }
   }
 
+  private async stopAgentGroup(): Promise<void> {
+    this.team?.cancel()
+    await this.rpc.call("agents/stop", {})
+  }
+
   /** Sends a prompt with the active editor; the server refuses it while a
    * turn runs, and the prompt stays in the input. */
-  private async agentsSend(prompt: string, icon?: IconSlot): Promise<void> {
-    const tab = icon ? null : this.activeTab()
+  private async agentsSend(prompt: string, slot?: IconSlot | "theme" | "compact", confirmed = false): Promise<void> {
+    const tab = slot ? null : this.activeTab()
     const chat = this.agentsModel
+    if (chat.terminal || !prompt.trim()) return
+    if (this.voice.chat === chat) return this.voice.stop()
+    const plan = slot ? undefined : teamPlan(prompt)
+    if (plan) {
+      if (this.sessions.running) return this.flash(t("Wait for the agent to finish."), false)
+      if (chat.providerId === "custom") return this.flash(t("Workers require Claude Code or Codex."), true)
+      if (chat.images.count || chat.files.count) return this.flash(t("Remove attachments before starting workers."), true)
+    }
+    if (!slot && chat.images.count && chat.providerId === "custom") return this.flash(t("Images require Claude Code or Codex."), true)
+    if (!slot && !confirmed && chat.files.count) {
+      return chat.files.confirm(this.menuHost, async () => {
+        if (chat === this.agentsModel) await this.agentsSend(prompt, undefined, true)
+      })
+    }
     // Never silently re-route an older chat to the system login after removal.
     if (chat.accountId) {
       if (!this.accounts?.list().some(a => a.id === chat.accountId && a.provider === chat.providerId)) {
@@ -2897,21 +3583,57 @@ export class Workbench {
       }
       this.accounts.directory(chat.accountId)
     }
-    const result = await this.rpc.call("agents/send", {
-      accountId: chat.accountId,
-      prompt: icon ? iconPrompt(icon, prompt) : prompt,
-      bufferId: tab?.bufferId ?? null, chatId: chat.id, provider: chat.providerId,
+    const choices = plan && !plan.synthesize ? { ...chat.options, approval: undefined } : chat.options
+    return confirmAgentOptions(this.menuHost, chat.providerId, choices, async (options: AgentOptions) => {
+      if (this.destroyed || chat !== this.agentsModel) return
+      if (plan) {
+        const team = new AgentTeam(this.rpc, chat, plan, options)
+        await team.start(prompt)
+        this.team = team
+        this.startAgentsTimer()
+        return
+      }
+      const context = chatContext(chat)
+      const result = await this.rpc.call("agents/send", {
+        accountId: chat.accountId,
+        options: Object.keys(options).length ? options : undefined,
+        images: slot ? undefined : await chat.images.payload(),
+        prompt: slot === "theme" ? themePrompt(prompt, currentTheme().type === "light" ? "light" : "dark")
+          : slot === "compact" ? prompt
+          : slot ? iconPrompt(slot, prompt) : context.prompt(await chat.files.prompt(prompt)),
+        bufferId: context.includeFile && this.settingsModel.state?.effective["agents.includeActiveFile"] !== false ? tab?.bufferId ?? null : null,
+        chatId: chat.sessionId, provider: chat.providerId,
+      })
+      if (slot === "compact") {
+        this.compacting = { turn: result.turn, text: "", failed: false }
+        chat.running = { turn: result.turn, since: Date.now() }
+      } else {
+        if (slot) this.generating = { turn: result.turn, slot, text: "" }
+        const task = slot === "theme" ? t("Create Theme with Agent") : slot ? t("Create Icon with Agent") : ""
+        chat.begin(result.turn, task ? task + " · " + prompt : chat.describe(prompt), result.context, Date.now())
+      }
+      if (!slot) {
+        const entry = chat.entries.at(-1)
+        if (!this.remote && entry?.kind === "user" && (chat.files.count || chat.images.count)) {
+          entry.attachments = [...chat.files.references, ...chat.images.references]
+        }
+        chat.selection.clear()
+        context.sent()
+        chat.images.clear()
+        chat.files.clear()
+      }
+      chat.input.set("")
+      this.startAgentsTimer()
     })
-    if (icon) this.generating = { turn: result.turn, slot: icon, text: "" }
-    chat.begin(result.turn, icon ? t("Create Icon with Agent") + " · " + prompt : prompt, result.context, Date.now())
-    chat.input.set("")
-    if (!this.agentsTimer) {
-      this.agentsTimer = setInterval(() => {
-        if (this.sessions.running) this.renderer.requestRender()
-        else this.stopAgentsTimer()
-      }, 1000)
-      this.agentsTimer.unref?.()
-    }
+  }
+
+  private startAgentsTimer(): void {
+    if (this.agentsTimer) return
+    this.agentsTimer = setInterval(() => {
+      if (!this.sessions.running) this.stopAgentsTimer()
+      else if (!this.settingsBackdrop.visible) this.renderer.requestRender()
+    }, 1000)
+    this.agentsTimer.unref?.()
   }
 
   private stopAgentsTimer(): void {
@@ -2919,26 +3641,66 @@ export class Workbench {
     this.agentsTimer = null
   }
 
-  private onAgentEvent(params: AgentsEventParams): void {
+  private async onAgentEvent(params: AgentsEventParams): Promise<void> {
+    if (this.team) {
+      if (await this.team.event(params)) {
+        this.team = undefined
+        if (!this.sessions.running) {
+          this.stopAgentsTimer()
+          this.refreshUsage()
+        }
+      }
+      return
+    }
     const chat = this.sessions.chats.find((candidate) => candidate.running?.turn === params.turn)
     if (!chat) return
-    const icon = this.generating
-    if (icon?.turn === params.turn) {
+    const compact = this.compacting
+    if (compact?.turn === params.turn) {
       const event = params.event
       if (event.type === "text") {
-        icon.text = (icon.text + event.text).slice(0, 8193)
+        if (compact.text.length < 24_000) compact.text += event.text.slice(0, 24_000 - compact.text.length)
+        return
+      }
+      if (event.type === "usage") return
+      if (event.type === "error") compact.failed = true
+      if (event.type === "done") {
+        this.compacting = undefined
+        if (event.ok && !event.stopped && !compact.failed) {
+          const text = clean(compact.text).trim()
+          if (text) this.sessions.continueFromSummary(chat, text)
+          else chat.apply(params.turn, { type: "error", message: t("The agent returned an empty summary.") })
+        }
+      }
+    }
+    const request = this.generating
+    if (request?.turn === params.turn) {
+      const event = params.event
+      const { slot } = request
+      if (event.type === "text") {
+        const limit = slot === "theme" ? MAX_THEME_RESPONSE : 8192
+        if (request.text.length <= limit) request.text += event.text.slice(0, limit + 1 - request.text.length)
         return
       }
       if (event.type === "done") {
         this.generating = null
         if (event.ok && !event.stopped) {
-          const rows = iconResponse(icon.slot, icon.text)
-          if (rows) {
-            chat.apply(params.turn, { type: "text", text: iconText(rows).join("\n") })
-            this.generated.set(chat, { slot: icon.slot, rows })
-            if (chat === this.agentsModel && this.focus === "chat" && !this.picker.open && !this.customize.draft) this.previewIcon(chat)
-          } else {
-            chat.apply(params.turn, { type: "error", message: t("The agent returned an invalid icon.") })
+          try {
+            if (slot === "theme") {
+              const theme = themeResponse(request.text)
+              this.generated.set(chat, { theme })
+              chat.apply(params.turn, { type: "text", text: theme.name })
+            } else {
+              const rows = iconResponse(slot, request.text)
+              if (!rows) throw new Error(t("The agent returned an invalid icon."))
+              this.generated.set(chat, { slot, rows })
+              chat.apply(params.turn, { type: "text", text: iconText(rows).join("\n") })
+            }
+            if (chat === this.agentsModel && this.focus === "chat" && !this.picker.open && !this.settingsBackdrop.visible) {
+              this.previewDesign(chat)
+            }
+          } catch {
+            this.generated.delete(chat)
+            chat.apply(params.turn, { type: "error", message: slot === "theme" ? t("The agent returned an invalid theme.") : t("The agent returned an invalid icon.") })
           }
         }
       }
@@ -3216,15 +3978,20 @@ export class Workbench {
     this.applyScm(await this.rpc.call("scm/init", {}))
   }
 
+  private closeSettings(): void {
+    this.workspaceSettings.visible = false
+    this.settingsView.visible = false
+  }
+
   /** What a key or click in the settings view asks for. */
   private async onSettings(intent: SettingsIntent): Promise<void> {
     switch (intent.kind) {
       case "close":
-        this.focus = "editor"
-        return
+        return this.closeSettings()
       case "set":
         return this.setSetting(intent.scope, intent.key, intent.value)
       case "openFile":
+        this.closeSettings()
         return this.openSettingsFile(intent.scope)
       case "notSet":
         return this.flash(intent.message, false)
@@ -3276,10 +4043,44 @@ export class Workbench {
       this.accounts = new ProviderAccounts(path)
       this.usageReader = new ModelUsageReader(path)
       try {
-        if (!this.agentsModel.entries.length && !this.agentsModel.input.text) this.startChat()
+        const history = new ChatHistory(path, this.root, error => {
+          if (this.destroyed) return
+          this.flash(error.message, true)
+          this.sync()
+        })
+        if (!this.reusedChats) history.restore(this.sessions)
+        this.chatHistory = history
+        this.layout.single()
+      } catch (e) {
+        this.flash(errorText(e), true)
+      }
+      for (const chat of this.sessions.chats) {
+        if (this.reusedChats && !chat.terminal) {
+          chat.options = {}
+          chat.contextUsage = undefined
+          restoreChatContext(chat)
+        }
+        const last = chat.entries.at(-1)
+        if (last && last.kind !== "note") chat.entries.push({ kind: "note", text: t("Reopened project. The agent starts a new session.") })
+      }
+      try {
+        if (!this.reusedChats && !this.agentsModel.terminal && !this.agentsModel.hasContent) this.startChat()
         this.accountsChanged()
       } catch (e) {
         this.flash(errorText(e), true)
+      }
+      try {
+        const saved = this.layout.open(path, this.root)
+        if (saved) this.restoreLayout(saved, true)
+      } catch (e) {
+        this.flash(errorText(e), true)
+      }
+      if (this.options.initialChatId) {
+        const chat = this.sessions.chats.find(row => row.layoutId === this.options.initialChatId)
+        if (chat) {
+          this.activateChat(chat)
+          this.detailsOpen = true
+        }
       }
     }
     // The status bar is narrow: the file's scope instead of its path.
@@ -3340,11 +4141,13 @@ export class Workbench {
 
   /** Shows the sidebar with `view` and focuses it. Search focuses its query. */
   private async showView(view: SidebarView): Promise<void> {
+    if (view === "settings") return this.workspaceAction("settings")
     this.sidebarOpen = true
     this.sidebarView = view
+    this.setChatBrowser(this.atHome ? this.fileView : undefined)
+    if (this.chatBrowser === this.explorer) this.outlineFocus = false
     this.focus = "sidebar"
     if (view === "search") this.searchModel.field = "query"
-    if (view === "settings") this.settingsModel.field = "query"
     if (view === "extensions") {
       this.extensionsModel.field = "query"
       this.extensionsModel.setInstalled(this.extensions?.extensions() ?? [])
@@ -3382,10 +4185,25 @@ export class Workbench {
   }
 
   private async onPaste(e: PasteEvent): Promise<void> {
+    if (this.slashChat) {
+      const input = this.slashChat.input
+      const text = new TextDecoder().decode(e.bytes)
+      if (input.text === "/" && text.startsWith("/")) input.set("")
+      input.insert(text)
+      return this.closeComposerMenu()
+    }
+    if (this.composerOverlay.visible) {
+      if (this.modelPicker.visible) this.modelPicker.paste(new TextDecoder().decode(e.bytes))
+      return
+    }
+    if (this.workspaceMarkdown.visible) return this.workspaceMarkdown.paste(new TextDecoder().decode(e.bytes))
     if (this.workspaceSettings.visible) return
+    if (this.settingsView.visible) {
+      this.settingsModel.paste(new TextDecoder().decode(e.bytes))
+      return
+    }
     this.usageDetails.visible = false
     this.detailsFocused = false
-    if (this.customize.draft && !this.picker.open) return
     const text = new TextDecoder().decode(e.bytes)
     if (this.picker.open) {
       this.picker.input.insert(text)
@@ -3398,6 +4216,15 @@ export class Workbench {
       return
     }
     if (this.focus === "chat") {
+      if (this.agentsModel.terminal) {
+        const { id } = this.agentsModel.terminal
+        if (id === undefined || !this.term.model.find(id)) return
+        this.term.select(id)
+        return this.term.paste(text)
+      }
+      const localRoot = this.remote ? process.cwd() : this.root
+      if (await this.agentsModel.images.paste(text, localRoot)) return
+      if (await this.agentsModel.files.paste(text, localRoot)) return
       this.agentsModel.input.insert(text)
       return
     }
@@ -3423,11 +4250,6 @@ export class Workbench {
       this.extensionsModel.selected = 0
       this.extensionsModel.searching = this.extensionsModel.marketplace()
       return this.scheduleExtensionsSearch()
-    }
-    if (this.focus === "sidebar" && this.sidebarView === "settings") {
-      const field = this.settingsModel.field
-      if (field !== "list") (field === "query" ? this.settingsModel.query : this.settingsModel.edit).insert(text)
-      return
     }
     if (this.focus === "sidebar" && this.sidebarView === "search") {
       const input = this.searchModel.input()
@@ -3500,7 +4322,6 @@ export class Workbench {
       case "type":
         return
       case "showView":
-        if (action.view === "settings" && this.atHome) return this.workspaceAction("settings")
         return this.showView(action.view)
       case "openSettingsFile":
         return this.openSettingsFile(action.scope)
@@ -3511,7 +4332,7 @@ export class Workbench {
         if (this.focus !== "sidebar" || this.sidebarView !== "agents") this.focus = "chat"
         return
       case "agentsStop":
-        await this.rpc.call("agents/stop", {})
+        await this.stopAgentGroup()
         return
       case "language":
         return this.onLanguage(action.command)
@@ -3682,6 +4503,7 @@ export class Workbench {
         if (mode === "files") {
           const file = join(this.root, item.id)
           if (picker.compareWith) return this.compareFiles(file, picker.compareWith)
+          if (this.atHome && isMarkdownPath(file)) return this.workspaceMarkdown.open(file)
           return this.openFile(file)
         }
         if (mode === "list") return this.pickList?.(Number(item.id))
@@ -3762,6 +4584,7 @@ export class Workbench {
         return
       case "activate": {
         const file = await this.tree.activate()
+        if (file && this.chatBrowser && isArtworkPath(file.path)) return this.workspaceMarkdown.openFile(file.path)
         if (file) await this.openFile(file.path)
         return
       }
@@ -4351,14 +5174,7 @@ export class Workbench {
         return this.openLink(target.path, target.fragment)
       }
       case "external":
-        this.ask(
-          { kind: "openExternal", url: target.url },
-          {
-            placeholder: t("Do you want vstui to open the external website?"),
-            items: [choice("open", t("Open"), target.url), choice("copy", t("Copy"), target.url), choice("cancel", t("Cancel"))],
-          },
-        )
-        return
+        return this.askExternal(target.url)
       case "refused":
         return this.flash(target.reason, true)
     }
@@ -4390,6 +5206,13 @@ export class Workbench {
   }
 
   /** The answer to "Do you want vstui to open the external website?". */
+  private askExternal(url: string): void {
+    this.ask({ kind: "openExternal", url }, {
+      placeholder: t("Do you want vstui to open the external website?"),
+      items: [choice("open", t("Open"), url), choice("copy", t("Copy"), url), choice("cancel", t("Cancel"))],
+    })
+  }
+
   private openExternal(url: string, answer: string): void {
     if (answer === "copy") {
       this.clip = { text: url, linewise: false }
@@ -4439,64 +5262,127 @@ export class Workbench {
   }
 
   private readonly onResize = () => {
-    if (this.atHome || this.reviewing) this.sync()
+    if (this.composerOverlay.visible) this.closeComposerMenu()
+    if (this.atHome || this.reviewing || this.settingsBackdrop.visible) this.sync()
+  }
+
+  private get detailWidth(): number {
+    return this.details.visible ? Math.min(34, Math.max(20, Math.floor(this.renderer.width / 4))) : 0
   }
 
   private footerRows(): number {
-    return this.renderer.height >= 30 ? 3 : 1
+    return this.renderer.height >= 30 && !this.workspaceNav.dockRows ? 3 : 1
+  }
+
+  /** Hide the entire frame as one layer. Existing terminal image placements
+   * and pane state can then be reused immediately on dismissal. */
+  private syncSettings(): boolean {
+    if (this.picker.open) this.closeSettings()
+    const open = this.workspaceSettings.visible || this.settingsView.visible
+    this.workspaceFrame.visible = !open
+    this.settingsBackdrop.visible = open
+    this.settingsView.hasFocus = this.settingsView.visible
+    if (!open) return false
+    this.usageDetails.visible = false
+    this.settingsBackdrop.backgroundColor = color(currentTheme().workspace["chat.background"] ?? theme.bg)
+    this.renderer.setCursorPosition(0, 0, false)
+    const appearance = this.appearance
+    setWorkspaceFont(appearance)
+    if (this.workspaceSettings.visible) {
+      this.workspaceSettings.appearance = appearance
+      this.workspaceSettings.themeName = this.themeName || DEFAULT_THEME
+      this.workspaceSettings.provider = this.agentsModel.provider
+      this.workspaceSettings.projectsEnabled = !this.remote
+      this.workspaceSettings.contextEnabled = !this.agentsModel.terminal
+      this.workspaceSettings.place(this.renderer.width, this.renderer.height)
+    } else this.settingsView.place(this.renderer.width, this.renderer.height)
+    return true
+  }
+
+  private get fileView(): ExplorerView | SearchView | undefined {
+    if (this.sidebarView === "explorer") return this.explorer
+    if (this.sidebarView === "search") return this.searchView
+  }
+
+  /** Move the same sidebar between editor and chat to keep selection, scroll and search results. */
+  private setChatBrowser(next?: ExplorerView | SearchView): void {
+    const previous = this.chatBrowser
+    if (previous === next) return
+    if (previous) {
+      this.workspace.remove(previous)
+      this.workbench.add(previous, 1)
+      previous.closeBrowser = undefined
+    }
+    if (next) {
+      this.workbench.remove(next)
+      this.workspace.add(next, 0)
+      next.closeBrowser = () => this.input(async () => this.focusChat())
+    }
+    this.chatBrowser = next
   }
 
   private syncWorkspace(tab: BufferState | null): void {
+    if (this.chatBrowser && (this.focus !== "sidebar" || !this.sidebarOpen || this.chatBrowser !== this.fileView)) this.setChatBrowser()
+    const browser = this.chatBrowser
     const home = this.atHome
     const review = this.reviewing && this.focus === "editor" && !!this.main.diff()
     if (!this.main.diff()) this.reviewing = false
     this.workbench.visible = !home
+    for (const tab of this.sessions.chats) {
+      tab.voiceLabel = this.voice.chat === tab ? this.voice.label : ""
+    }
     const shell = this.terminalFromChat && this.terminalFocused()
     if (this.terminalFromChat && !shell) {
       this.terminalFromChat = false
       if (this.panel.active()?.id === "terminal") this.panelOpen = false
     }
     this.workspaceTerminal.visible = shell
+    this.status.message = this.voice.chat ? { text: this.voice.label, error: false } : this.message ?? (!home && tab?.problem ? { text: tab.problem, error: false } : null)
+    this.status.visible = (this.focus !== "chat" && !shell) || !!this.status.message || !!this.remote || this.trust.restricted || this.debug.debugging
     this.workspace.visible = home && !shell
-    this.chatTabs.terminal = shell ? "active" : this.term.model.current() ? "hidden" : undefined
+    if (!this.workspace.visible) this.panes.releaseTerminals()
+    this.chatTabs.terminal = shell ? "active" : this.shellGroup.current() ? "hidden" : undefined
     this.workspaceNav.visible = home || review
     this.workspaceHeader.visible = this.projectHeader.visible = this.usageBar.visible = home || review
-    this.details.visible = home && this.detailsOpen && this.renderer.width >= 56
+    this.content.visible = !this.workspaceMarkdown.visible
+    this.details.visible = this.content.visible && home && !browser && this.detailsOpen && this.renderer.width >= 56
     this.projectHeader.detailsOpen = this.details.visible
     if (!this.details.visible) this.detailsFocused = false
-    if (!home || this.picker.open || this.customize.draft) this.workspaceSettings.visible = false
-    this.settingsBackdrop.visible = this.workspaceSettings.visible
-    if (this.settingsBackdrop.visible) this.settingsBackdrop.backgroundColor = color(currentTheme().type === "light" ? "#e8ebf3dd" : "#0a0b10dd")
-    if (!(home || review) || this.picker.open || this.customize.draft || this.workspaceSettings.visible) this.usageDetails.visible = false
-    this.chatTabs.visible = home && this.renderer.height >= 16 && !this.customize.draft
-    if (this.chatTabs.visible) this.chatTabs.sync(this.sessions.chats, this.agentsModel, this.otherChat)
-    this.customize.visible = home && !!this.customize.draft
-    this.customize.height = this.renderer.height >= 28 ? 13 : this.renderer.height >= 12 ? 8 : 6
+    if (!(home || review) || this.picker.open) this.usageDetails.visible = false
+    this.chatTabs.visible = home && this.renderer.height >= 16
+    if (this.chatTabs.visible) this.chatTabs.sync(this.sessions.chats, this.agentsModel, this.layout.others)
     this.agentsView.model = this.agentsModel
+    const appearance = this.appearance
+    setWorkspaceFont(appearance)
     if (!home && !review) return
     const project = this.project?.name ?? basename(this.root)
     this.projectHeader.project = project
     this.projectHeader.projectIcon = this.project?.icon ?? ""
-    const appearance = this.customize.draft ?? this.appearance
-    if (this.workspaceSettings.visible) {
-      this.workspaceSettings.appearance = appearance
-      this.workspaceSettings.themeName = this.themeName || DEFAULT_THEME
-      this.workspaceSettings.provider = this.agentsModel.provider
-      this.workspaceSettings.projectsEnabled = !this.remote
-    }
+    this.projectHeader.iconColor = this.project ? projectColor(this.root, this.project.iconColor) : undefined
     this.git.accent = appearance.accent
     this.usageDetails.accent = appearance.accent
     this.usageBar.appearance = this.details.appearance = this.chatTabs.appearance = appearance
-    this.projectHeader.appearance = this.workspaceNav.appearance = this.rightChat.appearance = this.chat.appearance = appearance
-    this.workspaceNav.layoutFor(this.renderer.width, this.renderer.height - 1)
+    this.projectHeader.appearance = this.workspaceNav.appearance = appearance
+    const detailWidth = this.detailWidth
+    const docked = appearance.toolbar === "dock"
+    const parent = docked ? this.dockArea : this.navigation
+    if (this.workspaceNav.parent !== parent) {
+      this.workspaceNav.parent?.remove(this.workspaceNav)
+      parent.add(this.workspaceNav, docked ? undefined : 0)
+    }
+    const navWidth = this.renderer.width - (docked ? detailWidth : 0)
+    this.workspaceNav.layoutFor(navWidth, this.renderer.height - (this.status.visible ? 1 : 0))
+    if (this.workspaceMarkdown.visible) {
+      const left = this.workspaceNav.visible ? this.workspaceNav.columns : 0
+      this.workspaceMarkdown.place(left, 0, this.renderer.width - left, this.renderer.height - this.workspaceNav.dockRows - (this.status.visible ? 1 : 0))
+    }
     this.usageBar.branch = this.scmModel.status?.repo?.branch ?? ""
     this.workspaceNav.page = review ? "review" : this.focus === "git" ? "git" : "chat"
     this.workspaceNav.count = badgeCount(this.scmModel.status)
     this.projectHeader.running = !!this.sessions.running
-    const detailWidth = this.details.visible ? Math.min(34, Math.max(20, Math.floor(this.renderer.width / 4))) : 0
     if (this.details.visible) {
       this.details.width = detailWidth
-      this.details.sync(this.recentProjects, this.root, this.sessions.chats, this.agentsModel, this.otherChat)
+      this.details.sync(this.recentProjects, this.root, this.sessions.chats, this.agentsModel, this.layout.others)
     }
     const available = this.renderer.width - this.workspaceNav.columns - detailWidth
     // Give tabs their own row only when the project and controls would compete for space.
@@ -4504,34 +5390,30 @@ export class Workbench {
     const inline = this.chatTabs.visible && available >= 72
     const projectWidth = inline ? Math.min(34, Math.max(22, Bun.stringWidth(project) + 15)) : available
     this.workspaceHeader.flexDirection = inline ? "row" : "column"
-    this.workspaceHeader.height = height + (this.chatTabs.visible && !inline ? 1 : 0)
+    const headerHeight = height + (this.chatTabs.visible && !inline ? 1 : 0)
+    this.workspaceHeader.height = headerHeight
     this.projectHeader.height = height
     this.projectHeader.width = Math.max(1, projectWidth)
     this.chatTabs.height = inline ? height : 1
     this.chatTabs.width = Math.max(1, inline ? available - projectWidth : available)
     this.usageBar.height = this.footerRows()
-    const split = available >= 88
-    this.chat.visible = split || this.focus === "chat"
     this.git.visible = this.focus === "git"
-    this.git.width = split ? Math.min(38, Math.floor(available * 0.30)) : available
-    const dual = !!this.otherChat && this.focus === "chat"
-    // A temporary fallback on resize leaves the user's chosen axis intact.
-    const canStack = this.renderer.height >= 20
-    const canPlaceBeside = available >= (this.splitAxis ? 56 : 86)
-    const stacked = dual && canStack && (this.splitAxis === "column" || !canPlaceBeside)
-    this.workspace.flexDirection = stacked ? "column" : "row"
-    this.rightChat.visible = this.chatDivider.visible = dual && (stacked || canPlaceBeside)
-    this.chatDivider.width = stacked ? "100%" : 1
-    this.chatDivider.height = stacked ? 1 : "100%"
-    this.chatDivider.backgroundColor = color(currentTheme().workspace["header.background"] ?? theme.border)
-    const right = this.rightChat.visible && this.focusRight
-    this.chat.view = right ? this.otherChat : this.agentsModel
-    this.rightChat.view = right ? this.agentsModel : this.otherChat
-    const typing = this.focus === "chat" && !this.picker.open && !this.customize.draft && !this.usageDetails.visible && !this.workspaceSettings.visible && !this.detailsFocused
-    this.chat.hasFocus = typing && !right
-    this.rightChat.hasFocus = typing && right
-    this.git.hasFocus = this.focus === "git" && !this.picker.open && !this.workspaceSettings.visible
-    this.rightChat.context = this.chat.context = tab && this.settingsModel.state?.effective["agents.includeActiveFile"] !== false ? basename(tab.path) : ""
+    this.git.hasFocus = this.git.visible && !this.picker.open
+    const gitWidth = available >= 88 ? Math.min(38, Math.floor(available * 0.30)) : available
+    this.git.width = gitWidth
+    const besideBrowser = !!browser && available >= 76
+    const browserWidth = besideBrowser ? Math.max(28, Math.min(42, Math.floor(available / 3))) : available
+    if (browser) browser.width = Math.max(1, browserWidth)
+    this.panes.visible = this.focus === "chat" || (this.git.visible && available >= 88) || besideBrowser
+    if (!this.panes.visible) this.panes.releaseTerminals()
+    if (this.panes.visible) {
+      const typing = this.focus === "chat" && (!this.composerOverlay.visible || !!this.slashChat) && !this.picker.open && !this.usageDetails.visible && !this.detailsFocused
+      const context = tab && this.settingsModel.state?.effective["agents.includeActiveFile"] !== false ? basename(tab.path) : ""
+      const tree = this.git.visible ? { tab: this.agentsModel.layoutId } : this.layout.tree
+      const rows = this.renderer.height - this.workspaceNav.dockRows - headerHeight - this.footerRows() - (this.status.visible ? 1 : 0)
+      const sideWidth = this.git.visible ? gitWidth : besideBrowser ? browserWidth : 0
+      this.panes.sync(tree, Math.max(1, available - sideWidth), Math.max(1, rows), appearance, typing, context)
+    }
   }
 
   /** Copies state into the views and asks for a new frame. */
@@ -4539,6 +5421,12 @@ export class Workbench {
     if (this.destroyed) return
     // The picker closed without an answer, for example by a click elsewhere.
     if (!this.picker.open) this.dropAsking()
+    if (this.slashChat && this.composerSource !== "chat") this.slashChat = undefined
+    if (this.slashChat && (this.slashChat !== this.agentsModel || this.focus !== "chat" || this.picker.open || this.settingsBackdrop.visible)) this.closeComposerMenu()
+    if (this.composerOverlay.visible && (this.picker.open || this.workspaceSettings.visible || this.settingsView.visible)) this.closeComposerMenu()
+    this.chatHistory?.track(this.sessions)
+    this.layout.track(this.detailsOpen, this.focus === "git" || this.focus === "chat" ? this.focus : undefined)
+    if (this.syncSettings()) return this.renderer.requestRender()
     const tab = this.activeTab() ?? null
     this.syncWorkspace(tab)
     const editorTab = this.mainTab() ?? null
@@ -4577,24 +5465,24 @@ export class Workbench {
     this.pickerView.visible = this.picker.open
     // Read back, `width` is the last layout's value, so keep the new one here.
     const rail = this.workspaceNav.visible ? this.workspaceNav.columns : 0
+    const detailWidth = this.detailWidth
     const dropdown = this.picker.open && this.atHome && this.picker.headerMenu
-    const pickerWidth = Math.max(1, Math.min(dropdown ? 30 : PICKER_WIDTH, this.renderer.width - rail - 4))
+    const pickerWidth = Math.max(1, Math.min(dropdown ? 30 : this.picker.agentMenu ? 52 : PICKER_WIDTH, this.renderer.width - rail - 4))
+    const margin = this.renderer.width >= rail + detailWidth + pickerWidth + 2 ? rail + detailWidth : rail
     const pickerLeft = dropdown ? Math.max(rail, this.renderer.width - pickerWidth - 2)
-      : rail + Math.max(0, Math.floor((this.renderer.width - rail - pickerWidth) / 2))
+      : margin + Math.max(0, Math.floor((this.renderer.width - margin - pickerWidth) / 2))
     this.pickerView.width = pickerWidth
     this.pickerView.left = pickerLeft
     // Keep the command palette and quick open as compact as they are in the editor.
-    const menu = this.atHome && (this.picker.mode === "list" || this.picker.mode === "prompt")
-    this.pickerView.layoutFor(menu, this.renderer.height)
+    const menu = this.atHome && (this.picker.mode === "list" || this.picker.mode === "prompt" || this.picker.mode === "commands")
     const pickerTop = menu && this.renderer.height >= 22 ? 1 + this.projectHeader.appearance.headerHeight : 1
+    this.pickerView.layoutFor(menu, this.renderer.height, pickerTop, pickerWidth)
     this.pickerView.top = pickerTop
     const pickerRows = this.pickerView.rows()
     this.pickerView.height = pickerRows
     this.usageBar.pickerBottom = this.picker.open ? pickerTop + pickerRows : 0
-    this.chatTabs.pickerBottom = this.workspaceSettings.visible ? this.renderer.height : this.picker.open && pickerTop === 1 ? this.usageBar.pickerBottom : 0
-    if (this.workspaceSettings.visible) this.usageBar.pickerBottom = this.renderer.height
-    this.rightChat.pickerBottom = this.chat.pickerBottom = dropdown ? 0 : this.usageBar.pickerBottom
-    this.workspaceNav.pickerBottom = this.workspaceSettings.visible ? this.renderer.height : 0
+    this.workspaceNav.pickerBottom = this.workspaceNav.dockRows ? this.usageBar.pickerBottom : 0
+    this.chatTabs.pickerBottom = this.picker.open && pickerTop === 1 ? this.usageBar.pickerBottom : 0
     this.findWidget.status = editorTab?.find ?? null
     this.findWidget.height = this.findWidget.rows()
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
@@ -4602,7 +5490,7 @@ export class Workbench {
     this.activity.visible = !reviewing
     this.explorer.visible = !reviewing && this.sidebarOpen && this.sidebarView === "explorer"
     this.explorer.hasFocus = this.focus === "sidebar"
-    const built = ["explorer", "search", "scm", "debug", "agents", "settings", "remote", "extensions"].includes(this.sidebarView)
+    const built = ["explorer", "search", "scm", "debug", "agents", "remote", "extensions"].includes(this.sidebarView)
     this.debugView.visible = this.sidebarOpen && this.sidebarView === "debug"
     this.debugView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.extensionsView.visible = this.sidebarOpen && this.sidebarView === "extensions"
@@ -4610,15 +5498,13 @@ export class Workbench {
     this.placeholder.visible = this.sidebarOpen && !built
     this.agentsView.visible = this.sidebarOpen && this.sidebarView === "agents"
     this.agentsView.hasFocus = this.focus === "sidebar" && !this.picker.open
-    this.settingsView.visible = this.sidebarOpen && this.sidebarView === "settings"
-    this.settingsView.hasFocus = this.focus === "sidebar" && !this.picker.open
     this.remoteView.visible = this.sidebarOpen && this.sidebarView === "remote"
     this.remoteView.hasFocus = this.focus === "sidebar" && !this.picker.open
     // Read back, `width` is the last layout's value, so keep the new one here.
-    const views = [this.explorer, this.placeholder, this.searchView, this.scmView, this.debugView, this.agentsView, this.settingsView, this.remoteView, this.extensionsView]
+    const views = [this.explorer, this.placeholder, this.searchView, this.scmView, this.debugView, this.agentsView, this.remoteView, this.extensionsView]
     for (const view of views) {
       if (reviewing) view.visible = false
-      view.width = this.sidebarWidth
+      if (view !== this.chatBrowser) view.width = this.sidebarWidth
     }
     this.searchView.visible = !reviewing && this.sidebarOpen && this.sidebarView === "search"
     this.searchView.hasFocus = this.focus === "sidebar" && !this.picker.open
@@ -4640,7 +5526,6 @@ export class Workbench {
     this.status.remoteActive = this.remote !== null
     // With nothing flashed, the problem at the cursor shows (VS Code's
     // status bar does this with `problems.showCurrentInStatus`).
-    this.status.message = this.message ?? (!this.atHome && tab?.problem ? { text: tab.problem, error: false } : null)
     this.status.problems = this.lang.statusProblems()
     this.status.hint = this.lang.statusHint(tab)
     this.status.restricted = this.trust.restricted
@@ -4649,13 +5534,18 @@ export class Workbench {
     this.debugToolbar.state = this.debug.state
     this.debugToolbar.visible = this.debug.debugging
     this.syncExtensions(tab)
-    this.status.visible = (this.focus !== "chat" && !this.workspaceTerminal.visible) || !!this.status.message || !!this.remote || this.trust.restricted || this.debug.debugging
-    this.rightChat.popup = this.chat.popup = this.workspaceSettings.visible
-      ? this.workspaceSettings.place(this.renderer.width, this.renderer.height)
+    const anchor = this.composerOverlay.visible && this.panes.anchor(this.composerSource)
+    const dropdownMenu = this.modelPicker.visible ? this.modelPicker : this.composerMenu
+    const popup = this.composerOverlay.visible
+      ? dropdownMenu.place(anchor || { x: 0, y: this.renderer.height - 3, width: this.renderer.width }, this.renderer.width, this.renderer.height)
       : this.usageDetails.visible
-      ? this.usageDetails.place(this.renderer.width, this.renderer.height, this.footerRows() + (this.status.visible ? 1 : 0))
-      : dropdown ? { left: pickerLeft, top: pickerTop, width: pickerWidth, height: pickerRows } : undefined
-    this.status.rightItems = this.focus === "git"
+      ? this.usageDetails.place(this.renderer.width, this.renderer.height, this.workspaceNav.dockRows + this.footerRows() + (this.status.visible ? 1 : 0))
+      : this.picker.open ? { left: pickerLeft, top: pickerTop, width: pickerWidth, height: pickerRows } : undefined
+    this.details.popup = this.projectHeader.popup = popup
+    this.panes.overlays(popup)
+    this.status.rightItems = this.chatBrowser
+      ? ["Ctrl+L  " + t("Chat")]
+      : this.focus === "git"
       ? [...(this.scmModel.field === "list" ? ["Space  " + (this.scmModel.current()?.group === "staged" ? t("Unstage") : t("Stage")), "Tab  " + t("Commit")] : []), "Esc  " + t("Chat")]
       : !this.atHome && tab
       ? [
@@ -4667,7 +5557,7 @@ export class Workbench {
       : []
     this.panel.visible = this.panelOpen && !this.workspaceTerminal.visible
     this.panel.hasFocus = this.focus === "panel" && !this.picker.open
-    this.workspaceTerminal.hasFocus = this.panel.hasFocus && !this.workspaceSettings.visible && !this.usageDetails.visible && !this.detailsFocused
+    this.workspaceTerminal.hasFocus = this.panel.hasFocus && !this.usageDetails.visible && !this.detailsFocused
     if (this.focus === "panel" && !this.panelOpen) this.focus = "editor"
     const editorFocused = groupFocused("main") && mainPreview === null && !comparison
     const gutter = this.editor.gutter()

@@ -7,7 +7,7 @@ import { width, wrap } from "./draw"
 import { t } from "./l10n"
 
 /** What a window shows. A remote `path` is empty for the remote home folder. */
-export type LaunchTarget = { kind: "local"; path?: string; original?: string } | { kind: "remote"; host: string; path: string }
+export type LaunchTarget = { kind: "local"; path?: string; original?: string; chatId?: string } | { kind: "remote"; host: string; path: string }
 
 export type CliResult = { kind: "help" } | { kind: "error"; message: string } | { kind: "open"; target: LaunchTarget }
 
@@ -167,6 +167,8 @@ export function usage(): string {
     `${indent}vstui --remote ssh-remote+${host} [${remoteFolder}]`,
     `${indent}vstui --folder-uri vscode-remote://ssh-remote+${host}/<${remoteFolder}>`,
     "",
+    ...paragraph(t("vstui requires a terminal with the Kitty graphics protocol. Open vstui in a compatible terminal.")),
+    "",
     ...paragraph(t("Opens the folder, or the file and its folder. A file that does not exist yet is created when you save it.")),
     "",
     ...paragraph(
@@ -183,10 +185,7 @@ export function usage(): string {
     "",
     t("Environment:"),
     ...entry("VSTUI_SERVER", t("path of the vstui-server binary")),
-    ...entry(
-      "VSTUI_ICONS",
-      t('"nerd" draws one-cell Nerd Font icons, "unicode" plain symbols; by default the activity bar shows icon images where the terminal has Kitty graphics or Sixel'),
-    ),
+    ...entry("VSTUI_ICONS", t('"nerd" draws one-cell Nerd Font icons, "unicode" plain symbols')),
     ...entry("VSTUI_CONFIG_DIR", t("folder of the user settings.json and argv.json (default ~/.config/vstui)")),
     ...entry("VSTUI_EXTENSIONS_DIR", t("folder of the installed extensions (default ~/.vstui/extensions)")),
     ...entry("LC_ALL, LC_MESSAGES, LANG", t("the display language when neither --locale nor argv.json sets one")),

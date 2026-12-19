@@ -312,6 +312,7 @@ export type ExplorerEvents = {
 
 /** The Explorer: its folder's files, and under them the Outline view. */
 export class ExplorerView extends Renderable {
+  closeBrowser?: () => void
   tree: FileTree | null = null
   hasFocus = false
   /** Git changes by absolute NFC path, files and their folders. */
@@ -339,6 +340,7 @@ export class ExplorerView extends Renderable {
       if (e.button !== 0) return
       const parts = this.parts()
       const y = e.y - this.y
+      if (this.closeBrowser && y === 0 && e.x - this.x >= this.width - 4) return this.closeBrowser()
       if (y === parts.outlineY) {
         if (this.outlineOpen && e.x - this.x === this.width - 3) return events?.outlineMenu()
         return events?.outlineHeader()
@@ -378,7 +380,8 @@ export class ExplorerView extends Renderable {
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)
     fill(buf, this.x + w, this.y, 1, this.height, color(theme.border))
-    text(buf, this.x + 1, this.y, viewTitle("explorer"), w - 1, color(theme.fg), bg, true)
+    text(buf, this.x + 1, this.y, viewTitle("explorer"), this.closeBrowser ? w - 4 : w - 1, color(theme.fg), bg, true)
+    if (this.closeBrowser && w >= 4) text(buf, this.x + w - 2, this.y, "×", 1, color(theme.fg), bg, true)
     this.drawOutline(buf, bg, w)
     const tree = this.tree
     if (!tree) return

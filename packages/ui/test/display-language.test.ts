@@ -151,7 +151,10 @@ describe("display language", () => {
     t.mockInput.pressKey("F1")
     await type(t, "Preferences: Open Settings")
     t.mockInput.pressEnter()
-    frame = await until(t, (f) => closed(f, "Preferences: Open Settings") && f.includes(upper(message("ko", "Settings"))), "the Korean settings title")
+    await until(t, (f) => closed(f, "Preferences: Open Settings") && f.includes(message("ko", "Theme Colors")), "the Korean settings popup")
+    t.mockInput.pressKey("END")
+    t.mockInput.pressEnter()
+    frame = await until(t, (f) => f.includes(message("ko", "Search settings")), "the Korean settings search")
     expect(frame).toContain(message("ko", "Tab Size"))
     expect(frame).toContain(message("ko", "Editor"))
   })
@@ -316,7 +319,6 @@ describe("display language", () => {
     for (const [command, title] of [
       ["View: Show Search", "Search"],
       ["View: Show Source Control", "Source Control"],
-      ["Preferences: Open Settings", "Settings"],
       ["View: Show Extensions", "Extensions"],
       ["View: Show Remote Explorer", "Remote"],
     ] as const) {

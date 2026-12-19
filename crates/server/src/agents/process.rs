@@ -22,6 +22,9 @@ use crate::Event;
 
 /// Lines of stderr an error shows.
 const STDERR_LINES: usize = 5;
+const STDERR_LINE_BYTES: usize = 16 * 1024;
+// Allow a turn's 10 MiB of base64-encoded raster results plus JSON metadata.
+const EVENT_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// How long a stopped agent gets to exit before it is killed.
 const GRACE: Duration = Duration::from_millis(1000);
 
@@ -295,11 +298,11 @@ fn read_turn(mut child: Child, group: &Group, format: Format, root: &Path, name:
             Format::Plain => read_plain(&mut reader, &mut forward),
             Format::Claude => {
                 let mut parser = ClaudeParser::new(root.to_path_buf());
-                read_lines(&mut reader, |line| parser.line(line).into_iter().for_each(&mut forward));
+                read_lines(&mut reader, EVENT_LINE_BYTES, |line| parser.line(line).into_iter().for_each(&mut forward));
             }
             Format::Codex => {
                 let mut parser = CodexParser::new(root.to_path_buf());
-                read_lines(&mut reader, |line| parser.line(line).into_iter().for_each(&mut forward));
+                read_lines(&mut reader, EVENT_LINE_BYTES, |line| parser.line(line).into_iter().for_each(&mut forward));
             }
         }
     }
@@ -353,12 +356,18 @@ fn read_plain(reader: &mut impl Read, forward: &mut impl FnMut(Parsed)) {
     }
 }
 
-fn read_lines(reader: &mut impl BufRead, mut line: impl FnMut(&str)) {
+fn read_lines(reader: &mut impl BufRead, limit: usize, mut line: impl FnMut(&str)) {
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
+        match reader.take((limit + 1) as u64).read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => break,
+            // Never parse a partial event or its unbounded tail as a new event.
+            Ok(n) if n > limit && !buf.ends_with(b"\n") => {
+                if reader.skip_until(b'\n').is_err() {
+                    break;
+                }
+            }
             Ok(_) => line(String::from_utf8_lossy(&buf).trim_end()),
         }
     }
@@ -367,7 +376,7 @@ fn read_lines(reader: &mut impl BufRead, mut line: impl FnMut(&str)) {
 /// The last lines of stderr that are not blank.
 fn tail(stderr: ChildStderr) -> Vec<String> {
     let mut lines = VecDeque::new();
-    read_lines(&mut BufReader::new(stderr), |line| {
+    read_lines(&mut BufReader::new(stderr), STDERR_LINE_BYTES, |line| {
         if line.trim().is_empty() {
             return;
         }
@@ -391,6 +400,14 @@ fn exit_message(name: &str, status: ExitStatus, tail: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_events_are_drained_without_parsing_their_tail_or_losing_the_next_line() {
+        let mut input = BufReader::with_capacity(3, &b"12345678\n123456789{\"ok\":1}\nnext\nlast"[..]);
+        let mut events = Vec::new();
+        read_lines(&mut input, 8, |s| events.push(s.to_owned()));
+        assert_eq!(events, ["12345678", "next", "last"]);
+    }
 
     #[test]
     fn selected_profiles_override_inherited_authentication_only_in_the_child() {

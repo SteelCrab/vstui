@@ -16,26 +16,52 @@ pub struct ClaudeParser {
     /// The id of the current message, to see a new one that comes whole.
     message_id: Option<String>,
     text: Paragraphs,
+    usage: super::usage::ClaudeUsage,
+    images: super::images::ToolImages,
 }
 
 impl ClaudeParser {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, streamed: false, message_id: None, text: Paragraphs::default() }
+        Self { root, streamed: false, message_id: None, text: Paragraphs::default(), usage: Default::default(), images: Default::default() }
     }
 
     /// What one line says. Lines that are not JSON, or of kinds the view
     /// does not show, give nothing.
     pub fn line(&mut self, line: &str) -> Vec<Parsed> {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Vec::new();
+        };
         let str_of = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(String::from);
         match v.get("type").and_then(Value::as_str) {
             Some("system") if str_of(&v, "subtype").as_deref() == Some("init") => {
                 str_of(&v, "session_id").map(Parsed::Session).into_iter().collect()
             }
             Some("stream_event") => self.stream_event(&v["event"]),
-            Some("assistant") => self.assistant(&v["message"]),
+            Some("user") => {
+                // Claude reports tool results as user turns. Do not echo attached images.
+                let mut out = Vec::new();
+                if let Some(blocks) = v["message"]["content"].as_array() {
+                    for block in blocks {
+                        if block["type"] == "tool_result" {
+                            self.images.collect(&block["content"], &mut out);
+                        }
+                    }
+                }
+                if out.is_empty() {
+                    self.images.collect(&v["tool_use_result"]["content"], &mut out);
+                }
+                out
+            }
+            Some("assistant") => {
+                let mut out = self.assistant(&v["message"]);
+                if v["parent_tool_use_id"].is_null() {
+                    out.extend(self.usage.message(&v["message"]));
+                }
+                out
+            }
             Some("result") => {
                 let mut out: Vec<Parsed> = str_of(&v, "session_id").map(Parsed::Session).into_iter().collect();
+                out.extend(self.usage.result(&v));
                 if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                     let message = str_of(&v, "result")
                         .filter(|r| !r.trim().is_empty())
@@ -115,6 +141,24 @@ mod tests {
 
     fn tool(name: &str, detail: &str) -> Parsed {
         Parsed::Event(AgentEvent::Tool { name: name.into(), detail: detail.into() })
+    }
+
+    #[test]
+    fn latest_main_message_has_its_own_window_and_includes_cached_input_once() {
+        let events = parse(&[
+            r#"{"type":"assistant","message":{"model":"a","usage":{"input_tokens":50,"output_tokens":8}}}"#,
+            r#"{"type":"assistant","message":{"model":"b","usage":{"input_tokens":7,"cache_creation_input_tokens":30,"cache_read_input_tokens":40,"output_tokens":3}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"tool","message":{"model":"a","usage":{"input_tokens":100,"output_tokens":18}}}"#,
+            r#"{"type":"result","modelUsage":{"a":{"contextWindow":500},"b":{"contextWindow":1000}},"usage":{"input_tokens":5000,"output_tokens":200}}"#,
+        ]);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2], Parsed::Event(AgentEvent::Usage { used: 80, limit: Some(1000), turn_only: false }));
+    }
+
+    #[test]
+    fn aggregate_counts_are_never_reported_as_context_occupancy() {
+        let events = parse(&[r#"{"type":"result","usage":{"input_tokens":90,"output_tokens":15}}"#]);
+        assert_eq!(events, [Parsed::Event(AgentEvent::Usage { used: 105, limit: None, turn_only: true })]);
     }
 
     fn parse(lines: &[&str]) -> Vec<Parsed> {
