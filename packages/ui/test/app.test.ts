@@ -541,7 +541,63 @@ describe("app", () => {
     expect(frame).toContain("real prompt")
   })
 
-  test("Context sends restored messages to a new agent once, only after explicit selection", async () => {
+  test("a saved session resumes from disk, falls back on rejection and keeps the replacement after switching projects", async () => {
+    const project = realpathSync(tempDir("vstui-resume-"))
+    const cli = join(project, "fixture-claude")
+    writeFileSync(cli, `#!/bin/sh
+echo "$*" >> calls
+n=$(wc -l < calls | tr -d ' ')
+cat > "input$n"
+case "$n" in
+  1) id=old; reply=resumed ;;
+  2) echo '{"type":"result","is_error":true,"errors":["No conversation found with session ID: old"]}'; exit 1 ;;
+  3) id=new; reply=recovered ;;
+  *) id=new; reply=continued ;;
+esac
+echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$id\\"}"
+echo "{\\"type\\":\\"assistant\\",\\"message\\":{\\"content\\":[{\\"type\\":\\"text\\",\\"text\\":\\"$reply\\"}]}}"
+`, { mode: 0o755 })
+    const { t, app, local, config } = await setup(undefined, {}, false, {
+      "agents.provider": "claude", "agents.claude.path": cli, "agents.claude.permissionMode": "default",
+    })
+    const sessions = new Conversations()
+    sessions.switchProvider("claude")
+    sessions.active.entries.push({ kind: "user", text: "check updates", context: null }, { kind: "agent", text: "run the upgrade" })
+    sessions.active.nativeSession = { id: "old", provider: "claude", policy: "mode-default" }
+    const history = new ChatHistory(join(config, "settings.json"), project)
+    history.track(sessions)
+    history.flush()
+    const send = async (prompt: string, reply: string) => {
+      await app.switchTo({ kind: "local", path: project })
+      await shows(t, "Reopened project")
+      await t.mockInput.typeText(prompt)
+      t.mockInput.pressEnter()
+      await shows(t, reply)
+      await app.switchTo({ kind: "local", path: local })
+    }
+    const read = (file: string) => readFileSync(join(project, file), "utf8")
+    await send("done", "resumed")
+    expect(read("input1")).toBe("done")
+    await send("next", "recovered")
+    expect(read("input2")).toBe("next")
+    expect(read("input3")).toContain("run the upgrade")
+    expect(read("input3")).toContain("resumed")
+    expect(read("input3").endsWith("\n\nnext")).toBe(true)
+    await send("again", "continued")
+    expect(read("input4")).toBe("again")
+    const calls = read("calls").trim().split("\n")
+    expect(calls).toHaveLength(4)
+    expect(calls[0]).toContain("--resume old")
+    expect(calls[1]).toContain("--resume old")
+    expect(calls[2]).not.toContain("--resume")
+    expect(calls[3]).toContain("--resume new")
+    const reopened = new Conversations()
+    history.restore(reopened)
+    expect(reopened.active.nativeSession?.id).toBe("new")
+    expect(reopened.active.entries.filter(e => e.kind === "user" && e.text === "next")).toHaveLength(1)
+  })
+
+  test("a stateless agent gets restored messages once unless the user opts out", async () => {
     const trace = join(tempDir("vstui-prompt-"), "input")
     const { t, app, local } = await setup({ kind: "local" }, {}, false, {
       "agents.provider": "custom",
@@ -563,7 +619,10 @@ describe("app", () => {
     await shows(t, "sh  ▾")
     await send("earlier prompt")
     await reopen()
-    expect(await send("second request")).not.toMatch(/earlier prompt|local reply/)
+    const extended = await send("second request")
+    expect(extended).toContain("earlier prompt")
+    expect(extended).toContain("local reply")
+    expect(await send("third request")).not.toMatch(/earlier prompt|local reply|second request/)
     await reopen()
     await chatMenu(t, "Context")
     const usage = await shows(t, "Not reported by CLI")
@@ -579,14 +638,10 @@ describe("app", () => {
     await shows(t, "Restored Messages")
     input.pressArrow("down")
     input.pressEnter()
-    await until(t, f => f.split("\n").some(line => /Restored Messages.*Enabled/.test(line)), "the enabled history option")
+    await until(t, f => f.split("\n").some(line => /Restored Messages.*Disabled/.test(line)), "the disabled history option")
     input.pressEscape()
     await until(t, f => !f.includes("Restored Messages"), "the conversation")
-    const extended = await send("continue please")
-    expect(extended).toContain("earlier prompt")
-    expect(extended).toContain("local reply")
-    expect(extended).toContain("second request")
-    expect(await send("final prompt")).not.toMatch(/earlier prompt|second request|local reply|continue please/)
+    expect(await send("continue please")).not.toMatch(/earlier prompt|second request|local reply|third request/)
   })
 
   test("the SSH model picker reads the remote catalog and runs its CLI in the remote project", async () => {

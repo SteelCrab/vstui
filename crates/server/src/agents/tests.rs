@@ -59,7 +59,7 @@ fn ok(server: &mut Server, request: Request) -> Value {
 }
 
 fn send(f: &mut Fixture, prompt: &str, buffer_id: Option<u32>) -> AgentsSendResult {
-    let params = AgentsSendParams { prompt: prompt.into(), buffer_id, chat_id: None, provider: None, account_id: None, images: None, options: None };
+    let params = AgentsSendParams { resume: None, prompt: prompt.into(), buffer_id, chat_id: None, provider: None, account_id: None, images: None, options: None };
     let v = ok(&mut f.server, Request::AgentsSend(params));
     serde_json::from_value(v).unwrap()
 }
@@ -284,6 +284,7 @@ echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"c-1","re
 fn headless_params(provider: &str) -> AgentsSendParams {
     let options = AgentOptions { confirmed: (provider == "opencode").then_some(true), ..Default::default() };
     AgentsSendParams {
+        resume: None,
         prompt: "hello".into(), buffer_id: None, chat_id: Some(1), provider: Some(provider.into()),
         account_id: None, images: None, options: Some(options),
     }
@@ -351,6 +352,105 @@ fn unsupported_headless_options_never_launch_a_program() -> Result<(), Box<dyn s
     Ok(())
 }
 
+fn restored_codex() -> AgentsSendParams {
+    let mut params = headless_params("codex");
+    params.resume = Some(AgentResume {
+        session: AgentSession {
+            id: "old-thread".into(), provider: "codex".into(), account_id: None, policy: "sandbox-workspace-write".into(),
+        },
+        fallback: "earlier messages\n\n".into(),
+    });
+    params
+}
+
+#[test]
+fn a_missing_thread_falls_back_once_and_replaces_the_session() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.codex.path":"{bin}/codex"}"#);
+    script(f.bin.path(), "codex", r#"
+{ printf '%s\n' "$@"; echo ==; } >> "$0.args"
+case "$*" in
+  *old-thread*) cat > original; echo "thread/resume failed: no rollout found for thread id old-thread" >&2; exit 1 ;;
+  *new-thread*) cat > continued ;;
+  *) cat > restored ;;
+esac
+echo '{"type":"thread.started","thread_id":"new-thread"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+"#);
+    ok(&mut f.server, Request::AgentsSend(restored_codex()));
+    let events = pump(&mut f, |v| v["params"]["event"]["type"] == "done");
+    let events: Vec<_> = events.iter().filter(|v| v["method"] == "agents/event").collect();
+    assert_eq!(events.len(), 2, "a rejected resume must not finish or fail the user's turn");
+    assert_eq!(events[0]["params"]["event"]["text"], "ok");
+    assert_eq!(events[1]["params"]["turn"], 1);
+    assert_eq!(events[1]["params"]["session"]["id"], "new-thread");
+    assert_eq!(std::fs::read_to_string(f.root.path().join("original"))?, "hello");
+    assert_eq!(std::fs::read_to_string(f.root.path().join("restored"))?, "earlier messages\n\nhello");
+
+    ok(&mut f.server, Request::AgentsSend(headless_params("codex")));
+    assert_eq!(turn(&mut f, 2).last(), Some(&done(true, false)));
+    assert_eq!(std::fs::read_to_string(f.root.path().join("continued"))?, "hello");
+    let args = std::fs::read_to_string(f.bin.path().join("codex.args"))?;
+    assert_eq!(args.matches("==\n").count(), 3);
+    Ok(())
+}
+
+#[test]
+fn restored_sessions_never_override_policy_or_cross_profiles() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.codex.path":"{bin}/codex"}"#);
+    script(f.bin.path(), "codex", "echo \"$*\" >> calls\ncat > input\n");
+    for (provider, account_id) in [("claude", None), ("codex", Some(ACCOUNT_A.to_string()))] {
+        let mut params = restored_codex();
+        let resume = params.resume.as_mut().expect("fixture contains a saved session");
+        resume.session.provider = provider.into();
+        resume.session.account_id = account_id;
+        let err = f.server.handle(Request::AgentsSend(params)).0.expect_err("different profile");
+        assert!(err.message.contains("different provider or account"));
+    }
+    let mut worker = restored_codex();
+    worker.chat_id = None;
+    worker.options = Some(AgentOptions { worker: Some(true), ..Default::default() });
+    let err = f.server.handle(Request::AgentsSend(worker)).0.expect_err("workers cannot resume chats");
+    assert!(err.message.contains("isolated"));
+    let mut plan = restored_codex();
+    plan.options = Some(AgentOptions { approval: Some(AgentApproval::Plan), ..Default::default() });
+    ok(&mut f.server, Request::AgentsSend(plan));
+    assert_eq!(turn(&mut f, 1).last(), Some(&done(true, false)));
+    let input = std::fs::read_to_string(f.root.path().join("input"))?;
+    assert!(input.starts_with("Plan mode.") && input.ends_with("earlier messages\n\nhello"));
+    let mut invalid = restored_codex();
+    invalid.resume.as_mut().expect("fixture contains a saved session").session.id = "--help".into();
+    ok(&mut f.server, Request::AgentsSend(invalid));
+    assert_eq!(turn(&mut f, 2).last(), Some(&done(true, false)));
+    let calls = std::fs::read_to_string(f.root.path().join("calls"))?;
+    assert_eq!(calls.lines().count(), 2);
+    assert!(calls.contains("--sandbox read-only"));
+    assert!(!calls.contains("resume") && !calls.contains("--help"));
+    Ok(())
+}
+
+#[test]
+fn recovery_never_replays_work_or_loops_on_failure() -> Result<(), Box<dyn std::error::Error>> {
+    for (output, error, calls) in [
+        ("", "authentication failed", 1),
+        ("", "Failed to resume: network timed out", 1),
+        ("", "login session expired", 1),
+        ("", "unknown option '--resume'", 2),
+        (r#"{"type":"item.started","item":{"type":"command_execution","command":"touch a"}}"#, "thread not found", 1),
+        (r#"{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}"#, "thread not found", 1),
+        ("", "thread not found", 2),
+    ] {
+        let mut f = fixture(r#"{"agents.codex.path":"{bin}/codex"}"#);
+        let body = format!("echo run >> calls\ncat >/dev/null\necho '{output}'\necho \"{error}\" >&2\nexit 1\n");
+        script(f.bin.path(), "codex", &body);
+        ok(&mut f.server, Request::AgentsSend(restored_codex()));
+        let events = turn(&mut f, 1);
+        assert_eq!(events.last(), Some(&done(false, false)));
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::Error { message } if message.contains(error))), "{error}: {events:?}");
+        assert_eq!(std::fs::read_to_string(f.root.path().join("calls"))?.lines().count(), calls, "{output}");
+    }
+    Ok(())
+}
+
 #[test]
 fn sessions_are_isolated_by_chat_and_provider() {
     let mut f = fixture(r#"{"agents.claude.path": "{bin}/claude", "agents.codex.path": "{bin}/codex"}"#);
@@ -360,6 +460,7 @@ fn sessions_are_isolated_by_chat_and_provider() {
     script(f.bin.path(), "codex", &body);
     for (i, (chat, provider)) in [(1, "claude"), (2, "claude"), (1, "claude"), (1, "codex")].into_iter().enumerate() {
         let params = AgentsSendParams {
+            resume: None,
             prompt: "hello".into(),
             buffer_id: None,
             chat_id: Some(chat),
@@ -383,6 +484,7 @@ const ACCOUNT_B: &str = "c6c5b7e4-d1f0-4d93-b89b-d5507e9fa595";
 
 fn account_request(provider: &str, id: Option<&str>) -> Request {
     Request::AgentsSend(AgentsSendParams {
+        resume: None,
         prompt: "hello".into(),
         buffer_id: None,
         chat_id: Some(1),
@@ -395,6 +497,7 @@ fn account_request(provider: &str, id: Option<&str>) -> Request {
 
 fn chat_request(chat: u32, prompt: &str) -> Request {
     Request::AgentsSend(AgentsSendParams {
+        resume: None,
         prompt: prompt.into(), chat_id: Some(chat), buffer_id: None, provider: None, account_id: None, images: None, options: None,
     })
 }
@@ -605,6 +708,7 @@ fn stop_kills_the_agent_and_its_child() {
 
 fn worker_request(provider: &str) -> Request {
     Request::AgentsSend(AgentsSendParams {
+        resume: None,
         prompt: "inspect".into(), provider: Some(provider.into()), buffer_id: None, chat_id: None, account_id: None, images: None,
         options: Some(AgentOptions { worker: Some(true), ..Default::default() }),
     })
@@ -700,7 +804,7 @@ fn workers_are_read_only_and_do_not_replace_the_live_session() {
 fn a_second_prompt_while_a_turn_runs_is_refused() {
     let mut f = fixture(&custom(&["sleep", "30"]));
     send(&mut f, "one", None);
-    let params = AgentsSendParams { prompt: "two".into(), buffer_id: None, chat_id: None, provider: None, account_id: None, images: None, options: None };
+    let params = AgentsSendParams { resume: None, prompt: "two".into(), buffer_id: None, chat_id: None, provider: None, account_id: None, images: None, options: None };
     let error = f.server.handle(Request::AgentsSend(params)).0.expect_err("the running agent has not stopped");
     assert_eq!(error.message, "The agent is still working. Stop it first with Escape or Agents: Stop.");
     ok(&mut f.server, Request::AgentsStop(Empty {}));
@@ -1045,6 +1149,7 @@ fn claude_sends_tool_images_once_without_echoing_a_user_attachment() {
 
 fn image_request(provider: &str, images: &[&str]) -> Request {
     Request::AgentsSend(AgentsSendParams {
+        resume: None,
         prompt: "review\nthese".into(),
         buffer_id: None,
         chat_id: Some(1),

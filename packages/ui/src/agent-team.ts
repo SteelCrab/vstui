@@ -33,7 +33,7 @@ export class AgentTeam {
   private readonly accountId?: string
   private readonly sessionId: number
 
-  constructor(private rpc: Pick<RpcClient, "call">, readonly chat: Chat, private plan: Plan, private options: AgentOptions) {
+  constructor(private rpc: Pick<RpcClient, "call">, readonly chat: Chat, private plan: Plan, private options: AgentOptions, private canResume = false) {
     this.provider = chat.providerId
     this.accountId = chat.accountId
     this.sessionId = chat.sessionId
@@ -96,7 +96,8 @@ export class AgentTeam {
       const context = chatContext(chat)
       try {
         const result = await this.rpc.call("agents/send", {
-          prompt: context.prompt(prompt, chat.entries, this.options.approval === "plan"), bufferId: null, provider: this.provider, accountId: this.accountId,
+          ...context.request(prompt, this.options.approval === "plan", this.canResume),
+          bufferId: null, provider: this.provider, accountId: this.accountId,
           chatId: this.sessionId, options: this.options,
         })
         context.sent(this.options.approval === "plan")

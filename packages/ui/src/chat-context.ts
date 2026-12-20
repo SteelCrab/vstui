@@ -1,4 +1,5 @@
 // Supply a bounded prefix only when starting from a saved transcript or a summary.
+import type { AgentsSendParams } from "@vstui/protocol"
 import type { Chat } from "./agent-workspace"
 import type { AgentEntry } from "./agents-view"
 import { t } from "./l10n"
@@ -63,11 +64,15 @@ class ChatContext {
   private planning = false
   private prepared?: Prepared
 
-  constructor(restored?: readonly AgentEntry[]) {
-    if (restored) {
-      this.prepared = prepare(restored)
-      this.liveStart = restored.length
+  constructor(private chat: Chat, source?: "reopen" | "switch") {
+    if (!source) return
+    this.liveStart = chat.entries.length
+    if (source === "reopen") {
+      this.prepared = prepare(chat.entries.slice(chat.contextStart))
+      this.enabled = !!this.prepared
     }
+    // A provider switch leaves the old transcript available for manual sharing.
+    this.prepared ??= prepare(chat.entries)
   }
 
   compactPrompt(entries: readonly AgentEntry[]): string | undefined {
@@ -100,10 +105,25 @@ class ChatContext {
     return this.enabled && this.prepared ? this.prepared.prefix + request : request
   }
 
+  request(prompt: string, planning: boolean, canResume = false): Pick<AgentsSendParams, "prompt" | "resume"> {
+    const session = this.chat.nativeSession
+    if (canResume && this.enabled && this.prepared && session &&
+        session.provider === this.chat.providerId && session.accountId === this.chat.accountId) {
+      return { prompt, resume: { session, fallback: this.prepared.prefix } }
+    }
+    return { prompt: this.prompt(prompt, this.chat.entries, planning) }
+  }
+
   /** Consume the one-time choice only after the request was accepted. */
   sent(planning = false): void {
     this.planning = planning
-    if (this.enabled) this.liveStart = 0
+    if (this.prepared) {
+      if (this.enabled) this.liveStart = this.chat.contextStart
+      else {
+        this.chat.contextStart = this.liveStart
+        this.chat.nativeSession = undefined
+      }
+    }
     this.enabled = false
     this.prepared = undefined
     this.compacted = false
@@ -149,8 +169,8 @@ class ChatContext {
 // a cleared chat must never share a context choice, even if their ids match.
 const contexts = new WeakMap<AgentEntry[], ChatContext>()
 
-export function restoreChatContext(chat: Chat): void {
-  const context = new ChatContext(chat.entries)
+export function restoreChatContext(chat: Chat, source: "reopen" | "switch" = "switch"): void {
+  const context = new ChatContext(chat, source)
   context.includeFile = contexts.get(chat.entries)?.includeFile ?? true
   contexts.set(chat.entries, context)
 }
@@ -158,7 +178,7 @@ export function restoreChatContext(chat: Chat): void {
 export function chatContext(chat: Chat): ChatContext {
   let context = contexts.get(chat.entries)
   if (!context) {
-    context = new ChatContext()
+    context = new ChatContext(chat)
     contexts.set(chat.entries, context)
   }
   return context

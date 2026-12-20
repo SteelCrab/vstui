@@ -498,6 +498,7 @@ impl Server {
             root: self.root.display().to_string(),
             server_version: env!("CARGO_PKG_VERSION").into(),
             max_concurrent_chats: Some(agents::MAX_CONCURRENT_CHATS),
+            agent_resume: Some(true),
         })
     }
 

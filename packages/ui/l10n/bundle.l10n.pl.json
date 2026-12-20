@@ -1029,7 +1029,7 @@
 	"Invalid project name.": "Nieprawidłowa nazwa projektu.",
 	"Invalid project icon.": "Nieprawidłowa ikona projektu.",
 	"Invalid or unsafe project storage: {0}": "Nieprawidłowy lub niezabezpieczony magazyn projektów: {0}",
-	"Reopened project. The agent starts a new session.": "Ponownie otwarto projekt. Agent rozpoczyna nową sesję.",
+	"Reopened project.": "Ponownie otwarto projekt.",
 	"Remove": "Usuń",
 	"Custom": "Niestandardowe",
 	"Tabs": "Karty",

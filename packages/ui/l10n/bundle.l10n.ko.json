@@ -1029,7 +1029,7 @@
 	"Invalid project name.": "올바르지 않은 프로젝트 이름입니다.",
 	"Invalid project icon.": "올바르지 않은 프로젝트 아이콘입니다.",
 	"Invalid or unsafe project storage: {0}": "프로젝트 저장소가 올바르지 않거나 안전하지 않습니다: {0}",
-	"Reopened project. The agent starts a new session.": "프로젝트를 다시 열었습니다. 에이전트가 새 세션을 시작합니다.",
+	"Reopened project.": "프로젝트를 다시 열었습니다.",
 	"Remove": "제거",
 	"Custom": "사용자 지정",
 	"Tabs": "탭",

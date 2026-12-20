@@ -1029,7 +1029,7 @@
 	"Invalid project name.": "Geçersiz proje adı.",
 	"Invalid project icon.": "Geçersiz proje simgesi.",
 	"Invalid or unsafe project storage: {0}": "Geçersiz veya güvenli olmayan proje depolama alanı: {0}",
-	"Reopened project. The agent starts a new session.": "Proje yeniden açıldı. Aracı yeni bir oturum başlatıyor.",
+	"Reopened project.": "Proje yeniden açıldı.",
 	"Remove": "Kaldır",
 	"Custom": "Özel",
 	"Tabs": "Sekmeler",

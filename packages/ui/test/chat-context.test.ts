@@ -49,7 +49,7 @@ test("a live CLI never receives the transcript twice and the active file toggle 
   expect(chatContext(sessions.active).includeFile).toBe(false)
 })
 
-test("restoring makes recent conversation available once and only with explicit consent", async () => {
+test("reopening automatically shares a bounded transcript once and allows opting out", async () => {
   const root = tempDir("vstui-context-")
   const history = new ChatHistory(join(root, "config", "settings.json"), root)
   const sessions = new Conversations()
@@ -64,9 +64,7 @@ test("restoring makes recent conversation available once and only with explicit 
   const restored = new Conversations()
   history.restore(restored)
   const { context, choose, rows, title } = menu(restored.active)
-  expect(context.summary()).toEqual({ enabled: false, count: 2, first: 1, last: 2, chars: 0 })
-  expect(context.prompt("continue")).toBe("continue")
-  await choose("Restored Messages")
+  expect(context.summary()).toMatchObject({ enabled: true, count: 2, first: 1, last: 2 })
   const extended = context.prompt("continue")
   expect(extended).not.toMatch(/secret|private/)
   expect(extended).toContain("문서 수정")
@@ -91,6 +89,25 @@ test("restoring makes recent conversation available once and only with explicit 
   expect(context.summary().count).toBe(0)
   expect(context.prompt("again")).toBe("again")
   expect(restored.active.input.text).toBe("private-draft")
+})
+
+test("opting out discards the saved session as well as the excerpt, including on the next reopen", async () => {
+  const chat = new Chat(1, "codex")
+  chat.nativeSession = { provider: "codex", id: "previous", policy: "sandbox-workspace-write" }
+  chat.entries.push({ kind: "agent", text: "prior answer" })
+  restoreChatContext(chat, "reopen")
+  const { context, choose } = menu(chat)
+  expect(context.request("next", false, true).resume?.session.id).toBe("previous")
+  await choose("Restored Messages")
+  expect(context.request("next", false, true)).toEqual({ prompt: "next" })
+  chat.begin(1, "next", null, 0)
+  context.sent()
+  expect(chat.nativeSession).toBeUndefined()
+  chat.apply(1, { type: "done", ok: true, stopped: false })
+  restoreChatContext(chat, "reopen")
+  const prompt = chatContext(chat).request("again", false, true).prompt
+  expect(prompt).toContain("next")
+  expect(prompt).not.toContain("prior answer")
 })
 
 test("only the latest twelve restored messages are included, and clearing the chat forgets consent", async () => {

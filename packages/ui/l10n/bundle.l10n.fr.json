@@ -1029,7 +1029,7 @@
 	"Invalid project name.": "Nom de projet non valide.",
 	"Invalid project icon.": "Icône de projet non valide.",
 	"Invalid or unsafe project storage: {0}": "Stockage des projets non valide ou non sécurisé : {0}",
-	"Reopened project. The agent starts a new session.": "Projet rouvert. L’agent démarre une nouvelle session.",
+	"Reopened project.": "Projet rouvert.",
 	"Remove": "Retirer",
 	"Custom": "Personnalisé",
 	"Tabs": "Onglets",

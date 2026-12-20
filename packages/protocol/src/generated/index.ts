@@ -4,6 +4,8 @@ export * from "./AgentEvent";
 export * from "./AgentModels";
 export * from "./CodexModel";
 export * from "./AgentOptions";
+export * from "./AgentResume";
+export * from "./AgentSession";
 export * from "./AgentSpeed";
 export * from "./SubagentStatus";
 export * from "./AgentsEventParams";

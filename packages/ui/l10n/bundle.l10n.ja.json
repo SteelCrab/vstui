@@ -1029,7 +1029,7 @@
 	"Invalid project name.": "プロジェクト名が無効です。",
 	"Invalid project icon.": "プロジェクトアイコンが無効です。",
 	"Invalid or unsafe project storage: {0}": "プロジェクトの保存先が無効または安全ではありません: {0}",
-	"Reopened project. The agent starts a new session.": "プロジェクトを再度開きました。エージェントは新しいセッションを開始します。",
+	"Reopened project.": "プロジェクトを再度開きました。",
 	"Remove": "削除",
 	"Custom": "カスタム",
 	"Tabs": "タブ",

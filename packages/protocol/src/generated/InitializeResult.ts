@@ -8,4 +8,4 @@ export type InitializeResult = {
 /**
  * Absolute path of the workspace folder.
  */
-root: string, serverVersion: string, maxConcurrentChats?: number, };
+root: string, serverVersion: string, maxConcurrentChats?: number, agentResume?: boolean, };

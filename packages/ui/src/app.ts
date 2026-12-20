@@ -53,6 +53,7 @@ export type Session = {
   server: ServerProcess
   root: string
   maxConcurrentChats?: number
+  agentResume?: boolean
   /** Set while the app stops the server: its exit is no dropped connection. */
   closing: boolean
 }
@@ -222,7 +223,7 @@ export class App {
     const server = this.spawn(root, "server")
     try {
       const init = await server.client.call("initialize", { root })
-      return { target: { kind: "local", path: init.root }, server, root: init.root, maxConcurrentChats: init.maxConcurrentChats, closing: false }
+      return { target: { kind: "local", path: init.root }, server, root: init.root, maxConcurrentChats: init.maxConcurrentChats, agentResume: init.agentResume, closing: false }
     } catch (e) {
       await server.stop()
       throw e
@@ -246,7 +247,7 @@ export class App {
     const root = server.init.root
     // A full settings folder is no reason to fail the connection.
     await helper.call("remote/addRecent", { host, path: root }).catch(() => {})
-    return { target: { kind: "remote", host, path: root }, server, root, maxConcurrentChats: server.init.maxConcurrentChats, closing: false }
+    return { target: { kind: "remote", host, path: root }, server, root, maxConcurrentChats: server.init.maxConcurrentChats, agentResume: server.init.agentResume, closing: false }
   }
 
   /** Takes down the window, then stops its extension host and its server. */
@@ -277,6 +278,7 @@ export class App {
       onQuit: () => void this.quit(),
       projectChats: this.projectChats,
       maxConcurrentChats: session.maxConcurrentChats,
+      agentResume: session.agentResume,
       remoteConfigDir: remote ? configDir({ ...process.env, ...this.options.env }) : undefined,
       onboarding: this.onboarding,
       updates: remote ? undefined : this.updates,

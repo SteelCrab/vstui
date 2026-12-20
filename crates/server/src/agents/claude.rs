@@ -76,6 +76,7 @@ impl ClaudeParser {
                 if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                     let message = str_of(&v, "result")
                         .filter(|r| !r.trim().is_empty())
+                        .or_else(|| v["errors"].as_array()?.iter().find_map(Value::as_str).map(str::to_owned))
                         .unwrap_or_else(|| format!("Claude Code stopped: {}", str_of(&v, "subtype").unwrap_or_else(|| "error".into())));
                     out.push(Parsed::Event(AgentEvent::Error { message }));
                 }

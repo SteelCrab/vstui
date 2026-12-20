@@ -4,6 +4,7 @@ import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, 
 import { join } from "node:path"
 import { Conversations } from "../src/agent-workspace"
 import { ChatWorker, WorkerGroup } from "../src/worker-group"
+import { chatContext } from "../src/chat-context"
 import { ChatHistory } from "../src/chat-history"
 import { isChatTitle } from "../src/chat-title"
 import type { KeyInput } from "../src/keymap"
@@ -29,6 +30,67 @@ function fixture(onError?: (error: Error) => void) {
   }
   return { root, settings, sessions, history, directory, file, save, reopen }
 }
+
+test("native sessions are per chat and project, with transcript fallback for invalid IDs and old servers", () => {
+  const { sessions, save, reopen, file, root } = fixture()
+  const id = randomUUID()
+  sessions.switchProvider("codex", { id, label: "work" })
+  const chat = sessions.active
+  chat.entries.push({ kind: "agent", text: "prior answer" })
+  const session = { id: "thread-1", provider: "codex", accountId: id, policy: "sandbox-read-only" }
+  chat.nativeSession = session
+  sessions.start("claude")
+  sessions.active.entries.push({ kind: "agent", text: "second answer" })
+  sessions.active.nativeSession = { id: "claude-2", provider: "claude", policy: "mode-default" }
+  save()
+  const restored = reopen()
+  expect(restored.active.nativeSession?.id).toBe("claude-2")
+  const previous = restored.chats.find(c => c.layoutId === chat.layoutId)!
+  const context = chatContext(previous)
+  const request = context.request("next", false, true)
+  expect(request.prompt).toBe("next")
+  expect(request.resume?.session).toEqual(session)
+  expect(request.resume?.fallback).toContain("prior answer")
+  expect(request.resume?.fallback).not.toContain("second answer")
+  expect(context.request("next", false, false).prompt).toBe(request.resume!.fallback + "next")
+  context.sent()
+  expect(context.request("again", false, true)).toEqual({ prompt: "again" })
+  mkdirSync(join(root, "other"))
+  expect(reopen(join(root, "other")).active.nativeSession).toBeUndefined()
+
+  const data = JSON.parse(readFileSync(file(), "utf8"))
+  const row = data.chats.find((r: { id: string }) => r.id === chat.layoutId)
+  for (const invalid of [{ id: "--help" }, { id: "x".repeat(129) }, { accountId: randomUUID() }, { provider: "claude" }]) {
+    row.session = { ...session, ...invalid }
+    writeFileSync(file(), JSON.stringify(data))
+    const chat = reopen().chats.find(c => c.layoutId === row.id)!
+    expect(chat.nativeSession).toBeUndefined()
+    expect(chatContext(chat).request("next", false, true).prompt).toContain("prior answer")
+  }
+})
+
+test("switching accounts excludes earlier messages from automatic recovery, including after history truncation", () => {
+  const { sessions, save, reopen } = fixture()
+  sessions.switchProvider("codex", { id: randomUUID(), label: "work" })
+  const chat = sessions.active
+  chat.entries.push({ kind: "user", text: "private title", context: null }, { kind: "agent", text: "private".repeat(200_000) })
+  chat.nativeSession = { id: "private", provider: "codex", accountId: chat.accountId, policy: "sandbox-read-only" }
+  sessions.switchProvider("codex", { id: randomUUID(), label: "personal" })
+  save()
+  const switched = reopen().active
+  expect(switched.nativeSession).toBeUndefined()
+  expect(chatContext(switched).request("new", false, true)).toEqual({ prompt: "new" })
+  chat.begin(1, "personal request", null, 0)
+  chatContext(chat).sent()
+  chat.addGroup(new WorkerGroup())
+  chat.apply(1, { type: "text", text: "personal reply" })
+  chat.apply(1, { type: "done", ok: true, stopped: false })
+  save()
+  const request = chatContext(reopen().active).request("continue", false, true)
+  expect(request.prompt).toContain("personal request")
+  expect(request.prompt).toContain("personal reply")
+  expect(request.prompt).not.toContain("private")
+})
 
 test("tool screenshots stay in the live chat and are not saved with the transcript", () => {
   const { sessions, save, reopen, file } = fixture()
