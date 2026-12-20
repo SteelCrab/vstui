@@ -11,6 +11,11 @@ import type { AgentOptions } from "@vstui/protocol"
 import { chatContext, restoreChatContext } from "./chat-context"
 import { contextLabel, contextRatio, drawContextRing } from "./context-gauge"
 import { glassWelcome } from "./glass-welcome"
+import { controller, Pixels } from "./arcade/art"
+import { catFrame, catMotions, type CatMotion } from "./pixel-cat"
+import { puppyFrame, puppyMotions, type PuppyMotion } from "./pixel-puppy"
+import { ComposerMascot, mascotLayout } from "./mascot-composer"
+import { mascotFps, mascotIcon, motionPicker } from "./pixel-mascot"
 import { messageIcons, TranscriptSelection } from "./transcript-selection"
 import { paintChatMarkdown } from "./chat-markdown"
 import type { SavedLayout } from "./saved-layouts"
@@ -39,6 +44,11 @@ import { WorkspaceIcon } from "./workspace-icon"
 import { dockLayout, paintDock, type DockButton, type DockLayout } from "./workspace-dock"
 import { navActions, type NavAction } from "./workspace-layout"
 
+const petMarks = {
+  cat: mascotIcon(catFrame("wave", 0).sprite),
+  puppy: mascotIcon(puppyFrame("wag", 0).sprite),
+}
+
 export class Chat extends AgentsModel {
   override readonly input = new ChatInput()
   /** A terminal tab keeps only a live process id. A restored slot starts empty. */
@@ -54,6 +64,8 @@ export class Chat extends AgentsModel {
   readonly queue = new ChatQueue()
   question?: ChatQuestion
   readonly selection = new TranscriptSelection()
+  cat?: ComposerMascot<CatMotion>
+  puppy?: ComposerMascot<PuppyMotion>
   planning = false
   options: AgentOptions = {}
   voiceLabel = ""
@@ -133,6 +145,8 @@ export class Chat extends AgentsModel {
 
 export class Conversations {
   onboarding?: Onboarding
+  readonly catMotion = motionPicker(catMotions)
+  readonly puppyMotion = motionPicker(puppyMotions)
   private nextId = 1
   messageOrder = 0
   private custom: string[] = []
@@ -269,7 +283,7 @@ type ClickAction = { openFile: ChatFile } | { openSvg: string } | { openPicture:
 
 export type WorkspaceAction =
   | ClickAction
-  | "details" | "addProject" | { projectPath: string; chatId?: string; toggle?: boolean; newChat?: true }
+  | "games" | "details" | "addProject" | { projectPath: string; chatId?: string; toggle?: boolean; newChat?: true }
   | "projects" | "accounts" | "themeColors" | "themePresets" | "agentTheme" | "agentIcon" | "themeJson" | "computerUse" | "refreshUsage"
   | "layouts" | "paneTerminal" | "terminal" | "addTab" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit"
   | "settings" | "dock" | "quit" | "theme" | "menu" | "commands" | "chat" | "git" | "new" | "chats" | "provider" | "files" | "tree" | "search"
@@ -360,7 +374,7 @@ export class WorkspaceSurface extends Renderable {
       if (this.hover?.x === e.x && this.hover.y === e.y) return
       this.hover = { x: e.x, y: e.y }
       const target = hit(e.x, e.y)?.action
-      point(onRelease(target) || target === "answerQuestion" || target === "chatHistory" || target === "messageQueue" ||
+      point(onRelease(target) || target === "games" || target === "answerQuestion" || target === "chatHistory" || target === "messageQueue" ||
         (typeof target === "string" && target.startsWith("guide")))
       this.requestRender()
     }
@@ -811,7 +825,9 @@ export class ChatWorkspace extends WorkspaceSurface {
   private readonly controls: WorkspaceGraphic
   private readonly attachment: WorkspaceGraphic
   private readonly headline: WorkspaceGraphic
-  private readonly glassMark: WorkspaceGraphic
+  private readonly welcomeArt: WorkspaceGraphic
+  private animatedMascot?: Chat["cat"] | Chat["puppy"]
+  private gamepad?: Pixels
   private readonly messageTools: WorkspaceGraphic
   private readonly timeline: WorkspaceGraphic
   private readonly speakerLabels: WorkspaceGraphic[] = []
@@ -840,7 +856,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     this.attachment = new WorkspaceGraphic(ctx, this, icons.images)
     this.approval = new WorkspaceGraphic(ctx, this, icons.images)
     this.headline = new WorkspaceGraphic(ctx, this, icons.images)
-    this.glassMark = new WorkspaceGraphic(ctx, this, icons.images)
+    this.welcomeArt = new WorkspaceGraphic(ctx, this, icons.images)
     this.actions = new WorkspaceGraphic(ctx, this, icons.images)
     this.mark = new WorkspaceIcon(ctx, this, "mark", icons.images)
     this.send = new WorkspaceIcon(ctx, this, "send", icons.images)
@@ -876,7 +892,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     this.controls.dispose()
     this.approval.dispose()
     this.headline.dispose()
-    this.glassMark.dispose()
+    this.welcomeArt.dispose()
     this.messageTools.dispose()
     this.timeline.dispose()
     for (const label of this.speakerLabels) label.dispose()
@@ -888,15 +904,23 @@ export class ChatWorkspace extends WorkspaceSurface {
     super.destroySelf()
   }
 
+  protected override onAnimationTick(_deltaTime: number, ticks: number): void {
+    const chat = this.view ?? this.sessions.active
+    const active = this.animatedMascot
+    if (active && (active === chat.cat || active === chat.puppy)) active.tick(ticks, this.welcomeArt)
+  }
+
   protected override renderSelf(buf: OptimizedBuffer): void {
     this.hits = []
     if (this.width < 4 || this.height < 1) {
+      this.animationFps = undefined
+      this.animatedMascot = undefined
       this.releaseThumbnails()
       this.typography.finish()
       this.edges.finish()
       this.glass?.hide()
       this.headline.hide()
-      this.glassMark.hide()
+      this.welcomeArt.hide()
       this.messageTools.hide()
       this.timeline.hide()
       for (const label of this.speakerLabels) label.hide()
@@ -938,7 +962,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     const empty = !chat.entries.length && !queueRows
     const guide = chat === this.sessions.active && !chat.question && !chat.hasDraft && !chat.running && w >= 26 && available >= 3
       ? this.sessions.onboarding?.item(chat.provider, empty) : undefined
-    const rows = available - queueRows - questionRows - (guide && !empty ? 2 : 0)
+    let rows = available - queueRows - questionRows - (guide && !empty ? 2 : 0)
     let top = this.y + available
     const welcome = empty && a.showMascot && rows >= 10 && w >= 18
     if (empty && rows >= 6 && a.welcomePosition === "center") top = this.y + Math.floor(rows / 2) + (welcome ? 2 : 0)
@@ -947,12 +971,23 @@ export class ChatWorkspace extends WorkspaceSurface {
     const titleInk = palette["chat.foreground"] ?? theme.bright
     const style = a.iconStyles?.mark ?? a.iconStyle
     this.mark.style(style === "solid" || style === "duo" ? "line" : style)
-    const showTitle = welcome && a.showPlaceholder && w >= 42 && top >= this.y + 11
+    const games = welcome && a.showGames && !currentTheme().icons.mark && !a.iconStyles?.mark
+    const pet = (style === "cat" || style === "puppy") && !currentTheme().icons.mark && currentTheme().type !== "hc"
+      ? style : undefined
+    const pixelMark = pet && !palette["chat.mark"] ? petMarks[pet] : undefined
+    const motionEnabled = pet && a.showMascot && a.animateMascot && !games && w >= 20
+    const guideAbove = guide && (!empty || top + 7 >= this.y + this.height)
+    const mascot = motionEnabled && !questionRows && !queueRows && !guideAbove
+      && (!empty || welcome) ? mascotLayout(this.welcomeArt, !empty, top - this.y) : undefined
+    // Keep the transcript stationary when a menu temporarily covers the mascot.
+    if (mascot && !empty) rows -= mascot.rows
+    const showTitle = !games && welcome && a.showPlaceholder && w >= 42 && top >= this.y + 11
     const glass = palette.glass
     const titleWidth = Math.min(w, Math.max(42, width(title) * 2 + 4))
     const titleX = x + Math.floor((w - titleWidth) / 2)
-    if (showTitle && this.unobstructed(titleX, top - 4, titleWidth, 3)) {
-      this.headline.draw(titleX, top - 4, titleWidth, 3, [title, titleInk].join("|"), (ctx, width, height) => {
+    const titleY = top - 4 - (mascot?.rows ?? 0)
+    if (showTitle && this.unobstructed(titleX, titleY, titleWidth, 3)) {
+      this.headline.draw(titleX, titleY, titleWidth, 3, [title, titleInk].join("|"), (ctx, width, height) => {
         ctx.textAlign = "center"
         ctx.font = font(26, 700)
         ctx.fillStyle = titleInk
@@ -962,15 +997,48 @@ export class ChatWorkspace extends WorkspaceSurface {
     const markX = x + Math.floor(w / 2) - 6
     const markY = top - (showTitle ? 10 : 7)
     const markInk = palette["chat.mark"] ?? this.accent
-    const visibleMark = welcome && this.unobstructed(markX, markY, 12, 5)
+    const visibleMark = welcome && !mascot && this.unobstructed(markX, markY, 12, 5)
     const glassTile = glass && !currentTheme().icons.mark && !a.iconStyles?.mark && style === "line"
-    const glassIcon = visibleMark && glassTile
-      ? this.glassMark.draw(markX, markY, 12, 5, markInk + glass, (ctx, width, height) => {
+    const showMascot = mascot && this.unobstructed(x, top - mascot.rows, w, mascot.rows)
+    if (!showMascot) this.animatedMascot = undefined
+    this.animationFps = showMascot ? mascotFps : undefined
+    if (games) {
+      this.mark.hide()
+      this.welcomeArt.hide()
+      const cells = Math.min(w, 24)
+      const left = x + Math.floor((w - cells) / 2)
+      const height = top - this.y >= 9 ? 9 : 3
+      if (this.unobstructed(left, top - height, cells, height)) {
+        const hovered = this.button(left, top - height, cells, "games", height - 1)
+        if (height === 9) {
+          const pad = this.gamepad ??= new Pixels(16, 12)
+          pad.clear(bg)
+          pad.sprite(0, 0, controller)
+          pad.draw(buf, left + Math.floor((cells - 16) / 2), top - height)
+        }
+        const ink = color(hovered ? palette["chat.tool"] ?? this.accent : this.accent)
+        const label = fit(t("Mini Games") + "   F2", cells - 2)
+        fill(buf, left, top - 2, cells, 1, ink)
+        text(buf, left + Math.floor((cells - width(label)) / 2), top - 2, label, cells, bg, ink, true)
+      }
+    } else if (showMascot) {
+      this.animatedMascot = pet === "cat"
+        ? chat.cat ??= new ComposerMascot(catMotions, this.sessions.catMotion(chat), catFrame)
+        : chat.puppy ??= new ComposerMascot(puppyMotions, this.sessions.puppyMotion(chat), puppyFrame)
+      this.animatedMascot.draw(buf, this.welcomeArt, background, x, top, w, mascot)
+      this.mark.hide()
+    } else {
+      let drawn = false
+      if (visibleMark && pixelMark) {
+        drawn = this.welcomeArt.draw(markX, markY, 12, 5, style, pixelMark, background, "pixel")
+      } else if (visibleMark && glassTile) {
+        drawn = this.welcomeArt.draw(markX, markY, 12, 5, markInk + glass, (ctx, width, height) => {
           glassWelcome(ctx, width, height, markInk, glass)
         }, background)
-      : this.glassMark.hide()
-    if (visibleMark && !glassIcon) this.mark.draw(buf, markX, markY, markInk, background)
-    else this.mark.hide()
+      } else this.welcomeArt.hide()
+      if (visibleMark && !drawn) this.mark.draw(buf, markX, markY, markInk, background)
+      else this.mark.hide()
+    }
     let speakers = 0
     let toolsVisible = false
     let messageHint = ""
@@ -1040,10 +1108,10 @@ export class ChatWorkspace extends WorkspaceSurface {
         if (showMark && line.replyStart && this.unobstructed(at - 4, y, 3, 1)) {
           const badge = this.speakerLabels[speakers++] ??= new WorkspaceGraphic(this._ctx, this, this.icons.images)
           const key = ["reply", style, markInk, glassTile && glass, currentTheme().icons.mark?.join("")].join("|")
-          const drawn = badge.draw(at - 4, y, 3, 1, key, (ctx, width, height) => {
+          const drawn = badge.draw(at - 4, y, 3, 1, key, pixelMark ?? ((ctx, width, height) => {
             if (glassTile) glassWelcome(ctx, width, height, markInk, glass)
             else this.mark.paint(ctx, width / 2, height / 2, height, markInk)
-          }, background)
+          }), background, pixelMark ? "pixel" : "smooth")
           if (!drawn) {
             const glyph = style === "cat" ? "=^=" : style === "puppy" || style === "folded" ? "•ᴥ•" : " ✦"
             text(buf, at - 4, y, glyph, 3, color(markInk), bg)
@@ -1146,7 +1214,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     } else this.timeline.hide()
     if (messageHint && rows > 10 && !guide) {
       const hint = fit(messageHint, w)
-      text(buf, x + w - width(hint), top - 1 - queueRows - questionRows, hint, width(hint), color(this.accent), bg)
+      text(buf, x + w - width(hint), top - 1 - queueRows - questionRows - (mascot?.rows ?? 0), hint, width(hint), color(this.accent), bg)
     }
     if (questionRows && chat.question) {
       const y = top - 1 - queueRows

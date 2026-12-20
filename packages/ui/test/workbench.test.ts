@@ -2724,6 +2724,63 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     expect(await shows(t, "37%")).toContain("56%")
   })
 
+  test("Game theme opens ten games on acceptance, keeps drafts and restores chat input on exit", async () => {
+    const { t, config } = await setup(undefined, { home: true, size: wide })
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    const preview = async () => {
+      await menu(t, "Theme Presets")
+      await shows(t, "Folded Dark")
+      await input.typeText("Game Dark")
+      const frame = await until(t, f => currentTheme().appearance.showGames === true && f.includes("Game Dark"), "Game preview")
+      expect(frame).not.toContain("Star Catch")
+    }
+    await preview()
+    input.pressEscape()
+    await until(t, f => !currentTheme().appearance.showGames && !f.includes("Game Dark"), "original theme")
+    const path = join(config, "themes", "game-dark.json")
+    expect(existsSync(path)).toBe(false)
+
+    await preview()
+    input.pressEnter()
+    expect(await shows(t, "Star Catch")).toContain("Echo Keys")
+    expect(JSON.parse(readFileSync(path, "utf8")).appearance.showGames).toBe(true)
+    input.pressEscape()
+    const button = locate(await shows(t, "Mini Games   F2"), "Mini Games")
+    await t.mockMouse.click(button.x, button.y)
+    await shows(t, "Star Catch")
+    input.pressKey("F2")
+    await shows(t, "Mini Games   F2")
+    await input.typeText("my draft")
+    await shows(t, "my draft")
+    // Both events can arrive in one terminal read, before the overlay is drawn.
+    input.pressKey("F2")
+    input.pressKey("8")
+    await shows(t, "U Undo")
+    await input.typeText("dd")
+    await input.pasteBracketedText("extra")
+    input.pressKey("p")
+    await shows(t, "Paused")
+    input.pressEscape()
+    await shows(t, "Star Catch")
+    input.pressEscape()
+    await shows(t, "my draft")
+    await input.typeText("!")
+    expect(await shows(t, "my draft!")).not.toContain("extra")
+    await menu(t, "Mini Games")
+    await shows(t, "Echo Keys")
+    input.pressEscape()
+    await shows(t, "my draft!")
+    await menu(t, "Theme Presets")
+    await shows(t, "Folded Dark")
+    await input.typeText("Folded Dark")
+    input.pressEnter()
+    await until(t, f => !f.includes("Folded Dark") && currentTheme().appearance.iconStyle === "folded", "non-game theme")
+    input.pressKey("F2")
+    await input.typeText("ok")
+    expect(await shows(t, "my draft!ok")).not.toContain("Mini Games")
+  })
+
   test("agent workspace previews a folded theme, restores the previous JSON and installs on Enter", async () => {
     const base = { name: "My existing theme", type: "dark", colors: { "vstui.accent": "#efa2a5" } }
     const { t, config } = await setup(undefined, { home: true, size: wide, themes: [base],

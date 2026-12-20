@@ -78,6 +78,13 @@ const presets: Preset[] = [
     light: ["#e8eef7", "#f4f7fc", "#f9fbff", "#d1e3ff", "#c1cde2", "#151a2a", "#495771", "#0063d8", "#324466"],
     dark: ["#10131f", "#1f263a", "#242b40", "#263e67", "#425072", "#f5f7ff", "#b3bfd7", "#72bcff", "#d8e6ff"],
   },
+  {
+    name: "Game",
+    iconStyle: "line",
+    layout: { toolbar: "top", headerHeight: 2, chatWidth: 94, composerMargin: 1, showGames: true },
+    light: ["#f7f6ff", "#ece9ff", "#e8e5fa", "#e1dbff", "#c9c3ea", "#21193e", "#554d75", "#5930bc", "#006b64"],
+    dark: ["#101125", "#181934", "#212144", "#2d2755", "#403e69", "#f5f3ff", "#b5b3dc", "#b9a4ff", "#60e8cf"],
+  },
 ]
 
 function paletteColors(values: Palette, type: "light" | "dark", glass?: string) {
@@ -156,7 +163,7 @@ const paletteNames: Record<IconStyle, string> = {
 }
 
 const palettes: { name: string; light: Palette; dark: Palette }[] = [
-  ...presets.filter(p => !p.glass).map(p => ({ name: paletteNames[p.iconStyle], light: p.light, dark: p.dark })),
+  ...presets.filter(p => !p.glass && !p.layout.showGames).map(p => ({ name: paletteNames[p.iconStyle], light: p.light, dark: p.dark })),
   {
     name: "Gray",
     light: ["#f3f3f3", "#e9e9e9", "#e0e0e0", "#d1d1d1", "#7e7e7e", "#252525", "#535353", "#414141", "#595959"],

@@ -35,6 +35,7 @@ import { setWorkspaceFont, workspaceFonts } from "./workspace-graphic"
 import { parseAppearance } from "./workspace-layout"
 import { pickMenu } from "./menu-host"
 import { WorkspaceSettings } from "./workspace-settings"
+import { ArcadeView } from "./arcade/view"
 import { activeUsage, providerName as usageProviderName, showAccounts, signInCommand } from "./accounts-ui"
 import { ProviderAccounts } from "./provider-accounts"
 import { Projects, projectPath, type Project } from "./projects"
@@ -359,6 +360,7 @@ export class Workbench {
   private readonly usageBar: UsageBar
   private readonly usageDetails: UsageDetails
   private readonly workspaceSettings: WorkspaceSettings
+  private readonly arcade: ArcadeView
   private readonly settingsBackdrop: BoxRenderable
   private readonly details: DetailSidebar
   private sidebarPreference?: boolean
@@ -531,10 +533,10 @@ export class Workbench {
     // A key between two presses: they are no double click.
     this.mainPreview.forgetPress()
     this.sidePreview.forgetPress()
-    if (this.workspaceMarkdown.besideChat && k.ctrl && k.name === "l" && !this.picker.open && !this.composerOverlay.visible) {
+    if (!this.arcade.visible && this.workspaceMarkdown.besideChat && k.ctrl && k.name === "l" && !this.picker.open && !this.composerOverlay.visible) {
       return this.workspaceMarkdown.toggleChat()
     }
-    if (this.workspaceMarkdown.ownsInput && !this.isQuitKey(k)) {
+    if (!this.arcade.visible && this.workspaceMarkdown.ownsInput && !this.isQuitKey(k)) {
       if (this.chatBrowser && k.ctrl && k.name === "l") return this.workspaceMarkdown.close(this.chatBrowser.closeBrowser)
       void this.workspaceMarkdown.key(k).catch(error => this.flash(errorText(error), true))
       return
@@ -542,7 +544,7 @@ export class Workbench {
     this.input((confirm) => this.onKey(k, confirm))
   }
   private readonly onPasteEvent = (e: PasteEvent) => {
-    if (this.workspaceMarkdown.ownsInput) return this.workspaceMarkdown.paste(new TextDecoder().decode(e.bytes))
+    if (!this.arcade.visible && this.workspaceMarkdown.ownsInput) return this.workspaceMarkdown.paste(new TextDecoder().decode(e.bytes))
     this.input(() => this.onPaste(e))
   }
 
@@ -738,6 +740,10 @@ export class Workbench {
     this.settingsBackdrop.onMouseDown = e => {
       if (e.button === 0) this.input(async () => { this.closeSettings() })
     }
+    this.arcade = new ArcadeView(renderer, () => {
+      this.arcade.close()
+      this.sync()
+    })
     this.workspaceSettings = new WorkspaceSettings(renderer, action => {
       this.input(async () => {
         if (!this.workspaceSettings.visible) return
@@ -1208,6 +1214,7 @@ export class Workbench {
     this.workspaceFrame.add(this.lang.actions.hintsWidget)
     this.window.add(this.workspaceFrame)
     this.window.add(this.settingsBackdrop)
+    this.window.add(this.arcade)
     this.window.add(this.workspaceSettings)
     this.window.add(this.settingsView)
     renderer.root.add(this.window)
@@ -1580,6 +1587,11 @@ export class Workbench {
   }
 
   private async onKey(k: KeyEvent, confirm: Confirm | null): Promise<void> {
+    // Resolve the target in input order. F2 and the game number can arrive together.
+    if (this.arcade.visible) {
+      if (!this.isQuitKey(k)) return this.arcade.key(k)
+      this.arcade.close()
+    }
     if (this.workspaceMarkdown.ownsInput || (this.workspaceMarkdown.visible && this.isQuitKey(k))) {
       if (!this.isQuitKey(k)) return this.workspaceMarkdown.key(k)
       if (this.workspaceMarkdown.dirty) return this.workspaceMarkdown.close(() => this.input(() => this.quit(confirm)))
@@ -1695,6 +1707,9 @@ export class Workbench {
     }
     if (terminal) return this.term.key(k)
     if (this.focus === "chat") {
+      if (k.name === "f2" && !k.ctrl && !k.meta && !k.super && !k.shift && !k.option && this.appearance.showGames) {
+        return this.workspaceAction("games")
+      }
       if (k.name === "tab") return this.workspaceAction(k.ctrl ? (k.shift ? "previousChat" : "nextChat") : "menu")
       if (k.ctrl && k.name === "\\") return this.workspaceAction(this.layout.split ? "unsplit" : "split")
       if ((k.sequence === "@" || k.sequence === "$") && !k.ctrl && !k.meta && !k.super && !k.option) {
@@ -2111,6 +2126,7 @@ export class Workbench {
     const value = themeSettingValue(info, vscodeFile)
     this.themeName = value
     await this.setSetting(inWorkspace ? "workspace" : "user", "workbench.colorTheme", value)
+    if (this.atHome && currentTheme().appearance.showGames && this.appearance.showGames) this.arcade.open()
   }
 
   /** Configure Display Language (VS Code): English and the languages with a
@@ -3576,6 +3592,9 @@ export class Workbench {
         const next = action === "nextChat" ? index + 1 : Math.max(0, index) - 1
         return this.activateChat(tabs[(next + tabs.length) % tabs.length]!)
       }
+      case "games":
+        if (this.appearance.showGames) this.arcade.open()
+        return
       case "settings":
         this.workspaceSettings.open()
         return
@@ -3608,6 +3627,7 @@ export class Workbench {
           if (this.inputSource) items.push(["inputSource", t("Switch Korean / English"), "Ctrl+Space"])
           items.push(["layouts", t("Layouts"), ""], ["agentTheme", t("Create Theme with Agent"), ""])
         }
+        if (this.appearance.showGames) items.unshift(["games", t("Mini Games"), "F2"])
         items.push(["details", this.detailsOpen ? t("Hide Sidebar") : t("Show Sidebar"), "Ctrl+B"])
         if (this.details.visible && this.appearance.showMachines) items.push(["machines", t("Machines"), ""])
         if (!this.agentsModel.terminal) {
@@ -4699,6 +4719,7 @@ export class Workbench {
   }
 
   private async onPaste(e: PasteEvent): Promise<void> {
+    if (this.arcade.visible) return
     if (this.slashChat) {
       const input = this.slashChat.input
       const text = new TextDecoder().decode(e.bytes)
@@ -5796,12 +5817,17 @@ export class Workbench {
 
   /** Hide the entire frame as one layer. Existing terminal image placements
    * and pane state can then be reused immediately on dismissal. */
-  private syncSettings(): boolean {
+  private syncOverlay(): boolean {
     if (this.picker.open) this.closeSettings()
     const open = this.workspaceSettings.visible || this.settingsView.visible
-    this.workspaceFrame.visible = !open
+    if (this.arcade.visible && (open || this.picker.open || !this.atHome || !this.appearance.showGames)) this.arcade.close()
+    this.workspaceFrame.visible = !open && !this.arcade.visible
     this.settingsBackdrop.visible = open
     this.settingsView.hasFocus = this.settingsView.visible
+    if (this.arcade.visible) {
+      this.renderer.setCursorPosition(0, 0, false)
+      return true
+    }
     if (!open) return false
     this.usageDetails.visible = false
     this.settingsBackdrop.backgroundColor = color(currentTheme().workspace["chat.background"] ?? theme.bg)
@@ -5973,7 +5999,7 @@ export class Workbench {
     if (this.composerOverlay.visible && (this.picker.open || this.workspaceSettings.visible || this.settingsView.visible)) this.closeComposerMenu()
     this.chatHistory?.track(this.sessions)
     this.layout.track(this.detailsOpen, this.focus === "git" || this.focus === "chat" ? this.focus : undefined)
-    if (this.syncSettings()) return this.renderer.requestRender()
+    if (this.syncOverlay()) return this.renderer.requestRender()
     const tab = this.activeTab() ?? null
     this.syncWorkspace(tab)
     const editorTab = this.mainTab() ?? null

@@ -197,7 +197,9 @@ Use **Settings > Dock** to enable the bottom Dock and adjust icon size, spacing 
 
 **Theme Colors** previews 11 palettes while preserving the current theme's layout, icons and font. Gray and Black support light and dark themes. Black uses a pure black background in dark mode. Enter saves a separate theme and Esc cancels.
 
-**Theme Presets** shows icon and color samples for 10 designs, including Liquid Glass, in light and dark. Select a row to preview it. Enter saves an editable theme. **Color Theme** lists installed themes. **Theme JSON** opens the file for editing. See [theme settings](../themes/README.md) and [a sample theme](../themes/daylight.json).
+**Theme Presets** shows icon and color samples for 11 designs, including Game and Liquid Glass, in light and dark. Select a row to preview it. Enter saves an editable theme. **Color Theme** lists installed themes. **Theme JSON** opens the file for editing. See [theme settings](../themes/README.md) and [a sample theme](../themes/daylight.json).
+
+Choose **Game Light** or **Game Dark** to open [ten mini games](../images/mini-games.png). Pick a game with the number keys or mouse. Press `P` to pause, `R` to restart and `Esc` to go back. Press `F2` in chat to reopen the games, or during a game to return directly to chat. The games work in `--text` mode and need at least 56 columns and 19 rows.
 
 **Create Theme with Agent** turns a description into a theme. Review the preview and choose Apply to save, or Esc to cancel.
 
