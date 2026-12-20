@@ -107,7 +107,7 @@ Opening a folder puts the cursor in chat. Pass a file path to open the editor or
 - **Navigate** with Tab in chat, then the arrow keys and Enter. The left sidebar stays visible in chat, Git and the change viewer. Click an icon or hover to see its name.
 - **Review Git changes** with Enter on a file. N and P move between changes and Esc takes you back. In the file list, Space toggles staging and Tab focuses the commit message.
 
-Click **+** beside the chat tabs for a separate tab. Choose **… → Add Agent** for a conversation inside the current tab. Click the tab count to switch between its agents and terminals. In chat, Ctrl+N starts a conversation, Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W asks before discarding messages or a draft.
+Click **+** beside the chat tabs for a separate tab. Choose **… → Add Agent**, pick a provider, then select **Left**, **Right**, **Up** or **Down** to open a new conversation next to the focused pane in the current tab. Press Esc to cancel before opening the pane. Click the tab count to switch between its agents and terminals. In chat, Ctrl+N starts a conversation, Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W asks before discarding messages or a draft.
 
 - Enter sends the message. Shift+Enter, Alt+Enter and Ctrl+J insert a line break. Use Ctrl+J if the terminal sends Shift+Enter as Enter.
 - If the agent ends a reply with a question and 2–8 numbered options, click an answer or press Enter in an empty input and use the arrows and Enter. With a draft, open **Choose an answer** from the Tab menu. You can also type your own reply. Selecting an option sends just that choice as the next message and preserves your draft and attachments. The usual approval rules still apply.

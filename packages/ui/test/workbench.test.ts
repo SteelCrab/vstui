@@ -2521,6 +2521,78 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await order("x", "original draft active", "second draft typed")
   })
 
+  for (const [label, axis, before] of [
+    ["←  Left", "x", true], ["→  Right", "x", false],
+    ["↑  Up", "y", true], ["↓  Down", "y", false],
+  ] as const) {
+    test("Add Agent splits the focused pane in the same tab " + label, async () => {
+      const projectChats: WorkbenchOptions["projectChats"] = new Map()
+      const { t, root } = await setup(undefined, { home: true, size: { width: 172, height: 50 }, projectChats })
+      await shows(t, "What would you like")
+      const sessions = projectChats.get(root)!
+      const first = sessions.active
+      await t.mockInput.typeText("older draft")
+      await menu(t, "Split Chat")
+      await shows(t, "What would you like")
+      const target = sessions.active
+      await t.mockInput.typeText("target draft")
+      await menu(t, "Add Agent")
+      await shows(t, "Codex")
+      await t.mockInput.typeText("Codex")
+      t.mockInput.pressEnter()
+      const picker = await shows(t, label)
+      expect(sessions.active).toBe(target)
+      expect(sessions.chats).toHaveLength(2)
+      const point = locate(picker, label)
+      await t.mockMouse.click(point.x, point.y)
+      await until(t, () => sessions.active !== target, "new agent focused")
+      expect(sessions.active.providerId).toBe("codex")
+      expect(sessions.active.tab).toBe(first.tab)
+      expect(sessions.tabs).toHaveLength(1)
+      await t.mockInput.typeText("new draft")
+      const frame = await shows(t, "new draft")
+      const original = locate(frame, "older draft")
+      const anchor = locate(frame, "target draft")
+      const added = locate(frame, "new draft")
+      expect(original.x).toBeLessThan(Math.min(anchor.x, added.x))
+      if (before) expect(added[axis]).toBeLessThan(anchor[axis])
+      else expect(added[axis]).toBeGreaterThan(anchor[axis])
+    })
+  }
+
+  test("canceling Add Agent leaves the tab intact and retrying creates a fresh agent even with hidden chats", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, projectChats })
+    await shows(t, "What would you like")
+    const sessions = projectChats.get(root)!
+    await t.mockInput.typeText("hidden draft")
+    await menu(t, "Split Chat")
+    await shows(t, "What would you like")
+    const current = sessions.active
+    await t.mockInput.typeText("keep me")
+    await menu(t, "Single View")
+    await until(t, f => !f.includes("hidden draft") && f.includes("keep me"), "one pane")
+    const choose = async () => {
+      await tabAction(t, "Add Agent")
+      await shows(t, "Codex")
+      await t.mockInput.typeText("Codex")
+      t.mockInput.pressEnter()
+      await shows(t, "→  Right")
+    }
+    await choose()
+    t.mockInput.pressEscape()
+    await until(t, f => !f.includes("→  Right") && f.includes("keep me"), "cancel direction")
+    expect(sessions.active).toBe(current)
+    expect(sessions.chats).toHaveLength(2)
+    await choose()
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "What would you like")
+    expect(frame).toContain("keep me")
+    expect(frame).not.toContain("hidden draft")
+    expect(sessions.members(current)).toHaveLength(3)
+    expect(sessions.active.providerId).toBe("codex")
+  })
+
   test("Tabs offers automatic placement and tab switching without direction labels", async () => {
     const { t } = await setup(undefined, { home: true, size: wide })
     await shows(t, "What would you like")
@@ -5848,6 +5920,7 @@ describe("terminal", () => {
     await openTabMenu(t)
     await click("Add Agent")
     await click("Codex")
+    await click("→  Right")
     await until(t, () => sessions.active !== first, "second agent")
     const second = sessions.active
     expect(second.providerId).toBe("codex")
@@ -5856,7 +5929,7 @@ describe("terminal", () => {
     second.customTitle = "Tests"
     await t.mockInput.typeText("second draft")
     const grouped = await shows(t, "Agents 2")
-    expect(grouped).not.toContain("first draft")
+    expect(grouped).toContain("first draft")
     expect(grouped.split("\n")[locate(grouped, "Agents 2").y]).not.toContain("Tests")
     await tabAction(t, ">_  Terminal")
     await workspaceRow(t, "$")

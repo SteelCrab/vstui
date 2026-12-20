@@ -45,6 +45,7 @@ export class ChatLayout {
   }
 
   get split(): boolean { return "axis" in this.tree }
+  get canDivide(): boolean { return splitTabs(this.tree).length < MAX_PANES }
 
   get others(): Chat[] {
     const ids = splitTabs(this.tree)
@@ -139,11 +140,11 @@ export class ChatLayout {
     }
   }
 
-  divide(direction: SplitDirection | "auto", start: () => void, terminal = false): void {
+  divide(direction: SplitDirection | "auto", start: () => void, forceNew = false): void {
     const displayed = splitTabs(this.tree)
     if (displayed.length >= MAX_PANES) return
     const before = this.sessions.active
-    const next = !terminal && this.sessions.members(before).find(chat => !chat.terminal && !displayed.includes(chat.layoutId))
+    const next = !forceNew && this.sessions.members(before).find(chat => !chat.terminal && !displayed.includes(chat.layoutId))
     if (next) this.sessions.active = next
     else start()
     this.tree = splitLeaf(this.tree, before.layoutId, this.sessions.active.layoutId, direction)

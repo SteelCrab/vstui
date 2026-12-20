@@ -66,7 +66,7 @@ import { isChatTitle } from "./chat-title"
 import { ChatLayout } from "./chat-layout"
 import { ChatPanes } from "./chat-panes"
 import type { SavedLayout } from "./saved-layouts"
-import { MAX_PANES, dropTab, parentSplit, resizeSplit, splitTabs, type SplitDirection } from "./split-tree"
+import { dropTab, parentSplit, resizeSplit, type SplitDirection } from "./split-tree"
 import { Chat, Conversations, ProjectHeader, UsageBar, WorkspaceNav, type WorkspaceAction } from "./agent-workspace"
 import { isChatNewline } from "./line-input"
 import {
@@ -253,6 +253,13 @@ type Asking =
 
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
+
+function splitDirections() {
+  return [
+    ["left", "←  " + t("Left")], ["right", "→  " + t("Right")],
+    ["up", "↑  " + t("Up")], ["down", "↓  " + t("Down")],
+  ] as const
+}
 
 type Focus = "editor" | "chat" | "git" | "sidebar" | "find" | "panel" | "breadcrumbs"
 
@@ -3085,14 +3092,25 @@ export class Workbench {
     if (!onStartup || this.atHome) this.focus = layout.view
   }
 
-  private splitChat(direction: SplitDirection | "auto" = "auto"): void {
+  private splitChat(direction: SplitDirection | "auto" = "auto", newProvider?: string): void {
     this.focus = "chat"
     this.layout.divide(direction, () => {
-      const { providerId, terminal } = this.agentsModel
+      const { terminal } = this.agentsModel
+      const providerId = newProvider ?? this.agentsModel.providerId
       if (terminal && !terminal.owner) return this.startChat(providerId, true, true)
       const account = providerId === "codex" || providerId === "claude" ? this.accounts?.active(providerId) : undefined
       this.sessions.addAgent(providerId, account)
-    })
+    }, newProvider !== undefined)
+  }
+
+  private chooseAgentSplit(provider: string): void {
+    const target = this.agentsModel
+    const directions = splitDirections()
+    const items = directions.map(([, label], index) => choice(String(index), label))
+    this.showPick(t("Split Chat"), items, async index => {
+      const direction = directions[index]?.[0]
+      if (direction && target === this.agentsModel) this.splitChat(direction, provider)
+    }, { header: true, selected: 1 })
   }
 
   /** Move the shell opened from + into the tree without restarting its process. */
@@ -3117,7 +3135,7 @@ export class Workbench {
   }
 
   private async splitTerminal(direction: SplitDirection | "auto" = "auto"): Promise<void> {
-    if (splitTabs(this.layout.tree).length >= MAX_PANES) return
+    if (!this.layout.canDivide) return
     this.dockTerminal()
     const entry = await this.term.create()
     try {
@@ -3133,14 +3151,10 @@ export class Workbench {
     const shell = this.terminalFromChat || !!this.agentsModel.terminal
     const moving = this.layout.split && !terminalOnly && !this.terminalFromChat
     const terminal = terminalOnly || (!moving && shell)
-    const space = splitTabs(this.layout.tree).length < MAX_PANES
+    const space = this.layout.canDivide
     const items: [string, () => void | Promise<void>][] = []
     if (terminal && space) {
-      const directions = [
-        ["left", "←  " + t("Left")], ["right", "→  " + t("Right")],
-        ["up", "↑  " + t("Up")], ["down", "↓  " + t("Down")],
-      ] as const
-      for (const [direction, title] of directions) items.push([title, () => this.splitTerminal(direction)])
+      for (const [direction, title] of splitDirections()) items.push([title, () => this.splitTerminal(direction)])
     }
     if (!terminalOnly && space) {
       items.push([terminal ? t("New Chat") : t("Add Pane"), () => {
@@ -3218,7 +3232,7 @@ export class Workbench {
     }
     add(t("New Chat"), () => this.workspaceAction("new"), "Ctrl+N")
     add(">_  " + t("Terminal"), () => this.toggleTerminal(), "Ctrl+`")
-    if (agents.length) add("+ " + t("Add Agent"), () => this.workspaceAction("addAgent"))
+    if (agents.length && this.layout.canDivide) add("+ " + t("Add Agent"), () => this.workspaceAction("addAgent"))
     add("◫  " + t("Split Chat") + "…", () => this.splitMenu())
     add(t("Markdown"), () => this.workspaceAction("markdown"))
     const start = items.length
@@ -3735,7 +3749,7 @@ export class Workbench {
         items.push(["details", this.detailsOpen ? t("Hide Sidebar") : t("Show Sidebar"), "Ctrl+B"])
         if (this.details.visible && this.appearance.showMachines) items.push(["machines", t("Machines"), ""])
         if (!this.agentsModel.terminal) {
-          items.push(["addAgent", t("Add Agent"), ""])
+          if (this.layout.canDivide) items.push(["addAgent", t("Add Agent"), ""])
           if (this.focus === "chat" && !this.agentsModel.input.empty) {
             items.push(["deleteChatLine", t("Delete Current Line"), keyLabelOf(this.bindings, "vstui.chat.deleteLine") ?? ""])
           }
@@ -3896,22 +3910,22 @@ export class Workbench {
       case "addAgent":
       case "provider": {
         const adding = action === "addAgent"
+        const current = this.agentsModel
+        const detail = adding ? t("Split Chat") : current.terminal ? t("New Chat") : undefined
         const ids = this.sessions.providers()
         const items: PickerItem[] = ids.map((id, i) => ({
-          ...choice(String(i), this.sessions.name(id), adding || this.agentsModel.terminal ? t("New Chat") : id === this.agentsModel.providerId ? t("Active") : ""),
+          ...choice(String(i), this.sessions.name(id), detail ?? (id === current.providerId ? t("Active") : "")),
           agentIcon: id,
         }))
         if (this.accounts && !adding) items.push({ ...choice(String(ids.length), t("Provider Accounts")), agentIcon: "accounts" })
         return this.showPick(adding ? t("Add Agent") : t("Agents"), items, async (i) => {
+          if (current !== this.agentsModel) return
           const id = ids[i]
-          if (id && adding) {
-            const previous = this.agentsModel
-            this.sessions.addAgent(id, id === "codex" || id === "claude" ? this.accounts?.active(id) : undefined)
-            this.layout.started(previous)
-          } else if (id) this.selectChatProvider(id)
+          if (id && adding) return this.chooseAgentSplit(id)
+          if (id) this.selectChatProvider(id)
           if (!id && this.accounts) return this.openAccounts()
           this.focus = "chat"
-        }, { selected: ids.findIndex(id => id === this.agentsModel.providerId) })
+        }, { selected: ids.findIndex(id => id === current.providerId) })
       }
       case "renameShell":
         return this.onTerminal("rename")

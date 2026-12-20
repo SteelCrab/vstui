@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Conversations } from "../src/agent-workspace"
 import { ChatLayout } from "../src/chat-layout"
-import { resizeSplit, splitLeaf, splitTabs } from "../src/split-tree"
+import { MAX_PANES, resizeSplit, splitLeaf, splitTabs } from "../src/split-tree"
 
 function workspace() {
   const sessions = new Conversations()
@@ -126,6 +126,21 @@ test("a terminal split keeps its owner and closes in the background without affe
   expect(sessions.active).toBe(other)
   layout.select(first)
   expect(layout.tree).toEqual({ tab: first.layoutId })
+})
+
+test("the pane limit blocks new agents until a pane closes", () => {
+  const { sessions, layout } = workspace()
+  const add = () => layout.divide("right", () => sessions.addAgent("codex"), true)
+  for (let i = 1; i < MAX_PANES; i++) add()
+  expect(layout.canDivide).toBe(false)
+  const active = sessions.active
+  add()
+  expect(sessions.active).toBe(active)
+  expect(sessions.chats).toHaveLength(MAX_PANES)
+  layout.close(active)
+  expect(layout.canDivide).toBe(true)
+  add()
+  expect(splitTabs(layout.tree)).toHaveLength(MAX_PANES)
 })
 
 test("splitting at the session limit removes only an evicted pane", () => {
