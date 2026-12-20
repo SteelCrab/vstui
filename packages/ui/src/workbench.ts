@@ -19,7 +19,7 @@ import type {
 } from "@vstui/protocol"
 import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AgentsView, clean, type AgentsIntent } from "./agents-view"
 import { MAX_THEME_RESPONSE, themePrompt, themeResponse, type GeneratedTheme } from "./agent-theme"
@@ -326,7 +326,9 @@ export class Workbench {
   /** The buffer of the active text editor when unlocked previews last
    * followed it; they follow again when another one becomes active. */
   private followed: number | null = null
-  private focus: Focus = "editor"
+  private focus: Focus = "chat"
+  /** Only an explicit restore of an editor group can request the embedded editor. */
+  private editorGroup = false
   private sidebarOpen = true
   private sidebarView: SidebarView = "explorer"
   private message: StatusMessage | null = null
@@ -1337,23 +1339,25 @@ export class Workbench {
     this.renderer.on("resize", this.onResize)
     this.renderer.keyInput.on("keypress", this.onKeypress)
     this.renderer.keyInput.on("paste", this.onPasteEvent)
-    if (!open || (typeof open !== "string" && open.home)) this.focus = "chat"
+    this.editorGroup = typeof open === "object" && open.home === false
+    this.focus = this.editorGroup ? "editor" : "chat"
     this.run(async () => {
       await this.applySettings(await this.rpc.call("settings/get", {}))
-      const homePage = this.focus === "git" ? "git" : "chat"
       this.applyKeybindings(await this.rpc.call("keybindings/get", {}))
       // Without an answer the trust stays unknown: extensions see an untrusted folder.
       await this.trust.load().catch((e: unknown) => this.flash(t("Workspace Trust: {0}", errorText(e)), true))
       await this.debug.load().catch((e: unknown) => this.flash(t("Run and Debug: {0}", errorText(e)), true))
       await this.tree.load()
       await this.refreshScm()
-      if (typeof open === "string") await this.openFile(open)
-      else if (open) {
+      if (typeof open === "string") await this.previewFile(open)
+      else if (open && !this.editorGroup) {
+        if (open.diff) this.compareFiles(open.diff.original, open.diff.modified)
+        else if (open.active) await this.previewFile(open.active)
+      } else if (open) {
         // A file that cannot be opened again does not keep the others closed.
         for (const file of open.files) await this.openFile(file).catch(() => {})
-        if (open.active) await this.openFile(open.active).catch(() => {})
+        if (open.active) await this.openFile(open.active)
         if (open.diff) this.compareFiles(open.diff.original, open.diff.modified)
-        else if (open.home) this.focus = homePage
       }
     })
     await this.queue
@@ -1757,7 +1761,9 @@ export class Workbench {
       if (intent) await this.onScm(intent, confirm)
       return
     }
-    if (this.reviewing && this.focus === "editor" && this.group().diff() && k.name === "escape") return this.workspaceAction("git")
+    if (this.reviewing && this.focus === "editor" && this.group().diff() && k.name === "escape") {
+      return this.workspaceAction(this.group().diff()?.source.kind === "git" ? "git" : "chat")
+    }
     if (this.focus === "sidebar") return this.onSidebarKey(k, confirm)
     if (this.focus === "panel") return this.onPanelKey(k)
     if (this.focus === "find") {
@@ -2083,14 +2089,28 @@ export class Workbench {
     this.showPick(t("Theme JSON"), items, async (index) => {
       const info = options[index]
       if (!info) return
-      if (info.user) return this.openFile(info.path)
+      if (info.user) return this.openThemeFile(info.path)
       const type = info.uiTheme === "vs" ? "light" : "dark"
       const file = this.newTheme("My " + type, {
         type,
         colors: { "vstui.accent": type === "light" ? "#c74628" : "#ff906c" },
         appearance: { iconSize: chatDefaults.iconSize, iconStyle: chatDefaults.iconStyle, chatWidth: chatDefaults.chatWidth },
       })
-      await this.openFile(file)
+      await this.openThemeFile(file)
+    })
+  }
+
+  private async openThemeFile(path: string): Promise<void> {
+    if (this.editorGroup) return this.openFile(path)
+    if (this.remote || dirname(path) !== this.themeDirectory || !lstatSync(this.themeDirectory).isDirectory()) {
+      throw new Error(t("Skipped changes outside the workspace."))
+    }
+    if (this.workspaceMarkdown.dirty) {
+      return this.workspaceMarkdown.close(() => this.input(() => this.openThemeFile(path)))
+    }
+    await this.workspaceMarkdown.openTheme(path, () => {
+      this.refreshThemes()
+      this.applyColorTheme(true)
     })
   }
 
@@ -2426,9 +2446,17 @@ export class Workbench {
     this.showPanel(tabId)
   }
 
-  /** Opens a file with a range of a line selected; Go Back returns to
-   * where the cursor was. */
+  private async previewFile(path: string, line = 1): Promise<void> {
+    if (this.workspaceMarkdown.dirty) {
+      return this.workspaceMarkdown.close(() => this.input(() => this.previewFile(path, line)))
+    }
+    const name = isAbsolute(path) ? relative(this.root, path) : path
+    if (!this.atHome) this.focus = "chat"
+    await this.workspaceMarkdown.openFile(name.split(sep).join("/"), line)
+  }
+
   private async openAt(path: string, line: number, start: number, end: number, encoding: "chars" | "utf16" = "chars"): Promise<void> {
+    if (!this.editorGroup) return this.previewFile(path, line + 1)
     const here = this.here()
     if (here) {
       this.back.push(here)
@@ -3497,10 +3525,18 @@ export class Workbench {
 
   private async signIn(spec: TaskTerminalSpec, success?: () => void): Promise<void> {
     const { id, exited } = await (this.options.taskTerminal?.(spec) ?? this.runInTerminal(spec))
+    const login = !this.editorGroup && this.term.model.find(id)
+    if (login) {
+      this.shellGroup.attach(login)
+      this.focusShell()
+    }
     void exited.then(code => this.run(async () => {
+      const focused = this.term.model.current()?.id === id && this.terminalFocused()
+      if (login) await this.term.close(id)
       if (code !== 0) return this.flash(t("Sign-in failed."), true)
       success?.()
-      if (this.term.model.current()?.id === id && this.terminalFocused()) {
+      if (focused) {
+        if (login) this.hideShell()
         this.panelOpen = false
         this.focus = "chat"
         this.openAccounts()
@@ -3732,7 +3768,6 @@ export class Workbench {
           ["files", t("Open File"), "Ctrl+P"],
           ["tree", t("Explorer"), keyLabelOf(this.bindings, "workbench.view.explorer") ?? ""],
           ["search", t("Search"), keyLabelOf(this.bindings, "workbench.view.search") ?? ""],
-          ["editor", t("Editor"), "Ctrl+1"],
           ["commands", t("Commands"), "Ctrl+Shift+P"],
         ]
         if (!this.remote) {
@@ -3951,10 +3986,6 @@ export class Workbench {
         return this.showView("explorer")
       case "search":
         return this.showView("search")
-      case "editor":
-        this.focus = "editor"
-        this.reviewing = false
-        return
       case "modelOptions": {
         const chat = this.agentsModel
         if (chat.terminal) return
@@ -4413,6 +4444,7 @@ export class Workbench {
   private async openMatch(): Promise<void> {
     const row = this.searchModel.current()
     if (row?.kind !== "match") return
+    if (!this.editorGroup) return this.previewFile(row.path, row.match.line + 1)
     await this.openFile(join(this.root, row.path))
     const { line, start, end } = row.match
     await this.command({ type: "select", line, start, end })
@@ -4548,7 +4580,7 @@ export class Workbench {
 
   private showDiff(tab: DiffTab): void {
     this.lang.closeAll()
-    this.reviewing = this.atHome && tab.source.kind === "git"
+    this.reviewing = !this.editorGroup || (this.atHome && tab.source.kind === "git")
     this.main.showDiff(tab)
     this.activeGroup = "main"
     this.focus = "editor"
@@ -4831,6 +4863,13 @@ export class Workbench {
   /** Shows the sidebar with `view` and focuses it. Search focuses its query. */
   private async showView(view: SidebarView): Promise<void> {
     if (view === "settings") return this.workspaceAction("settings")
+    if (!this.editorGroup) {
+      if (view === "scm") return this.workspaceAction("git")
+      if (view === "remote") return this.workspaceAction("host")
+      if (view === "agents") return this.focusChat()
+      if (view !== "explorer" && view !== "search") return
+      if (!this.atHome) this.focus = "chat"
+    }
     this.sidebarOpen = true
     this.sidebarView = view
     this.setChatBrowser(this.atHome ? this.fileView : undefined)
@@ -4986,9 +5025,11 @@ export class Workbench {
       case "breadcrumbs":
         return this.onBreadcrumbs(action.command)
       case "focusEditor":
+        if (!this.editorGroup) return this.focusChat()
         this.focus = "editor"
         return
       case "focusGroup":
+        if (!this.editorGroup) return this.focusChat()
         if (action.index > 0 && !this.side) return
         this.activeGroup = action.index > 0 ? "side" : "main"
         this.focus = "editor"
@@ -5196,7 +5237,6 @@ export class Workbench {
         if (mode === "files") {
           const file = join(this.root, item.id)
           if (picker.compareWith) return this.compareFiles(file, picker.compareWith)
-          if (this.atHome && isMarkdownPath(file)) return this.workspaceMarkdown.open(file)
           return this.openFile(file)
         }
         if (mode === "list") {
@@ -5280,7 +5320,7 @@ export class Workbench {
         return
       case "activate": {
         const file = await this.tree.activate()
-        if (file && this.chatBrowser && isArtworkPath(file.path)) return this.workspaceMarkdown.openFile(file.path)
+        if (file && this.chatBrowser && isArtworkPath(file.path)) return this.previewFile(file.path)
         if (file) await this.openFile(file.path)
         return
       }
@@ -5522,6 +5562,7 @@ export class Workbench {
 
   /** Opens a file in a tab, or shows its tab if it is open already. */
   private async openFile(path: string): Promise<void> {
+    if (!this.editorGroup) return this.previewFile(path)
     let id = this.tabs.find((t) => t.path === path)?.bufferId
     if (id === undefined) {
       const state = await this.rpc.call("buffer/open", { path, ...this.textSize })
@@ -5607,7 +5648,7 @@ export class Workbench {
       const review = this.reviewing
       this.main.remove(this.main.active)
       if (this.main.active >= 0) await this.activate(this.main.active)
-      if (review) this.focus = "git"
+      if (review) this.focus = "chat"
       return
     }
     const tab = this.activeTab()
@@ -6145,6 +6186,9 @@ export class Workbench {
   /** Copies state into the views and asks for a new frame. */
   private sync(): void {
     if (this.destroyed) return
+    if (!this.editorGroup && !this.atHome && !(this.reviewing && this.focus === "editor" && this.main.diff())) {
+      this.focus = "chat"
+    }
     // The picker closed without an answer, for example by a click elsewhere.
     if (!this.picker.open) this.dropAsking()
     this.agentsModel.files.syncReferences(this.agentsModel.input)

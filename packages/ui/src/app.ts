@@ -304,7 +304,7 @@ export class App {
     } catch {
       // A renderer without a terminal session (tests) has no title.
     }
-    await workbench.start(open)
+    await workbench.start(open && { ...open, home: true })
     const notice = this.notice
     this.notice = null
     if (notice) workbench.notify(notice, true)
