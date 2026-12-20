@@ -1089,5 +1089,7 @@
 	"Game over": "Fim de jogo",
 	"Paused": "Em pausa",
 	"Remember the arrows": "Memorize as setas",
-	"Your turn": "Sua vez"
+	"Your turn": "Sua vez",
+	"Tab {0}": "Guia {0}",
+	"Rename Tab": "Renomear guia"
 }

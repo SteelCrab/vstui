@@ -1089,5 +1089,7 @@
 	"Game over": "Spiel vorbei",
 	"Paused": "Pausiert",
 	"Remember the arrows": "Merke dir die Pfeile",
-	"Your turn": "Du bist dran"
+	"Your turn": "Du bist dran",
+	"Tab {0}": "Registerkarte {0}",
+	"Rename Tab": "Registerkarte umbenennen"
 }

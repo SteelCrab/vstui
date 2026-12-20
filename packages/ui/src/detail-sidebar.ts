@@ -1,7 +1,8 @@
 import { homedir } from "node:os"
 import { basename, dirname, sep } from "node:path"
 import type { OptimizedBuffer, RenderContext } from "@opentui/core"
-import { Chat, WorkspaceSurface, type WorkspaceAction } from "./agent-workspace"
+import type { SKRSContext2D } from "@napi-rs/canvas"
+import { Chat, WorkspaceSurface, tabTitle, type WorkspaceAction } from "./agent-workspace"
 import { clean } from "./agents-view"
 import { chars, fill, fit, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
@@ -17,7 +18,9 @@ import type { ChatWorker, WorkerGroup } from "./worker-group"
 import { settingsIcon } from "./workspace-settings-icons"
 
 type Recent = Project & { chatCount?: number; choosing?: boolean }
-type TreeRow = { project: Recent; chat?: Chat | SavedChat; group?: WorkerGroup; worker?: ChatWorker }
+/** `tab` marks the row of a tab that groups several agents or terminal
+ * panes. Its chat is the member the tab shows; the members follow it. */
+type TreeRow = { project: Recent; chat?: Chat | SavedChat; group?: WorkerGroup; worker?: ChatWorker; tab?: true }
 type Caption = { strong?: boolean; centered?: boolean; detail?: string; small?: boolean; progress?: boolean }
 const label = (value: string) => clean(value).replace(/\s+/g, " ").trim()
 const home = homedir()
@@ -54,6 +57,22 @@ function chatStatus(chat: Chat): string {
     }
   }
   return "✓"
+}
+
+/** Two panes side by side: the mark of a tab that holds several agents. */
+function splitMark(ctx: SKRSContext2D, x: number, y: number, size: number, ink: string): void {
+  const w = size * 0.9
+  const h = size * 0.74
+  ctx.save()
+  ctx.strokeStyle = ink
+  ctx.lineWidth = Math.max(1.5, size / 11)
+  ctx.lineJoin = "round"
+  ctx.beginPath()
+  ctx.roundRect(x - w / 2, y - h / 2, w, h, size / 7)
+  ctx.moveTo(x, y - h / 2)
+  ctx.lineTo(x, y + h / 2)
+  ctx.stroke()
+  ctx.restore()
 }
 
 /** A single scrolling tree by default, or a pinned project list and scrolling chats. */
@@ -132,6 +151,10 @@ export class DetailSidebar extends WorkspaceSurface {
     this.rebuildTree()
   }
 
+  private members(chat: Chat): Chat[] {
+    return this.chats.filter(other => other.workspaceTab === chat.workspaceTab)
+  }
+
   /** A new group adds one note. Cache group references until the next
    * group arrives so streaming status updates never rescan the transcript. */
   private workerGroups(chat: Chat, latest: WorkerGroup): readonly WorkerGroup[] {
@@ -156,24 +179,30 @@ export class DetailSidebar extends WorkspaceSurface {
     // Reuse rows while typing or receiving streamed replies.
     let index = 0
     let selected: ChatWorker | undefined
-    const append = (project: Recent, chat?: Chat | SavedChat, group?: WorkerGroup, worker?: ChatWorker) => {
+    const append = (project: Recent, chat?: Chat | SavedChat, group?: WorkerGroup, worker?: ChatWorker, tab?: true) => {
       const row = this.tree[index]
-      if (row?.project !== project || row.chat !== chat || row.group !== group || row.worker !== worker) {
-        this.tree[index] = { project, chat, group, worker }
+      if (row?.project !== project || row.chat !== chat || row.group !== group || row.worker !== worker || row.tab !== tab) {
+        this.tree[index] = { project, chat, group, worker, ...(tab && { tab }) }
       }
       index++
     }
     for (const project of this.projects) {
       append(project)
-      const children = project.path === this.root ? (this.folded ? [] : this.chats) : this.expanded.get(project.path)
-      if (children) for (const chat of children) {
-        const latest = chat instanceof Chat ? chat.latestGroup : undefined
-        append(project, chat, latest)
-        if (!(chat instanceof Chat) || !latest || latest.folded) continue
-        for (const group of this.workerGroups(chat, latest)) {
-          if (chat === this.active && group.selected) selected = group.selected
-          for (const worker of group.jobs) append(project, chat, group, worker)
+      const listed = project.path === this.root ? (this.folded ? [] : this.chats) : this.expanded.get(project.path)
+      const select = (worker: ChatWorker) => { selected = worker }
+      // A tab with several members gets its own row, followed by all of them.
+      const tabs = new Set<Chat["tab"]>()
+      for (const chat of listed ?? []) {
+        const members = chat instanceof Chat ? this.members(chat) : []
+        if (members.length < 2) {
+          this.appendChat(project, chat, append, select)
+          continue
         }
+        const tab = (chat as Chat).workspaceTab
+        if (tabs.has(tab)) continue
+        tabs.add(tab)
+        append(project, members.find(member => member.layoutId === tab.selectedId) ?? members[0], undefined, undefined, true)
+        for (const member of members) this.appendChat(project, member, append, select)
       }
     }
     this.tree.length = index
@@ -181,6 +210,18 @@ export class DetailSidebar extends WorkspaceSurface {
       this.selectedWorker = selected
       this.cursor = undefined
       this.reveal = true
+    }
+  }
+
+  private appendChat(project: Recent, chat: Chat | SavedChat,
+    append: (project: Recent, chat?: Chat | SavedChat, group?: WorkerGroup, worker?: ChatWorker) => void,
+    select: (worker: ChatWorker) => void): void {
+    const latest = chat instanceof Chat ? chat.latestGroup : undefined
+    append(project, chat, latest)
+    if (!(chat instanceof Chat) || !latest || latest.folded) return
+    for (const group of this.workerGroups(chat, latest)) {
+      if (chat === this.active && group.selected) select(group.selected)
+      for (const worker of group.jobs) append(project, chat, group, worker)
     }
   }
 
@@ -200,12 +241,13 @@ export class DetailSidebar extends WorkspaceSurface {
   }
 
   private activeIndex(): number {
-    if (this.grouped) return Math.max(0, this.tree.findIndex(row => row.chat === this.active && row.worker === this.selectedWorker))
+    if (this.grouped) return Math.max(0, this.tree.findIndex(row => row.chat === this.active && row.worker === this.selectedWorker && !row.tab))
     return this.projectRows + Math.max(0, this.active ? this.chats.indexOf(this.active) : 0)
   }
 
-  private treeAction({ project, chat, group, worker }: TreeRow): WorkspaceAction {
+  private treeAction({ project, chat, group, worker, tab }: TreeRow): WorkspaceAction {
     if (!chat) return this.projectAction(project)
+    if (tab && chat instanceof Chat) return { openTab: chat }
     if (worker && group && chat instanceof Chat) return { chat, group, worker }
     return chat instanceof Chat ? chat : { projectPath: project.path, chatId: chat.layoutId }
   }
@@ -245,7 +287,13 @@ export class DetailSidebar extends WorkspaceSurface {
         if (!row) return
         const right = k.name === "right"
         if (row.worker) {
-          if (!right) next = this.tree.findIndex(item => item.chat === row.chat)
+          if (!right) next = this.tree.findIndex(item => item.chat === row.chat && !item.tab)
+        } else if (row.tab) {
+          if (right) next++
+          else next = this.tree.findIndex(item => item.project === row.project)
+        } else if (!right && row.chat instanceof Chat && this.members(row.chat).length > 1 && !row.group) {
+          const tab = row.chat.workspaceTab
+          next = this.tree.findIndex(item => item.tab && item.chat instanceof Chat && item.chat.workspaceTab === tab)
         } else if (row.chat instanceof Chat && row.group?.folded === right) {
           return this.dispatch({ chat: row.chat, group: row.group, fold: true })
         } else if (row.chat) {
@@ -445,11 +493,12 @@ export class DetailSidebar extends WorkspaceSurface {
       const node = this.tree[index]
       const worker = node?.worker
       const group = worker ? undefined : node?.group
-      const action = project ? this.projectAction(source) : !worker && source instanceof Chat ? source : this.treeAction(node!)
+      const tabRow = !!node?.tab && source instanceof Chat
+      const action = project ? this.projectAction(source) : tabRow ? { openTab: source } : !worker && source instanceof Chat ? source : this.treeAction(node!)
       const rows = (large || (this.grouped && roomy)) && y + 1 < end ? 2 : 1
       const compact = this.grouped && w < 24
       const markSize = compact && !project ? 2 : fullMark
-      const nested = source instanceof Chat && this.chats.find(chat => chat.tab === source.workspaceTab) !== source
+      const nested = !tabRow && source instanceof Chat && this.members(source).length > 1
       const depth = Number(nested) + Number(!!worker)
       const childIndent = (compact ? 3 : 4) + (w >= 16 ? depth * markSize : 0)
       const indent = this.grouped && w >= 12 ? (project ? 2 : childIndent) : 0
@@ -485,21 +534,24 @@ export class DetailSidebar extends WorkspaceSurface {
         status(x + start, worker.symbol, surface)
         start += 3
       } else if (w >= 8) {
-        if (indent && source instanceof Chat) status(x + start - 2, chatStatus(source), surface)
-        const terminal = !project && !!source.terminal
-        const provider = !project && !terminal ? usageIcon(source.providerId) : undefined
-        const mark = project ? fit(label(source.icon), markSize) || "◇" : terminal ? ">_" : provider ? usageGlyphs[provider][0]!.trim() : "⚇"
-        const tint = project ? projectColor(source.path, source.iconColor)
+        if (indent && source instanceof Chat) {
+          status(x + start - 2, tabRow ? (this.members(source).some(chat => chat.running) ? "●" : "") : chatStatus(source), surface)
+        }
+        const terminal = !project && !tabRow && !!source.terminal
+        const provider = !project && !terminal && !tabRow ? usageIcon(source.providerId) : undefined
+        const mark = project ? fit(label(source.icon), markSize) || "◇" : tabRow ? "◫" : terminal ? ">_" : provider ? usageGlyphs[provider][0]!.trim() : "⚇"
+        const tint = project ? projectColor(source.path, source.iconColor) : tabRow ? foreground
           : provider ? usageInk(provider, foreground, currentTheme().type === "light")
           : terminal ? palette["sidebar.icon"] ?? theme.fg : highlight
         const graphic = graphical ? this.marks[slot] ??= new WorkspaceGraphic(this._ctx, this, true) : undefined
         slot++
         const initials = project && !source.icon && this.grouped
-        const key = initials ? "initials:" + title : project ? "project:" + source.icon : terminal ? "terminal" : provider ?? "custom"
+        const key = initials ? "initials:" + title : project ? "project:" + source.icon : tabRow ? "tab" : terminal ? "terminal" : provider ?? "custom"
         const size = Math.min(markSize * 9 - 1, Math.round((rows === 2 ? 28 : 17) * (this.grouped && !project ? 0.7 : 1)))
         const painted = graphical && this.unobstructed(x + start, y, markSize, rows)
           ? graphic?.draw(x + start, y, markSize, rows, key + size + tint, (ctx, width, height) => {
-              if (project || terminal) {
+              if (tabRow) splitMark(ctx, width / 2, height / 2, size, tint)
+              else if (project || terminal) {
                 const symbol = initials ? projectInitials(title) : project ? source.icon : mark
                 drawProjectIcon(ctx, symbol, tint, width / 2, height / 2, size)
               } else if (provider) usageLogo(ctx, provider, width / 2, height / 2, tint, size)
@@ -522,7 +574,7 @@ export class DetailSidebar extends WorkspaceSurface {
       const room = captionEnd - start - tail - endPad
       const locationRoom = rows === 2 ? room : room - width(title) - 1
       const detail = project && this.grouped && locationRoom >= 4 ? projectLocation(source.path, locationRoom) : undefined
-      const strong = active || (project && this.grouped)
+      const strong = active || (project && this.grouped) || (tabRow && this.members(source).includes(this.active!))
       if (!caption(x + start, room, title, ink, surface, { strong, small: !!worker, detail })) {
         const length = text(buf, x + start, y, title, room, color(ink), bg, strong)
         if (detail) text(buf, x + start + (rows === 2 ? 0 : length + 1), y + rows - 1, detail, locationRoom, dim, bg)
@@ -556,11 +608,17 @@ export class DetailSidebar extends WorkspaceSurface {
       const badge = chat.question ? t("Choosing") : split ? (busy ? "◫ ●" : "◫") : busy ? "●" : ""
       row(i, chat, chat === this.active, chat.sidebarTitle(), badge, busy ? running : accent)
     }
+    const tabRow = (i: number, chat: Chat) => {
+      const members = this.members(chat)
+      const choosing = members.some(member => member.question)
+      row(i, chat, false, tabTitle(this.chats, chat), choosing ? t("Choosing") : String(members.length), choosing ? accent : dim)
+    }
     header("projects", this.grouped ? this.tree.length > space : n < this.totalProjects)
     if (this.grouped) {
       for (let i = this.first; i < this.tree.length && y < end; i++) {
-        const { project, chat, worker } = this.tree[i]!
+        const { project, chat, worker, tab } = this.tree[i]!
         if (!chat) projectRow(i, project)
+        else if (tab && chat instanceof Chat) tabRow(i, chat)
         else if (worker && chat instanceof Chat) row(i, chat, chat === this.active && this.selectedWorker === worker, label(worker.title), "")
         else if (chat instanceof Chat) chatRow(i, chat)
         else row(i, chat, false, label(chat.title), chat.choosing ? t("Choosing") : chat.active ? "✓" : "", accent)

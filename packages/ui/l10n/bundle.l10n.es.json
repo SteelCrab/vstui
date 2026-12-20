@@ -1089,5 +1089,7 @@
 	"Game over": "Fin del juego",
 	"Paused": "En pausa",
 	"Remember the arrows": "Memoriza las flechas",
-	"Your turn": "Tu turno"
+	"Your turn": "Tu turno",
+	"Tab {0}": "Pestaña {0}",
+	"Rename Tab": "Cambiar nombre de la pestaña"
 }

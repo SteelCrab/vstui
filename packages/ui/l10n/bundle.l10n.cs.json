@@ -1089,5 +1089,7 @@
 	"Game over": "Konec hry",
 	"Paused": "Pozastaveno",
 	"Remember the arrows": "Zapamatujte si šipky",
-	"Your turn": "Jste na řadě"
+	"Your turn": "Jste na řadě",
+	"Tab {0}": "Karta {0}",
+	"Rename Tab": "Přejmenovat kartu"
 }

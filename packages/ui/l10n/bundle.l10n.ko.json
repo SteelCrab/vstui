@@ -1089,5 +1089,7 @@
 	"Game over": "게임 종료",
 	"Paused": "일시 정지",
 	"Remember the arrows": "순서를 기억하세요",
-	"Your turn": "입력할 차례"
+	"Your turn": "입력할 차례",
+	"Tab {0}": "탭 {0}",
+	"Rename Tab": "탭 이름 바꾸기"
 }

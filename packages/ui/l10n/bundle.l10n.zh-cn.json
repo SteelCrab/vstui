@@ -1089,5 +1089,7 @@
 	"Game over": "游戏结束",
 	"Paused": "已暂停",
 	"Remember the arrows": "记住箭头顺序",
-	"Your turn": "轮到你了"
+	"Your turn": "轮到你了",
+	"Tab {0}": "标签页 {0}",
+	"Rename Tab": "重命名标签页"
 }

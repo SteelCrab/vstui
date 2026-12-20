@@ -11,6 +11,8 @@ import { parseSplitTree, splitTabs, type SplitTree } from "./split-tree"
 export type SavedLayout = {
   tabs: {
     id: string; provider: string; selectedAgent?: string
+    /** The name of a tab with several members, on the member it shows. */
+    tabTitle?: string
     terminal?: true; terminalTitle?: string; terminalOwner?: string
     shells?: string[]; activeShell?: number
   }[]
@@ -60,6 +62,8 @@ function parseLayout(value: unknown, path: string): SavedLayout {
     if (title !== undefined && (!tab.terminal || !isChatTitle(title))) invalid(path)
     const selectedAgent = tab.selectedAgent
     if (selectedAgent !== undefined && (tab.terminal || typeof selectedAgent !== "string" || selectedAgent === id)) invalid(path)
+    const tabTitle = tab.tabTitle
+    if (tabTitle !== undefined && (tab.terminal || selectedAgent !== undefined || !isChatTitle(tabTitle))) invalid(path)
     const terminalOwner = tab.terminalOwner
     if (terminalOwner !== undefined && (!tab.terminal || typeof terminalOwner !== "string")) invalid(path)
     const { shells, activeShell } = tab
@@ -68,7 +72,7 @@ function parseLayout(value: unknown, path: string): SavedLayout {
         || typeof activeShell !== "number" || !Number.isInteger(activeShell) || activeShell < 0 || activeShell >= shells.length) invalid(path)
     }
     ordered.push({
-      id, provider, ...(selectedAgent !== undefined && { selectedAgent }),
+      id, provider, ...(selectedAgent !== undefined && { selectedAgent }), ...(tabTitle !== undefined && { tabTitle }),
       ...(tab.terminal && { terminal: true as const }), ...(title && { terminalTitle: title }),
       ...(terminalOwner !== undefined && { terminalOwner }),
       ...(shells !== undefined && { shells: [...shells], activeShell }),

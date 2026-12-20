@@ -1,6 +1,6 @@
 import type { OptimizedBuffer, RenderContext } from "@opentui/core"
 import type { SKRSContext2D } from "@napi-rs/canvas"
-import { WorkspaceSurface, Chat, type WorkspaceAction } from "./agent-workspace"
+import { WorkspaceSurface, Chat, tabTitle, type WorkspaceAction } from "./agent-workspace"
 import { drawContextRing } from "./context-gauge"
 import { fill, text, width } from "./draw"
 import { t } from "./l10n"
@@ -13,7 +13,7 @@ import { workspaceSymbol } from "./workspace-symbols"
 type Tool = "new" | "tabs"
 type Control = { glyph: string; hint: string; action: Tool }
 type Button = { action: Tool; ink: string; paint: string }
-type Tab = { chat: Chat; title: string; summary: string; marker: string; cells: number; running: boolean }
+type Tab = { chat: Chat; title: string; summary: string; marker: string; cells: number; running: boolean; group: boolean }
 type TabImage = Omit<Tab, "chat" | "running"> & {
   provider?: UsageIcon; providerInk: string; markerInk: string
   ink: string; paint: string; focused: boolean; close: number; closeInk: string
@@ -87,7 +87,13 @@ function drawTitle(ctx: SKRSContext2D, x: number, y: number, tab: TabImage, glas
     ctx.restore()
     left += size + 5
   }
-  if (tab.provider) usageLogo(ctx, tab.provider, left + size / 2, y, tab.providerInk, size)
+  if (tab.group) {
+    ctx.save()
+    ctx.translate(left + size / 2, y)
+    ctx.scale(size / 26, size / 26)
+    icon(ctx, "split", 0, 0, tab.providerInk)
+    ctx.restore()
+  } else if (tab.provider) usageLogo(ctx, tab.provider, left + size / 2, y, tab.providerInk, size)
   else {
     ctx.save()
     ctx.translate(left + size / 2, y)
@@ -131,6 +137,7 @@ export class ChatTabs extends WorkspaceSurface {
   private splitShells = new Map<Chat["tab"], number>()
   private active?: Chat
   private others: readonly Chat[] = []
+  private all: readonly Chat[] = []
 
   constructor(ctx: RenderContext, action: (a: WorkspaceAction) => void, private readonly images = false) {
     let pressed: Chat | undefined
@@ -196,6 +203,7 @@ export class ChatTabs extends WorkspaceSurface {
       if (chat.tab.selectedId === chat.layoutId) tabs.push(chat)
     }
     this.chats = tabs
+    this.all = chats
     this.active = tabs.find(chat => chat.tab === active.workspaceTab) ?? active
     this.others = other instanceof Chat ? [other] : other ?? []
   }
@@ -262,7 +270,8 @@ export class ChatTabs extends WorkspaceSurface {
       const members = this.groups.get(chat.tab)!
       const agents = members.reduce((n, agent) => n + 1 + (agent.latestGroup?.jobs.length ?? 0), 0)
       const shells = chat.shells.list.length + chat.tab.restoredShells.length + (this.splitShells.get(chat.tab) ?? 0)
-      const title = members[0]!.sidebarTitle()
+      const group = members.length + (this.splitShells.get(chat.tab) ?? 0) > 1
+      const title = group ? tabTitle(this.all, chat) : members[0]!.sidebarTitle()
       const summary = agents > 1 || shells > 0
         ? " " + t("Agents") + " " + agents + (shells ? "  ›_ " + shells : "") : ""
       const running = members.some(agent => agent.running)
@@ -270,12 +279,12 @@ export class ChatTabs extends WorkspaceSurface {
       const close = chat === active && !running ? (roomy ? 4 : 3) : 0
       const icons = 2 + (marker ? width(marker) + 1 : 0)
       const cells = Math.min(roomy ? 48 : 24, Math.max(MIN_TAB, width(title) + width(summary) + icons + close + (roomy ? 4 : 2)))
-      tabs.push({ chat, title, summary, marker, cells, running })
+      tabs.push({ chat, title, summary, marker, cells, running, group })
     }
     fitTabs(tabs, active, room - tabs.length * gap)
     const titles: TabImage[] = []
     for (const tab of tabs) {
-      const { chat, title, marker, cells, running } = tab
+      const { chat, title, marker, cells, running, group } = tab
       const focused = chat === active
       const close = focused && !running && cells >= 5 ? (roomy && cells >= 14 ? 4 : cells >= 10 ? 3 : 1) : 0
       const body = cells - close
@@ -290,17 +299,18 @@ export class ChatTabs extends WorkspaceSurface {
       if (paint !== background) fill(buf, x, y, cells, 1, back)
       const ink = focused ? selectedInk : hover ? hoverInk : this.others.includes(chat) ? accent : dim
       const provider = usageIcon(chat.providerId)
-      const providerInk = provider ? usageInk(provider, ink, type === "light") : accent
+      const providerInk = group ? ink : provider ? usageInk(provider, ink, type === "light") : accent
       const markerInk = marker === "●" ? theme.editorWarning : marker === "?" ? accent : ink
       const closeInk = closing ? theme.error : selectedInk
-      if (graphics) titles.push({ title, summary, marker, markerInk, provider, providerInk, cells, ink, paint, focused, close, closeInk })
+      if (graphics) titles.push({ title, summary, marker, markerInk, provider, providerInk, cells, ink, paint, focused, close, closeInk, group })
       const status = marker && body >= (marker === "?" ? 3 : 7) ? width(marker) + 1 : 0
       const logo = body - status >= 6 ? 2 : 0
       const label = body - badge - status - logo
       const inset = roomy && label >= width(title) + 4 ? 2 : label >= 6 ? 1 : 0
       const left = x + inset
       if (status) text(buf, left, y, marker, status, color(markerInk), back, true)
-      if (logo) text(buf, left + status, y, provider ? usageGlyphs[provider][0]!.trim() : "⚇", logo, color(providerInk), back)
+      const glyph = group ? "◫" : provider ? usageGlyphs[provider][0]!.trim() : "⚇"
+      if (logo) text(buf, left + status, y, glyph, logo, color(group ? ink : providerInk), back)
       text(buf, left + status + logo, y, title, label - 2 * inset, color(ink), back, focused)
       if (badge) text(buf, x + body - badge, y, summary, badge, color(ink), back)
       if (close) {

@@ -150,6 +150,26 @@ test("only a terminal can refer to a selected agent as its owner", () => {
   expect(store.current()).toEqual(layout)
 })
 
+test("a tab's own name is kept on the agent it shows and returns with the group", () => {
+  const { store, layout } = fixture()
+  const [agent, sibling, terminal] = layout.tabs
+  sibling!.selectedAgent = agent!.id
+  const named = { ...layout, active: agent!.id, tree: { tab: agent!.id }, tabs: [{ ...agent!, tabTitle: "Release" }, sibling!, terminal!] }
+  store.saveCurrent(named)
+  expect(store.current()!.tabs[0]!.tabTitle).toBe("Release")
+  const restored = new Conversations()
+  restored.restore(named.tabs, agent!.id, () => undefined)
+  const shown = restored.chats.find(chat => chat.layoutId === agent!.id)!
+  expect(shown.tab.customTitle).toBe("Release")
+  expect(restored.tabTitle(shown)).toBe("Release")
+  for (const patch of [
+    [{ ...agent!, tabTitle: "bad\nname" }, sibling!, terminal!],
+    [agent!, { ...sibling!, tabTitle: "Not shown" }, terminal!],
+    [agent!, sibling!, { ...terminal!, terminal: true as const, tabTitle: "Shell" }],
+  ]) expect(() => store.saveCurrent({ ...named, tabs: patch })).toThrow("Invalid or unsafe layout storage")
+  expect(store.current()).toEqual(named)
+})
+
 test("the last workspace and named layouts survive reopening independently", () => {
   const { root, settings, directory, store, path, layout } = fixture()
   const other = new SavedLayouts(settings, root)

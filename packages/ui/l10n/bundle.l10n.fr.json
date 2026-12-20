@@ -1089,5 +1089,7 @@
 	"Game over": "Partie finie",
 	"Paused": "En pause",
 	"Remember the arrows": "Mémorisez les flèches",
-	"Your turn": "À vous"
+	"Your turn": "À vous",
+	"Tab {0}": "Onglet {0}",
+	"Rename Tab": "Renommer l'onglet"
 }
