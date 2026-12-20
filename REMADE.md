@@ -1,6 +1,6 @@
 # vstui
 
-[English](README.md) · [설치](#설치) · [실행](#실행) · [테마](#테마) · [40초 기능 소개](docs/images/tour/tour-ko.gif)
+[English](README.md) · [설치 및 실행](#설치-및-실행) · [Linux](#linux) · [macOS](#macos) · [Windows](#windows) · [테마](#테마) · [40초 기능 소개](docs/images/tour/tour-ko.gif)
 
 터미널 한 곳에서 Codex나 Claude Code와 대화하고, 명령을 실행하고, 코드 변경을 확인하세요. 내 컴퓨터의 프로젝트를 열거나 SSH로 원격 머신에 접속할 수 있습니다.
 
@@ -39,28 +39,91 @@
 `/host`에서 **Remote-SSH**를 선택하고 호스트와 폴더를 지정하세요. 사이드바 아래 **머신**에서 호스트를 누르거나 터미널에서 바로 접속할 수도 있습니다.
 
 ```sh
-./vstui --remote ssh-remote+devbox /srv/basket
+"$HOME/.local/bin/vstui" --remote ssh-remote+devbox /srv/basket
 ```
 
 `devbox`와 폴더를 사용할 SSH 별칭과 원격 경로로 바꾸세요. 먼저 SSH 키나 에이전트로 비밀번호 입력 없이 접속할 수 있게 설정하세요. 운영체제나 CPU가 다르면 [원격 환경에 맞는 서버를 준비하세요](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.ko.md).
 
-## 설치
+## 설치 및 실행
 
-[릴리즈](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0)에서 운영체제와 CPU에 맞는 실행 파일 하나를 내려받으세요. 처음 실행하면 사용자 캐시에 Bun과 서버가 설치됩니다. 채팅을 쓰려면 Codex나 Claude Code를 설치하고 로그인하세요.
+GitHub에 로그인한 뒤 운영체제와 CPU에 맞는 [v0.1.0 실행 파일](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0) 하나를 다운로드 폴더에 저장하세요. 처음 실행하면 vstui가 사용자 캐시에 Bun과 서버를 설치합니다. 채팅을 쓰려면 Codex나 Claude Code를 설치하고 로그인하세요.
 
-| 운영체제 | CPU | 선택할 파일 |
+실행 명령은 프로젝트 폴더에서 입력하세요. `.`은 현재 폴더를 뜻합니다. Kitty 그래픽을 지원하지 않는 터미널에서는 `.` 앞에 `--text`를 넣으세요.
+
+### Linux
+
+**설치 방법**
+
+`uname -m`으로 CPU를 확인한 뒤 배포판에 맞는 파일을 선택하세요.
+
+| 배포판 | x86_64 | aarch64 (ARM64) |
 | --- | --- | --- |
-| Linux | x86_64, ARM64 | Ubuntu는 glibc, Alpine은 musl |
-| Windows | x86_64, ARM64 | .exe |
-| macOS | Apple Silicon | ARM64 |
+| Ubuntu, Debian, Fedora (glibc) | [vstui-x86_64-linux-glibc](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-linux-glibc) | [vstui-aarch64-linux-glibc](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-linux-glibc) |
+| Alpine (musl) | [vstui-x86_64-linux-musl](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-linux-musl) | [vstui-aarch64-linux-musl](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-linux-musl) |
 
-Alpine 최소 설치 환경에서는 `apk add libstdc++ libgcc`를 실행하세요.
+Alpine에서는 먼저 관리자 권한으로 `apk add libstdc++ libgcc`를 실행하고 아래 명령에서 `glibc`를 `musl`로 바꾸세요.
 
-## 실행
+```sh
+mkdir -p "$HOME/.local/bin"
+cp "$HOME/Downloads/vstui-$(uname -m)-linux-glibc" "$HOME/.local/bin/vstui"
+chmod +x "$HOME/.local/bin/vstui"
+```
 
-macOS와 Linux에서는 파일 이름을 `vstui`로 바꾸고 `chmod +x vstui`를 실행한 뒤 `./vstui /프로젝트/경로`로 시작하세요. Windows에서는 이름을 `vstui.exe`로 바꾸고 PowerShell에서 `.\vstui.exe C:\projects\demo`를 실행하세요. Kitty 그래픽을 지원하지 않는 터미널에서는 `--text`를 붙이세요.
+**실행 방법**
+
+```sh
+"$HOME/.local/bin/vstui" .
+```
+
+### macOS
+
+**설치 방법**
+
+Apple Silicon Mac에서 [vstui-aarch64-macos](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-macos) 파일을 내려받으세요. 이 버전은 Intel Mac을 지원하지 않습니다.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+cp "$HOME/Downloads/vstui-aarch64-macos" "$HOME/.local/bin/vstui"
+chmod +x "$HOME/.local/bin/vstui"
+```
+
+**실행 방법**
+
+```sh
+"$HOME/.local/bin/vstui" --text .
+```
+
+Kitty 그래픽을 지원하는 터미널에서는 `--text`를 빼면 그래픽이 표시됩니다.
+
+### Windows
+
+**설치 방법**
+
+**설정 > 시스템 > 정보 > 시스템 종류**에서 CPU를 확인하세요. 해당 파일을 내려받고 PowerShell을 여세요.
+
+| CPU | 다운로드 |
+| --- | --- |
+| Intel / AMD (x64) | [vstui-x86_64-windows.exe](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-windows.exe) |
+| ARM64 | [vstui-aarch64-windows.exe](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-windows.exe) |
+
+ARM64에서는 아래 명령의 `x86_64`를 `aarch64`로 바꾸세요.
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
+Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
+```
+
+**실행 방법**
+
+```powershell
+& "$HOME\bin\vstui.exe" .
+```
+
+### 소스에서 실행하기
 
 위의 사이드바와 탭은 v0.1.0 이후에 변경됐습니다. 최신 화면을 소스에서 실행하려면 Bun과 Rust를 설치하고 저장소 최상위 폴더에서 `bun install --frozen-lockfile`과 `bun run dev`를 차례로 실행하세요.
+
+### 단축키
 
 **Enter**로 보내고 **Shift+Enter**로 줄을 바꿉니다. `/`로 명령 목록을 열고 `/tree`로 파일을 찾거나 `/search`로 프로젝트를 검색하세요. **Ctrl+Q**로 종료합니다.
 

@@ -1,6 +1,6 @@
 # vstui
 
-[한국어](REMADE.md) · [Install](#install) · [Run](#run) · [Themes](#themes) · [40-second tour](docs/images/tour/tour-en.gif)
+[한국어](REMADE.md) · [Install and run](#install-and-run) · [Linux](#linux) · [macOS](#macos) · [Windows](#windows) · [Themes](#themes) · [40-second tour](docs/images/tour/tour-en.gif)
 
 Chat with Codex or Claude Code, run commands and review changes in one terminal. Open a local project or connect over SSH.
 
@@ -39,28 +39,91 @@ Open a terminal and run your project's tests. Press **Ctrl+G** to see changed fi
 Type `/host`, select **Remote-SSH**, choose a host and enter its folder. You can also click a host under **Machines** or connect directly from your shell.
 
 ```sh
-./vstui --remote ssh-remote+devbox /srv/basket
+"$HOME/.local/bin/vstui" --remote ssh-remote+devbox /srv/basket
 ```
 
 Replace `devbox` and the folder with your SSH alias and remote path. Set up key or agent login first. If the remote OS or CPU differs from yours, [prepare a matching server](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.en.md#a-folder-on-another-machine-remote-ssh).
 
-## Install
+## Install and run
 
-Download one [v0.1.0 executable](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0) for your system. It unpacks Bun and the server into your user cache on first launch. For chat, install and sign in to Codex or Claude Code.
+Download one [v0.1.0 executable](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0) while signed in to GitHub. The commands below assume you saved it in your Downloads folder. On first launch, vstui unpacks Bun and the server into your user cache. For chat, install and sign in to Codex or Claude Code.
 
-| Platform | CPU | Build |
+Run the launch command from your project folder. The dot opens the current folder. If your terminal does not support Kitty graphics, add `--text` before the dot.
+
+### Linux
+
+**Install**
+
+Run `uname -m` to check your CPU, then choose the build for your distribution.
+
+| Distribution | x86_64 | aarch64 (ARM64) |
 | --- | --- | --- |
-| Linux | x86_64, ARM64 | glibc for Ubuntu, musl for Alpine |
-| Windows | x86_64, ARM64 | .exe |
-| macOS | Apple Silicon | ARM64 |
+| Ubuntu, Debian, Fedora (glibc) | [vstui-x86_64-linux-glibc](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-linux-glibc) | [vstui-aarch64-linux-glibc](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-linux-glibc) |
+| Alpine (musl) | [vstui-x86_64-linux-musl](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-linux-musl) | [vstui-aarch64-linux-musl](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-linux-musl) |
 
-On minimal Alpine, run `apk add libstdc++ libgcc`.
+On Alpine, run `apk add libstdc++ libgcc` as root and change `glibc` to `musl` in the command below.
 
-## Run
+```sh
+mkdir -p "$HOME/.local/bin"
+cp "$HOME/Downloads/vstui-$(uname -m)-linux-glibc" "$HOME/.local/bin/vstui"
+chmod +x "$HOME/.local/bin/vstui"
+```
 
-On macOS or Linux, rename the download to `vstui`, run `chmod +x vstui`, then `./vstui /path/to/project`. On Windows, rename it to `vstui.exe` and run `.\vstui.exe C:\projects\demo` in PowerShell. Add `--text` if your terminal lacks Kitty graphics.
+**Run**
+
+```sh
+"$HOME/.local/bin/vstui" .
+```
+
+### macOS
+
+**Install**
+
+Download [vstui-aarch64-macos](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-macos) for Apple Silicon. This release does not support Intel Macs.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+cp "$HOME/Downloads/vstui-aarch64-macos" "$HOME/.local/bin/vstui"
+chmod +x "$HOME/.local/bin/vstui"
+```
+
+**Run**
+
+```sh
+"$HOME/.local/bin/vstui" --text .
+```
+
+In a terminal with Kitty graphics, omit `--text` to enable graphics.
+
+### Windows
+
+**Install**
+
+Check **Settings > System > About > System type**. Download the matching file and open PowerShell.
+
+| CPU | Download |
+| --- | --- |
+| Intel / AMD (x64) | [vstui-x86_64-windows.exe](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-windows.exe) |
+| ARM64 | [vstui-aarch64-windows.exe](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-windows.exe) |
+
+For ARM64, replace `x86_64` with `aarch64` below.
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
+Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
+```
+
+**Run**
+
+```powershell
+& "$HOME\bin\vstui.exe" .
+```
+
+### Run from source
 
 The sidebar and tab updates shown above came after v0.1.0. To run them from a source checkout with Bun and Rust installed, run `bun install --frozen-lockfile` followed by `bun run dev` in the repository root.
+
+### Keyboard shortcuts
 
 **Enter** sends a message. **Shift+Enter** adds a line. Type `/` for commands, `/tree` to browse files or `/search` to search the project. **Ctrl+Q** quits.
 
