@@ -6235,8 +6235,7 @@ describe("terminal", () => {
         return "echo $((20+21))"
       },
     })
-    const terminal = locate(await openAddMenu(t), "Terminal")
-    await t.mockMouse.click(terminal.x, terminal.y)
+    t.mockInput.pressKey("`", { ctrl: true })
     await workspaceRow(t, "$")
     t.mockInput.pressKey("\x1b[118;9u")
     t.mockInput.pressEnter()
