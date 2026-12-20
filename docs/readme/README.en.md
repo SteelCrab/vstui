@@ -92,9 +92,9 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 - The host is what `ssh` takes: `user@host` or a `Host` of your SSH config.
 - ssh must log in without a password prompt (a key or an SSH agent).
 - Without a remote folder, the remote home folder opens.
-- With `remote.SSH.installServer` on, vstui installs a missing or outdated server at `remote.SSH.serverPath` (default `~/.vstui/bin/vstui-server` on the host). A matching OS and CPU use the local server binary.
-- If the host uses a different platform, you can prepare a trusted build of the same version on **your local machine**. Use `~/.vstui/servers/linux-arm64/vstui-server` for Linux `aarch64`, or `~/.vstui/servers/linux-x64/vstui-server` for Linux `x86_64`. Use an executable file you own, with no symbolic links in the path below your home folder. vstui checks its ELF header and runs `--version` on the host before replacing the server.
-- For other platforms, or with automatic installation off, place the matching executable at `remote.SSH.serverPath` on the host yourself.
+- With `remote.SSH.installServer` on, each connection checks the [latest stable release](https://github.com/SteelCrab/vstui/releases/latest) for the host's OS, CPU and Linux C library. Your computer verifies the package size and SHA-256, then sends only the server over SSH if the installed copy differs. The host checks the checksum and version before replacing `remote.SSH.serverPath` (default `~/.vstui/bin/vstui-server`).
+- If GitHub is unavailable, vstui can use a matching installed server or a local build. For cross-platform Linux installs, you can prepare a trusted executable on **your local machine** at `~/.vstui/servers/linux-arm64/vstui-server` or `~/.vstui/servers/linux-x64/vstui-server`. Use a file you own, with no symbolic links below your home folder. The ELF header and version must match the target CPU and local version.
+- To manage the server yourself, turn off `remote.SSH.installServer` and put the executable at `remote.SSH.serverPath` on the host. This skips release checks and uploads.
 - In the app, use **Remote-SSH: Connect to Host...** in the Command Palette, or click the remote icon at the left of the status bar.
 
 ## Usage

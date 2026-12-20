@@ -712,7 +712,7 @@
 	"Server Path": "Путь к серверу",
 	"Where vstui-server is on the remote host. The remote shell expands ~.": "Где находится vstui-server на удалённом узле. Удалённая оболочка раскрывает ~.",
 	"Install Server": "Установить сервер",
-	"Copy this vstui-server to the remote host when it is missing there or has another version.": "Копировать этот vstui-server на удалённый узел, если его там нет или у него другая версия.",
+	"Check for the latest stable vstui-server on each SSH connection and install it if needed.": "При каждом подключении по SSH проверять последнюю стабильную версию vstui-server и при необходимости устанавливать её.",
 	"Gallery Service URL": "URL службы коллекции",
 	"The Open VSX API that the EXTENSIONS view searches and installs from.": "API Open VSX, в котором представление EXTENSIONS выполняет поиск и из которого устанавливает.",
 	"Shell": "Оболочка",

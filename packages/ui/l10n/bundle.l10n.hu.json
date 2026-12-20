@@ -712,7 +712,7 @@
 	"Server Path": "Kiszolgáló elérési útja",
 	"Where vstui-server is on the remote host. The remote shell expands ~.": "Hol van a vstui-server a távoli gazdagépen. A ~ jelet a távoli shell bontja ki.",
 	"Install Server": "Kiszolgáló telepítése",
-	"Copy this vstui-server to the remote host when it is missing there or has another version.": "Átmásolja ezt a vstui-servert a távoli gazdagépre, ha ott hiányzik vagy más a verziója.",
+	"Check for the latest stable vstui-server on each SSH connection and install it if needed.": "Minden SSH-kapcsolat létesítésekor ellenőrzi a vstui-server legújabb stabil verzióját, és szükség esetén telepíti.",
 	"Gallery Service URL": "Galériaszolgáltatás URL-je",
 	"The Open VSX API that the EXTENSIONS view searches and installs from.": "Az Open VSX API, amelyben az EXTENSIONS nézet keres és amelyből telepít.",
 	"Shell": "Shell",

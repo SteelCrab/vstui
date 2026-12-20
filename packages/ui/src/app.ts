@@ -7,7 +7,7 @@ import { existsSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import type { Conversations } from "./agent-workspace"
 import { AppUpdates } from "./app-updates"
-import type { Updater } from "./update"
+import type { ReleaseRequest, Updater } from "./update"
 import type { LaunchTarget } from "./cli"
 import { processLauncher, type HostLauncher } from "./extensions/client"
 import { extensionsDir } from "./extensions/store"
@@ -20,7 +20,8 @@ import { connectRemote, RemoteError } from "./ssh"
 import { Workbench, type Clipboard, type OpenEditors } from "./workbench"
 
 export type AppOptions = {
-  /** The local vstui-server binary; also what is installed on remote hosts. */
+  releaseRequest?: ReleaseRequest
+  /** Local server and fallback for compatible remote hosts. */
   serverBinary: string
   update?: Updater
   /** The local folder: the one shown while a remote start connects, and
@@ -235,6 +236,7 @@ export class App {
       path,
       settings,
       localServer: this.options.serverBinary,
+      releaseRequest: this.options.releaseRequest,
       logPath: this.logPath("ssh"),
       onProgress,
       signal,

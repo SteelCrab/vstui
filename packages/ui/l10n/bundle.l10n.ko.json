@@ -713,7 +713,7 @@
 	"Server Path": "서버 경로",
 	"Where vstui-server is on the remote host. The remote shell expands ~.": "원격 호스트에서 vstui-server가 있는 위치입니다. 원격 셸이 ~를 확장합니다.",
 	"Install Server": "서버 설치",
-	"Copy this vstui-server to the remote host when it is missing there or has another version.": "원격 호스트에 vstui-server가 없거나 버전이 다르면 이 vstui-server를 복사합니다.",
+	"Check for the latest stable vstui-server on each SSH connection and install it if needed.": "SSH로 접속할 때마다 최신 안정 버전의 vstui-server를 확인하고 필요하면 설치합니다.",
 	"Gallery Service URL": "갤러리 서비스 URL",
 	"The Open VSX API that the EXTENSIONS view searches and installs from.": "확장 뷰가 검색하고 설치하는 Open VSX API입니다.",
 	"Shell": "셸",
