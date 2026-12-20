@@ -13,7 +13,10 @@ import { fitGraphicText, font, popupFont, roundedBox, surfaceBox, type Workspace
 import { drawThemeSwatch } from "./theme-swatch"
 import { settingsIcon } from "./workspace-settings-icons"
 
-export const agentGlyphs = { claude: usageGlyphs.claude[0]!, codex: usageGlyphs.openai[0]!, custom: " ⚇", accounts: "👥" }
+export const agentGlyphs = {
+  claude: usageGlyphs.claude[0]!, codex: usageGlyphs.openai[0]!, custom: " ⚇", accounts: "👥",
+  antigravity: usageGlyphs.antigravity[0]!, opencode: usageGlyphs.opencode[0]!,
+}
 
 type Query = ReturnType<LineInput["view"]>
 type CardLayout = {
@@ -177,7 +180,9 @@ export function drawPickerCard(graphic: WorkspaceGraphic, view: Renderable, mode
         return
       }
       switch (item.agentIcon) {
-        case "claude": usageLogo(ctx, "claude", 36, y, usageInk("claude", ink, colors.light)); break
+        case "claude": case "antigravity": case "opencode":
+          usageLogo(ctx, item.agentIcon, 36, y, usageInk(item.agentIcon, ink, colors.light))
+          break
         case "codex": usageLogo(ctx, "openai", 36, y, ink); break
         case "custom": settingsIcon(ctx, "provider", 36, y, ink); break
         case "accounts":

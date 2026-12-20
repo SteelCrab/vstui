@@ -7,9 +7,11 @@ import type { ModelUsage } from "./model-usage"
 const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", join(homedir(), ".local", "bin")]
 
 /** Resolve only known installation locations, never the workspace PATH. */
-export function antigravityProgram(): string | undefined {
-  for (const dir of dirs) {
-    const path = join(dir, "agy")
+export function antigravityProgram(setting?: unknown): string | undefined {
+  const program = typeof setting === "string" && setting ? setting : "agy"
+  if (!isAbsolute(program) && !/^[a-z0-9][a-z0-9._-]*$/i.test(program)) return
+  const paths = isAbsolute(program) ? [program] : dirs.map(dir => join(dir, program))
+  for (const path of paths) {
     try {
       accessSync(path, constants.X_OK)
       if (statSync(path).isFile()) return path

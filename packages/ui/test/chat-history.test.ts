@@ -104,6 +104,23 @@ test("a queue edit never replaces a different draft on disk and pending turns ne
   expect(restored.queue.count).toBe(0)
 })
 
+test("Antigravity and OpenCode retain drafts without inheriting local profiles", () => {
+  const { sessions, save, reopen, file } = fixture()
+  sessions.switchProvider("antigravity")
+  sessions.active.input.set("gemini draft")
+  sessions.start("opencode")
+  sessions.active.input.set("open draft")
+  save()
+  expect(reopen().chats.map(chat => [chat.provider, chat.input.text])).toEqual([
+    ["OpenCode", "open draft"],
+    ["Antigravity", "gemini draft"],
+  ])
+  const history = JSON.parse(readFileSync(file(), "utf8"))
+  history.chats[0].accountId = randomUUID()
+  writeFileSync(file(), JSON.stringify(history))
+  expect(() => reopen()).toThrow("Invalid or unsafe project storage")
+})
+
 test("saved sidebar entries include provider and title without drafts or account details", () => {
   const { sessions, save, history } = fixture()
   expect(history.summaries()).toEqual([])

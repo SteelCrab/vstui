@@ -25,6 +25,18 @@ function fixture() {
   return { root, settings, directory, store, path, layout }
 }
 
+test("Antigravity and OpenCode reopen without falling back to the default agent", () => {
+  const { store, layout } = fixture()
+  layout.tabs[0]!.provider = "antigravity"
+  layout.tabs[1]!.provider = "opencode"
+  store.saveCurrent(layout)
+  const saved = store.current()!
+  const restored = new Conversations()
+  restored.restore(saved.tabs, saved.active, () => undefined)
+  expect(restored.chats.slice(0, 2).map(chat => chat.providerId)).toEqual(["antigravity", "opencode"])
+  expect(restored.active.provider).toBe("OpenCode")
+})
+
 test("terminal tab titles survive renames and restarts without reviving shell processes", () => {
   const { root, settings, store } = fixture()
   const sessions = new Conversations()

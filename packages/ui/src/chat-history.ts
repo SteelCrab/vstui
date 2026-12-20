@@ -5,6 +5,7 @@ import type { Chat, Conversations } from "./agent-workspace"
 import { restoreChatContext } from "./chat-context"
 import { isChatTitle } from "./chat-title"
 import { browserStatus, clean, type AgentEntry } from "./agents-view"
+import { isAgentProvider, supportsAgentOptions } from "./agent-providers"
 import { t } from "./l10n"
 import { isPrivate, readPrivateJson, writePrivateJson } from "./private-config"
 import { projectPath } from "./projects"
@@ -40,8 +41,8 @@ function parseHistory(value: unknown, file: string): History {
     if (!record(row)) invalid(file)
     const { id, provider, accountId, title, quote, draft } = row
     if (typeof id !== "string" || !accountIdPattern.test(id) || seen.has(id) ||
-        (provider !== "claude" && provider !== "codex" && provider !== "custom") ||
-        (accountId !== undefined && (typeof accountId !== "string" || !accountIdPattern.test(accountId) || provider === "custom")) ||
+        !isAgentProvider(provider) ||
+        (accountId !== undefined && (typeof accountId !== "string" || !accountIdPattern.test(accountId) || !supportsAgentOptions(provider))) ||
         (title !== undefined && !isChatTitle(title)) || (quote !== undefined && !validText(quote)) ||
         !validText(draft) || !Array.isArray(row.messages)) invalid(file)
     const messages: Message[] = []

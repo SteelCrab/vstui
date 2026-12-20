@@ -103,7 +103,7 @@ Opening a folder puts the cursor in chat. Pass a file path to open the editor or
 
 **Getting Started** appears in chat the first time you open a local folder with an empty configuration. Follow the arrows to open a project, choose a model, ask a question and explore `/` commands. Click a step to try it, or start typing to hide the guide. Closing or finishing the guide keeps it closed. To replay it, enter `/welcome` or choose **Getting Started** from the Tab menu in an empty chat input.
 
-- **Chat** with Claude Code, Codex or a custom command. Install the CLI you want to use and click the agent name to select it. Enter sends a message and Esc stops the agent. Set the default with `agents.provider`.
+- **Chat** with Claude Code, Codex, Antigravity, OpenCode or a custom command. Install the CLI you want to use and click the agent name to select it. Enter sends a message and Esc stops the agent. Set the default with `agents.provider`.
 - **Navigate** with Tab in chat, then the arrow keys and Enter. The left sidebar stays visible in chat, Git and the change viewer. Click an icon or hover to see its name.
 - **Review Git changes** with Enter on a file. N and P move between changes and Esc takes you back. In the file list, Space toggles staging and Tab focuses the commit message.
 
@@ -139,6 +139,7 @@ Type `/` in an empty composer to see up to five suggestions directly above it. K
 Click the monitor icon beside Git on the sidebar or Dock, choose **Host** from the Tab menu, or enter `/host` to switch between **Local Machine** and **Remote-SSH**. Choose **Quit** in the menu, type `/quit` or press Ctrl+Q to exit. In a shell, `exit` closes just that terminal.
 
 - Click the model name or enter `/model` to search providers and models. Tab switches providers. Enter a model ID manually if needed. The selected row shows the model's advertised default effort when available. Leave the slider at **Default** to keep the CLI's own settings.
+  - For Antigravity and OpenCode, choose **Default** to let the CLI select a model or **Custom · Model ID** to pin one for this chat. Use [`agy models`](https://antigravity.google/docs/cli/reference/) to find an Antigravity model. In OpenCode, run [`/models`](https://opencode.ai/docs/models/) and copy the full `provider/model` ID. Effort, speed and approval controls are available for compatible Claude Code and Codex models.
   - The local Codex profile determines which [effort levels](https://learn.chatgpt.com/docs/config-file/config-reference) appear, including Max and Ultra. Use the mode buttons to select Max, Ultra or Persistent. If the current model lacks that mode, select a compatible model from the filtered list. On supported models, **∞** also selects [Persistent mode](https://learn.chatgpt.com/docs/long-running-work). It can run longer and use substantially more tokens.
   - [Claude effort](https://code.claude.com/docs/en/model-config) goes up to Max. The lightning button enables Fast on supported Codex and [Claude models](https://code.claude.com/docs/en/fast-mode). Fast may cost more.
 - Use `/agent` or `/model` to switch within the current tab. The transcript and draft stay visible. A line such as **GPT → Opus** marks the change in an ongoing chat. Changing the provider or account starts a fresh session. To share earlier text, review and enable **Restored Messages** in **Settings > Context**.
@@ -173,7 +174,14 @@ The **Machines** section at the bottom of the sidebar shows the local machine, t
 
 Choose **Provider Accounts** from Tab or click **Usage** at the bottom right. Clicking a percentage shows its provider's used and remaining quota and reset times when available. Esc closes this view. The branch at the bottom left opens Git. Search by provider or account name. For Codex or Claude, select **Add Account**, enter a label and use **Sign In** in the integrated terminal. After login, choose **Use for New Chats**. You can switch back to the system default. Existing chats keep their account. Removing a profile from the list keeps its CLI files on disk.
 
-vstui stores account labels and selected IDs in `accounts.json`. The CLIs manage authentication in `accounts/<id>` via `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. Keep those directories private. Refresh checks the selected Codex and Claude accounts. Claude Code also reports usage during chats. A dash means the CLI did not provide a current percentage. For Antigravity, select the provider in the accounts list and choose Sign In or Refresh to use the system `agy` CLI. Other providers can supply usage in `usage.json` beside your settings. This example shows two formats.
+vstui stores account labels and selected IDs in `accounts.json`. The CLIs manage authentication in `accounts/<id>` via `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. Keep those directories private. Refresh checks the selected Codex and Claude accounts. Claude Code also reports usage during chats. A dash means the CLI did not provide a current percentage.
+
+- **Antigravity** uses the system `agy` CLI. In **Provider Accounts**, select **Antigravity** and **Sign In**. If the browser cannot open automatically, choose **Sign In · --no-browser** and follow the [CLI instructions](https://antigravity.google/docs/install/?tab=cli) in the terminal. VSTUI checks usage after sign-in. Choose **Use for New Chats** to start chatting.
+- **OpenCode** uses the system `opencode` CLI. Open it in the project and run [`/connect`](https://opencode.ai/docs/providers/) to connect your provider. In VSTUI, press Ctrl+U and select **OpenCode**. OpenCode can [change files and run commands](https://opencode.ai/docs/permissions/#defaults) by default. VSTUI asks for confirmation before each request.
+
+Set `agents.antigravity.path` or `agents.opencode.path` in user settings to use a specific executable. Use an absolute path for a nonstandard installation. For Remote-SSH, install and sign in to the CLI on the remote host.
+
+Other providers can supply usage in `usage.json` beside your settings. This example shows two formats.
 
 ```json
 {"providers":[

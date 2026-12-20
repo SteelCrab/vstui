@@ -104,7 +104,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 설정 폴더가 비어 있는 상태에서 처음 로컬 프로젝트를 열면 채팅에 **시작 안내**가 나타납니다. 화살표로 프로젝트 열기, 모델 선택, 질문 보내기, `/` 명령을 차례로 살펴보세요. 안내 문구를 누르면 해당 기능이 열리고, 채팅을 입력하면 안내가 숨겨집니다. 닫거나 끝까지 본 안내는 자동으로 다시 열리지 않습니다. 다시 보려면 빈 채팅 입력창에 `/welcome`을 입력하거나 Tab 메뉴에서 **시작 안내**를 선택하세요.
 
-- **채팅**에서 아래쪽 에이전트 이름을 눌러 설치된 Claude Code, Codex 또는 사용자 명령을 선택하세요. Enter로 보내고 Esc로 실행을 중지합니다. 기본 에이전트는 `agents.provider`로 설정합니다.
+- **채팅**에서 아래쪽 에이전트 이름을 눌러 설치된 Claude Code, Codex, Antigravity, OpenCode 또는 사용자 명령을 선택하세요. Enter로 보내고 Esc로 실행을 중지합니다. 기본 에이전트는 `agents.provider`로 설정합니다.
 - **메뉴**는 Tab으로 엽니다. 방향키와 Enter로 선택하거나 왼쪽 아이콘을 클릭하세요. 채팅, Git, 변경 비교 화면에서 사이드바가 계속 보입니다. 아이콘 위에 마우스를 올리면 이름이 표시됩니다.
 - **Git**에서 파일을 선택하고 Enter를 누르면 변경 내용을 볼 수 있습니다. N과 P로 이동하고 Esc로 돌아옵니다. Space로 스테이징을 전환하고 Tab으로 커밋 메시지를 입력합니다.
 
@@ -140,6 +140,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 사이드바나 Dock의 Git 옆 모니터를 누르면 **내 컴퓨터**와 **Remote-SSH**를 선택할 수 있습니다. Tab 메뉴의 **호스트** 또는 `/host`로도 엽니다. 앱을 끝내려면 메뉴에서 **끝내기**를 누르거나 `/quit` 또는 Ctrl+Q를 사용하세요. 셸에 `exit`를 입력하면 그 터미널만 닫힙니다.
 
 - 모델 이름을 누르거나 `/model`을 입력해서 에이전트와 모델을 검색하세요. Tab으로 공급자를 바꾸고 모델 ID를 직접 입력할 수도 있습니다. 선택한 행에는 모델이 제공하는 기본 강도가 표시됩니다. 슬라이더를 **기본값**에 두면 CLI 설정을 유지합니다.
+  - Antigravity와 OpenCode에서 **기본값**을 고르면 CLI가 모델을 선택합니다. 대화마다 모델을 지정하려면 **사용자 지정 · 모델 ID**를 선택하세요. Antigravity는 [`agy models`](https://antigravity.google/docs/cli/reference/)로 모델 이름을 확인할 수 있습니다. OpenCode에서는 [`/models`](https://opencode.ai/docs/models/)를 실행해 `provider/model` 형식의 전체 ID를 복사하세요. 강도와 속도, 승인 설정은 이 기능을 지원하는 Claude Code와 Codex 모델에서 사용할 수 있습니다.
   - Codex는 로컬 계정에 저장된 모델 정보에 따라 최대와 울트라 등 [지원하는 강도](https://learn.chatgpt.com/docs/config-file/config-reference)를 표시합니다. 버튼으로 최대, 울트라, 지속 실행을 선택할 수 있습니다. 선택한 모델이 해당 강도를 지원하지 않으면 호환되는 모델 목록에서 직접 고르세요. 지원 모델에서는 슬라이더 옆 **∞**를 눌러도 [지속 실행](https://learn.chatgpt.com/docs/long-running-work)을 선택합니다. 작업 시간이 길어지고 토큰 사용량이 크게 늘 수 있습니다.
   - [Claude 강도](https://code.claude.com/docs/en/model-config)는 최대까지 선택할 수 있습니다. 지원하는 Codex와 [Claude 모델](https://code.claude.com/docs/en/fast-mode)에서 번개 버튼을 누르면 빠른 모드가 켜지며 추가 요금이 발생할 수 있습니다.
 - `/agent`나 `/model`로 모델을 바꾸면 같은 탭에 대화와 초안이 남습니다. 대화 중에는 **GPT → Opus**처럼 변경 전후를 표시합니다. 공급자나 계정을 바꾸면 새 세션이 시작됩니다. 앞선 내용을 공유하려면 **설정 > 컨텍스트**에서 복원한 메시지를 확인하고 포함하도록 선택하세요.
@@ -174,7 +175,14 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 Tab 메뉴에서 **공급자 계정**을 선택하거나 오른쪽 아래 **사용**을 누르세요. 퍼센트를 누르면 해당 공급자의 기간별 사용량, 남은 비율과 확인 가능한 초기화 시각이 표시됩니다. Esc를 눌러 닫으세요. 왼쪽 아래 브랜치 이름을 누르면 Git이 열립니다. 공급자나 계정 이름으로 검색할 수 있습니다. Codex 또는 Claude에서 **계정 추가**를 선택하고 표시 이름을 입력하세요. **로그인**을 선택하면 통합 터미널에서 공급자의 로그인 절차가 열립니다. 로그인 후 **새 채팅에 사용**을 선택하세요. 시스템 기본값으로 돌아갈 수 있으며, 기존 대화의 계정은 그대로 유지됩니다. 목록에서 계정을 제거해도 로컬 프로필 파일은 남습니다.
 
-`accounts.json`에는 표시 이름과 공급자, 계정 식별자와 선택 정보가 들어갑니다. 로그인은 각 CLI가 `CODEX_HOME` 또는 `CLAUDE_CONFIG_DIR`로 지정된 `accounts/<id>`에서 관리합니다. 이 폴더는 공유하지 마세요. 새로 고침을 누르면 선택한 Codex와 Claude 계정의 사용량을 조회합니다. Claude Code가 대화 중에 보내는 사용량도 반영합니다. CLI에서 현재 비율을 제공하지 않으면 가로줄이 표시됩니다. Antigravity는 계정 목록에서 선택한 뒤 로그인이나 새로 고침을 누르면 시스템의 `agy` CLI로 연결합니다. 다른 공급자의 사용량은 사용자 설정 옆 `usage.json`에서 읽습니다.
+`accounts.json`에는 표시 이름과 공급자, 계정 식별자와 선택 정보가 들어갑니다. 로그인은 각 CLI가 `CODEX_HOME` 또는 `CLAUDE_CONFIG_DIR`로 지정된 `accounts/<id>`에서 관리합니다. 이 폴더는 공유하지 마세요. 새로 고침을 누르면 선택한 Codex와 Claude 계정의 사용량을 조회합니다. Claude Code가 대화 중에 보내는 사용량도 반영합니다. CLI에서 현재 비율을 제공하지 않으면 가로줄이 표시됩니다.
+
+- **Antigravity**는 시스템의 `agy` CLI를 사용합니다. **공급자 계정**에서 **Antigravity**를 선택한 뒤 **로그인**을 누르세요. 브라우저가 자동으로 열리지 않으면 **로그인 · --no-browser**를 선택하고 터미널의 [CLI 안내](https://antigravity.google/docs/install/?tab=cli)를 따르세요. 로그인이 끝나면 사용량을 자동으로 조회합니다. **새 채팅에 사용**을 눌러 대화를 시작하세요.
+- **OpenCode**는 시스템의 `opencode` CLI를 사용합니다. 프로젝트 폴더에서 OpenCode를 실행하고 [`/connect`](https://opencode.ai/docs/providers/)로 공급자에 연결하세요. VSTUI에서 Ctrl+U를 누르고 **OpenCode**를 선택하세요. OpenCode의 [기본 권한](https://opencode.ai/docs/permissions/#defaults)으로 파일을 변경하고 명령을 실행할 수 있어 VSTUI에서 요청마다 승인을 받습니다.
+
+기본 설치 위치가 다르면 사용자 설정의 `agents.antigravity.path` 또는 `agents.opencode.path`에 실행 파일의 절대 경로를 지정하세요. Remote-SSH에서는 원격 호스트에 CLI를 설치하고 로그인하세요.
+
+다른 공급자의 사용량은 사용자 설정 옆 `usage.json`에서 읽습니다.
 
 ```json
 {"providers":[
