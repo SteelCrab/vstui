@@ -4,6 +4,7 @@ import type { RpcClient } from "./rpc"
 import { graphics } from "./workspace-graphic"
 
 export type InlinePicture = { bytes: Uint8Array; extension: string }
+export type ChatArtwork = { image: NativeImage; picture: InlinePicture }
 type LocalArtwork = { path: string } | { svg: string } | InlinePicture
 export type ArtworkSource = LocalArtwork | { url: string } | { mermaid: string }
 
@@ -15,6 +16,7 @@ export function toolPicture(data: string, mimeType: string): InlinePicture | und
 export const MAX_SVG = 2 * 1024 * 1024
 export const MAX_IMAGE = 5 * 1024 * 1024
 const MAX_PIXELS = 4096 * 4096
+const MAX_DIMENSION = 16384
 const extensions = new Set([".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"])
 
 export function isArtworkPath(path: string): boolean {
@@ -22,7 +24,7 @@ export function isArtworkPath(path: string): boolean {
 }
 
 function fit(width: number, height: number, maxWidth: number, maxHeight: number, vector = false) {
-  if (!(width >= 1 && height >= 1 && width * height <= MAX_PIXELS) || width > 16384 || height > 16384) return
+  if (!(width >= 1 && height >= 1 && width * height <= MAX_PIXELS) || width > MAX_DIMENSION || height > MAX_DIMENSION) return
   // A viewBox alone describes coordinates, not a preferred pixel size.
   const preferred = vector ? Math.max(1, 720 / Math.max(width, height)) : 1
   const scale = Math.min(preferred, maxWidth / width, maxHeight / height)
@@ -182,12 +184,41 @@ export function previewImage(bytes: Uint8Array, extension: string, maxSize = 204
   return decode(bytes, extension.toLowerCase(), maxSize, maxSize)
 }
 
+/** Only called for a picture that was decoded successfully. Use its original
+ * pixels, before thumbnail resizing or the viewer's checkerboard. */
+export async function clipboardPng({ bytes, extension }: InlinePicture): Promise<Uint8Array | undefined> {
+  if (extension === ".png") return bytes
+  const mod = graphics()
+  if (!mod) return
+  const image = await previewImage(bytes, extension, MAX_DIMENSION)
+  if (!image) return
+  try {
+    const canvas = mod.createCanvas(image.width, image.height)
+    const ctx = canvas.getContext("2d")
+    const frame = ctx.createImageData(image.width, image.height)
+    image.copyTo(new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength), { format: "rgba8" })
+    ctx.putImageData(frame, 0, 0)
+    return canvas.encode("png")
+  } finally {
+    image.dispose()
+  }
+}
+
+/** Retain the original bytes with the visible thumbnail. A copy must never
+ * refetch a URL or silently read a different version of a workspace file. */
+export async function loadChatArtwork(rpc: Pick<RpcClient, "call">, root: string, source: LocalArtwork): Promise<ChatArtwork | undefined> {
+  const picture = await readPicture(rpc, root, source)
+  if (!picture) return
+  const image = await decode(picture.bytes, picture.extension, 1080, 720)
+  if (image) return { image, picture }
+}
+
 /** Resolve relative links on the workspace machine, never on the UI machine. */
-export async function loadChatArtwork(rpc: Pick<RpcClient, "call">, root: string, source: LocalArtwork): Promise<NativeImage | undefined> {
-  if ("bytes" in source) return decode(source.bytes, source.extension, 1080, 720)
+async function readPicture(rpc: Pick<RpcClient, "call">, root: string, source: LocalArtwork): Promise<InlinePicture | undefined> {
+  if ("bytes" in source) return source
   if ("svg" in source) {
     if (Buffer.byteLength(source.svg) > MAX_SVG) return
-    return decode(Buffer.from(source.svg), ".svg", 1080, 720)
+    return { bytes: Buffer.from(source.svg), extension: ".svg" }
   }
   try {
     if (!isAbsolute(root) || source.path.length > 4096) return
@@ -218,7 +249,7 @@ export async function loadChatArtwork(rpc: Pick<RpcClient, "call">, root: string
     const { data } = await rpc.call("markdown/image", { path, document: join(root, ".vstui-chat.md") })
     if (data.length !== Math.ceil(size / 3) * 4) return
     const bytes = Buffer.from(data, "base64")
-    if (bytes.length === size) return decode(bytes, extension, 1080, 720)
+    if (bytes.length === size) return { bytes, extension }
   } catch {
     // A broken or inaccessible link remains ordinary chat text.
   }

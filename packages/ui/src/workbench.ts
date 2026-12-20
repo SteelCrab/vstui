@@ -119,7 +119,8 @@ import type { WorkspaceSymbolSet } from "./language-providers"
 import { LanguageUi } from "./language"
 import { languageName } from "./languages"
 import { markdownProvider, readMarkdownText } from "./markdown-language"
-import { isArtworkPath } from "./chat-artwork"
+import { clipboardPng, isArtworkPath, type InlinePicture } from "./chat-artwork"
+import { writeClipboardPng } from "./image-clipboard"
 import { ChatRemoteImages } from "./chat-remote-images"
 import { isMarkdownPath, lineFragment, resolveLink, slugMatches } from "./markdown-links"
 import { diffTitle, type DiffCommand, type DiffTab } from "./diff-editor"
@@ -176,7 +177,7 @@ import type { TaskTerminal, TaskTerminalSpec } from "./task-runner"
 import { TasksUi } from "./tasks-ui"
 import { WorkspaceTrust } from "./trust"
 
-export type Clipboard = { write: (text: string) => void }
+export type Clipboard = { write: (text: string) => void; writeImage?: (png: Uint8Array) => void | Promise<void> }
 
 export type WorkbenchOptions = {
   onQuit: () => void
@@ -186,7 +187,7 @@ export type WorkbenchOptions = {
   initialChatId?: string
   projectTab?: "active" | "new"
   switchInputSource?: typeof switchInputSource
-  /** The system clipboard. By default copies go to the terminal with OSC 52. */
+  /** Text uses OSC 52 by default. Images use the local system clipboard. */
   clipboard?: Clipboard
   /** Activity bar icons; see `iconSet`. */
   icons?: Icons
@@ -583,7 +584,7 @@ export class Workbench {
     this.local = options.local ?? rpc
     this.history = new CommandHistory(this.local)
     this.remoteModel.current = this.remote
-    this.clipboard = options.clipboard ?? { write: (text) => void renderer.copyToClipboardOSC52(text) }
+    this.clipboard = options.clipboard ?? { write: (text) => void renderer.copyToClipboardOSC52(text), writeImage: writeClipboardPng }
 
     // A click outside the picker closes it, as focus moves to what was clicked.
     const click = (task: (confirm: Confirm | null) => Promise<void>) =>
@@ -684,7 +685,7 @@ export class Workbench {
     this.workspaceMarkdown = new WorkspaceMarkdown(renderer, rpc, root, () => {
       if (this.workspaceMarkdown.besideChat && this.chatBrowser) this.focusChat()
       this.sync()
-    }, this.icons.images)
+    }, this.icons.images, picture => click(() => this.copyImage(picture)))
     const workspaceClick = (action: WorkspaceAction) => {
       if (this.workspaceMarkdown.visible && !this.workspaceMarkdown.besideChat) return this.workspaceMarkdown.close()
       this.workspaceMarkdown.focusSide(true)
@@ -3492,6 +3493,13 @@ export class Workbench {
     this.flash(t("Copied"), false)
   }
 
+  private async copyImage(picture: InlinePicture): Promise<void> {
+    const png = await clipboardPng(picture)
+    if (!png || !this.clipboard.writeImage) return this.flash(t("Could not copy the image to the clipboard."), true)
+    await this.clipboard.writeImage(png)
+    this.flash(t("Image copied"), false)
+  }
+
   private async workspaceAction(action: WorkspaceAction): Promise<void> {
     this.lang.closeAll()
     if (action !== "settings") this.detailsFocused = false
@@ -3524,6 +3532,7 @@ export class Workbench {
         if (target.kind === "external") this.askExternal(target.url)
         return
       }
+      if ("copyImage" in action) return this.copyImage(action.copyImage)
       if ("openPicture" in action) return this.workspaceMarkdown.openPicture(action.openPicture)
       if ("openSvg" in action) return this.workspaceMarkdown.openSvg(action.openSvg)
       if ("message" in action) {

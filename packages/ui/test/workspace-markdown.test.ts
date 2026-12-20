@@ -7,6 +7,7 @@ import { t } from "../src/l10n"
 import { applyTheme, color, currentTheme } from "../src/theme"
 import { spawnServer, type RpcClient, type ServerProcess } from "../src/rpc"
 import { filePreview } from "../src/workspace-file-preview"
+import type { InlinePicture } from "../src/chat-artwork"
 import { PreviewView } from "../src/markdown-preview"
 import { WorkspaceMarkdown } from "../src/workspace-markdown"
 import { tempDir } from "./temp"
@@ -19,7 +20,7 @@ afterEach(async () => {
   server = ui = undefined
 })
 
-async function setup() {
+async function setup(copyImage?: (picture: InlinePicture) => void) {
   const dir = tempDir("vstui-md-")
   const file = join(dir, "README.md")
   writeFileSync(file, "\uFEFF# Title\r\n\r\n**Body**\r\n")
@@ -33,7 +34,7 @@ async function setup() {
   const rpc = server.client
   const { root } = await rpc.call("initialize", {})
   const screen = ui = await createTestRenderer({ width: 88, height: 18 })
-  const modal = new WorkspaceMarkdown(screen.renderer, rpc, root, () => {})
+  const modal = new WorkspaceMarkdown(screen.renderer, rpc, root, () => {}, true, copyImage)
   screen.renderer.root.add(modal)
   modal.place(2, 1, 84, 16)
   const key = (name: string, ctrl = false) => modal.key({ name, sequence: name, ctrl, meta: false, shift: false, option: false })
@@ -467,14 +468,20 @@ test("a slow remote response cannot replace a newer file or reopen a dismissed p
 })
 
 test("inline SVG never gets a writable path, and unsafe artwork stays literal source", async () => {
-  const { modal, key, render, root, screen } = await setup()
+  const copied: InlinePicture[] = []
+  const { modal, key, render, root, screen } = await setup(picture => { copied.push(picture) })
   setRendererCapabilities(screen.renderer, { kitty_graphics: true })
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"><circle cx="15" cy="15" r="6"/></svg>'
   await modal.openSvg(svg)
   expect(await render()).not.toContain("<svg")
   expect(modal.fileName).toBe(t("Preview {0}", "SVG"))
+  await screen.mockMouse.click(modal.x + modal.width - 30, modal.y + 1)
+  await modal.key({ name: "c", sequence: "c", super: true, ctrl: false, meta: false, shift: false, option: false })
+  expect(copied).toEqual(Array(2).fill({ bytes: Buffer.from(svg), extension: ".svg" }))
   await key("p", true)
   expect(await render()).toContain("<svg")
+  await key("c", true)
+  expect(copied).toHaveLength(2)
   modal.paste("bad")
   await key("s", true)
   expect(await render()).not.toContain("bad")
@@ -483,6 +490,8 @@ test("inline SVG never gets a writable path, and unsafe artwork stays literal so
   const unsafe = await render()
   expect(unsafe).toContain(t("Image preview unavailable."))
   expect(unsafe).toContain("<script>neverRun()</script>")
+  await key("c", true)
+  expect(copied).toHaveLength(2)
   await key("escape")
   expect(modal.visible).toBe(false)
 })

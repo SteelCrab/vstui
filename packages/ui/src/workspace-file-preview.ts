@@ -2,14 +2,14 @@
 // an image renderer: it would resolve on the client instead of the server.
 import { BoxRenderable, ImageRenderable, LineNumberRenderable, TextRenderable, NativeImage, type RenderContext } from "@opentui/core"
 import { extname } from "node:path"
-import { isArtworkPath, previewImage } from "./chat-artwork"
+import { isArtworkPath, previewImage, type InlinePicture } from "./chat-artwork"
 import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
 import { printable } from "./markdown-html"
 import { currentTheme, theme } from "./theme"
 import type { DocumentAction } from "./workspace-markdown-toolbar"
 
-type Preview = { source?: string; image?: NativeImage; notice?: string }
+type Preview = { source?: string; image?: NativeImage; picture?: InlinePicture; notice?: string }
 
 /** Kitty can expose the terminal wallpaper through transparent pixels. Use
  * a neutral checker in this view so both black and white line art remain legible. */
@@ -59,7 +59,7 @@ export async function filePreview(path: string, bytes: Uint8Array, images: boole
   const image = images ? await previewImage(bytes, extension) : undefined
   if (image) {
     try {
-      return { source, image: onCheckerboard(image) }
+      return { source, image: onCheckerboard(image), picture: { bytes, extension } }
     } catch {
       image.dispose()
     }
@@ -124,9 +124,14 @@ export class WorkspaceFilePreview extends BoxRenderable {
     return t("Read Only")
   }
 
+  get displayedImage(): InlinePicture | undefined {
+    return this.picture?.visible ? this.preview.picture : undefined
+  }
+
   actions(): DocumentAction[] {
-    if (!this.picture || !this.numbered) return ["close"]
-    return [this.picture.visible ? "source" : "preview", "close"]
+    if (!this.picture) return ["close"]
+    if (!this.picture.visible) return ["preview", "close"]
+    return this.numbered ? ["copyImage", "source", "close"] : ["copyImage", "close"]
   }
 
   toggle(): void {

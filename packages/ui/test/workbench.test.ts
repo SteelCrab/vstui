@@ -58,6 +58,7 @@ type Options = {
   usage?: unknown
   themes?: unknown[]
   switchInputSource?: WorkbenchOptions["switchInputSource"]
+  writeImage?: (png: Uint8Array) => void | Promise<void>
   projectChats?: WorkbenchOptions["projectChats"]
   /** The text of the user keybindings.json. */
   keybindings?: string
@@ -143,7 +144,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
-    clipboard: { write: (text) => void e.copied.push(text) },
+    clipboard: { write: (text) => void e.copied.push(text), writeImage: options.writeImage },
     onSwitch: (target) => void e.switches.push(target),
     remote: options.remote ? { ...options.remote, path: root } : null,
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
@@ -3183,7 +3184,11 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     ]
     writeFileSync(cli, "#!/bin/sh\ncat >/dev/null\n" + events.map(e => "printf '%s\\n' '" + JSON.stringify(e) + "'").join("\n") + "\n", { mode: 0o755 })
     const userSettings = JSON.stringify({ "agents.provider": "codex", "agents.codex.path": cli })
-    const { t } = await setup(undefined, { home: true, size: wide, userSettings })
+    const images: Uint8Array[] = []
+    const { t, copied } = await setup(undefined, { home: true, size: wide, userSettings, writeImage: async bytes => {
+      if (images.length) throw new Error("Clipboard busy")
+      images.push(bytes)
+    } })
     await shows(t, "What would you like")
     setRendererCapabilities(t.renderer, { kitty_graphics: true })
     await t.mockInput.typeText("take screenshot")
@@ -3194,6 +3199,12 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const icon = findChatImage(t.renderer.root, 2, 2)!
     await t.mockMouse.click(icon.x, icon.y)
     await shows(t, "2 × 2")
+    t.mockInput.pressKey("c", { ctrl: true })
+    await shows(t, "Image copied")
+    expect(images).toEqual([Buffer.from(png, "base64")])
+    t.mockInput.pressKey("c", { ctrl: true })
+    expect(await shows(t, "Clipboard busy")).not.toContain("Image copied")
+    expect(copied).toEqual([])
   })
 
   test("a chat Mermaid diagram opens at full size and returns to its original reply", async () => {
@@ -3218,6 +3229,45 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     t.mockInput.pressEscape()
     await shows(t, "Diagram below")
     expect(message.text).toContain("A --> B")
+  })
+
+  test("the hover button copies the displayed SVG as transparent PNG without reloading a changed file", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const images: Uint8Array[] = []
+    const { t, root, copied } = await setup(undefined, { home: true, size: wide, projectChats, writeImage: png => { images.push(png) } })
+    await shows(t, "What would you like")
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    const path = join(root, "example.svg")
+    writeFileSync(path, '<svg width="139" height="72"><rect width="50" height="72" fill="red"/></svg>')
+    const chat = projectChats.get(root)!.active
+    chat.input.set("my unfinished draft")
+    chat.entries.push({ kind: "agent", text: "![diagram](example.svg)" })
+    t.renderer.requestRender()
+    await until(t, () => !!findChatImage(t.renderer.root, 139, 72), "chat thumbnail")
+    await t.renderOnce()
+    const icon = findChatImage(t.renderer.root, 139, 72)!
+    const x = icon.x + icon.width + 1
+    const y = icon.y
+    await t.mockMouse.moveTo(icon.x + 1, y)
+    await t.renderOnce()
+    await t.mockMouse.moveTo(x, y)
+    await shows(t, "Copy Image")
+    unlinkSync(path)
+    await t.mockMouse.click(x, y)
+    await shows(t, "Image copied")
+    expect(images).toHaveLength(1)
+    expect(imageInfo(images[0]!)).toMatchObject({ format: "png", width: 139, height: 72 })
+    const image = NativeImage.decode(images[0]!)
+    try {
+      const { data } = image.raw("rgba8")
+      expect([...data.slice(0, 4)]).toEqual([255, 0, 0, 255])
+      expect(data.at(-1)).toBe(0)
+    } finally {
+      image.dispose()
+    }
+    expect(copied).toEqual([])
+    expect(chat.input.text).toBe("my unfinished draft")
+    expect(chat.entries).toHaveLength(1)
   })
 
   test("a chat SVG thumbnail opens the project image and source and survives a trip back to chat", async () => {

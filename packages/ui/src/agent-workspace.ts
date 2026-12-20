@@ -288,6 +288,7 @@ export type WorkspaceAction =
   | "layouts" | "paneTerminal" | "terminal" | "addTab" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit"
   | "settings" | "dock" | "quit" | "theme" | "menu" | "commands" | "chat" | "git" | "new" | "chats" | "provider" | "files" | "tree" | "search"
   | { message: "copy" | "add"; entry: AgentEntry }
+  | { copyImage: InlinePicture }
   | { chat: Chat; group: WorkerGroup; worker?: ChatWorker; fold?: true }
   | "plan" | "parallel" | "orchestrate"
   | "deleteChatLine" | "clearChat" | "compactChat" | "copyReply" | "renameChat" | "renameShell" | { renameChat: Chat }
@@ -1068,8 +1069,9 @@ export class ChatWorkspace extends WorkspaceSurface {
       chat.selection.frame(chat.firstVisibleRow, firstY, room)
       // Keep the buttons at the first visible row while the pointer moves
       // anywhere in this message, including the path to the buttons.
-      const hoveredEntry = this.hover && w >= 18 && this.hovered(x, firstY, toolsX + 6 - x, lines.length)
-        ? lines[this.hover.y - firstY]?.entry : undefined
+      const hoveredLine = this.hover && w >= 18 && this.hovered(x, firstY, toolsX + 6 - x, lines.length)
+        ? lines[this.hover.y - firstY] : undefined
+      const hoveredEntry = hoveredLine?.thumbnail ? undefined : hoveredLine?.entry
       // One bubble per prompt, including wrapped lines and intentional blank lines.
       let bubbleEnd = 0
       let bubbleWidth = 0
@@ -1122,11 +1124,23 @@ export class ChatWorkspace extends WorkspaceSurface {
           const { source, offset } = line.thumbnail
           const count = Math.min(THUMBNAIL_ROWS - offset, lines.length - i)
           if ((!i || !offset) && this.unobstructed(at, y, room, count)) {
-            const size = this.thumbnails?.show(source, at, y, room, offset, count)
+            // Narrow panes may not have the usual gutter for the copy button.
+            const imageWidth = Math.min(room, this.x + this.width - rail - at - 3)
+            const size = this.thumbnails?.show(source, at, y, imageWidth, offset, count)
             if (size) {
               const action = "path" in source ? { openFile: { path: source.path } }
-                : "svg" in source ? { openSvg: source.svg } : size.picture ? { openPicture: size.picture } : undefined
-              if (action) this.button(at, y, size.cols, action, size.rows)
+                : "svg" in source ? { openSvg: source.svg } : { openPicture: size.picture }
+              this.button(at, y, size.cols, action, size.rows)
+              const left = at + size.cols
+              if (this.hovered(at, y, size.cols + 3, size.rows) && this.unobstructed(left, y, 3, 1)) {
+                toolsVisible = true
+                const copy = this.button(left, y, 3, { copyImage: size.picture })
+                if (copy) messageHint = t("Copy Image")
+                const tint = copy ? this.accent : ink.note
+                if (!this.messageTools.draw(left, y, 3, 1, tint, ctx => messageIcons(ctx, tint), background)) {
+                  text(buf, left + 1, y, "⧉", 2, color(tint), bg)
+                }
+              }
             }
           }
           return
