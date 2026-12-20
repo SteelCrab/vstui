@@ -3474,7 +3474,8 @@ export class Workbench {
         if (this.usageDetails.visible && this.usageDetails.provider === "Antigravity") {
           this.usageDetails.show("Antigravity", t("System default"), undefined, this.usageItems)
         }
-        if (this.picker.open && this.picker.placeholder() === t("Search providers and accounts") && !this.picker.input.text) this.openAccounts()
+        if (this.picker.open && this.picker.selected === 0 && this.picker.input.empty
+          && this.picker.current()?.account?.kind === "profile") this.openAccounts()
       }
       this.refreshUsage()
     }))

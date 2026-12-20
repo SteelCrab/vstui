@@ -2580,6 +2580,22 @@ esac
     await shows(t, "58%")
   })
 
+  test("Antigravity browser sign-in reports an unsuccessful exit without querying usage", async () => {
+    const cli = join(tempDir("vstui-agy-login-"), "fake agy")
+    writeFileSync(cli, '#!/bin/sh\n[ "$*" = login ] || touch "$0.unexpected"\nexit 1\n', { mode: 0o700 })
+    const userSettings = JSON.stringify({ "agents.antigravity.path": cli })
+    const { t } = await setup(undefined, { home: true, size: wide, userSettings })
+    await shows(t, "What would you like")
+    await menu(t, "Provider Accounts")
+    await shows(t, "Search providers and accounts")
+    await t.mockInput.typeText("Antigravity")
+    t.mockInput.pressEnter()
+    await shows(t, "--no-browser")
+    t.mockInput.pressEnter()
+    await shows(t, "Sign-in failed.")
+    expect(existsSync(cli + ".unexpected")).toBe(false)
+  })
+
   test("Antigravity and OpenCode custom models reach their own CLI without forwarding another provider's conversation", async () => {
     const bin = tempDir("vstui-cli-providers-")
     const cli = (name: string, event: unknown) => {
