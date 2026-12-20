@@ -1,6 +1,6 @@
 # vstui
 
-[English](README.md) · [설치](#설치) · [실행](#실행) · [40초 기능 소개](docs/images/tour/tour-ko.gif)
+[English](README.md) · [설치](#설치) · [실행](#실행) · [테마](#테마) · [40초 기능 소개](docs/images/tour/tour-ko.gif)
 
 터미널 한 곳에서 Codex나 Claude Code와 대화하고, 명령을 실행하고, 코드 변경을 확인하세요. 내 컴퓨터의 프로젝트를 열거나 SSH로 원격 머신에 접속할 수 있습니다.
 
@@ -63,6 +63,15 @@ macOS와 Linux에서는 파일 이름을 `vstui`로 바꾸고 `chmod +x vstui`�
 위의 사이드바와 탭은 v0.1.0 이후에 변경됐습니다. 최신 화면을 소스에서 실행하려면 Bun과 Rust를 설치하고 저장소 최상위 폴더에서 `bun install --frozen-lockfile`과 `bun run dev`를 차례로 실행하세요.
 
 **Enter**로 보내고 **Shift+Enter**로 줄을 바꿉니다. `/`로 명령 목록을 열고 `/tree`로 파일을 찾거나 `/search`로 프로젝트를 검색하세요. **Ctrl+Q**로 종료합니다.
+
+## 테마
+
+로컬 채팅 사이드바에서 **테마 프리셋**을 열어 보세요. **Cat**, **Puppy**, **Coffee**, **Liquid Glass** 등 다양한 스타일을 밝은 버전과 어두운 버전으로 제공합니다. 프리셋을 선택하면 직접 편집할 수 있는 복사본이 만들어집니다.
+
+- **테마 색상**에서 현재 배치를 유지한 채 다른 색 조합을 미리 볼 수 있습니다.
+- **테마 JSON**에서 아이콘, 채팅 너비, 메시지 정렬, 도구 모음 위치를 바꿀 수 있습니다. [Daylight](docs/themes/daylight.json)나 [Midnight](docs/themes/midnight.json) 예제를 수정하거나 **AI로 테마 만들기**에서 원하는 모습을 설명해 보세요.
+
+[테마 만들기 가이드](docs/themes/README.md)에서 설정 항목과 예제를 확인하세요.
 
 GIF와 같은 테마를 쓰려면 [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json)를 `~/.config/vstui/themes/`에 저장하세요. **Ctrl+K**를 누른 뒤 **Ctrl+T**를 눌러 **Orange Cat Light**를 선택하세요.
 
