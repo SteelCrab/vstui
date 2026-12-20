@@ -1,6 +1,6 @@
 # vstui
 
-[English](README.md) · [설치](#설치) · [실행](#실행) · [40초 기능 소개](docs/images/tour/tour-ko.gif) · [영상](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-orange-ko.mp4)
+[English](README.md) · [설치](#설치) · [실행](#실행) · [40초 기능 소개](docs/images/tour/tour-ko.gif)
 
 터미널 한 곳에서 Codex나 Claude Code와 대화하고, 명령을 실행하고, 코드 변경을 확인하세요. 내 컴퓨터의 프로젝트를 열거나 SSH로 원격 머신에 접속할 수 있습니다.
 
@@ -46,19 +46,19 @@
 
 ## 설치
 
-[릴리스](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0)에서 운영체제에 맞는 파일을 내려받고 폴더 전체를 압축 해제하세요. Bun과 서버가 포함되어 있습니다. 채팅을 쓰려면 Codex나 Claude Code를 설치하고 로그인하세요.
+[릴리즈](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0)에서 운영체제와 CPU에 맞는 실행 파일 하나를 내려받으세요. 처음 실행하면 사용자 캐시에 Bun과 서버가 설치됩니다. 채팅을 쓰려면 Codex나 Claude Code를 설치하고 로그인하세요.
 
 | 운영체제 | CPU | 선택할 파일 |
 | --- | --- | --- |
 | Linux | x86_64, ARM64 | Ubuntu는 glibc, Alpine은 musl |
-| Windows | x86_64, ARM64 | ZIP |
+| Windows | x86_64, ARM64 | .exe |
 | macOS | Apple Silicon | ARM64 |
 
 Alpine 최소 설치 환경에서는 `apk add libstdc++ libgcc`를 실행하세요.
 
 ## 실행
 
-압축을 푼 폴더에서 macOS와 Linux는 `./vstui /프로젝트/경로`를, Windows PowerShell은 `.\vstui.exe C:\projects\demo`를 실행하세요. Kitty 그래픽을 지원하지 않는 터미널에서는 `--text`를 붙이세요.
+macOS와 Linux에서는 파일 이름을 `vstui`로 바꾸고 `chmod +x vstui`를 실행한 뒤 `./vstui /프로젝트/경로`로 시작하세요. Windows에서는 이름을 `vstui.exe`로 바꾸고 PowerShell에서 `.\vstui.exe C:\projects\demo`를 실행하세요. Kitty 그래픽을 지원하지 않는 터미널에서는 `--text`를 붙이세요.
 
 위의 사이드바와 탭은 v0.1.0 이후에 변경됐습니다. 최신 화면을 소스에서 실행하려면 Bun과 Rust를 설치하고 저장소 최상위 폴더에서 `bun install --frozen-lockfile`과 `bun run dev`를 차례로 실행하세요.
 

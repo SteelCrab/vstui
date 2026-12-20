@@ -1,6 +1,6 @@
 # vstui
 
-[한국어](REMADE.md) · [Install](#install) · [Run](#run) · [40-second tour](docs/images/tour/tour-en.gif) · [Video](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-0.1.0-orange-en.mp4)
+[한국어](REMADE.md) · [Install](#install) · [Run](#run) · [40-second tour](docs/images/tour/tour-en.gif)
 
 Chat with Codex or Claude Code, run commands and review changes in one terminal. Open a local project or connect over SSH.
 
@@ -46,19 +46,19 @@ Replace `devbox` and the folder with your SSH alias and remote path. Set up key 
 
 ## Install
 
-Download and extract the whole [v0.1.0 archive](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0) for your system. Bun and the server are included. For chat, install and sign in to Codex or Claude Code.
+Download one [v0.1.0 executable](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0) for your system. It unpacks Bun and the server into your user cache on first launch. For chat, install and sign in to Codex or Claude Code.
 
 | Platform | CPU | Build |
 | --- | --- | --- |
 | Linux | x86_64, ARM64 | glibc for Ubuntu, musl for Alpine |
-| Windows | x86_64, ARM64 | ZIP |
+| Windows | x86_64, ARM64 | .exe |
 | macOS | Apple Silicon | ARM64 |
 
 On minimal Alpine, run `apk add libstdc++ libgcc`.
 
 ## Run
 
-In the extracted folder, run `./vstui /path/to/project` on macOS or Linux, or `.\vstui.exe C:\projects\demo` in PowerShell. Add `--text` if your terminal lacks Kitty graphics.
+On macOS or Linux, rename the download to `vstui`, run `chmod +x vstui`, then `./vstui /path/to/project`. On Windows, rename it to `vstui.exe` and run `.\vstui.exe C:\projects\demo` in PowerShell. Add `--text` if your terminal lacks Kitty graphics.
 
 The sidebar and tab updates shown above came after v0.1.0. To run them from a source checkout with Bun and Rust installed, run `bun install --frozen-lockfile` followed by `bun run dev` in the repository root.
 

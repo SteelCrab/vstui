@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "vstui-launcher"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "vstui"
+path = "main.rs"
+
+[dependencies]
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+
+[profile.release]
+strip = true
