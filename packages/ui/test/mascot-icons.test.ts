@@ -9,9 +9,9 @@ import { iconSet } from "../src/panels"
 import { applyTheme, currentTheme } from "../src/theme"
 import type { IconStyle } from "../src/workspace-layout"
 
-const styles = ["coffee", "penguin", "crab", "monkey"] as const
+const styles = ["penguin", "crab", "monkey"] as const
 
-test("all four families have distinct masks for each action and the welcome mascot", () => {
+test("all mascot families have distinct masks for each action and the welcome mascot", () => {
   const shapes = new Set<string>()
   for (const style of styles) {
     for (const slot of iconSlots) {
@@ -71,7 +71,7 @@ test("non-ear mascot themes share line navigation icons while preserving explici
     nav.appearance = { ...nav.appearance, iconStyles: undefined }
     applyTheme({ ...theme, icons: { new: Array(16).fill("########........") } })
     const custom = (await render("penguin"))[0]!.source
-    expect((await render("coffee"))[0]!.source).toBe(custom)
+    expect((await render("monkey"))[0]!.source).toBe(custom)
     setRendererCapabilities(t.renderer, { kitty_graphics: false })
     expect(await render("crab")).toHaveLength(0)
     expect(t.captureCharFrame()).toContain("███   ")

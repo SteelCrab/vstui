@@ -9,7 +9,7 @@ for (const type of ["light", "dark"] as const) {
       const source = themeTemplate(userTheme("", preset))
       const variants = themeVariants(source, "line")
       const swatches = variants.map(themeSwatch)
-      expect(variants).toHaveLength(12)
+      expect(variants).toHaveLength(11)
       expect(variants.slice(-2).map(v => v.name)).toEqual([preset.name + " · Gray", preset.name + " · Black"])
       expect(new Set(variants.map(v => v.name)).size).toBe(variants.length)
       for (const key of ["vstui.accent", "vstui.chat.background", "vstui.chat.userBackground", "vstui.composer.background", "vstui.sidebar.background"] as const) {

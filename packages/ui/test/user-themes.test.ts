@@ -210,13 +210,13 @@ test("Gray and Black keep text, borders and controls readable in light and dark 
 })
 
 test("each preset has its own layout and readable text in both light and dark modes", () => {
-  const styles: IconStyle[] = ["cat", "folded", "puppy", "line", "duo", "solid", "coffee", "penguin", "crab", "monkey"]
+  const styles: IconStyle[] = ["cat", "folded", "puppy", "line", "duo", "solid", "penguin", "crab", "monkey"]
   const layouts = new Set<string>()
   const backgrounds = new Set<string>()
   for (const type of ["light", "dark"] as const) {
     const presets = themePresets(type)
     expect(presets.map((p) => p.appearance.iconStyle)).toEqual([...styles, "line"])
-    expect(presets.slice(6).map(p => p.name)).toEqual(["Coffee", "Penguin", "Crab", "Monkey", "Liquid Glass"].map(name =>
+    expect(presets.slice(6).map(p => p.name)).toEqual(["Penguin", "Crab", "Monkey", "Liquid Glass"].map(name =>
       name + (type === "light" ? " Light" : " Dark")))
     for (const preset of presets) {
       const theme = loadTheme(userTheme("", JSON.parse(JSON.stringify(preset))))
