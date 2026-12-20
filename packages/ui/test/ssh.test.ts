@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { createHash } from "node:crypto"
 import type { RemoteSshSettings } from "@vstui/protocol"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -14,12 +15,15 @@ import {
   sshArgs,
   type RemoteSession,
 } from "../src/ssh"
+import { latestServer, serverTarget } from "../src/server-release"
+import type { ReleaseRequest } from "../src/update"
 import { fakeSsh, removeFakes, type FakeSsh } from "./fake-ssh"
 import { tempDir } from "./temp"
 
 // Each connection copies the debug server binary to the fake remote home.
 setDefaultTimeout(30_000)
 
+const offline = async () => new Response(null, { status: 503 })
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
 const DEFAULT_PATH = "~/.vstui/bin/vstui-server"
 
@@ -42,6 +46,7 @@ async function connect(ssh: FakeSsh, path: string, more: Partial<RemoteSshSettin
     path,
     settings: settings(ssh, more),
     localServer: SERVER,
+    releaseRequest: offline,
     logPath,
     onProgress: (text) => progress.push(text),
   })
@@ -120,6 +125,7 @@ describe("separate Linux server builds", () => {
       const project = remoteFolder(ssh, "project")
       const session = await connectRemote({
         host: "me@box", path: "~/project", settings: settings(ssh), localServer: SERVER, logPath: join(home, "log"),
+        releaseRequest: offline,
         onProgress: text => {
           if (text.startsWith("Installing")) {
             renameSync(file, file + ".original")
@@ -133,7 +139,7 @@ describe("separate Linux server builds", () => {
       expect(ssh.calls()).toHaveLength(3)
       // The remote version is now correct. No new upload is needed.
       const { progress } = await connect(ssh, "")
-      expect(progress).toEqual(["Connecting to me@box…"])
+      expect(progress).not.toContain("Installing vstui-server on me@box…")
       expect(ssh.calls()).toHaveLength(5)
     })
   }
@@ -234,7 +240,8 @@ describe("connectRemote", () => {
     const ssh = fakeSsh()
     const dir = remoteFolder(ssh, "proj")
     const { session, progress } = await connect(ssh, dir)
-    expect(progress).toEqual(["Connecting to me@box…", "Installing vstui-server on me@box…"])
+    expect(progress[0]).toBe("Connecting to me@box…")
+    expect(progress.at(-1)).toBe("Installing vstui-server on me@box…")
     expect(statSync(installed(ssh)).size).toBe(statSync(SERVER).size)
     expect(statSync(installed(ssh)).mode & 0o111).not.toBe(0)
     expect(session.init.root).toBe(dir)
@@ -250,7 +257,7 @@ describe("connectRemote", () => {
     await connect(ssh, "")
     const before = statSync(installed(ssh)).mtimeMs
     const { session, progress } = await connect(ssh, "")
-    expect(progress).toEqual(["Connecting to me@box…"])
+    expect(progress).not.toContain("Installing vstui-server on me@box…")
     expect(statSync(installed(ssh)).mtimeMs).toBe(before)
     // No path: the remote home folder.
     expect(session.init.root).toBe(ssh.home)
@@ -357,5 +364,133 @@ describe("connectRemote", () => {
     const ssh = fakeSsh({ before: "echo 'Warning: added host key' >&2" })
     const { session } = await connect(ssh, "")
     expect(readFileSync(session.logPath, "utf8")).toContain("Warning: added host key")
+  })
+})
+
+describe("official SSH server releases", () => {
+  const latest = "https://api.github.com/repos/SteelCrab/vstui/releases/latest"
+  const hash = (data: Uint8Array) => createHash("sha256").update(data).digest("hex")
+  const linux = serverTarget("Linux", "aarch64", "glibc")!
+
+  /** A standalone launcher with the gzip member written by package-release.py. */
+  async function bundle(server: Uint8Array, path = "bin/vstui-server") {
+    const archive = await new Bun.Archive({ [path]: server }).bytes()
+    const gzip = Bun.gzipSync(archive, { level: 1 })
+    gzip[3] = 8 // FNAME
+    return Buffer.concat([Buffer.from("launcher"), gzip.subarray(0, 10), Buffer.from("runtime.tar\0"), gzip.subarray(10), Buffer.from("trailer")])
+  }
+
+  function release(name: string, version: string, launcher: Buffer<ArrayBuffer>, digest = hash(launcher)) {
+    const calls: string[] = []
+    const request: ReleaseRequest = async (url, init) => {
+      calls.push(url)
+      expect(init).toMatchObject({ credentials: "omit", redirect: "manual", tls: { rejectUnauthorized: true } })
+      if (url === latest) return Response.json({
+        tag_name: "v" + version, draft: false, prerelease: false,
+        assets: [{ state: "uploaded", name, size: launcher.length, digest: "sha256:" + digest }],
+      })
+      expect(url).toBe("https://github.com/SteelCrab/vstui/releases/download/v" + version + "/" + name)
+      return new Response(launcher)
+    }
+    return { request, calls }
+  }
+
+  test("selects a fixed release asset for the SSH host's CPU, OS and C library", () => {
+    expect(serverTarget("Linux", "arm64", "musl")?.name).toBe("vstui-aarch64-linux-musl")
+    expect(serverTarget("Linux", "aarch64", "glibc")?.name).toBe("vstui-aarch64-linux-glibc")
+    expect(serverTarget("Linux", "x86_64", "musl")?.name).toBe("vstui-x86_64-linux-musl")
+    expect(serverTarget("Linux", "amd64", "glibc")?.name).toBe("vstui-x86_64-linux-glibc")
+    expect(serverTarget("Darwin", "arm64")?.name).toBe("vstui-aarch64-macos")
+    expect(serverTarget("Darwin", "x86_64")).toBeUndefined()
+    expect(serverTarget("Linux", "aarch64", "unknown")).toBeUndefined()
+    expect(serverTarget("Linux", "../x86_64", "glibc")).toBeUndefined()
+  })
+
+  test("a reconnect always checks for a new release, including same-version replacements", async () => {
+    const server = linuxImage(183)
+    const build = release(linux.name, "8.7.6", await bundle(server))
+    const remote = new Map<string, string>()
+    const initial = await latestServer(linux, remote, build.request)
+    expect(initial?.bytes).toEqual(server)
+    remote.set("version", "vstui-server 8.7.6")
+    remote.set("sha256", hash(server))
+    expect(await latestServer(linux, remote, build.request)).toEqual({ version: "8.7.6" })
+    expect(build.calls.filter(url => url === latest)).toHaveLength(2)
+    expect(build.calls).toHaveLength(3)
+
+    const revised = Buffer.concat([server, Buffer.from("revised")])
+    const replacement = release(linux.name, "8.7.6", await bundle(revised))
+    expect((await latestServer(linux, remote, replacement.request))?.bytes).toEqual(revised)
+    const newer = release(linux.name, "8.7.7", await bundle(revised))
+    expect((await latestServer(linux, remote, newer.request))?.version).toBe("8.7.7")
+    expect(newer.calls).toHaveLength(2)
+  })
+
+  test("only unavailable metadata allows offline fallback, never cancellation or a bad release", async () => {
+    const remote = new Map<string, string>()
+    expect(await latestServer(linux, remote, offline)).toBeUndefined()
+    expect(await latestServer(linux, remote, async () => { throw new Error("offline") })).toBeUndefined()
+    const cancelled = AbortSignal.abort(new Error("cancelled"))
+    await expect(latestServer(linux, remote, offline, cancelled)).rejects.toThrow("cancelled")
+    const draft = async () => Response.json({ tag_name: "v1.0.0", draft: true, prerelease: false })
+    await expect(latestServer(linux, remote, draft)).rejects.toThrow("Expected a stable release")
+    const missing = async () => Response.json({ tag_name: "v1.0.0", draft: false, prerelease: false, assets: [] })
+    await expect(latestServer(linux, remote, missing)).rejects.toThrow("Invalid release asset")
+  })
+
+  test("wrong hashes, missing servers and wrong CPUs fail before the SSH upload", async () => {
+    const image = linuxImage(183)
+    for (const [asset, error] of [
+      [release(linux.name, "9.0.0", await bundle(image), "0".repeat(64)), "checksum mismatch"],
+      [release(linux.name, "9.0.0", await bundle(image, "wrong/path")), "Invalid server"],
+      [release(linux.name, "9.0.0", await bundle(linuxImage(62))), "Wrong server platform"],
+      [release(linux.name, "9.0.0", image), "Missing runtime"],
+    ] as const) {
+      await expect(latestServer(linux, new Map(), asset.request)).rejects.toThrow(error)
+    }
+  })
+
+  test("checks the received checksum before executing the candidate or replacing an existing installation", () => {
+    const dir = tempDir("vstui-ssh-hash-")
+    const path = join(dir, "server")
+    writeFileSync(path, "kept")
+    const result = Bun.spawnSync(["sh", "-c", installScript(path, "vstui-server 1.2.3", "0".repeat(64))], {
+      cwd: dir, stdin: Buffer.from("#!/bin/sh\ntouch ran\necho vstui-server 1.2.3\n"),
+    })
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr.toString()).toContain("checksum mismatch")
+    expect(readFileSync(path, "utf8")).toBe("kept")
+    expect(readdirSync(dir)).toEqual(["server"])
+  })
+
+  test("installs the bundled server through SSH, verifies the handshake, and leaves manual installs alone", async () => {
+    const ssh = fakeSsh()
+    const os = Bun.spawnSync(["uname", "-s"]).stdout.toString().trim()
+    const arch = Bun.spawnSync(["uname", "-m"]).stdout.toString().trim()
+    const probe = Bun.spawnSync(["sh", "-c", probeScript(installed(ssh))]).stdout.toString()
+    const target = serverTarget(os, arch, probe.match(/^libc=(.+)$/m)?.[1])
+    if (!target) return
+    const version = Bun.spawnSync([SERVER, "--version"]).stdout.toString().trim().split(" ")[1]!
+    // Rust debug symbols on Linux can be larger than the server size limit.
+    const executable = os === "Linux" ? join(ssh.home, "stripped-server") : SERVER
+    if (os === "Linux") expect(Bun.spawnSync(["strip", "--strip-debug", "-o", executable, SERVER]).exitCode).toBe(0)
+    const server = readFileSync(executable)
+    const asset = release(target.name, version, await bundle(server))
+    const open = async (installServer: boolean) => {
+      const session = await connectRemote({
+        host: "box", path: "~", settings: settings(ssh, { installServer }), localServer: "/unused",
+        logPath: join(ssh.home, "log"), releaseRequest: asset.request,
+      })
+      sessions.push(session)
+      return session.init
+    }
+    remoteFolder(ssh, ".vstui/bin")
+    writeFileSync(installed(ssh), "#!/bin/sh\necho vstui-server " + version + "\n", { mode: 0o700 })
+    expect((await open(true)).serverVersion).toBe(version)
+    expect(hash(readFileSync(installed(ssh)))).toBe(hash(server))
+    expect((await open(true)).root).toBe(ssh.home)
+    expect((await open(false)).serverVersion).toBe(version)
+    expect(asset.calls).toHaveLength(3)
+    expect(ssh.calls().filter(call => call.includes("cat >"))).toHaveLength(1)
   })
 })

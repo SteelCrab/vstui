@@ -712,7 +712,7 @@
 	"Server Path": "Sunucu Yolu",
 	"Where vstui-server is on the remote host. The remote shell expands ~.": "vstui-server'ın uzak ana bilgisayardaki konumu. Uzak kabuk ~ karakterini genişletir.",
 	"Install Server": "Sunucuyu Yükle",
-	"Copy this vstui-server to the remote host when it is missing there or has another version.": "Bu vstui-server uzak ana bilgisayarda yoksa veya başka bir sürümdeyse oraya kopyala.",
+	"Check for the latest stable vstui-server on each SSH connection and install it if needed.": "Her SSH bağlantısında en son kararlı vstui-server sürümünü denetleyin ve gerekirse yükleyin.",
 	"Gallery Service URL": "Galeri Hizmeti URL'si",
 	"The Open VSX API that the EXTENSIONS view searches and installs from.": "EXTENSIONS görünümünün arama yaptığı ve yükleme yaptığı Open VSX API'si.",
 	"Shell": "Kabuk",

@@ -712,7 +712,7 @@
 	"Server Path": "Cesta k serveru",
 	"Where vstui-server is on the remote host. The remote shell expands ~.": "Kde je vstui-server na vzdáleném hostiteli. Znak ~ rozbalí vzdálený shell.",
 	"Install Server": "Instalovat server",
-	"Copy this vstui-server to the remote host when it is missing there or has another version.": "Zkopíruje tento vstui-server na vzdáleného hostitele, pokud tam chybí nebo má jinou verzi.",
+	"Check for the latest stable vstui-server on each SSH connection and install it if needed.": "Při každém připojení přes SSH zkontrolovat nejnovější stabilní verzi vstui-server a v případě potřeby ji nainstalovat.",
 	"Gallery Service URL": "Adresa URL služby galerie",
 	"The Open VSX API that the EXTENSIONS view searches and installs from.": "API Open VSX, ve kterém zobrazení EXTENSIONS hledá a ze kterého instaluje.",
 	"Shell": "Shell",

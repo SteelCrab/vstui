@@ -712,7 +712,7 @@
 	"Server Path": "サーバーのパス",
 	"Where vstui-server is on the remote host. The remote shell expands ~.": "リモート ホスト上の vstui-server の場所。~ はリモート シェルが展開します。",
 	"Install Server": "サーバーのインストール",
-	"Copy this vstui-server to the remote host when it is missing there or has another version.": "リモート ホストに vstui-server がない場合や別のバージョンの場合に、この vstui-server をコピーします。",
+	"Check for the latest stable vstui-server on each SSH connection and install it if needed.": "SSH 接続のたびに vstui-server の最新の安定版を確認し、必要に応じてインストールします。",
 	"Gallery Service URL": "ギャラリー サービス URL",
 	"The Open VSX API that the EXTENSIONS view searches and installs from.": "拡張機能ビューの検索とインストールに使用する Open VSX API。",
 	"Shell": "シェル",

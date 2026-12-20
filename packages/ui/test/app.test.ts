@@ -61,6 +61,7 @@ async function setup(
   const e: Env = { t, ssh, local, remote, config, quits: 0, app: undefined as never }
   e.app = new App(t.renderer, {
     serverBinary: SERVER,
+    releaseRequest: async () => new Response(null, { status: 503 }),
     update,
     localFolder: local,
     logDir: tempDir("vstui-app-logs-"),

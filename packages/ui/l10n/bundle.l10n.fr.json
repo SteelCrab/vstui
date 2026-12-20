@@ -712,7 +712,7 @@
 	"Server Path": "Chemin du serveur",
 	"Where vstui-server is on the remote host. The remote shell expands ~.": "L'emplacement de vstui-server sur l'hôte distant. Le shell distant développe ~.",
 	"Install Server": "Installer le serveur",
-	"Copy this vstui-server to the remote host when it is missing there or has another version.": "Copie ce vstui-server sur l'hôte distant s'il y est absent ou d'une autre version.",
+	"Check for the latest stable vstui-server on each SSH connection and install it if needed.": "Vérifier la dernière version stable de vstui-server à chaque connexion SSH et l’installer si nécessaire.",
 	"Gallery Service URL": "URL du service de galerie",
 	"The Open VSX API that the EXTENSIONS view searches and installs from.": "L'API Open VSX dans laquelle la vue EXTENSIONS recherche et installe.",
 	"Shell": "Shell",

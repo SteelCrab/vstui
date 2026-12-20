@@ -8,6 +8,8 @@ import { isAbsolute, join } from "node:path"
 import { hostError } from "./cli"
 import { t } from "./l10n"
 import { killGroup, spawnRpc, type ServerProcess } from "./rpc"
+import { latestServer, linuxHeader, serverTarget } from "./server-release"
+import type { ReleaseRequest } from "./update"
 
 /** A server running on a remote host, initialized with its folder. */
 export type RemoteSession = ServerProcess & { host: string; init: InitializeResult; logPath: string }
@@ -21,8 +23,9 @@ export type ConnectOptions = {
   /** Absolute, `~`-relative, or empty for the remote home folder. */
   path: string
   settings: RemoteSshSettings
-  /** The local binary supplies the required version and runs on matching hosts. */
+  /** Local and separately prepared builds are available when GitHub is offline. */
   localServer: string
+  releaseRequest?: ReleaseRequest
   /** Gets ssh's stderr. */
   logPath: string
   onProgress?: (text: string) => void
@@ -74,24 +77,35 @@ function configPath(path: string): string {
   return isAbsolute(path) ? path : join(homedir(), path)
 }
 
-/** Prints the remote home, platform, and the version of the server there. */
+const hashScript = `digest() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d ' ' -f 1; }`
+
+/** Match install.sh's platform selection on the SSH host. */
 export function probeScript(serverPath: string): string {
   return [
     `p=${remotePathWord(serverPath)}`,
-    `printf 'home=%s\\nos=%s\\narch=%s\\n' "$HOME" "$(uname -s)" "$(uname -m)"`,
-    `if [ -x "$p" ]; then printf 'version=%s\\n' "$("$p" --version 2>/dev/null | head -n 1)"; fi`,
+    hashScript,
+    `os=$(uname -s)`,
+    `arch=$(uname -m)`,
+    `printf 'home=%s\\nos=%s\\narch=%s\\n' "$HOME" "$os" "$arch"`,
+    `if [ "$os" = Linux ]; then case "$(LC_ALL=C ldd --version 2>&1)" in ` +
+      `*musl*) echo libc=musl ;; *GLIBC*|*glibc*|*GNU*) echo libc=glibc ;; ` +
+      `*) if [ -f "/lib/ld-musl-$arch.so.1" ]; then echo libc=musl; elif getconf GNU_LIBC_VERSION >/dev/null 2>&1; then echo libc=glibc; fi ;; esac; fi`,
+    `if [ -x "$p" ]; then printf 'version=%s\\nsha256=%s\\n' "$("$p" --version 2>/dev/null | head -n 1)" "$(digest < "$p" 2>/dev/null)"; fi`,
   ].join("; ")
 }
 
 /** Check a separate build on the target before replacing an installed server. */
-export function installScript(serverPath: string, expectedVersion?: string): string {
+export function installScript(serverPath: string, expectedVersion?: string, digest?: string): string {
+  const verify = !digest ? "" :
+    `{ [ "$(digest < "$t")" = ${shellQuote(digest)} ] || { echo "Server checksum mismatch. Check sha256sum or shasum." >&2; false; }; } && `
   const check = expectedVersion === undefined ? "" :
     `v=$("$t" --version) && { [ "$v" = ${shellQuote(expectedVersion)} ] || { echo "Unexpected vstui-server version" >&2; false; }; } && `
   return [
     `p=${remotePathWord(serverPath)}`,
+    hashScript,
     `mkdir -p "$(dirname "$p")" || exit 1`,
     `t=$(mktemp "$p.tmp.XXXXXXXX") || exit 1`,
-    `cat > "$t" && chmod 700 "$t" && ${check}mv -f "$t" "$p" || { rm -f "$t"; exit 1; }`,
+    `cat > "$t" && ${verify}chmod 700 "$t" && ${check}mv -f "$t" "$p" || { rm -f "$t"; exit 1; }`,
   ].join("; ")
 }
 
@@ -102,14 +116,7 @@ function linuxExecutable(fd: number, machine: number): boolean {
   if (!file.isFile() || file.nlink !== 1 || !(file.mode & 0o100) || (process.getuid && file.uid !== process.getuid())) return false
   const header = Buffer.alloc(64)
   if (readSync(fd, header, 0, header.length, 0) !== header.length) return false
-  const type = header.readUInt16LE(16)
-  const offset = header.readBigUInt64LE(32)
-  const count = header.readUInt16LE(56)
-  return header.readUInt32BE(0) === 0x7f454c46 && header[4] === 2 && header[5] === 1 && header[6] === 1
-    && (header[7] === 0 || header[7] === 3) && (type === 2 || type === 3)
-    && header.readUInt16LE(18) === machine && header.readUInt32LE(20) === 1 && header.readBigUInt64LE(24) !== 0n
-    && header.readUInt16LE(52) === 64 && header.readUInt16LE(54) === 56 && offset >= 64n
-    && count > 0 && offset + BigInt(56 * count) <= BigInt(file.size)
+  return linuxHeader(header, file.size, machine)
 }
 
 /** The peer can select only a known target, never a local path. Keep the
@@ -159,7 +166,7 @@ function sshFailure(host: string, stderr: string, code: number): RemoteError {
 type Run = { code: number; stdout: string; stderr: string }
 
 /** Runs a script on the host and waits for it. `input` is a file sent as stdin. */
-async function runRemote(options: ConnectOptions, script: string, input?: string | number): Promise<Run> {
+async function runRemote(options: ConnectOptions, script: string, input?: string | number | Uint8Array): Promise<Run> {
   cancelled(options)
   const argv = sshArgs(options.settings, options.host, script)
   let proc
@@ -212,6 +219,69 @@ function remoteRoot(path: string, home: string): string | undefined {
   return path
 }
 
+async function prepareServer(options: ConnectOptions, remote: Map<string, string>): Promise<string | undefined> {
+  const { host, settings } = options
+  const found = remote.get("version")
+  if (!settings.installServer) {
+    if (found !== undefined) return
+    throw new RemoteError(t("vstui-server is not on {0} at {1}, and remote.SSH.installServer is off.", host, settings.serverPath))
+  }
+
+  const os = remote.get("os")
+  const arch = remote.get("arch")
+  const target = serverTarget(os, arch, remote.get("libc"))
+  let source: string | number | Uint8Array | undefined
+  let expected: string
+  let digest: string | undefined
+  let release
+  if (target) {
+    options.onProgress?.(t("Checking for updates…"))
+    try {
+      release = await latestServer(target, remote, options.releaseRequest ?? fetch, options.signal)
+    } catch (error) {
+      cancelled(options)
+      const message = error instanceof Error ? error.message : String(error)
+      throw new RemoteError(t("Could not install vstui-server on {0}: {1}", host, message))
+    }
+    cancelled(options)
+    if (!release) options.onProgress?.(t("Could not update vstui: {0}", "GitHub unavailable. Checking the installed server."))
+  }
+  if (release) {
+    if (!release.bytes) return release.version
+    source = release.bytes
+    digest = release.digest
+    expected = "vstui-server " + release.version
+  } else {
+    expected = runLocal([options.localServer, "--version"])
+    if (found === expected) return
+    const installed = found?.match(/^vstui-server (\d+\.\d+\.\d+)$/)?.[1]
+    const localVersion = expected.match(/^vstui-server (\d+\.\d+\.\d+)$/)?.[1]
+    if (installed && localVersion && Bun.semver.order(installed, localVersion) > 0) return
+    const localOS = runLocal(["uname", "-s"])
+    const localArch = runLocal(["uname", "-m"])
+    source = os === localOS && arch === localArch ? options.localServer : openLinuxServer(os, arch)
+    if (source === undefined) {
+      const platform = (os ?? "?") + " " + (arch ?? "?")
+      const local = localOS + " " + localArch
+      const hint = t("{0} runs {1}, but this vstui-server is built for {2}. Put a vstui-server built for {1} at {3} on {0}.", host, platform, local, settings.serverPath)
+      throw new RemoteError(target ? t("Could not update vstui: {0}", "GitHub unavailable. " + hint) : hint)
+    }
+  }
+
+  let install: Run
+  try {
+    options.onProgress?.(t("Installing vstui-server on {0}…", host))
+    install = await runRemote(options, installScript(settings.serverPath, expected, digest), source)
+  } finally {
+    if (typeof source === "number") closeSync(source)
+  }
+  if (install.code === 255) throw sshFailure(host, install.stderr, install.code)
+  if (install.code !== 0) {
+    throw new RemoteError(t("Could not install vstui-server on {0}: {1}", host, lastLines(install.stderr) || t("exit code {0}", install.code)))
+  }
+  return release?.version
+}
+
 /** Connects: checks the server on the host, installs it when needed, then
  * starts it and opens the folder. Throws a `RemoteError` that says why not. */
 export async function connectRemote(options: ConnectOptions): Promise<RemoteSession> {
@@ -225,39 +295,8 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
   const home = remote.get("home")
   if (!home) throw sshFailure(host, probe.stderr, probe.code)
 
-  const wanted = runLocal([options.localServer, "--version"])
-  const found = remote.get("version")
-  if (found !== wanted) {
-    if (!settings.installServer && found === undefined) {
-      throw new RemoteError(t("vstui-server is not on {0} at {1}, and remote.SSH.installServer is off.", host, settings.serverPath))
-    }
-    if (settings.installServer) {
-      const os = remote.get("os")
-      const arch = remote.get("arch")
-      const localOS = runLocal(["uname", "-s"])
-      const localArch = runLocal(["uname", "-m"])
-      const source = os === localOS && arch === localArch ? options.localServer : openLinuxServer(os, arch)
-      if (source === undefined) {
-        const platform = `${os ?? "?"} ${arch ?? "?"}`
-        const local = `${localOS} ${localArch}`
-        throw new RemoteError(
-          t("{0} runs {1}, but this vstui-server is built for {2}. Put a vstui-server built for {1} at {3} on {0}.", host, platform, local, settings.serverPath),
-        )
-      }
-      let install: Run
-      try {
-        options.onProgress?.(t("Installing vstui-server on {0}…", host))
-        const script = installScript(settings.serverPath, typeof source === "number" ? wanted : undefined)
-        install = await runRemote(options, script, source)
-      } finally {
-        if (typeof source === "number") closeSync(source)
-      }
-      if (install.code === 255) throw sshFailure(host, install.stderr, install.code)
-      if (install.code !== 0) {
-        throw new RemoteError(t("Could not install vstui-server on {0}: {1}", host, lastLines(install.stderr) || t("exit code {0}", install.code)))
-      }
-    }
-  }
+  const expected = await prepareServer(options, remote)
+  cancelled(options)
 
   const argv = sshArgs(settings, host, `exec ${remotePathWord(settings.serverPath)}`)
   let server: ServerProcess
@@ -272,10 +311,14 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
   try {
     const init = await server.client.call("initialize", root === undefined ? {} : { root })
     cancelled(options)
+    if (expected && init.serverVersion !== expected) {
+      throw new RemoteError(t("Could not install vstui-server on {0}: {1}", host, "Expected version " + expected + ", received " + init.serverVersion))
+    }
     return { ...server, host, init, logPath: options.logPath }
   } catch (e) {
     await server.stop()
     cancelled(options)
+    if (e instanceof RemoteError) throw e
     if (e instanceof Error && /exited with code/.test(e.message)) {
       throw sshFailure(host, readFileSync(options.logPath, "utf8"), await server.exited)
     }

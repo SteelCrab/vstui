@@ -496,7 +496,7 @@ pub fn schema() -> Vec<SettingSchema> {
             "remote.SSH.installServer",
             "Install Server",
             "Remote",
-            "Copy this vstui-server to the remote host when it is missing there or has another version.",
+            "Check for the latest stable vstui-server on each SSH connection and install it if needed.",
             SettingKind::Boolean,
             SettingValue::Bool(true),
         )),

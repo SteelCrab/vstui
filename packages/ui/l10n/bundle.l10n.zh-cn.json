@@ -712,7 +712,7 @@
 	"Server Path": "服务器路径",
 	"Where vstui-server is on the remote host. The remote shell expands ~.": "vstui-server 在远程主机上的位置。远程 shell 会展开 ~。",
 	"Install Server": "安装服务器",
-	"Copy this vstui-server to the remote host when it is missing there or has another version.": "远程主机上缺少此 vstui-server 或版本不同时，将其复制到远程主机。",
+	"Check for the latest stable vstui-server on each SSH connection and install it if needed.": "每次通过 SSH 连接时检查 vstui-server 的最新稳定版，并在需要时安装。",
 	"Gallery Service URL": "库服务 URL",
 	"The Open VSX API that the EXTENSIONS view searches and installs from.": "EXTENSIONS 视图用于搜索和安装的 Open VSX API。",
 	"Shell": "Shell",

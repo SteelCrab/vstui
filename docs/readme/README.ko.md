@@ -93,9 +93,9 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 - 호스트는 `ssh`가 받는 형식으로 씁니다: `user@host` 또는 SSH 구성의 `Host`.
 - ssh가 암호 입력 없이 로그인할 수 있어야 합니다(키 또는 SSH 에이전트).
 - 원격 폴더를 지정하지 않으면 원격 홈 폴더가 열립니다.
-- `remote.SSH.installServer`를 켜면 호스트에 서버가 없거나 버전이 다를 때 `remote.SSH.serverPath`에 설치합니다. 원격 기본 경로는 `~/.vstui/bin/vstui-server`입니다. 운영체제와 CPU 종류가 같으면 내 컴퓨터의 서버 파일을 사용합니다.
-- 호스트의 환경이 다르면 **내 컴퓨터**에 같은 버전의 신뢰할 수 있는 실행 파일을 준비하세요. Linux `aarch64`용은 `~/.vstui/servers/linux-arm64/vstui-server`에, Linux `x86_64`용은 `~/.vstui/servers/linux-x64/vstui-server`에 둡니다. 본인이 소유하고 실행할 수 있는 파일이어야 하며 홈 폴더 아래 경로에는 심볼릭 링크를 사용할 수 없습니다. vstui가 ELF 헤더를 확인한 뒤 호스트에서 `--version`을 실행해 버전이 일치할 때만 서버를 교체합니다.
-- 다른 플랫폼을 사용하거나 자동 설치를 껐다면 호스트의 `remote.SSH.serverPath`에 맞는 실행 파일을 직접 설치하세요.
+- `remote.SSH.installServer`를 켜면 접속할 때마다 원격 호스트의 운영체제와 CPU, Linux C 라이브러리에 맞는 [최신 안정 버전](https://github.com/SteelCrab/vstui/releases/latest)을 확인합니다. 내 컴퓨터에서 패키지 크기와 SHA256을 검증한 뒤 원격에 설치된 파일과 다를 때만 서버를 SSH로 전송합니다. 호스트는 체크섬과 버전을 확인한 뒤 `remote.SSH.serverPath`의 파일을 교체합니다. 기본 경로는 `~/.vstui/bin/vstui-server`입니다.
+- GitHub에 접속할 수 없으면 호스트에 설치된 서버나 내 컴퓨터에 준비된 빌드를 사용할 수 있습니다. 원격 Linux 환경이 내 컴퓨터와 다르면 **내 컴퓨터**의 `~/.vstui/servers/linux-arm64/vstui-server` 또는 `~/.vstui/servers/linux-x64/vstui-server`에 신뢰할 수 있는 실행 파일을 준비하세요. 본인 소유의 파일이어야 하며 홈 폴더 아래 경로에 심볼릭 링크가 없어야 합니다. ELF 헤더는 원격 CPU에 맞아야 하고 버전은 로컬 서버와 같아야 합니다.
+- 서버를 직접 관리하려면 `remote.SSH.installServer`를 끄고 원격 호스트의 `remote.SSH.serverPath`에 실행 파일을 설치하세요. 이 경우 릴리스 확인과 파일 전송을 건너뜁니다.
 - 앱에서는 명령 팔레트의 **Remote-SSH: Connect to Host...** 를 사용하거나, 상태 표시줄 왼쪽의 원격 아이콘을 클릭하세요.
 
 ## 사용법

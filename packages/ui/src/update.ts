@@ -10,10 +10,11 @@ const stable = /^v(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 
 export type UpdateResult = { kind: "current" } | { kind: "updated"; version: string }
 export type Updater = (signal: AbortSignal) => Promise<UpdateResult>
-type Request = (url: string, options: BunFetchRequestInit) => Promise<Response>
-type Asset = { version: string; name: string; size: number; digest: string }
+export type ReleaseRequest = (url: string, options: BunFetchRequestInit) => Promise<Response>
+export type ReleaseAsset = { version: string; name: string; size: number; digest: string }
+export class ReleaseUnavailable extends Error {}
 
-function binaryName(platform: string, arch: string, libc?: string): string {
+export function binaryName(platform: string, arch: string, libc?: string): string {
   const cpu = arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : null
   if (cpu && platform === "linux" && (libc === "glibc" || libc === "musl")) return `vstui-${cpu}-linux-${libc}`
   if (cpu && platform === "win32") return `vstui-${cpu}-windows.exe`
@@ -21,14 +22,16 @@ function binaryName(platform: string, arch: string, libc?: string): string {
   throw new Error("Unsupported update platform")
 }
 
-async function* download(request: Request, url: string, signal: AbortSignal, limit: number) {
+async function* download(request: ReleaseRequest, url: string, signal: AbortSignal, limit: number) {
   const options: BunFetchRequestInit = {
-    headers: { "User-Agent": "vstui/" + version, "Accept-Encoding": "identity" },
+    headers: { "User-Agent": "vstui/" + version, "Accept-Encoding": "identity", "Cache-Control": "no-cache" },
     credentials: "omit", redirect: "manual", signal, tls: { rejectUnauthorized: true },
   }
+  let unavailable = true
   try {
     signal.throwIfAborted()
     let response = await request(url, options)
+    unavailable = response.status >= 500 || response.status === 429 || response.status === 403
     if (url !== latest && response.status === 302) {
       await response.body?.cancel()
       const redirect = URL.parse(response.headers.get("location") ?? "")
@@ -54,11 +57,14 @@ async function* download(request: Request, url: string, signal: AbortSignal, lim
   } catch {
     signal.throwIfAborted()
     // Fetch errors may include a signed redirect URL.
-    throw new Error("Could not download the update from GitHub")
+    const message = "Could not download the update from GitHub"
+    if (unavailable && url === latest) throw new ReleaseUnavailable(message)
+    throw new Error(message)
   }
 }
 
-async function newerAsset(request: Request, name: string, signal: AbortSignal): Promise<Asset | null> {
+/** Remote installs also need the current release when the local UI is up to date. */
+export async function latestAsset(request: ReleaseRequest, name: string, signal: AbortSignal, newerThan?: string): Promise<ReleaseAsset | null> {
   const chunks: Uint8Array[] = []
   for await (const chunk of download(request, latest, signal, 1024 * 1024)) chunks.push(chunk)
   let release
@@ -72,7 +78,7 @@ async function newerAsset(request: Request, name: string, signal: AbortSignal): 
     throw new Error("Expected a stable release")
   }
   const next = tag.slice(1)
-  if (Bun.semver.order(next, version) <= 0) return null
+  if (newerThan && Bun.semver.order(next, newerThan) <= 0) return null
   const matches = Array.isArray(release.assets) ? release.assets.filter((asset: { name?: unknown }) => asset?.name === name) : []
   const asset = matches[0]
   if (matches.length !== 1 || asset.state !== "uploaded" || !Number.isSafeInteger(asset.size)
@@ -82,17 +88,22 @@ async function newerAsset(request: Request, name: string, signal: AbortSignal): 
   return { version: next, name, size: asset.size, digest: asset.digest }
 }
 
-async function stage(file: FileHandle, asset: Asset, request: Request, signal: AbortSignal, mode: number) {
+/** Do not publish or use the received bytes until both size and digest match. */
+export async function receiveRelease(asset: ReleaseAsset, request: ReleaseRequest, signal: AbortSignal, write: (chunk: Uint8Array) => void | Promise<void>) {
   const url = `https://github.com/SteelCrab/vstui/releases/download/v${asset.version}/${asset.name}`
   const hash = createHash("sha256")
   let size = 0
+  for await (const chunk of download(request, url, signal, asset.size)) {
+    hash.update(chunk)
+    size += chunk.length
+    await write(chunk)
+  }
+  if (size !== asset.size || "sha256:" + hash.digest("hex") !== asset.digest) throw new Error("Update checksum mismatch")
+}
+
+async function stage(file: FileHandle, asset: ReleaseAsset, request: ReleaseRequest, signal: AbortSignal, mode: number) {
   try {
-    for await (const chunk of download(request, url, signal, asset.size)) {
-      hash.update(chunk)
-      size += chunk.length
-      await file.writeFile(chunk)
-    }
-    if (size !== asset.size || "sha256:" + hash.digest("hex") !== asset.digest) throw new Error("Update checksum mismatch")
+    await receiveRelease(asset, request, signal, chunk => file.writeFile(chunk))
     if (process.platform !== "win32") await file.chmod(mode & 0o777)
     await file.sync()
   } finally {
@@ -124,7 +135,7 @@ function replace(executable: string, original: Stats, path: string, windows: boo
 
 /** Capture the launcher's identity once, before another instance can install an update. */
 export function createUpdater(executable: string, options: {
-  request?: Request; platform?: string; arch?: string; libc?: string
+  request?: ReleaseRequest; platform?: string; arch?: string; libc?: string
 } = {}): Updater {
   const { platform = process.platform, arch = process.arch, libc = process.env.OPENTUI_LIBC, request = fetch } = options
   const windows = platform === "win32"
@@ -147,7 +158,7 @@ export function createUpdater(executable: string, options: {
     if (!original?.isFile()) throw new Error("No installed executable")
     if (installed) return installed
     const name = binaryName(platform, arch, libc)
-    const asset = await newerAsset(request, name, AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
+    const asset = await latestAsset(request, name, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), version)
     if (!asset) return { kind: "current" }
     const path = join(dirname(executable), `.vstui-${randomUUID()}.part`)
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(180_000)])
