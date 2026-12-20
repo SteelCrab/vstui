@@ -40,20 +40,12 @@ release_asset() {
     esac
 }
 
-github_login() {
-    command -v gh >/dev/null 2>&1 && gh auth token --hostname github.com >/dev/null 2>&1
-}
-
 download_release() {
     printf 'Downloading %s\n' "$asset"
-    if github_login; then
-        gh release download --repo "github.com/$repo" --pattern "$asset" --pattern SHA256SUMS
-    else
-        for file in SHA256SUMS "$asset"; do
-            curl -fsSL --proto '=https' --retry 3 "https://github.com/$repo/releases/latest/download/$file" -o "$file" ||
-                fail "Could not download $file. For private access, run gh auth login and retry."
-        done
-    fi
+    for file in SHA256SUMS "$asset"; do
+        curl -fsSL --proto '=https' --retry 3 "https://github.com/$repo/releases/latest/download/$file" -o "$file" ||
+            fail "Could not download $file."
+    done
     awk -v name="$asset" '$2 == name { print $1 "  " name; n++ } END { exit n != 1 }' SHA256SUMS > check ||
         fail "Expected one SHA256SUMS entry for $asset."
     if command -v sha256sum >/dev/null 2>&1; then
@@ -69,11 +61,7 @@ build_main() {
     for tool in git curl python3 bun cargo rustc; do
         command -v "$tool" >/dev/null 2>&1 || fail "Building main requires $tool."
     done
-    if github_login; then
-        gh repo clone "github.com/$repo" source -- --depth 1 --branch main
-    else
-        git clone --depth 1 --branch main "https://github.com/$repo.git" source
-    fi
+    git clone --depth 1 --branch main "https://github.com/$repo.git" source
     target=$(rustc -vV | awk '$1 == "host:" { print $2 }')
     python3 source/scripts/package-release.py --target "$target" --out "$PWD"
 }

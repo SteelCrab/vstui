@@ -6,11 +6,10 @@ Chat with Codex or Claude Code, run commands and review changes in one terminal.
 
 ## Install and run
 
-On **Linux** (x86_64 or ARM64, glibc or musl) and **macOS** (Apple Silicon), install curl and the GitHub CLI. This repository is private. Sign in with `gh auth login` using an account with access. On Alpine, install `libstdc++` and `libgcc` first.
+On **Linux** (x86_64 or ARM64, glibc or musl) and **macOS** (Apple Silicon), run the following command with curl. On Alpine, install `libstdc++` and `libgcc` first.
 
 ```sh
-gh auth token --hostname github.com | sed 's/^/Authorization: Bearer /' |
-  curl -fsSL -H @- https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
 ```
 
 Run this in your project folder. Add `--text` before the dot if your terminal lacks Kitty graphics.
@@ -27,24 +26,12 @@ The installer checks the latest release against `SHA256SUMS`. Run it again to up
 The new workspace layout and animated pets came after v0.1.0. To build them locally, install Git, Python 3, Bun 1.4.5 and Rust with Cargo, then run the installer with `--main`.
 
 ```sh
-gh auth token --hostname github.com | sed 's/^/Authorization: Bearer /' |
-  curl -fsSL -H @- https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
+curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
 ```
 
 </details>
 
-<details>
-<summary>Install without the GitHub CLI</summary>
-
-For private access, sign in to GitHub and [download the matching executable](https://github.com/SteelCrab/vstui/releases/latest). Save it as `~/.local/bin/vstui` and run `chmod +x "$HOME/.local/bin/vstui"`.
-
-Use this one-line installer only when both the repository and releases are public.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
-```
-
-</details>
+For a manual install, [download the executable for your platform](https://github.com/SteelCrab/vstui/releases/latest), save it as `~/.local/bin/vstui` and run `chmod +x "$HOME/.local/bin/vstui"`.
 
 ## Projects, chats and terminals
 

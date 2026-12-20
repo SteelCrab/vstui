@@ -6,11 +6,10 @@
 
 ## 설치 및 실행
 
-**Linux**는 x86_64와 ARM64에서 glibc와 musl을 지원합니다. **macOS**는 Apple Silicon을 지원합니다. 비공개 저장소이므로 curl과 GitHub CLI를 설치한 뒤 `gh auth login`으로 접근 권한이 있는 계정에 로그인하세요. Alpine에서는 `libstdc++`와 `libgcc`도 설치하세요.
+**Linux**는 x86_64와 ARM64에서 glibc와 musl을 지원합니다. **macOS**는 Apple Silicon을 지원합니다. curl로 아래 명령을 실행하세요. Alpine에서는 먼저 `libstdc++`와 `libgcc`를 설치하세요.
 
 ```sh
-gh auth token --hostname github.com | sed 's/^/Authorization: Bearer /' |
-  curl -fsSL -H @- https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
 ```
 
 프로젝트 폴더에서 아래 명령을 실행하세요. Kitty 그래픽을 지원하지 않는 터미널에서는 점 앞에 `--text`를 넣으세요.
@@ -27,24 +26,12 @@ gh auth token --hostname github.com | sed 's/^/Authorization: Bearer /' |
 새 사이드바와 탭, 동물 애니메이션은 v0.1.0 이후에 추가됐습니다. Git, Python 3, Bun 1.4.5, Rust와 Cargo를 설치한 뒤 `--main` 옵션으로 직접 빌드하세요.
 
 ```sh
-gh auth token --hostname github.com | sed 's/^/Authorization: Bearer /' |
-  curl -fsSL -H @- https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
+curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
 ```
 
 </details>
 
-<details>
-<summary>GitHub CLI 없이 설치하기</summary>
-
-비공개 저장소에서는 GitHub에 로그인한 뒤 [내 환경에 맞는 실행 파일](https://github.com/SteelCrab/vstui/releases/latest)을 받으세요. `~/.local/bin/vstui`로 저장하고 `chmod +x "$HOME/.local/bin/vstui"`를 실행하세요.
-
-아래 한 줄 명령은 저장소와 릴리스가 모두 공개된 경우에만 쓸 수 있습니다.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
-```
-
-</details>
+직접 설치하려면 [내 환경에 맞는 실행 파일](https://github.com/SteelCrab/vstui/releases/latest)을 받아 `~/.local/bin/vstui`로 저장하고 `chmod +x "$HOME/.local/bin/vstui"`를 실행하세요.
 
 ## 프로젝트와 채팅, 터미널
 
