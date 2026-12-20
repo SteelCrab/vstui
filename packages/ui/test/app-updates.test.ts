@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test"
-import { existsSync, utimesSync } from "node:fs"
+import { expect, setSystemTime, test } from "bun:test"
+import { existsSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AppUpdates } from "../src/app-updates"
 import type { UpdateResult } from "../src/update"
@@ -30,6 +30,28 @@ test("automatic checks are quiet and remembered across launches for a day", asyn
   later.setAutomatic(true)
   await later.stop()
   expect(checks).toBe(2)
+})
+
+test("a successful check in the same millisecond is still recent", async () => {
+  const folder = tempDir("vstui-same-ms-")
+  const marker = join(folder, "update-check.json")
+  const now = 1700000000000
+  writeFileSync(marker, JSON.stringify({ checkedAt: now }))
+  const seconds = (now + 0.5) / 1000
+  utimesSync(marker, seconds, seconds)
+  let checks = 0
+  const app = new AppUpdates(async () => {
+    checks++
+    return { kind: "current" }
+  }, folder, () => {})
+  try {
+    setSystemTime(new Date(now))
+    app.setAutomatic(true)
+  } finally {
+    setSystemTime()
+    await app.stop()
+  }
+  expect(checks).toBe(0)
 })
 
 test("turning updates off cancels an automatic check but still allows a manual update", async () => {
