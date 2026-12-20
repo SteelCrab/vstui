@@ -26,21 +26,12 @@ echo "$libc" >&2
 EOF
 cat > "$tmp/tools/gh" <<'EOF'
 #!/bin/sh
-set -eu
-[ "${private:-}" = yes ] || exit 1
-case "$1" in
-    auth) exit 0 ;;
-    release)
-        [ "$2 $3 $4 $5 $7 $8" = 'download --repo github.com/SteelCrab/vstui --pattern --pattern SHA256SUMS' ]
-        cp "$fixtures/$6" "$fixtures/SHA256SUMS" .
-        ;;
-    *) exit 1 ;;
-esac
+touch "$fixtures/gh-called"
+exit 1
 EOF
 cat > "$tmp/tools/curl" <<'EOF'
 #!/bin/sh
 set -eu
-[ "${private:-}" != yes ]
 while [ "$#" -gt 0 ]; do
     case "$1" in
         https://*) url=$1 ;;
@@ -70,9 +61,7 @@ check_install() {
     cmp "$fixtures/$asset" "$installed"
 }
 
-export private=yes
 check_install Darwin arm64 '' aarch64-macos
-unset private
 check_install Linux x86_64 GLIBC x86_64-linux-glibc
 check_install Linux aarch64 GNU aarch64-linux-glibc
 check_install Linux x86_64 musl x86_64-linux-musl
@@ -103,4 +92,5 @@ system=Darwin cpu=x86_64
 expect_failure 'Apple Silicon'
 system=Linux cpu=riscv64
 expect_failure 'Unsupported CPU'
+test ! -e "$fixtures/gh-called"
 echo 'Installer tests passed.'
