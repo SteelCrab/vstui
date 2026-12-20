@@ -20,6 +20,10 @@ Run this in your project folder. Add `--text` before the dot if your terminal la
 
 The installer checks the latest release against `SHA256SUMS`. Run it again to update. For chat, install and sign in to Codex or Claude Code.
 
+**Automatic Updates** is on by default in new installations. In a local workspace, open **Settings > Automatic Updates** to turn it off. You can still choose **Update Now** or run `vstui --update`. Restart vstui to use the new version.
+
+If you use v0.1.1 or earlier, run the installer once more or replace the Windows executable to get automatic updates.
+
 <details>
 <summary>Build the development version from main</summary>
 
