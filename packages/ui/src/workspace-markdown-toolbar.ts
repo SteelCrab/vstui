@@ -6,9 +6,9 @@ import { t } from "./l10n"
 import { color, currentTheme, theme } from "./theme"
 import { fitGraphicText, popupFont, surfaceBox, WorkspaceGraphic } from "./workspace-graphic"
 
-export type DocumentAction = "source" | "edit" | "preview" | "chat" | "split" | "outline" | "save" | "close" | "cancel" | "discard"
+export type DocumentAction = "copyImage" | "source" | "edit" | "preview" | "chat" | "split" | "outline" | "save" | "close" | "cancel" | "discard"
 type Button = { from: number; to: number; action: DocumentAction; label: string; selected: boolean }
-const symbols = { source: "<>", edit: "✎", preview: "◉", chat: "◧", split: "◫", outline: "☰", save: "↓", close: "×", cancel: "↶", discard: "×" }
+const symbols = { copyImage: "⧉", source: "<>", edit: "✎", preview: "◉", chat: "◧", split: "◫", outline: "☰", save: "↓", close: "×", cancel: "↶", discard: "×" }
 
 function icon(ctx: SKRSContext2D, action: DocumentAction, x: number, y: number, ink: string): void {
   ctx.save()
@@ -22,6 +22,16 @@ function icon(ctx: SKRSContext2D, action: DocumentAction, x: number, y: number, 
     ctx.lineTo(u, v)
   }
   switch (action) {
+    case "copyImage":
+      ctx.roundRect(7, 7, 12, 12, 2)
+      line(4, 13, 3, 13)
+      ctx.quadraticCurveTo(1, 13, 1, 11)
+      ctx.lineTo(1, 3)
+      ctx.quadraticCurveTo(1, 1, 3, 1)
+      ctx.lineTo(11, 1)
+      ctx.quadraticCurveTo(13, 1, 13, 3)
+      ctx.lineTo(13, 4)
+      break
     case "chat":
       ctx.roundRect(1, 2, 18, 16, 3)
       line(10, 2, 10, 18)
@@ -109,7 +119,7 @@ export class DocumentToolbar {
   draw(buf: OptimizedBuffer, actions: DocumentAction[], file: string, dirty: boolean, selected: number, note: string): void {
     const labels = {
       source: t("Show Source"), edit: t("Edit"), preview: t("Open Preview"), chat: t("Chat"), split: t("Side by Side"), outline: t("Outline"), save: t("Save"),
-      close: "", cancel: t("Cancel"), discard: t("Don't Save"),
+      copyImage: t("Copy Image"), close: "", cancel: t("Cancel"), discard: t("Don't Save"),
     }
     const { x, y, width: cols, height } = this.view
     const rows = Math.min(3, height)

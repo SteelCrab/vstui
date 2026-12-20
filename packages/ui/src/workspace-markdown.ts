@@ -88,6 +88,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     private readonly root: string,
     private readonly changed: () => void,
     private readonly images = true,
+    private readonly copyImage?: (picture: InlinePicture) => void,
   ) {
     super(ctx, { position: "absolute", left: 0, top: 0, width: 80, height: 24, zIndex: 19, visible: false,
       flexDirection: "column", paddingTop: 3, paddingLeft: 1, paddingRight: 1, backgroundColor: color(theme.bg) })
@@ -493,6 +494,11 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (this.saving || !this.visible) return
     this.reader.closeZoom()
     if (action === "chat") return this.toggleChat()
+    if (action === "copyImage") {
+      const picture = this.file?.displayedImage
+      if (picture) this.copyImage?.(picture)
+      return
+    }
     if (this.file) return action === "close" ? this.close() : this.file.toggle()
     switch (action) {
       case "outline": return this.toggleOutline()
@@ -518,6 +524,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (this.reader.closeZoom() && k.name === "escape") return
     if (k.name === "escape") return this.outline ? this.toggleOutline() : this.close()
     if (k.ctrl && k.name === "l") return this.toggleChat()
+    if (this.file?.displayedImage && (k.ctrl || k.super) && k.name === "c") return this.act("copyImage")
     if (this.file) return this.file.key(k)
     if ((k.ctrl || k.super) && k.name === "s") return this.act("save")
     if (this.confirmation) {

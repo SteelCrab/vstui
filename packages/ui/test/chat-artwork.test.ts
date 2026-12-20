@@ -1,6 +1,6 @@
 import { createCanvas } from "@napi-rs/canvas"
 import { expect, test } from "bun:test"
-import { isArtworkPath, loadChatArtwork, previewImage } from "../src/chat-artwork"
+import { clipboardPng, isArtworkPath, loadChatArtwork, previewImage } from "../src/chat-artwork"
 import type { RpcClient } from "../src/rpc"
 
 const red = '<svg width="40" height="20"><rect width="100%" height="100%" fill="#ff0000"/></svg>'
@@ -24,7 +24,7 @@ function remote(file: Buffer, symlink?: string, size = file.length) {
 test("static inline SVG paints the expected color without reading any file", async () => {
   const { rpc, calls } = remote(Buffer.alloc(0))
   const svg = '<?xml version="1.0" encoding="UTF-8"?>\n<!--test-->\n' + red
-  const image = await loadChatArtwork(rpc, "/workspace", { svg })
+  const image = (await loadChatArtwork(rpc, "/workspace", { svg }))?.image
   try {
     expect(calls).toEqual([])
     expect(image?.width).toBe(40)
@@ -124,11 +124,28 @@ test("bounded previews decode PNG, JPEG and WebP, and only the first GIF frame",
   expect(await previewImage(huge, ".gif")).toBeUndefined()
 })
 
+test("clipboard PNGs retain the original resolution and the first frame of animated images", async () => {
+  const canvas = createCanvas(1500, 16)
+  const formats = { ".png": canvas.encodeSync("png"), ".jpg": canvas.encodeSync("jpeg"), ".webp": canvas.encodeSync("webp"), ".gif": twoFrames }
+  for (const [extension, bytes] of Object.entries(formats)) {
+    const output = await clipboardPng({ bytes, extension })
+    if (!output) throw new Error("Missing PNG for " + extension)
+    if (extension === ".png") expect(output).toBe(bytes)
+    const image = await previewImage(output, ".png")
+    try {
+      expect(image?.width).toBe(extension === ".gif" ? 1 : 1500)
+      if (extension === ".gif") expect([...image!.raw("rgba8").data]).toEqual([255, 0, 0, 255])
+    } finally {
+      image?.dispose()
+    }
+  }
+})
+
 test("chat thumbnails and full previews have separate size budgets", async () => {
   const svg = '<svg width="2400" height="1800"><rect width="2400" height="1800" fill="red"/></svg>'
   const file = Buffer.from(svg)
   const { rpc, calls } = remote(file)
-  const thumbnail = await loadChatArtwork(rpc, "/workspace", { path: "art/logo.svg" })
+  const thumbnail = (await loadChatArtwork(rpc, "/workspace", { path: "art/logo.svg" }))?.image
   const full = await previewImage(file, ".svg")
   try {
     expect(calls).toEqual(["fs/stat /workspace/art", "fs/stat /workspace/art/logo.svg", "markdown/image /workspace/art/logo.svg"])
@@ -144,9 +161,12 @@ test("chat thumbnails and full previews have separate size budgets", async () =>
 })
 
 test("raster files use the workspace Markdown image request and preserve literal filenames", async () => {
-  const { rpc, calls } = remote(createCanvas(1440, 400).encodeSync("png"))
-  const image = await loadChatArtwork(rpc, "/workspace", { path: "/workspace/art/100%.PNG" })
+  const bytes = createCanvas(1440, 400).encodeSync("png")
+  const { rpc, calls } = remote(bytes)
+  const artwork = await loadChatArtwork(rpc, "/workspace", { path: "/workspace/art/100%.PNG" })
+  const image = artwork?.image
   try {
+    expect(artwork?.picture).toEqual({ bytes, extension: ".png" })
     expect(calls).toEqual(["fs/stat /workspace/art", "fs/stat /workspace/art/100%.PNG", "markdown/image /workspace/art/100%.PNG"])
     expect(image?.width).toBe(1080)
     expect(image?.height).toBe(300)

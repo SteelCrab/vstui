@@ -125,10 +125,46 @@ test("a trusted chat previews a public Markdown image and opens the original byt
     expect(icon).toBeDefined()
     await t.mockMouse.click(icon!.x + 1, icon!.y + 1)
     expect(actions).toEqual([{ openPicture: { bytes: png, extension: ".png" } }])
+    await t.mockMouse.moveTo(icon!.x + 1, icon!.y + 2)
+    await t.renderOnce()
+    const right = icon!.x + icon!.width + 1
+    await t.mockMouse.moveTo(right, icon!.y)
+    await t.renderOnce()
+    await t.mockMouse.click(right, icon!.y)
+    expect(actions[1]).toEqual({ copyImage: { bytes: png, extension: ".png" } })
     expect(requests).toBe(1)
     trusted = false
     await t.renderOnce()
     expect(thumbnail()).toBeUndefined()
+  } finally {
+    await t.dispose()
+  }
+})
+
+test("a wide screenshot leaves room for its copy button even in a narrow chat pane", async () => {
+  const t = await createTestRenderer({ width: 17, height: 22 })
+  try {
+    const sessions = new Conversations()
+    const actions: WorkspaceAction[] = []
+    const rpc = { call() { throw new Error("Unexpected file access") } } as unknown as RpcClient
+    const view = new ChatWorkspace(t.renderer, sessions, iconSet(undefined), action => actions.push(action), { rpc, root: "/test" })
+    view.appearance = { ...view.appearance, messagePadding: 0, showMascot: false }
+    view.visible = view.hasFocus = true
+    t.renderer.root.add(view)
+    const source = { bytes: createCanvas(450, 40).encodeSync("png"), extension: ".png" }
+    sessions.active.entries.push({ kind: "image", source })
+    setRendererCapabilities(t.renderer, { kitty_graphics: true })
+    for (let i = 0; i < 5; i++) await t.renderOnce()
+    const image = view.getChildren().find(child => child instanceof ImageRenderable && (child.source as NativeImage)?.width === 450)
+    if (!image) throw new Error("Screenshot not shown")
+    const x = image.x + image.width
+    expect(x + 3).toBeLessThanOrEqual(view.width)
+    await t.mockMouse.moveTo(image.x, image.y)
+    await t.renderOnce()
+    await t.mockMouse.moveTo(x + 1, image.y)
+    await t.renderOnce()
+    await t.mockMouse.click(x + 1, image.y)
+    expect(actions).toEqual([{ copyImage: source }])
   } finally {
     await t.dispose()
   }

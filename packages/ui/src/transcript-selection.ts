@@ -106,7 +106,7 @@ export class TranscriptSelection {
   }
 }
 
-export function messageIcons(ctx: SKRSContext2D, copy: string, add: string): void {
+export function messageIcons(ctx: SKRSContext2D, copy: string, add?: string): void {
   ctx.save()
   ctx.lineWidth = 1.5
   ctx.lineJoin = ctx.lineCap = "round"
@@ -120,6 +120,7 @@ export function messageIcons(ctx: SKRSContext2D, copy: string, add: string): voi
   ctx.lineTo(6.5, 10)
   ctx.quadraticCurveTo(6.5, 12, 8.5, 12)
   ctx.stroke()
+  if (!add) return ctx.restore()
 
   ctx.strokeStyle = add
   ctx.beginPath()
