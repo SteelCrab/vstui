@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Conversations } from "../src/agent-workspace"
+import { ChatWorker, WorkerGroup } from "../src/worker-group"
 import { ChatHistory } from "../src/chat-history"
 import { isChatTitle } from "../src/chat-title"
 import type { KeyInput } from "../src/keymap"
@@ -39,6 +40,42 @@ test("tool screenshots stay in the live chat and are not saved with the transcri
   const restored = reopen().active.entries
   expect(restored.some(entry => entry.kind === "image")).toBe(false)
   expect(restored.some(entry => entry.kind === "agent" && entry.text.includes("Checked weather") && !entry.text.includes("::browser"))).toBe(true)
+})
+
+test("worker labels reopen under their original prompts without carrying over live sessions or private output", () => {
+  const { sessions, save, reopen, file } = fixture()
+  const chat = sessions.active
+  const first = new WorkerGroup(42)
+  first.updateNative("private-id", "Read totals", "running")
+  first.jobs[0]!.detail = "private tool"
+  first.jobs[0]!.report.text = "private report"
+  chat.begin(42, "Inspect", null, 100)
+  chat.addGroup(first)
+  save()
+  expect(reopen().active.latestGroup?.jobs[0]?.state).toBe("unknown")
+  first.jobs[0]!.state = "completed"
+  chat.running = null
+  save()
+  expect(reopen().active.latestGroup?.jobs[0]?.state).toBe("completed")
+  const second = new WorkerGroup()
+  const worker = new ChatWorker(43, "Run tests")
+  worker.state = "failed"
+  second.jobs.push(worker)
+  chat.begin(43, "Check", null, 101)
+  chat.addGroup(second)
+  save()
+  const reopened = reopen()
+  expect(reopened.chats).toHaveLength(1)
+  expect(reopened.active.entries.map(e => e.kind === "note" ? e.group?.jobs[0]?.title : e.kind))
+    .toEqual(["user", "Read totals", "user", "Run tests"])
+  expect(reopened.active.latestGroup?.jobs[0]?.state).toBe("failed")
+  expect(reopened.active.running).toBeNull()
+  const saved = readFileSync(file(), "utf8")
+  expect(saved).not.toContain("private")
+  const tampered = JSON.parse(saved)
+  tampered.chats[0].messages[0].workers[0].state = "running"
+  writeFileSync(file(), JSON.stringify(tampered))
+  expect(() => reopen()).toThrow("Invalid or unsafe project storage")
 })
 
 test("question times survive reopening without assigning dates to older history", () => {

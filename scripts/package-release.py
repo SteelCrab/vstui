@@ -1,4 +1,4 @@
-"""Build a self-contained archive per Rust target. Requires Bun, Cargo and each target's toolchain."""
+"""Build a standalone executable per Rust target. Requires Bun, Cargo and each target's toolchain."""
 import argparse
 import base64
 import hashlib
@@ -9,11 +9,10 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import zipfile
+import gzip
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "packages/ui"
-VERSION = json.loads((UI / "package.json").read_text())["version"]
 BUN = "1.4.5"
 INTEGRITY = json.loads((ROOT / f"scripts/bun-{BUN}.json").read_text())
 TARGETS = {
@@ -87,11 +86,42 @@ def ui_files(temp, root, platform, arch, libc):
         if not package.name.startswith(".") and package.name != "@vstui":
             shutil.move(package, app / "node_modules" / package.name)
     if any(p.is_symlink() for p in app.rglob("*")):
-        raise ValueError("The archive must not contain symlinks")
+        raise ValueError("The runtime must not contain symlinks")
+
+
+def executable(target, root, out):
+    system, cpu, *abi = TARGETS[target].split("-")
+    suffix = ".exe" if system == "windows" else ""
+    dest = out / ("-".join(["vstui", cpu, system, *abi]) + suffix)
+    shutil.copyfile(ROOT / "scripts/smoke-release.ts", root / "smoke-release.ts")
+    payload = root.parent / "runtime.tar.gz"
+
+    def normalize(info):
+        if not (info.isfile() or info.isdir()):
+            raise ValueError(f"Unexpected runtime entry: {info.name}")
+        info.uid = info.gid = info.mtime = 0
+        info.uname = info.gname = ""
+        info.mode = 0o755 if info.isdir() or info.name.startswith("bin/") else 0o644
+        return info
+
+    with gzip.GzipFile(payload, "wb", compresslevel=6, mtime=0) as stream:
+        with tarfile.open(fileobj=stream, mode="w|") as tf:
+            for item in ("app", "bin", "smoke-release.ts"):
+                tf.add(root / item, arcname=item, filter=normalize)
+
+    target_dir = ROOT / os.getenv("CARGO_TARGET_DIR", "target")
+    subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path",
+                    "scripts/launcher/Cargo.toml", "--target", target, "--target-dir", target_dir],
+                   cwd=ROOT, check=True, env=dict(os.environ, VSTUI_PAYLOAD=str(payload.resolve()),
+                   VSTUI_PAYLOAD_SHA256=hashlib.sha256(payload.read_bytes()).hexdigest()))
+    binary = target_dir / target / "release" / ("vstui" + suffix)
+    staged = root.parent / dest.name
+    shutil.copy2(binary, staged)
+    staged.replace(dest)
+    return dest
 
 
 def package(target, out, cache):
-    name = f"vstui-{VERSION}-{TARGETS[target]}"
     system, cpu, *abi = TARGETS[target].split("-")
     libc = abi[0] if abi else ""
     os_name = {"windows": "win32", "macos": "darwin", "linux": "linux"}[system]
@@ -99,37 +129,16 @@ def package(target, out, cache):
     suffix = ".exe" if system == "windows" else ""
     bun_name = "bun-" + ("darwin" if system == "macos" else system)
     bun_name += "-" + ("aarch64" if arch == "arm64" else "x64") + ("-musl" if libc == "musl" else "")
-    linker = os.getenv("CARGO_TARGET_" + target.upper().replace("-", "_") + "_LINKER")
     with tempfile.TemporaryDirectory(dir=out) as scratch:
         temp = Path(scratch)
-        root = temp / name
+        root = temp / "runtime"
         (root / "bin").mkdir(parents=True)
-        run("rustc", "--edition=2024", "-C", "opt-level=s", "-C", "strip=symbols", "--target", target,
-            *(["-C", "linker=" + linker] if linker else []),
-            "scripts/launcher.rs", "-o", root / ("vstui" + suffix))
         server = "vstui-server" + suffix
         target_dir = ROOT / os.getenv("CARGO_TARGET_DIR", "target")
         shutil.copy2(target_dir / target / "release" / server, root / "bin" / server)
         runtime(cache, root, bun_name, suffix)
         ui_files(temp, root, os_name, arch, libc)
-        for doc in ("README.md", "REMADE.md"):
-            shutil.copy2(ROOT / doc, root)
-        (root / "docs/images").mkdir(parents=True)
-        for language in ("en", "ko"):
-            shutil.copy2(ROOT / f"docs/images/vstui-{language}.jpg", root / "docs/images")
-        if suffix:
-            archive = temp / (name + ".zip")
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-                for path in sorted(root.rglob("*")):
-                    if path.is_file():
-                        zf.write(path, path.relative_to(temp))
-        else:
-            archive = temp / (name + ".tar.gz")
-            with tarfile.open(archive, "w:gz", compresslevel=6) as tf:
-                tf.add(root, arcname=name)
-        dest = out / archive.name
-        archive.replace(dest)
-        return dest
+        return executable(target, root, out)
 
 
 if __name__ == "__main__":

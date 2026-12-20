@@ -363,7 +363,13 @@ export class Workbench {
   private readonly arcade: ArcadeView
   private readonly settingsBackdrop: BoxRenderable
   private readonly details: DetailSidebar
-  private detailsOpen = false
+  private sidebarPreference?: boolean
+  private get detailsOpen(): boolean {
+    return this.sidebarPreference ?? (this.renderer.width >= 108 && this.renderer.height >= 24)
+  }
+  private set detailsOpen(open: boolean) {
+    this.sidebarPreference = open
+  }
   private detailsFocused = false
   private recentProjects: (Project & { chatCount: number; choosing?: boolean })[] = []
   private usageReader: ModelUsageReader | null = null
@@ -2279,6 +2285,7 @@ export class Workbench {
   }
 
   private async shellAction(id: string): Promise<void> {
+    if (id === "new") return this.newTerminal()
     if (!this.shellGroup.current()) return
     if (id.startsWith("close:")) {
       const entry = this.shellGroup.find(Number(id.slice(6)))
@@ -2286,7 +2293,6 @@ export class Workbench {
       return
     }
     this.focusShell()
-    if (id === "new") return this.newTerminal()
     if (id === "next" || id === "previous" || id === "rename" || id === "kill") return this.onTerminal(id)
     if (id === "list") {
       const current = this.shellGroup.current()
@@ -2930,6 +2936,7 @@ export class Workbench {
   }
 
   private activateChat(chat: Chat): void {
+    chat.returnToChat()
     this.layout.select(chat)
     this.focus = "chat"
     this.previewDesign(chat)
@@ -3202,6 +3209,10 @@ export class Workbench {
     if (this.remote || !this.trust.trusted || !query || !search) return this.closeComposerMenu()
     const { revision, cursor } = chat.input
     const current = () => !this.destroyed && this.agentsModel === chat && chat.input.revision === revision && chat.input.cursor === cursor
+    // The previous results have a different replacement range. Keep the search
+    // active, but retire those click targets before waiting for the next list.
+    this.composerOverlay.visible = false
+    this.composerMenu.close()
     const matches = await search.matches(query).catch(error => {
       this.closeComposerMenu()
       throw error
@@ -3575,11 +3586,11 @@ export class Workbench {
         return this.closeChat()
       case "nextChat":
       case "previousChat": {
-        const active = this.agentsModel
-        this.sessions.cycle(action === "nextChat" ? 1 : -1)
-        const target = this.agentsModel
-        this.sessions.active = active
-        return this.activateChat(target)
+        const tabs = this.sessions.chats.filter(chat => !chat.terminal)
+        if (!tabs.length) return
+        const index = tabs.indexOf(this.agentsModel)
+        const next = action === "nextChat" ? index + 1 : Math.max(0, index) - 1
+        return this.activateChat(tabs[(next + tabs.length) % tabs.length]!)
       }
       case "games":
         if (this.appearance.showGames) this.arcade.open()
@@ -3796,7 +3807,7 @@ export class Workbench {
       case "renameChat":
         return this.renameChat(this.agentsModel)
       case "chats": {
-        const chats = this.sessions.chats
+        const chats = this.sessions.chats.filter(chat => !chat.terminal)
         const items = chats.map((chat, i) => ({
           ...choice(String(i), chat.title(), (chat.running ? "● " : "") + chat.provider),
           rename: () => this.input(async () => this.renameChat(chat)),
@@ -5871,8 +5882,10 @@ export class Workbench {
       this.terminalFromChat = false
       if (this.panel.active()?.id === "terminal") this.panelOpen = false
     }
-    const strip = (this.focus === "chat" || shellFocus) && !!this.shellGroup.current()
-    const shell = strip && this.agentsModel.shellsVisible
+    const hasShell = !!this.shellGroup.current()
+    const canStartShell = !this.agentsModel.terminal && this.renderer.height >= 24
+    const strip = (this.focus === "chat" || shellFocus) && (hasShell || canStartShell)
+    const shell = strip && hasShell && this.agentsModel.shellsVisible
     this.workspaceTerminal.visible = strip
     this.status.message = this.voice.chat ? { text: this.voice.label, error: false } : this.message ?? (!home && tab?.problem ? { text: tab.problem, error: false } : null)
     this.status.visible = (this.focus !== "chat" && !shell) || !!this.status.message || !!this.remote || this.trust.restricted || this.debug.debugging
@@ -5940,8 +5953,9 @@ export class Workbench {
     const available = this.renderer.width - this.workspaceNav.columns - detailWidth - right
     // Give tabs their own row only when the project and controls would compete for space.
     const height = this.renderer.height < 19 ? 1 : appearance.headerHeight
-    const inline = this.chatTabs.visible && available >= 72
-    const projectWidth = inline ? Math.min(34, Math.max(22, Bun.stringWidth(project) + 15)) : available
+    const sidebarProject = this.details.visible && appearance.groupChatsByProject
+    const inline = this.chatTabs.visible && available >= (sidebarProject ? 48 : 72)
+    const projectWidth = !inline ? available : sidebarProject ? 5 : Math.min(34, Math.max(22, Bun.stringWidth(project) + 15))
     this.workspaceHeader.flexDirection = inline ? "row" : "column"
     const headerHeight = height + (this.chatTabs.visible && !inline ? 1 : 0)
     this.workspaceHeader.height = headerHeight

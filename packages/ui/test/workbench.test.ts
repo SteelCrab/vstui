@@ -11,6 +11,7 @@ import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { color, currentTheme } from "../src/theme"
 import { themePresets } from "../src/theme-presets"
+import { ChatWorker, WorkerGroup } from "../src/worker-group"
 import { SavedLayouts } from "../src/saved-layouts"
 import { ProviderAccounts } from "../src/provider-accounts"
 import { width } from "../src/draw"
@@ -1270,7 +1271,6 @@ describe("agents", () => {
     input.pressKey("l", { ctrl: true })
     await shows(t, "What would you like")
     await input.typeText("keep this draft")
-    input.pressKey("b", { ctrl: true })
     await shows(t, "Projects")
     input.pressKey("f", { ctrl: true, shift: true })
     const again = await shows(t, "1 result in 1 file")
@@ -1941,7 +1941,10 @@ describe("agents", () => {
     await until(t, () => chat.files.count === 1, "accept skill")
     expect(chat.input.text).toBe("Review $check-code ")
     await input.typeText("@topic")
-    const at = locate(await shows(t, "@topic.ts"), "@topic.ts")
+    // The unfiltered list already contains this file at a different row.
+    const results = await until(t, frame => frame.includes("Review $check-code @topic") &&
+      frame.includes("@topic.ts"), "the filtered file list for @topic")
+    const at = locate(results, "@topic.ts")
     await t.mockMouse.click(at.x, at.y)
     await until(t, () => chat.files.count === 2, "accept reference")
     expect(chat.input.text).toBe("Review $check-code @src/topic.ts ")
@@ -1966,6 +1969,34 @@ describe("agents", () => {
     expect(history).toContain("$check-code @src/topic.ts")
     expect(history).not.toContain("Explicitly selected instructions")
     expect(history).not.toContain("Reference body only")
+  })
+
+  test("a pending file search retires the previous click targets before displaying the new results", async () => {
+    const { t, server } = await setup(undefined, { home: true, size: wide })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("@")
+    await shows(t, "@a.rs")
+    const pending = Promise.withResolvers<void>()
+    const call = server.client.call.bind(server.client)
+    let searching = false
+    server.client.call = (async (method: string, params: never) => {
+      if (method === "files/search") {
+        searching = true
+        await pending.promise
+      }
+      return call(method as never, params)
+    }) as typeof server.client.call
+    try {
+      await t.mockInput.typeText("a")
+      await until(t, () => searching, "search for @a started")
+      await t.renderOnce()
+      expect(t.captureCharFrame()).not.toContain("@a.rs")
+    } finally {
+      pending.resolve()
+    }
+    const target = locate(await shows(t, "@a.rs"), "@a.rs")
+    await t.mockMouse.click(target.x, target.y)
+    await shows(t, "1 @a.rs")
   })
 
   test("cancelled references, email, shell variables and pasted tokens remain literal", async () => {
@@ -2047,7 +2078,8 @@ describe("agents", () => {
     t.mockInput.pressEnter()
     const reader = await shows(t, "Guide")
     expect(reader).toContain("Edit")
-    expect(locate(reader, "⚙")).toEqual(gear)
+    expect(locate(reader, "⚙").y).toBe(gear.y)
+    expect(locate(reader, "⚙").x).toBeLessThan(gear.x)
     t.mockInput.pressEscape()
     expect(locate(await shows(t, "What would you like"), "⚙")).toEqual(gear)
   })
@@ -2059,7 +2091,7 @@ describe("agents", () => {
     await t.mockInput.typeText("chat draft")
     const frame = await shows(t, "chat draft")
     const y = locate(frame, "◫").y
-    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("+"), y)
+    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("…"), y)
     const picker = locate(await shows(t, "Markdown"), "Markdown")
     await t.mockMouse.click(picker.x, picker.y)
     const file = locate(await shows(t, "doc.md"), "doc.md")
@@ -2095,7 +2127,7 @@ describe("agents", () => {
     expect(readFileSync(join(e.root, "doc.md"), "utf8")).toContain("unsaved")
   })
 
-  test("workspace Markdown opens from +, edits, saves and protects a modified file on quit", async () => {
+  test("workspace Markdown opens from the tab menu, edits, saves and protects a modified file on quit", async () => {
     const e = await setup(undefined, { home: true, size: wide, files: { "spec.md": "# Read this\n" } })
     const { t, root } = e
     const input = t.mockInput
@@ -2103,7 +2135,7 @@ describe("agents", () => {
     await input.typeText("my chat draft")
     const frame = await shows(t, "my chat draft")
     const y = locate(frame, "◫").y
-    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("+"), y)
+    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("…"), y)
     await shows(t, "Markdown")
     await input.typeText("Markdown")
     input.pressEnter()
@@ -2234,7 +2266,6 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await t.mockInput.typeText("/orchestrate first task | other task")
     t.mockInput.pressEnter()
     await shows(t, "result-combined")
-    t.mockInput.pressKey("b", { ctrl: true })
     const grouped = await shows(t, "Projects")
     const worker = locate(grouped, "✓  other task")
     await t.mockMouse.click(worker.x + 3, worker.y)
@@ -2255,10 +2286,13 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const { t, config, root, wb } = await setup(undefined, { home: true, size: wide, userSettings })
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAALSURBVAiZY2BABwAAEgABb/pjtwAAAABJRU5ErkJggg=="
     writeFileSync(join(root, "photo.png"), Buffer.from(png, "base64"))
-    await shows(t, "What would you like")
-    await t.mockInput.pasteBracketedText(join(root, "photo.png"))
+    const before = await shows(t, "What would you like")
+    const imagePath = join(root, "photo.png")
+    await t.mockInput.pasteBracketedText(imagePath)
     const attached = await shows(t, "photo.png")
-    expect(attached).not.toContain(root)
+    // The project path may already fit in the sidebar on Linux.
+    expect(attached).not.toContain(imagePath)
+    expect(attached.split(root)).toHaveLength(before.split(root).length)
     t.mockInput.pressEnter()
     await shows(t, "image confirmed")
     wb.destroy()
@@ -2335,6 +2369,9 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
   test("dragging a tab moves panes, swaps the center and preserves drafts and the axis after resize", async () => {
     const { t } = await setup(undefined, { home: true, size: wide })
     await shows(t, "What would you like")
+    await shows(t, "Projects")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, f => !f.includes("Projects"), "hide project sidebar")
     await t.mockInput.typeText("original draft")
     const first = locate(await shows(t, "original draft"), "◫")
     await t.mockMouse.click(first.x, first.y)
@@ -2586,7 +2623,9 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
       { name: "Claude", window: "5h", usedPercent: 21 },
       { name: "OpenAI", usedPercent: 8 },
     ] } })
-    const first = await shows(t, "89%")
+    await shows(t, "Projects")
+    t.mockInput.pressKey("b", { ctrl: true })
+    const first = await until(t, f => !f.includes("Projects") && f.includes("89%"), "footer without sidebar")
     const footer = locate(first, "89%")
     expect(footer.y).toBe(wide.height - 2)
     expect(locate(first, "main").y).toBe(footer.y)
@@ -2794,9 +2833,9 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
   }
 
   test("agent workspace previews the agent theme and writes it only on Apply", async () => {
-    const design = { name: "Iced Coffee", type: "light", colors: { "vstui.accent": "#714331" },
-      appearance: { iconStyle: "coffee", fontScale: 110 } }
-    const userSettings = fakeAgent("grep -q 'warm earth tones' || exit 1\necho '" + JSON.stringify(design) + "'")
+    const design = { name: "Arctic Blue", type: "light", colors: { "vstui.accent": "#24599c" },
+      appearance: { iconStyle: "penguin", fontScale: 110 } }
+    const userSettings = fakeAgent("grep -q 'cool blue tones' || exit 1\necho '" + JSON.stringify(design) + "'")
     const { t, config } = await setup(undefined, { home: true, size: wide, userSettings })
     await shows(t, "What would you like")
     await t.mockInput.typeText("unfinished changes")
@@ -2804,13 +2843,13 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const ask = async () => {
       await menu(t, "Create Theme with Agent")
       await shows(t, "Describe the theme")
-      await t.mockInput.typeText("warm earth tones")
+      await t.mockInput.typeText("cool blue tones")
       t.mockInput.pressEnter()
       await shows(t, "Apply this theme?")
       expect(currentTheme().appearance).toMatchObject(design.appearance)
     }
     await ask()
-    const file = join(config, "themes", "iced-coffee.json")
+    const file = join(config, "themes", "arctic-blue.json")
     expect(existsSync(file)).toBe(false)
     t.mockInput.pressEscape()
     await until(t, () => currentTheme() === before, "preview canceled")
@@ -2818,9 +2857,9 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await ask()
     t.mockInput.pressArrow("down")
     t.mockInput.pressEnter()
-    await until(t, () => existsSync(file) && currentTheme().appearance.iconStyle === "coffee", "theme installed")
+    await until(t, () => existsSync(file) && currentTheme().appearance.iconStyle === "penguin", "theme installed")
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject(design)
-    expect(JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))["workbench.colorTheme"]).toBe("Iced Coffee")
+    expect(JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))["workbench.colorTheme"]).toBe("Arctic Blue")
     t.mockInput.pressKey("r", { ctrl: true })
     await shows(t, "unfinished changes")
   })
@@ -3231,8 +3270,8 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     expect(resting).not.toContain("⧉")
     const tools = async (over: string, first: string) => {
       const rows = (await shows(t, over)).split("\n")
-      const line = rows.findLastIndex(row => row.includes(over))
-      await t.mockMouse.moveTo(rows[line]!.indexOf(over), line)
+      const line = rows.findLastIndex(row => row.lastIndexOf(over) >= 34)
+      await t.mockMouse.moveTo(width(rows[line]!.slice(0, rows[line]!.lastIndexOf(over))), line)
       const screen = await until(t, f => f.split("\n").some(row => row.includes(first) && row.includes("⧉")), "hover tools")
       const { y } = locate(screen, "⧉")
       const row = screen.split("\n")[y]!
@@ -3462,6 +3501,9 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     }
     const input = t.mockInput
     await shows(t, "Claude Code  ▾")
+    await shows(t, "Projects")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, f => !f.includes("Projects"), "hide project sidebar")
     const empty = cursor()
     expect(empty.visible).toBe(true)
     setRendererCapabilities(t.renderer, { kitty_graphics: true })
@@ -3506,7 +3548,6 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
       await t.mockMouse.click(target.x, target.y)
     }
     await shows(t, "Claude Code")
-    t.mockInput.pressKey("b", { ctrl: true })
     await shows(t, "Projects")
     for (const enabled of [false, true]) {
       await click("⚙")
@@ -3560,7 +3601,6 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     projectChats.get(root)!.active.entries.push({ kind: "agent", text: "previous message" })
     await t.mockInput.typeText("draft")
     await shows(t, "previous message")
-    t.mockInput.pressKey("b", { ctrl: true })
     await shows(t, "Projects")
     setRendererCapabilities(t.renderer, { kitty_graphics: true })
     const find = (name: string, node: Renderable = t.renderer.root): Renderable | undefined => {
@@ -3578,18 +3618,20 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const chat = find("ChatWorkspace")!
     expect(sidebar.y + sidebar.height).toBe(wide.height)
     expect(sidebar.width).toBe(34)
-    expect(chat.y + chat.height).toBe(footer.y)
+    const terminal = find("PanelView")!
+    expect(chat.y + chat.height).toBe(terminal.y)
+    expect(terminal.y + terminal.height).toBe(footer.y)
     expect(footer.height).toBe(1)
     expect(dock()!.y).toBe(footer.y + footer.height)
     const middle = (view: Renderable) => view.x + view.width / 2
     expect(middle(dock()!)).toBe(middle(footer))
     expect(middle(dock()!)).toBe(middle(chat))
-    t.mockInput.pressEscape()
+    t.mockInput.pressKey("b", { ctrl: true })
     await until(t, () => !sidebar.visible && !!dock() && middle(dock()!) === wide.width / 2, "Dock re-centered")
     const frame = await shows(t, "draft")
     const input = locate(frame, "draft")
-    // Text is on the second row of the five-row composer, immediately above Usage.
-    expect(input.y + 4).toBe(footer.y)
+    // The terminal tab strip uses one row between the five-row composer and Usage.
+    expect(input.y + 5).toBe(footer.y)
     const usage = locate(frame, "Usage")
     expect(usage.y).toBe(footer.y)
     await t.mockMouse.click(usage.x, usage.y)
@@ -3648,7 +3690,8 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const userSettings = JSON.stringify({ "workbench.chatAppearance": { iconSize: 2, toolbar: "top", chatWidth: 70, accent: "#34bfff" } })
     const { t } = await setup(undefined, { home: true, size: { width: 120, height: 30 }, userSettings })
     const frame = await shows(t, "What would you like")
-    expect(locate(frame, "What would you like").x).toBe(32)
+    expect(frame).toContain("Projects")
+    expect(locate(frame, "What would you like").x).toBe(32 + 30 / 2)
     expect(locate(frame, "●──╯").x).toBeLessThan(40)
     const colors = t.captureSpans().lines.flatMap(line => line.spans.map(span => span.fg.toInts().slice(0, 3)))
     expect(colors).toContainEqual([52, 191, 255])
@@ -4497,7 +4540,10 @@ describe("remote", () => {
     const recentRemotes = [{ host: "alpha", path: "/srv/app" }]
     const { t, server, switches } = await setup(undefined, { home: true, size: { width: 138, height: 36 },
       userSettings: sshConfig("alpha", "beta", "gamma", "delta"), recentRemotes })
-    await shows(t, "What would you like")
+    await shows(t, "beta")
+    await shows(t, "Projects")
+    t.mockInput.pressKey("b", { ctrl: true })
+    await until(t, f => !f.includes("Projects"), "hide project sidebar")
     const calls: string[] = []
     const call = server.client.call.bind(server.client)
     server.client.call = (async (method: string, params: never) => {
@@ -4544,7 +4590,6 @@ describe("remote", () => {
       if (method === "remote/hosts") reads++
       return call(method as never, params)
     }) as typeof server.client.call
-    t.mockInput.pressKey("b", { ctrl: true })
     expect(await shows(t, "Projects")).not.toContain("Machines")
     expect(reads).toBe(0)
     for (const enabled of [true, false]) {
@@ -4565,7 +4610,6 @@ describe("remote", () => {
     const { t, wb, root, switches } = await setup(undefined, { home: true, size: { width: 138, height: 36 },
       remote: { host: "box", path: "" }, userSettings: sshConfig("box", "idle") })
     await shows(t, "SSH: box")
-    t.mockInput.pressKey("b", { ctrl: true })
     const frame = await shows(t, "idle")
     expect(frame).toContain("Connected")
     expect(frame).toContain("Local Machine")
@@ -5181,8 +5225,8 @@ describe("terminal", () => {
   async function openAddMenu(t: TestRendererSetup) {
     const frame = await shows(t, "◫")
     const y = locate(frame, "◫").y
-    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("+"), y)
-    return shows(t, "Terminal")
+    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("…"), y)
+    return shows(t, "Markdown")
   }
 
   test("dragging nested chat and shell dividers previews both axes and saves them on release", async () => {
@@ -5264,13 +5308,13 @@ describe("terminal", () => {
     await t.mockMouse.click(shell.x, shell.y)
     await t.mockInput.typeText("exit")
     t.mockInput.pressEnter()
-    await until(t, f => !f.includes("$") && !f.includes("Terminal") && f.includes("draft before split kept"), "only the original chat")
+    await until(t, f => !f.includes("$") && f.includes(">_ Terminal  +") && f.includes("draft before split kept"), "only the original chat")
     await t.mockInput.typeText(" again")
     await shows(t, "draft before split kept again")
   })
 
   test("a background exit removes only that split, then the last shell returns to chat", async () => {
-    const { t, root, config } = await setup(undefined, { userSettings, home: true, size: { width: 200, height: 36 }, kitty: true })
+    const { t, root, config } = await setup(undefined, { userSettings, home: true, size: { width: 240, height: 36 }, kitty: true })
     const input = t.mockInput
     await shows(t, "What would you like")
     await input.typeText("return here")
@@ -5351,7 +5395,7 @@ describe("terminal", () => {
       store.current()?.tabs.filter(tab => tab.terminal).length === 1, "restored empty slot preserved")
   })
 
-  test("agent workspace + can be canceled or start a chat, while Ctrl+N and the sidebar still create chats directly", async () => {
+  test("the tab menu can be canceled or start a chat, while Ctrl+N and the sidebar still create chats directly", async () => {
     const { t } = await setup(undefined, { userSettings, home: true, size: { width: 60, height: 18 } })
     await shows(t, "What would you like")
     await t.mockInput.typeText("previous draft")
@@ -5371,7 +5415,7 @@ describe("terminal", () => {
     expect(await shows(t, "What would you like")).not.toContain("Terminal")
   })
 
-  test("agent workspace + creates new interactive shells and returns to the draft on toggle or panel close", async () => {
+  test("the tab menu creates new interactive shells and returns to the draft on toggle or panel close", async () => {
     const { t } = await setup(undefined, { userSettings, home: true, size, kitty: true })
     await shows(t, "What would you like")
     await t.mockInput.typeText("chat draft")
@@ -5452,6 +5496,65 @@ describe("terminal", () => {
     t.mockInput.pressEnter()
     expect(await workspaceRow(t, "33")).toContain("my draft")
     expect(chats.chats).toEqual([current])
+  })
+
+  test("the project tree opens a worker inside its parent and each top tab owns its terminal and draft", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { userSettings, home: true, size: { width: 156, height: 42 }, projectChats })
+    const clickOnRow = async (anchor: string, label: string) => {
+      const frame = await shows(t, anchor)
+      const { y } = locate(frame, anchor)
+      const line = frame.split("\n")[y]!
+      const index = line.lastIndexOf(label)
+      expect(index).toBeGreaterThanOrEqual(0)
+      await t.mockMouse.click(width(line.slice(0, index)), y)
+    }
+    const start = async (value: string) => {
+      await clickOnRow(">_ Terminal", "+")
+      await workspaceRow(t, "$")
+      await t.mockInput.typeText("V=" + value + "; echo $V")
+      t.mockInput.pressEnter()
+      return workspaceRow(t, value)
+    }
+    await shows(t, "Projects")
+    const sessions = projectChats.get(root)!
+    const build = sessions.active
+    build.customTitle = "Build"
+    build.entries.push({ kind: "user", text: "Check the cart", context: null })
+    const group = new WorkerGroup()
+    const worker = new ChatWorker(1, "Check totals")
+    worker.state = "completed"
+    worker.report.text = "Worker completed the check"
+    group.jobs.push(worker)
+    build.addGroup(group)
+    await t.mockInput.typeText("build draft")
+    expect(await start("31")).toContain("build draft")
+    const original = build.shells.current()!
+    await clickOnRow("◫", "+")
+    await until(t, f => sessions.chats.length === 2 && f.includes(">_ Terminal"), "new chat with an empty terminal strip")
+    const tests = sessions.active
+    tests.customTitle = "Tests"
+    await t.mockInput.typeText("test draft")
+    expect(await start("77")).toContain("test draft")
+    expect(tests.shells.current()).not.toBe(original)
+    await clickOnRow("Check totals", "Check totals")
+    const inspected = await shows(t, "Worker completed the check")
+    expect(sessions.active).toBe(build)
+    expect(group.selected).toBe(worker)
+    expect(sessions.chats).toHaveLength(2)
+    expect(inspected).toContain("build draft")
+    expect(inspected).not.toContain("test draft")
+    expect(build.shells.current()).toBe(original)
+    await workspaceRow(t, "31")
+    await clickOnRow("◫", "Build")
+    await until(t, f => !group.selected && !f.includes("Worker completed the check"), "return to parent chat")
+    await clickOnRow("◫", "Tests")
+    expect(await workspaceRow(t, "77")).toContain("test draft")
+    await t.mockInput.typeText("!")
+    await shows(t, "test draft!")
+    t.mockInput.pressKey("\x1b[5;5~")
+    expect(await workspaceRow(t, "31")).toContain("build draft")
+    expect(sessions.active).toBe(build)
   })
 
   test("one chat tab manages independent shells and reaches hidden sessions after resizing", async () => {
@@ -5616,19 +5719,22 @@ describe("terminal", () => {
     second.customTitle = "Watch"
     await input.typeText("typing here")
     await click("Build")
+    await until(t, () => sessions.active === first, "Build selected")
     await click(">_")
     await workspaceRow(t, "$")
     await input.typeText("while [ ! -f end ]; do sleep 0.05; done; exit")
     input.pressEnter()
     await click("Watch")
+    await until(t, frame => sessions.active === second && frame.includes("typing here") && !frame.includes("TERMINAL"), "Watch draft without the Build shell")
     await click(">_")
     await workspaceRow(t, "$")
-    const id = second.shells.current()!.id
+    const id = second.shells.current()?.id
+    expect(id).toBeDefined()
     writeFileSync(join(root, "end"), "")
     await until(t, () => !first.shells.current(), "background shell exited")
     expect(first.shellsVisible).toBe(false)
     expect(sessions.active).toBe(second)
-    expect(second.shells.current()!.id).toBe(id)
+    expect(second.shells.current()?.id).toBe(id)
     await input.typeText("echo $((16+4))")
     input.pressEnter()
     await workspaceRow(t, "20")
@@ -5658,7 +5764,7 @@ describe("terminal", () => {
     const tabs = projectChats.get(root)!.chats
     expect(tabs).toHaveLength(2)
     const titleRow = locate(before, "▣").y
-    await t.mockMouse.click(before.split("\n")[titleRow]!.lastIndexOf("+"), titleRow)
+    await t.mockMouse.click(before.split("\n")[titleRow]!.lastIndexOf("…"), titleRow)
     await shows(t, "Markdown")
     input.pressArrow("down")
     input.pressEnter()

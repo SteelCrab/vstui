@@ -9,11 +9,14 @@ import { t } from "./l10n"
 import { isPrivate, readPrivateJson, writePrivateJson } from "./private-config"
 import { projectPath } from "./projects"
 import { accountIdPattern } from "./provider-accounts"
+import { ChatWorker, WorkerGroup } from "./worker-group"
 
-type Message = { kind: "user" | "agent"; text: string; summary?: true; sentAt?: number }
+type SavedWorker = { title: string; state: Exclude<ChatWorker["state"], "running"> }
+type Message = { kind: "user" | "agent"; text: string; summary?: true; sentAt?: number; workers?: SavedWorker[] }
 type SavedChat = { id: string; provider: string; accountId?: string; title?: string; draft: string; messages: Message[] }
 type History = { version: 1; active: string | null; chats: SavedChat[] }
 type Observed = {
+  group?: WorkerGroup; running: boolean
   chat: Chat; last?: Message; text?: string; revision: number; provider: string; accountId?: string; title?: string
 }
 
@@ -48,7 +51,16 @@ function parseHistory(value: unknown, file: string): History {
       const sentAt = entry.sentAt
       if (sentAt !== undefined && (entry.kind !== "user" || typeof sentAt !== "number" ||
           !Number.isSafeInteger(sentAt) || sentAt <= 0 || sentAt > 8_640_000_000_000_000)) invalid(file)
-      messages.push({ kind: entry.kind, text: entry.kind === "agent" ? browserStatus(entry.text) : entry.text, summary: entry.summary, sentAt })
+      let workers: SavedWorker[] | undefined
+      if (entry.workers !== undefined) {
+        if (entry.kind !== "user" || !Array.isArray(entry.workers) || entry.workers.length > 128) invalid(file)
+        workers = entry.workers.map(job => {
+          if (!record(job) || !isChatTitle(job.title) ||
+              (job.state !== "completed" && job.state !== "stopped" && job.state !== "failed" && job.state !== "unknown")) invalid(file)
+          return { title: job.title, state: job.state }
+        })
+      }
+      messages.push({ kind: entry.kind, text: entry.kind === "agent" ? browserStatus(entry.text) : entry.text, summary: entry.summary, sentAt, workers })
     }
     seen.add(id)
     // A previous version kept an unsent quote outside the composer. Restore
@@ -76,6 +88,9 @@ function transcript(entries: AgentEntry[], budget: number): { messages: Message[
   if (!first) return { messages: [], used: 0 }
   const messages: Message[] = []
   const reserved = Math.min(4096, Math.floor(budget / 3))
+  // Only keep the labels and final states next to their own retained prompt.
+  // Do not save tool details, private worker output, IDs or live sessions.
+  let group: WorkerGroup | undefined
   function append(entry: Message, limit: number) {
     let text = clean(entry.text.slice(0, limit)).toWellFormed()
     let length = bytes(text)
@@ -84,13 +99,28 @@ function transcript(entries: AgentEntry[], budget: number): { messages: Message[
       text = text.slice(0, Math.floor((limit - 6) / 3)).replace(/[\ud800-\udbff]$/, "") + "…"
       length = bytes(text)
     }
-    messages.push({ kind: entry.kind, text, summary: entry.summary, sentAt: entry.sentAt })
+    const message: Message = { kind: entry.kind, text, summary: entry.summary, sentAt: entry.sentAt }
+    if (entry.kind === "user" && group?.jobs.length) {
+      const workers = group.jobs.slice(0, 128).map((job, i): SavedWorker => ({
+        title: clean(job.title.slice(0, 180)).toWellFormed().replace(/\s+/g, " ").trim() || t("Worker {0}", i + 1),
+        state: job.state === "running" ? "unknown" : job.state,
+      }))
+      const size = Buffer.byteLength(JSON.stringify(workers)) + workers.length * 100 + 50
+      if (size + length <= limit) {
+        message.workers = workers
+        length += size
+      }
+      group = undefined
+    }
+    messages.push(message)
     budget -= length + 100
   }
   for (let i = entries.length - 1; i >= 0 && budget > reserved + 120; i--) {
     const entry = entries[i]!
     if (entry === first) break
+    if (entry.kind === "note" && entry.group) group = entry.group
     if (isMessage(entry)) append(entry, budget - reserved - 100)
+    if (budget <= reserved + 120 && entries[i - 1] !== first) group = undefined
   }
   append(first, budget - 100)
   return { messages: messages.reverse(), used: available - budget }
@@ -141,7 +171,19 @@ export class ChatHistory {
       chat.customTitle = row.title
       chat.provider = sessions.name(row.provider)
       chat.input.set(row.draft)
-      chat.entries = row.messages.map(m => m.kind === "user" ? { ...m, kind: "user", context: null } : { ...m, kind: "agent" })
+      chat.entries = []
+      chat.latestGroup = undefined
+      for (const { workers, ...m } of row.messages) {
+        chat.entries.push(m.kind === "user" ? { ...m, kind: "user", context: null } : { ...m, kind: "agent" })
+        if (!workers?.length) continue
+        const group = new WorkerGroup()
+        for (const { title, state } of workers) {
+          const job = new ChatWorker(-1, title)
+          job.state = state
+          group.jobs.push(job)
+        }
+        chat.addGroup(group)
+      }
       restoreChatContext(chat)
     }
     this.observe(sessions)
@@ -162,8 +204,9 @@ export class ChatHistory {
       const revision = chat.input.revision
       if (!old || old.chat !== chat || old.last !== last || old.text !== last?.text ||
           old.revision !== revision || old.provider !== chat.providerId || old.accountId !== chat.accountId ||
-          old.title !== chat.customTitle) {
+          old.title !== chat.customTitle || old.group !== chat.latestGroup || old.running !== !!chat.running) {
         this.observed[count] = { chat, last, text: last?.text, revision, provider: chat.providerId,
+          group: chat.latestGroup, running: !!chat.running,
           accountId: chat.accountId, title: chat.customTitle }
         changed = true
       }

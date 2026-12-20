@@ -3,7 +3,8 @@ import { BoxRenderable, ImageRenderable, type NativeImage, type Renderable } fro
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { Conversations, type Chat, type WorkspaceAction } from "../src/agent-workspace"
 import { ChatTabs } from "../src/chat-tabs"
-import { applyTheme, color, currentTheme } from "../src/theme"
+import { applyTheme, color, currentTheme, theme } from "../src/theme"
+import { usageInk } from "../src/usage-icons"
 
 const initial = currentTheme()
 let active: TestRendererSetup | null = null
@@ -88,7 +89,7 @@ test("a shared header paints all rows and keeps selected, hovered and idle color
 })
 
 test("split terminals never occupy an upper chat tab and a terminal-only split keeps its controls", async () => {
-  const { tabs, sessions, render } = await setup(true)
+  const { t, tabs, sessions, render, actions } = await setup(true)
   finish(sessions.active, "Earlier")
   const earlier = sessions.active
   sessions.start()
@@ -104,6 +105,33 @@ test("split terminals never occupy an upper chat tab and a terminal-only split k
   expect(only).toContain(">_")
   expect(only).toContain("+")
   expect(only).not.toContain("Worker shell")
+  await t.mockMouse.click(only.indexOf("+"), tabs.y)
+  expect(actions).toEqual(["new"])
+})
+
+test("provider icons share the chat drag target and wheel gestures use keyboard tab navigation", async () => {
+  const { t, tabs, sessions, render, actions } = await setup(true)
+  const first = sessions.active
+  finish(first, "First")
+  sessions.start()
+  sessions.active.terminal = {}
+  sessions.start("codex")
+  const current = sessions.active
+  finish(current, "Current")
+  const line = await render()
+  const from = line.indexOf("◎")
+  const to = line.indexOf("✳")
+  const row = tabs.y + 1
+  const drops: [Chat, Chat | undefined][] = []
+  tabs.dragTab = (chat, x, y, commit) => {
+    if (commit) drops.push([chat, tabs.tabAt(x, y)])
+  }
+  await t.mockMouse.drag(from, row, to, row)
+  expect(drops).toEqual([[current, first]])
+  expect(actions).toHaveLength(0)
+  await t.mockMouse.scroll(from, row, "down")
+  await t.mockMouse.scroll(from, row, "up")
+  expect(actions).toEqual(["nextChat", "previousChat"])
 })
 
 test("the entire shared header target works for selection, closing, opening, splitting and cycling", async () => {
@@ -118,18 +146,19 @@ test("the entire shared header target works for selection, closing, opening, spl
   await t.mockMouse.click(line.indexOf("Earlier"), top)
   await t.mockMouse.click(line.indexOf("×"), bottom)
   await t.mockMouse.click(line.indexOf("+") - 1, bottom)
+  await t.mockMouse.click(line.lastIndexOf("…"), top)
   await t.mockMouse.click(line.indexOf("◫") + 1, top)
   await t.mockMouse.click(line.indexOf("▾"), bottom)
   await t.mockMouse.scroll(line.indexOf("Current"), top, "up")
   await t.mockMouse.scroll(line.indexOf("Current"), bottom, "down")
-  expect(actions).toEqual([original, "closeChat", "addTab", "splitMenu", "tabs", "previousChat", "nextChat"])
+  expect(actions).toEqual([original, "closeChat", "new", "addTab", "splitMenu", "tabs", "previousChat", "nextChat"])
 
   tabs.height = 1
   t.resize(38, 4)
   const compact = await render()
   expect(compact).toContain("Curr")
   await t.mockMouse.click(compact.indexOf("×"), bottom)
-  expect(actions).toHaveLength(7)
+  expect(actions).toHaveLength(8)
   await t.mockMouse.click(compact.indexOf("×"), top)
   expect(actions.at(-1)).toBe("closeChat")
 })
@@ -144,11 +173,11 @@ test("wide tabs use free space for the active title and short neighbors before t
   }
   const wide = await render()
   for (const title of titles) expect(wide).toContain(title)
-  expect(wide).not.toContain("…")
+  expect(wide.slice(0, wide.indexOf("+"))).not.toContain("…")
   t.resize(108, 4)
   const narrow = await render()
   expect(narrow).toContain(titles[2]!)
-  expect(narrow).toContain("…")
+  expect(narrow.slice(0, narrow.indexOf("+"))).toContain("…")
   expect(narrow).toContain("×")
   expect(narrow).toContain("▾")
 })
@@ -173,10 +202,37 @@ function inkWidth(image: ImageRenderable, start: number, cells: number, ink: str
       }
     }
   }
-  return right - left + 1
+  return Math.max(0, right - left + 1)
 }
 
-test("a 230-column header renders large toolbar and close icons and reuses both images", async () => {
+test("running and question states remain distinct from provider icons with and without graphics", async () => {
+  const { tabs, sessions, render } = await setup(true, true)
+  finish(sessions.active, "Check")
+  sessions.active.question = { question: "Proceed?", options: ["Yes", "No"] }
+  sessions.start("codex")
+  sessions.active.begin(2, "Build", null, 0)
+  await render()
+  const [titles] = graphics(tabs)
+  if (!titles) throw new Error("Missing chat tab graphics")
+  expect(inkWidth(titles, 0, 4, theme.editorWarning)).toBeGreaterThan(8)
+  const running = titles.source
+  tabs.pickerBottom = tabs.y + 1
+  const fallback = await render()
+  expect(fallback).toContain("● ◎ Build")
+  expect(fallback).toContain("? ✳ Check")
+  expect(fallback).not.toContain("×")
+  sessions.active.apply(2, { type: "done", ok: true, stopped: false })
+  sessions.active.shells.add(1, "Shell", false)
+  const finished = await render()
+  expect(finished).toContain("◎ Build")
+  expect(finished).not.toContain("›_")
+  tabs.pickerBottom = 0
+  await render()
+  expect(titles.source).not.toBe(running)
+  expect(inkWidth(titles, 0, 4, theme.editorWarning)).toBe(0)
+})
+
+test("a 230-column header draws the provider, close and plus together and caches the right toolbar separately", async () => {
   const { t, tabs, sessions, render, actions } = await setup(true, true)
   t.resize(230, 58)
   applyTheme({ ...initial, workspace: {
@@ -192,9 +248,12 @@ test("a 230-column header renders large toolbar and close icons and reuses both 
   await render()
   const [titles, tools] = graphics(tabs)
   if (!titles || !tools) throw new Error("Missing title or toolbar image")
-  expect([titles.x, tools.x, tools.width, tools.height]).toEqual([22, 211, 17, 3])
-  expect(inkWidth(titles, 11, 4, "#3d2555")).toBeGreaterThanOrEqual(26)
-  expect(inkWidth(tools, 0, 5, "#7435a7")).toBeGreaterThanOrEqual(42)
+  expect([titles.x, titles.width, tools.x, tools.width, tools.height]).toEqual([22, 38, 211, 17, 3])
+  const claude = usageInk("claude", "#3d2555", initial.type === "light")
+  expect(inkWidth(titles, 0, 4, claude)).toBeGreaterThanOrEqual(28)
+  expect(inkWidth(titles, 13, 4, "#3d2555")).toBeGreaterThanOrEqual(26)
+  expect(inkWidth(titles, titles.width - 5, 5, "#7435a7")).toBeGreaterThanOrEqual(42)
+  expect(inkWidth(tools, 0, 5, "#392c4c")).toBeGreaterThanOrEqual(34)
   expect(inkWidth(tools, 6, 5, "#392c4c")).toBeGreaterThanOrEqual(44)
   expect(inkWidth(tools, 12, 5, "#392c4c")).toBeGreaterThanOrEqual(38)
   const titleSource = titles.source
@@ -206,31 +265,32 @@ test("a 230-column header renders large toolbar and close icons and reuses both 
   await render()
   expect(titles.source).toBe(titleSource)
   expect(tools.source).not.toBe(toolSource)
-  expect(inkWidth(tools, 0, 5, "#801fc9")).toBeGreaterThanOrEqual(42)
+  expect(inkWidth(tools, 0, 5, "#801fc9")).toBeGreaterThanOrEqual(34)
 
   await t.mockMouse.click(35, tabs.y)
   await t.mockMouse.click(40, tabs.y + 2)
+  await t.mockMouse.click(titles.x + titles.width - 3, tabs.y + 2)
   await t.mockMouse.click(213, tabs.y)
   await t.mockMouse.click(216, tabs.y + 1) // gap
   await t.mockMouse.click(219, tabs.y + 1)
   await t.mockMouse.click(225, tabs.y + 2)
-  expect(actions).toEqual(["closeChat", first, "addTab", "splitMenu", "tabs"])
+  expect(actions).toEqual(["closeChat", first, "new", "addTab", "splitMenu", "tabs"])
   tabs.terminal = "active"
   await render()
-  expect([tools.x, tools.width]).toEqual([201, 27])
-  expect(inkWidth(tools, 0, 6, "#3d2555")).toBeGreaterThanOrEqual(42)
+  expect([tools.x, tools.width]).toEqual([205, 23])
+  expect(inkWidth(tools, 0, 5, "#3d2555")).toBeGreaterThanOrEqual(42)
   await t.mockMouse.click(35, tabs.y + 1)
-  await t.mockMouse.click(203, tabs.y + 1)
-  await t.mockMouse.click(210, tabs.y + 1)
-  await t.mockMouse.click(217, tabs.y + 1)
-  await t.mockMouse.click(224, tabs.y + 1)
-  expect(actions.slice(5)).toEqual(["closeChat", "terminal", "addTab", "splitMenu", "tabs"])
+  await t.mockMouse.click(207, tabs.y + 1)
+  await t.mockMouse.click(213, tabs.y + 1)
+  await t.mockMouse.click(219, tabs.y + 1)
+  await t.mockMouse.click(225, tabs.y + 1)
+  expect(actions.slice(6)).toEqual(["closeChat", "terminal", "addTab", "splitMenu", "tabs"])
 })
 
 test("picker, protocol and compact header changes restore the cell controls and hide title images", async () => {
   const { t, tabs, sessions, render, actions } = await setup(true, true)
   await render()
-  expect(graphics(tabs)).toHaveLength(1)
+  expect(graphics(tabs)).toHaveLength(2)
   finish(sessions.active, "Review the changes")
   await render()
   expect(graphics(tabs)).toHaveLength(2)
@@ -251,7 +311,7 @@ test("picker, protocol and compact header changes restore the cell controls and 
   const compact = await render()
   expect(graphics(tabs)).toHaveLength(0)
   await t.mockMouse.click(compact.indexOf("×"), tabs.y)
-  expect(actions).toEqual(["addTab", "closeChat"])
+  expect(actions).toEqual(["new", "closeChat"])
 })
 
 test("all other panes have a split marker and keep separate selection targets", async () => {
@@ -264,25 +324,30 @@ test("all other panes have a split marker and keep separate selection targets", 
   sessions.start()
   finish(sessions.active, "Focus")
   const line = await render([a, b])
-  expect(line).toContain("◫ First")
-  expect(line).toContain("◫ Second")
-  expect(line).not.toContain("◫ Focus")
+  expect(line).toContain("◫ ✳ First")
+  expect(line).toContain("◫ ✳ Second")
+  expect(line).not.toContain("◫ ✳ Focus")
   expect(line).toContain("▣")
   await t.mockMouse.click(line.indexOf("First"), tabs.y)
   await t.mockMouse.click(line.indexOf("Second"), tabs.y + 2)
   expect(actions).toEqual([a, b])
   const single = await render([])
   expect(single).not.toContain("▣")
-  expect(single).not.toContain("◫ First")
+  expect(single).not.toContain("◫ ✳ First")
 })
 
-test("a one-row blank strip offers add and split menus with no extra title", async () => {
-  const { t, render, actions } = await setup()
+test("a single empty chat has its own tab, a neighboring new-chat button and separate right-side menus", async () => {
+  const { t, tabs, sessions, render, actions } = await setup()
   const line = await render()
-  expect(line.replace(/\s/g, "")).toBe("+◫")
+  expect(line).toMatch(/^\s*✳ New Chat +× +\+ +… +◫\s*$/)
+  expect(line.indexOf("+") - line.indexOf("×")).toBeLessThanOrEqual(4)
+  expect(line.indexOf("…")).toBeGreaterThan(tabs.width - 8)
+  expect(tabs.tabAt(line.indexOf("✳"), 0)).toBe(sessions.active)
+  expect(tabs.tabAt(line.indexOf("+"), 0)).toBeUndefined()
   await t.mockMouse.click(line.indexOf("+"), 0)
+  await t.mockMouse.click(line.indexOf("…"), 0)
   await t.mockMouse.click(line.indexOf("◫"), 0)
-  expect(actions).toEqual(["addTab", "splitMenu"])
+  expect(actions).toEqual(["new", "addTab", "splitMenu"])
 })
 
 test("tabs select the correct chat, keep drafts private and close only the focused tab", async () => {
@@ -316,8 +381,8 @@ test("narrow strips keep the active title and use separate cells for controls wh
   sessions.cycle(-1)
   const line = await render()
   expect(line).toContain("Tab0")
-  for (const glyph of ["×", "+", "◫", "▾"]) await t.mockMouse.click(line.indexOf(glyph), 0)
-  expect(actions).toEqual(["closeChat", "addTab", "splitMenu", "tabs"])
+  for (const glyph of ["×", "+", "…", "◫", "▾"]) await t.mockMouse.click(line.indexOf(glyph), 0)
+  expect(actions).toEqual(["closeChat", "new", "addTab", "splitMenu", "tabs"])
   sessions.cycle(1)
   expect(await render()).toContain("Tab11")
   sessions.cycle(6)

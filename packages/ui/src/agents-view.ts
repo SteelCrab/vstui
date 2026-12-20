@@ -127,6 +127,7 @@ export class AgentsModel {
   private readonly questionRows: number[] = []
   private target?: AgentEntry
   latestGroup?: WorkerGroup
+  private inspectedGroup?: WorkerGroup
   currentQuestion = 0
 
   get questionCount(): number { return this.questionRows.length }
@@ -141,11 +142,24 @@ export class AgentsModel {
     this.entries.push({ kind: "note", text: "", group })
   }
 
+  /** A sidebar selection is a view into one conversation, never another session. */
+  returnToChat(): void {
+    if (!this.inspectedGroup) return
+    this.inspectedGroup.selected = undefined
+    this.inspectedGroup.expanded = false
+    this.inspectedGroup = undefined
+    this.target = undefined
+    this.top = null
+  }
+
   showWorkers(group: WorkerGroup, worker?: ChatWorker): void {
     const entry = this.entries.find(e => e.kind === "note" && e.group === group)
     if (!entry || (worker && !group.jobs.includes(worker))) return
-    group.expanded = !!worker || !group.expanded
+    const expanded = !!worker || !group.expanded
+    this.returnToChat()
+    group.expanded = expanded
     group.selected = worker
+    this.inspectedGroup = worker ? group : undefined
     this.target = worker && this.entries.includes(worker.report) ? worker.report : entry
     this.top = null
   }
@@ -161,6 +175,7 @@ export class AgentsModel {
 
   /** Starts showing a turn: the person's message and its context. */
   begin(turn: number, prompt: string, context: string | null, now: number): void {
+    this.returnToChat()
     this.entries.push({ kind: "user", text: prompt, context, sentAt: now > 0 ? now : undefined })
     this.target = undefined
     // Keep the last measurement while the CLI computes the next one.
@@ -230,6 +245,7 @@ export class AgentsModel {
   clear(): void {
     this.entries = []
     this.latestGroup = undefined
+    this.inspectedGroup = undefined
     this.questionRows.length = 0
     this.target = undefined
     this.currentQuestion = 0

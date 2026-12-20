@@ -1,23 +1,60 @@
-import { basename } from "node:path"
+import { homedir } from "node:os"
+import { basename, dirname, sep } from "node:path"
 import type { OptimizedBuffer, RenderContext } from "@opentui/core"
 import { Chat, WorkspaceSurface, type WorkspaceAction } from "./agent-workspace"
 import { clean } from "./agents-view"
-import { fill, fit, text, width } from "./draw"
+import { chars, fill, fit, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
 import type { Project } from "./projects"
 import type { ProjectTab as SavedChat } from "./project-tabs"
 import { drawProjectIcon, projectColor } from "./project-icons"
 import { machineStatus, type Machine } from "./remote-view"
-import { fitGraphicText, popupFont, WorkspaceGraphic } from "./workspace-graphic"
+import { fitGraphicText, font, popupFont, roundedBox, WorkspaceGraphic } from "./workspace-graphic"
 import { color, currentTheme, theme } from "./theme"
 import { usageGlyphs, usageIcon, usageInk, usageLogo } from "./usage-icons"
-import type { ChatWorker } from "./worker-group"
+import type { ChatWorker, WorkerGroup } from "./worker-group"
 import { settingsIcon } from "./workspace-settings-icons"
 
 type Recent = Project & { chatCount?: number; choosing?: boolean }
-type TreeRow = { project: Recent; chat?: Chat | SavedChat; worker?: ChatWorker }
+type TreeRow = { project: Recent; chat?: Chat | SavedChat; group?: WorkerGroup; worker?: ChatWorker }
+type Caption = { strong?: boolean; centered?: boolean; detail?: string; small?: boolean; progress?: boolean }
 const label = (value: string) => clean(value).replace(/\s+/g, " ").trim()
+const home = homedir()
+
+function projectLocation(path: string, room: number): string {
+  const location = path === home ? "~" : path.startsWith(home + sep) ? "~" + path.slice(home.length) : path
+  if (width(location) <= room) return location
+  const name = basename(path)
+  const tail = "…" + sep + basename(dirname(path)) + sep + name
+  if (width(tail) <= room) return tail
+  const short = "…" + sep + name
+  return location.startsWith("~") && width(short) + 2 <= room ? "~" + sep + short : fit(short, room)
+}
+
+function projectInitials(title: string): string {
+  const words = title.toUpperCase().match(/[\p{L}\p{N}]+/gu)
+  if (!words) return ""
+  if (words.length === 1) return chars(words[0]!).slice(0, 2).join("")
+  return words.slice(0, 2).map(word => chars(word)[0]).join("")
+}
+
+function chatStatus(chat: Chat): string {
+  if (chat.terminal || chat.question) return ""
+  if (chat.running) return "●"
+  const last = chat.entries.at(-1)
+  if (!last) return ""
+  if (last.kind === "error") return "!"
+  if (last.kind === "note") {
+    if (last.text === t("Stopped.")) return "■"
+    if (last.group) {
+      const jobs = last.group.jobs
+      if (jobs.some(job => !job.done)) return "●"
+      return jobs.find(job => job.state !== "completed")?.symbol ?? "✓"
+    }
+  }
+  return "✓"
+}
 
 /** A single scrolling tree by default, or a pinned project list and scrolling chats. */
 export class DetailSidebar extends WorkspaceSurface {
@@ -39,6 +76,8 @@ export class DetailSidebar extends WorkspaceSurface {
   private readonly expanded = new Map<string, readonly SavedChat[]>()
   private folded = false
   private readonly tree: TreeRow[] = []
+  private readonly groups = new WeakMap<Chat["entries"], readonly WorkerGroup[]>()
+  private selectedWorker?: ChatWorker
 
   private readonly marks: WorkspaceGraphic[]
   private readonly captions: WorkspaceGraphic[] = []
@@ -93,29 +132,56 @@ export class DetailSidebar extends WorkspaceSurface {
     this.rebuildTree()
   }
 
+  /** A new group adds one note. Cache group references until the next
+   * group arrives so streaming status updates never rescan the transcript. */
+  private workerGroups(chat: Chat, latest: WorkerGroup): readonly WorkerGroup[] {
+    const cached = this.groups.get(chat.entries)
+    if (cached?.[0] === latest) return cached
+    const seen = new Set([latest])
+    for (let i = chat.entries.length - 1; i >= 0; i--) {
+      const entry = chat.entries[i]!
+      if (entry.kind === "note" && entry.group) seen.add(entry.group)
+    }
+    const groups = [...seen]
+    this.groups.set(chat.entries, groups)
+    return groups
+  }
+
   private rebuildTree(): void {
     if (!this.grouped) {
       this.tree.length = 0
+      this.selectedWorker = undefined
       return
     }
     // Reuse rows while typing or receiving streamed replies.
     let index = 0
-    const append = (project: Recent, chat?: Chat | SavedChat, worker?: ChatWorker) => {
+    let selected: ChatWorker | undefined
+    const append = (project: Recent, chat?: Chat | SavedChat, group?: WorkerGroup, worker?: ChatWorker) => {
       const row = this.tree[index]
-      if (row?.project !== project || row.chat !== chat || row.worker !== worker) this.tree[index] = { project, chat, worker }
+      if (row?.project !== project || row.chat !== chat || row.group !== group || row.worker !== worker) {
+        this.tree[index] = { project, chat, group, worker }
+      }
       index++
     }
     for (const project of this.projects) {
       append(project)
       const children = project.path === this.root ? (this.folded ? [] : this.chats) : this.expanded.get(project.path)
       if (children) for (const chat of children) {
-        append(project, chat)
-        if (chat instanceof Chat && chat.latestGroup && !chat.latestGroup.folded) {
-          for (const worker of chat.latestGroup.jobs) append(project, chat, worker)
+        const latest = chat instanceof Chat ? chat.latestGroup : undefined
+        append(project, chat, latest)
+        if (!(chat instanceof Chat) || !latest || latest.folded) continue
+        for (const group of this.workerGroups(chat, latest)) {
+          if (chat === this.active && group.selected) selected = group.selected
+          for (const worker of group.jobs) append(project, chat, group, worker)
         }
       }
     }
     this.tree.length = index
+    if (this.selectedWorker !== selected) {
+      this.selectedWorker = selected
+      this.cursor = undefined
+      this.reveal = true
+    }
   }
 
   private isExpanded(path: string): boolean {
@@ -134,13 +200,13 @@ export class DetailSidebar extends WorkspaceSurface {
   }
 
   private activeIndex(): number {
-    if (this.grouped) return Math.max(0, this.tree.findIndex(row => row.chat === this.active))
+    if (this.grouped) return Math.max(0, this.tree.findIndex(row => row.chat === this.active && row.worker === this.selectedWorker))
     return this.projectRows + Math.max(0, this.active ? this.chats.indexOf(this.active) : 0)
   }
 
-  private treeAction({ project, chat, worker }: TreeRow): WorkspaceAction {
+  private treeAction({ project, chat, group, worker }: TreeRow): WorkspaceAction {
     if (!chat) return this.projectAction(project)
-    if (worker && chat instanceof Chat && chat.latestGroup) return { chat, group: chat.latestGroup, worker }
+    if (worker && group && chat instanceof Chat) return { chat, group, worker }
     return chat instanceof Chat ? chat : { projectPath: project.path, chatId: chat.layoutId }
   }
 
@@ -180,8 +246,8 @@ export class DetailSidebar extends WorkspaceSurface {
         const right = k.name === "right"
         if (row.worker) {
           if (!right) next = this.tree.findIndex(item => item.chat === row.chat)
-        } else if (row.chat instanceof Chat && row.chat.latestGroup && row.chat.latestGroup.folded === right) {
-          return this.dispatch({ chat: row.chat, group: row.chat.latestGroup, fold: true })
+        } else if (row.chat instanceof Chat && row.group?.folded === right) {
+          return this.dispatch({ chat: row.chat, group: row.group, fold: true })
         } else if (row.chat) {
           if (right && this.tree[index + 1]?.worker) next++
           if (!right) next = this.tree.findIndex(item => item.project === row.project)
@@ -217,14 +283,20 @@ export class DetailSidebar extends WorkspaceSurface {
   protected override renderSelf(buf: OptimizedBuffer): void {
     this.hits = []
     const palette = currentTheme().workspace
-    const base = color(palette["sidebar.background"] ?? theme.panel)
+    const background = palette["sidebar.background"] ?? theme.panel
+    const groupSurface = palette["header.background"] ?? theme.input
+    const selectedSurface = palette["chat.userBackground"] ?? theme.treeSelected
+    const hoverSurface = palette["sidebar.hoverBackground"] ?? theme.inputFocused
+    const foreground = palette["header.foreground"] ?? theme.fg
+    const muted = palette["header.branch"] ?? theme.dim
+    const highlight = palette["sidebar.activeIcon"] ?? this.accent
+    const base = color(background)
     const icon = color(palette["sidebar.icon"] ?? theme.fg)
-    const normal = color(palette["header.foreground"] ?? theme.fg)
-    const accent = color(palette["sidebar.activeIcon"] ?? this.accent)
-    const selected = color(palette["chat.userBackground"] ?? theme.treeSelected)
-    const hover = color(palette["sidebar.hoverBackground"] ?? theme.inputFocused)
+    const normal = color(foreground)
+    const accent = color(highlight)
+    const hover = color(hoverSurface)
     const running = color(palette["sidebar.badge"] ?? theme.ok)
-    const dim = color(palette["header.branch"] ?? theme.dim)
+    const dim = color(muted)
     const margin = this.width >= 8 ? 1 : 0
     const x = this.x + margin
     const w = this.width - 2 * margin
@@ -269,7 +341,9 @@ export class DetailSidebar extends WorkspaceSurface {
     const graphical = this.marks[0]!.supported
     const large = graphical && roomy && w >= 16
     let used = 0
-    const caption = (left: number, cols: number, value: string, ink: string, bg: string, strong = false, centered = false) => {
+    const graphic = () => this.captions[used++] ??= new WorkspaceGraphic(this._ctx, this, true)
+    const caption = (left: number, cols: number, value: string, ink: string, bg: string,
+      { strong, centered, detail, small, progress }: Caption = {}) => {
       if (!graphical || w < 12 || cols < 2 || y >= end || y < this.pickerBottom) return false
       const lines = large && y + 1 < end ? 2 : 1
       const p = this.popup
@@ -278,13 +352,31 @@ export class DetailSidebar extends WorkspaceSurface {
         cols = Math.min(cols, p.left - left)
         if (cols < 2) return true
       }
-      const image = this.captions[used] ??= new WorkspaceGraphic(this._ctx, this, true)
-      used++
-      return image.draw(left, y, cols, lines, [ink, strong, centered, value].join("|"), (ctx, width, height) => {
+      const key = [ink, strong, centered, small, progress, detail && muted, detail, value].join("|")
+      return graphic().draw(left, y, cols, lines, key, (ctx, width, height) => {
+        if (progress) {
+          ctx.strokeStyle = ink
+          ctx.lineWidth = 2
+          ctx.beginPath()
+          ctx.arc(width / 2, height / 2, 5, 0, 2 * Math.PI)
+          ctx.globalAlpha = 0.3
+          ctx.stroke()
+          ctx.globalAlpha = 1
+          ctx.beginPath()
+          ctx.arc(width / 2, height / 2, 5, -Math.PI / 2, Math.PI / 4)
+          ctx.stroke()
+          return
+        }
         ctx.fillStyle = ink
-        ctx.font = popupFont(lines === 1 ? "detail" : "label", strong)
+        ctx.font = popupFont(lines === 1 || small || detail ? "detail" : "label", strong)
         if (centered) ctx.textAlign = "center"
-        ctx.fillText(fitGraphicText(ctx, value, width - 1), centered ? width / 2 : 0, height / 2)
+        ctx.fillText(fitGraphicText(ctx, value, width - 1), centered ? width / 2 : 0, detail && lines === 2 ? 10 : height / 2)
+        if (detail) {
+          const start = lines === 2 ? 0 : ctx.measureText(value).width + 8
+          ctx.font = font(12)
+          ctx.fillStyle = muted
+          if (width - start >= 12) ctx.fillText(fitGraphicText(ctx, detail, width - start - 1), start, lines === 2 ? 26 : height / 2)
+        }
       }, bg)
     }
     const header = (section: "projects" | "chats", overflow: boolean) => {
@@ -300,77 +392,115 @@ export class DetailSidebar extends WorkspaceSurface {
       const newProject = !!add && this.button(right - add, y, add, "addProject", lines)
       const name = projects ? t("Projects") : t("Chats")
       const title = newProject ? t("Open Folder") : !tool ? name : projects ? t("Hide Sidebar") : t("New Chat")
-      const more = overflow && w >= 14 ? 3 : 0
+      const more = overflow && w >= (this.grouped ? 22 : 14) ? 3 : 0
       if (open) fill(buf, x, y, titleWidth, lines, hover)
-      const ink = open || tool ? palette["header.foreground"] ?? theme.fg : palette["header.branch"] ?? theme.dim
-      const bg = open ? palette["sidebar.hoverBackground"] ?? theme.inputFocused : palette["sidebar.background"] ?? theme.panel
-      if (!caption(x + inset, titleWidth - inset - more, title, ink, bg, true)) {
+      const ink = open || tool ? foreground : muted
+      const bg = open ? hoverSurface : background
+      if (!caption(x + inset, titleWidth - inset - more, title, ink, bg, { strong: true })) {
         text(buf, x + inset, y, title, titleWidth - inset - more, open || tool ? normal : dim, open ? hover : base)
       }
       if (more) text(buf, right - add - 2, y, "…", 1, open ? accent : dim, open ? hover : base)
       if (add) {
         if (newProject) fill(buf, right - add, y, add, lines, hover)
-        const tint = newProject ? palette["sidebar.activeIcon"] ?? this.accent : palette["sidebar.icon"] ?? theme.fg
-        const surface = newProject ? palette["sidebar.hoverBackground"] ?? theme.inputFocused : palette["sidebar.background"] ?? theme.panel
-        if (!caption(right - add, add, "+", tint, surface, true, true)) {
+        const tint = newProject ? highlight : palette["sidebar.icon"] ?? theme.fg
+        const surface = newProject ? hoverSurface : background
+        if (!caption(right - add, add, "+", tint, surface, { strong: true, centered: true })) {
           text(buf, right - add + 1, y, "+", 1, newProject ? accent : icon, newProject ? hover : base, true)
         }
       }
       if (tool) fill(buf, right, y, side, lines, hover)
       const glyph = projects ? "×" : "+"
-      const toolInk = tool ? palette["sidebar.activeIcon"] ?? this.accent : palette["sidebar.icon"] ?? theme.fg
-      const toolBg = tool ? palette["sidebar.hoverBackground"] ?? theme.inputFocused : palette["sidebar.background"] ?? theme.panel
-      if (!caption(right, side, glyph, toolInk, toolBg, true, true)) {
+      const toolInk = tool ? highlight : palette["sidebar.icon"] ?? theme.fg
+      const toolBg = tool ? hoverSurface : background
+      if (!caption(right, side, glyph, toolInk, toolBg, { strong: true, centered: true })) {
         text(buf, right + Math.floor(side / 2), y, glyph, 1, tool ? accent : icon, tool ? hover : base, true)
       }
       y += step
     }
-    const markSize = large || (w >= 18 && this.projects.some(project => width(project.icon) > 2)) ? 4 : 2
+    const fullMark = large || (w >= 18 && this.projects.some(project => width(project.icon) > 2)) ? 4 : 2
+    const status = (left: number, symbol: string, surface: string) => {
+      if (!symbol) return
+      const progress = symbol === "●"
+      const tint = progress ? palette["sidebar.badge"] ?? theme.editorWarning : symbol === "!" ? theme.error : muted
+      if (!caption(left, 2, symbol, tint, surface, { strong: true, centered: true, progress })) {
+        text(buf, left, y, symbol, 2, color(tint), color(surface), true)
+      }
+    }
+    const corners = (top: boolean, bottom: boolean, rows: number, selection?: string) => {
+      if (!graphical || w < 16 || (!top && !bottom)) return
+      const pad = selection ? inset : 0
+      const surface = selection ?? groupSurface
+      for (const left of [x + pad, x + w - 1 - pad]) {
+        if (!this.unobstructed(left, y, 1, rows)) continue
+        const first = left === x + pad
+        graphic().draw(left, y, 1, rows, [surface, top, bottom, first].join("|"), (ctx, width, height) => {
+          roundedBox(ctx, first ? 0 : -width, top ? 0 : -height,
+            width * 2, height * (top && bottom ? 1 : 2), width, surface)
+        }, selection ? groupSurface : background)
+      }
+    }
     let slot = 0
     const row = (index: number, source: Recent | Chat | SavedChat, active: boolean, title: string, badge: string, badgeColor = dim) => {
       const project = "path" in source
-      const worker = this.tree[index]?.worker
-      const group = this.grouped && !worker && source instanceof Chat ? source.latestGroup : undefined
-      const action = project ? this.projectAction(source) : !worker && source instanceof Chat ? source : this.treeAction(this.tree[index]!)
-      const rows = large && y + 1 < end ? 2 : 1
-      const indent = this.grouped && w >= 12 ? (project ? 2 : worker && w >= 16 ? 6 : 4) : 0
+      const node = this.tree[index]
+      const worker = node?.worker
+      const group = worker ? undefined : node?.group
+      const action = project ? this.projectAction(source) : !worker && source instanceof Chat ? source : this.treeAction(node!)
+      const rows = (large || (this.grouped && roomy)) && y + 1 < end ? 2 : 1
+      const compact = this.grouped && w < 24
+      const markSize = compact && !project ? 2 : fullMark
+      const childIndent = (compact ? 3 : 4) + (worker && w >= 16 ? markSize : 0)
+      const indent = this.grouped && w >= 12 ? (project ? 2 : childIndent) : 0
+      const fold = group && indent ? 2 : 0
+      const endPad = !project && node && large ? 2 : inset
       if (indent && project) this.button(x, y, inset + indent, { projectPath: source.path, toggle: true }, rows)
-      if (indent && group && source instanceof Chat) this.button(x, y, inset + indent, { chat: source, group, fold: true }, rows)
+      if (fold && group && source instanceof Chat) this.button(x + w - fold - endPad, y, fold + endPad, { chat: source, group, fold: true }, rows)
       const add = project && this.grouped && w >= 16 ? 3 : 0
       const addHover = project && !!add && this.button(x + w - add, y, add, this.addTab(source), rows)
       const over = this.button(x, y, w - add, action, rows) || this.cursor === index
-      const bg = active ? selected : over ? hover : base
-      if (active || over) fill(buf, x, y, w, rows, bg)
-      const surface = active ? palette["chat.userBackground"] ?? theme.treeSelected
-        : over ? palette["sidebar.hoverBackground"] ?? theme.inputFocused : palette["sidebar.background"] ?? theme.panel
+      const current = node?.project.path === this.root
+      const selected = active && !(current && project)
+      const surface = selected ? selectedSurface : over ? hoverSurface : current ? groupSurface : background
+      const bg = color(surface)
+      if (current) {
+        fill(buf, x, y, w, rows, color(groupSurface))
+        corners(project, !this.tree[index + 1]?.chat, rows)
+      }
+      if (selected || over) {
+        const pad = current ? inset : 0
+        fill(buf, x + pad, y, w - 2 * pad, rows, bg)
+        if (large && current && selected) corners(true, true, rows, surface)
+      }
       if (indent && (project || group)) {
         const glyph = (project ? this.isExpanded(source.path) : !group?.folded) ? "▾" : "▸"
-        if (!caption(x, inset + indent, glyph, palette["header.branch"] ?? theme.dim, surface, true, true)) {
-          text(buf, x + inset, y, glyph, 1, over ? accent : dim, bg, true)
+        const left = project ? x + inset : x + w - fold - endPad
+        if (!caption(left, 2, glyph, over ? highlight : muted, surface, { strong: true, centered: true })) {
+          text(buf, left, y, glyph, 1, over ? accent : dim, bg, true)
         }
       }
       let start = inset + indent
       if (worker && w >= 8) {
-        const tint = worker.state === "failed" ? theme.error : worker.done ? theme.dim : palette["sidebar.badge"] ?? theme.ok
-        if (!caption(x + start, 2, worker.symbol, tint, surface, true, true)) {
-          text(buf, x + start, y, worker.symbol, 2, color(tint), bg, true)
-        }
+        status(x + start, worker.symbol, surface)
         start += 3
       } else if (w >= 8) {
+        if (indent && source instanceof Chat) status(x + start - 2, chatStatus(source), surface)
         const terminal = !project && !!source.terminal
         const provider = !project && !terminal ? usageIcon(source.providerId) : undefined
         const mark = project ? fit(label(source.icon), markSize) || "◇" : terminal ? ">_" : provider ? usageGlyphs[provider][0]!.trim() : "⚇"
         const tint = project ? projectColor(source.path, source.iconColor)
-          : provider ? usageInk(provider, palette["header.foreground"] ?? theme.fg, currentTheme().type === "light")
-          : terminal ? palette["sidebar.icon"] ?? theme.fg : palette["sidebar.activeIcon"] ?? this.accent
+          : provider ? usageInk(provider, foreground, currentTheme().type === "light")
+          : terminal ? palette["sidebar.icon"] ?? theme.fg : highlight
         const graphic = graphical ? this.marks[slot] ??= new WorkspaceGraphic(this._ctx, this, true) : undefined
         slot++
-        const key = project ? "project:" + source.icon : terminal ? "terminal" : provider ?? "custom"
-        const size = Math.round((rows === 2 ? 28 : 17) * (this.grouped && !project ? 0.7 : 1))
+        const initials = project && !source.icon && this.grouped
+        const key = initials ? "initials:" + title : project ? "project:" + source.icon : terminal ? "terminal" : provider ?? "custom"
+        const size = Math.min(markSize * 9 - 1, Math.round((rows === 2 ? 28 : 17) * (this.grouped && !project ? 0.7 : 1)))
         const painted = graphical && this.unobstructed(x + start, y, markSize, rows)
           ? graphic?.draw(x + start, y, markSize, rows, key + size + tint, (ctx, width, height) => {
-              if (project || terminal) drawProjectIcon(ctx, project ? source.icon : mark, tint, width / 2, height / 2, size)
-              else if (provider) usageLogo(ctx, provider, width / 2, height / 2, tint, size)
+              if (project || terminal) {
+                const symbol = initials ? projectInitials(title) : project ? source.icon : mark
+                drawProjectIcon(ctx, symbol, tint, width / 2, height / 2, size)
+              } else if (provider) usageLogo(ctx, provider, width / 2, height / 2, tint, size)
               else {
                 ctx.translate(width / 2, height / 2)
                 ctx.scale(size / 34, size / 34)
@@ -381,27 +511,32 @@ export class DetailSidebar extends WorkspaceSurface {
         if (!painted) text(buf, x + start + Math.floor((markSize - width(mark)) / 2), y, mark, markSize, color(tint), bg)
         start += markSize + 1
       }
-      const captionEnd = w - add
+      const captionEnd = w - add - fold
       const choosing = badge === t("Choosing")
-      if (choosing && captionEnd - start - inset < width(badge) + 4) badge = "?"
+      if (choosing && captionEnd - start - endPad < width(badge) + 4) badge = "?"
       const minTitle = add && !choosing ? Math.max(3, width(title)) : 3
-      const tail = badge && captionEnd - start - inset >= width(badge) + 1 + minTitle ? width(badge) + 1 : 0
-      const ink = active && over ? palette["sidebar.activeIcon"] ?? this.accent : palette["header.foreground"] ?? theme.fg
-      if (!caption(x + start, captionEnd - start - tail - inset, title, ink, surface, active)) {
-        text(buf, x + start, y, title, captionEnd - start - tail - inset, active && over ? accent : normal, bg, active)
+      const tail = badge && captionEnd - start - endPad >= width(badge) + 1 + minTitle ? width(badge) + 1 : 0
+      const ink = active && (over || worker) ? highlight : worker && !over ? muted : foreground
+      const room = captionEnd - start - tail - endPad
+      const locationRoom = rows === 2 ? room : room - width(title) - 1
+      const detail = project && this.grouped && locationRoom >= 4 ? projectLocation(source.path, locationRoom) : undefined
+      const strong = active || (project && this.grouped)
+      if (!caption(x + start, room, title, ink, surface, { strong, small: !!worker, detail })) {
+        const length = text(buf, x + start, y, title, room, color(ink), bg, strong)
+        if (detail) text(buf, x + start + (rows === 2 ? 0 : length + 1), y + rows - 1, detail, locationRoom, dim, bg)
       }
       if (tail) {
-        const badgeInk = project && !choosing ? palette["header.branch"] ?? theme.dim : source instanceof Chat && source.running
-          ? palette["sidebar.badge"] ?? theme.ok : palette["sidebar.activeIcon"] ?? this.accent
-        if (!caption(x + captionEnd - tail - inset, tail, badge, badgeInk, surface, false, true)) {
-          text(buf, x + captionEnd - tail + 1 - inset, y, badge, tail - 1, badgeColor, bg)
+        const badgeInk = project && !choosing ? muted : source instanceof Chat && source.running
+          ? palette["sidebar.badge"] ?? theme.ok : highlight
+        if (!caption(x + captionEnd - tail - endPad, tail, badge, badgeInk, surface, { centered: true })) {
+          text(buf, x + captionEnd - tail + 1 - endPad, y, badge, tail - 1, badgeColor, bg)
         }
       }
       if (add) {
-        if (addHover) fill(buf, x + captionEnd, y, add, rows, hover)
-        const tint = addHover ? palette["sidebar.activeIcon"] ?? this.accent : palette["sidebar.icon"] ?? theme.fg
-        const paint = addHover ? palette["sidebar.hoverBackground"] ?? theme.inputFocused : surface
-        if (!caption(x + captionEnd, add, "✎", tint, paint, true, true)) {
+        if (addHover) fill(buf, x + captionEnd, y, add - inset, rows, hover)
+        const tint = addHover ? highlight : palette["sidebar.icon"] ?? theme.fg
+        const paint = addHover ? hoverSurface : surface
+        if (!caption(x + captionEnd, add - inset, "✎", tint, paint, { strong: true, centered: true })) {
           text(buf, x + captionEnd + 1, y, "✎", 1, addHover ? accent : icon, addHover ? hover : bg, true)
         }
       }
@@ -414,15 +549,17 @@ export class DetailSidebar extends WorkspaceSurface {
       row(i, project, current, label(project.name), choosing ? t("Choosing") : count ? String(count) : "", choosing ? accent : dim)
     }
     const chatRow = (i: number, chat: Chat) => {
-      const status = chat.question ? t("Choosing") : this.others.includes(chat) ? (chat.running ? "◫ ●" : "◫") : chat.running ? "●" : ""
-      row(i, chat, chat === this.active, chat.sidebarTitle(), status, chat.running ? running : accent)
+      const split = this.others.includes(chat)
+      const busy = chat.running && (!this.grouped || w < 12)
+      const badge = chat.question ? t("Choosing") : split ? (busy ? "◫ ●" : "◫") : busy ? "●" : ""
+      row(i, chat, chat === this.active, chat.sidebarTitle(), badge, busy ? running : accent)
     }
     header("projects", this.grouped ? this.tree.length > space : n < this.totalProjects)
     if (this.grouped) {
       for (let i = this.first; i < this.tree.length && y < end; i++) {
         const { project, chat, worker } = this.tree[i]!
         if (!chat) projectRow(i, project)
-        else if (worker && chat instanceof Chat) row(i, chat, chat === this.active && chat.latestGroup?.selected === worker, worker.title, "")
+        else if (worker && chat instanceof Chat) row(i, chat, chat === this.active && this.selectedWorker === worker, label(worker.title), "")
         else if (chat instanceof Chat) chatRow(i, chat)
         else row(i, chat, false, label(chat.title), chat.choosing ? t("Choosing") : chat.active ? "✓" : "", accent)
       }
@@ -439,21 +576,19 @@ export class DetailSidebar extends WorkspaceSurface {
       text(buf, x + inset, y++, "─".repeat(w - 2 * inset), w, color(palette.border ?? theme.border), base)
       const add = this.button(x + w - 4, y, 4, "newMachine", machineStep)
       const all = this.button(x, y, w - 4, "machines", machineStep) || this.cursor === this.machineHeader
-      const background = palette["sidebar.background"] ?? theme.panel
-      const muted = palette["header.branch"] ?? theme.dim
-      const strong = palette["sidebar.activeIcon"] ?? this.accent
+      const strong = highlight
       const heading = t("Machines") + (this.machineCount < this.machines.length ? "  " + this.machines.length + " ▾" : "")
-      if (!caption(x + inset, w - 4 - inset, heading, all ? strong : muted, background, true)) {
+      if (!caption(x + inset, w - 4 - inset, heading, all ? strong : muted, background, { strong: true })) {
         text(buf, x + inset, y, heading, w - 4 - inset, all ? accent : dim, base, true)
       }
-      if (!caption(x + w - 4, 4, "+", add ? strong : muted, background, true, true)) {
+      if (!caption(x + w - 4, 4, "+", add ? strong : muted, background, { strong: true, centered: true })) {
         text(buf, x + w - 3, y, "+", 1, add ? accent : dim, base, true)
       }
       y += machineStep
       for (let i = 0; i < this.machineCount; i++, y += machineStep) {
         const machine = this.machines[i]!
         const over = this.button(x, y, w, { machine: machine.host }, machineStep) || this.cursor === this.machineHeader + i + 1
-        const surface = over ? palette["sidebar.hoverBackground"] ?? theme.inputFocused : background
+        const surface = over ? hoverSurface : background
         const bg = over ? hover : base
         if (over) fill(buf, x, y, w, machineStep, bg)
         const host = machine.host ? label(machine.host) : t("Local Machine")
@@ -463,10 +598,10 @@ export class DetailSidebar extends WorkspaceSurface {
         const status = machine.state === "disconnected" && over ? t("Reconnect") : machineStatus(machine)
         const tail = w - width(status) >= 12 ? width(status) + 1 : 0
         const room = w - tail - inset * 2 - 3
-        const ink = over ? strong : palette["header.foreground"] ?? theme.fg
-        if (!caption(x + inset, 2, glyph, tint, surface, true, true)) text(buf, x + inset, y, glyph, 2, color(tint), bg)
-        if (!caption(x + inset + 3, room, host, ink, surface, active)) text(buf, x + inset + 3, y, host, room, color(ink), bg, active)
-        if (tail && !caption(x + w - inset - tail, tail, status, over ? strong : muted, surface, false, true)) {
+        const ink = over ? strong : foreground
+        if (!caption(x + inset, 2, glyph, tint, surface, { strong: true, centered: true })) text(buf, x + inset, y, glyph, 2, color(tint), bg)
+        if (!caption(x + inset + 3, room, host, ink, surface, { strong: active })) text(buf, x + inset + 3, y, host, room, color(ink), bg, active)
+        if (tail && !caption(x + w - inset - tail, tail, status, over ? strong : muted, surface, { centered: true })) {
           text(buf, x + w - inset - tail + 1, y, status, tail - 1, over ? accent : dim, bg)
         }
       }
