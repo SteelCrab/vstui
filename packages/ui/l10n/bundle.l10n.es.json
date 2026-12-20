@@ -1,4 +1,7 @@
 {
+	"Add Agent": "Agregar agente",
+	"Close Agent": "Cerrar agente",
+	"Close this tab and all its agents and terminals?": "¿Cerrar esta pestaña y todos sus agentes y terminales?",
 	"Enter a goal or separate tasks with |.": "Escribe un objetivo o separa las tareas con |.",
 	"Use two to four tasks separated by |.": "Separa de dos a cuatro tareas con |.",
 	"Plan": "Plan",

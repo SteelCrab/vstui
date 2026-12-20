@@ -2,7 +2,6 @@
 
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import { fill, text, width } from "./draw"
-import { t } from "./l10n"
 import { color, currentTheme, theme } from "./theme"
 
 /** Rows of the panel with its title row. */
@@ -84,8 +83,8 @@ export class PanelView extends Renderable {
     const sessions = this.sessionStrip?.()
     this.sessionCount = sessions?.length ?? 0
     if (sessions) {
-      this.drawSessions(buf, this.height === 1 ? ">_" : active?.title ?? "", sessions)
       if (!sessions.length) return
+      this.drawSessions(buf, this.height === 1 ? ">_" : active?.title ?? "", sessions)
     } else {
       this.drawTabs(buf, active)
       if (this.width >= 4) buf.drawText("×", this.x + this.width - 2, this.y, color(theme.panelTitleInactive), bg)
@@ -122,17 +121,6 @@ export class PanelView extends Renderable {
     const button = (id: string, glyph: string, start: number, size: number) => {
       action(id, start, size)
       text(buf, this.x + start + Math.floor(size / 2), this.y, glyph, 1, id === "new" ? color(theme.accent) : ink, bg, true)
-    }
-    if (!sessions.length) {
-      const label = ">_ " + t("Terminal")
-      const name = this.width >= width(label) + 4 ? label : this.width >= 5 ? ">_" : ""
-      const size = name ? width(name) + 2 : 0
-      if (name) {
-        text(buf, this.x + 1, this.y, name, size - 2, ink, bg, true)
-        action("new", 0, size)
-      }
-      button("new", "+", size, Math.min(3, this.width - size))
-      return
     }
     if (this.width >= 4) buf.drawText(this.height === 1 ? "▴" : "−", this.x + this.width - 2, this.y, muted, bg)
     const available = this.width >= 4 ? this.width - 3 : this.width

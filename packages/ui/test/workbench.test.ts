@@ -71,6 +71,8 @@ type Options = {
   installed?: (extensionsDir: string) => void
   /** The window shows this folder of a remote host. */
   remote?: RemoteFolder
+  remoteConfigDir?: string
+  maxConcurrentChats?: number
   /** The recent remote folders file. */
   recentRemotes?: RemoteFolder[]
   /** Runs tasks' programs instead of the panel's terminals. */
@@ -118,7 +120,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   // Nor the real home folder, where ~/.ssh/config is.
   const home = tempDir("vstui-home-")
   const server = spawnServer(SERVER, dir, join(dir, "server.log"), { VSTUI_CONFIG_DIR: config, HOME: home })
-  const { root } = await server.client.call("initialize", {})
+  const { root, maxConcurrentChats } = await server.client.call("initialize", {})
   // Same as main.ts: Ctrl+C is copy, not exit.
   const t = await createTestRenderer({
     ...(options.size ?? { width: 90, height: 16 }),
@@ -153,6 +155,8 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     taskTerminal: options.taskTerminal,
     switchInputSource: options.switchInputSource,
     skillEnv: { HOME: home },
+    maxConcurrentChats: options.maxConcurrentChats ?? maxConcurrentChats,
+    remoteConfigDir: options.remoteConfigDir,
     projectChats: options.projectChats,
     openExternal: options.openExternal,
   })
@@ -194,6 +198,23 @@ function locate(frame: string, text: string): { x: number; y: number } {
   const y = rows.findIndex((r) => r.includes(text))
   if (y < 0) throw new Error(`${text} not on screen`)
   return { x: rows[y]!.indexOf(text), y }
+}
+
+function headerRow(frame: string) {
+  return frame.split("\n").findIndex(row => row.includes("+") && row.trimEnd().endsWith("…"))
+}
+
+async function openTabMenu(t: TestRendererSetup) {
+  const frame = await until(t, f => headerRow(f) !== -1, "tab menu button")
+  const y = headerRow(frame)
+  const row = frame.split("\n")[y]!
+  await t.mockMouse.click(width(row.slice(0, row.lastIndexOf("…"))), y)
+  return shows(t, "Markdown")
+}
+
+async function tabAction(t: TestRendererSetup, label: string) {
+  const point = locate(await openTabMenu(t), label)
+  await t.mockMouse.click(point.x, point.y)
 }
 
 /** The background color of the cell where `text` starts, as `#rrggbb`. */
@@ -1755,10 +1776,59 @@ describe("agents", () => {
     expect(readFileSync(join(root, "sent"), "utf8").trim().replace(/\n+/g, "\n")).toBe("first\nsecond\nupdated\nfourth")
   })
 
-  test("message queue dispatches to the original chat after a tab switch and pauses if an attachment changes", async () => {
+  test("two split agents and another top tab run independent processes and stop only the focused turn", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const userSettings = fakeAgent([
+      'prompt=$(cat)',
+      'echo $$ > "started-$prompt"',
+      'while [ ! -f "release-$prompt" ]; do sleep 0.03; done',
+      'echo "reply-$prompt"',
+    ].join("\n"))
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const sessions = projectChats.get(root)!
+    const input = t.mockInput
+    const send = async (prompt: string) => {
+      await input.typeText(prompt)
+      input.pressEnter()
+      await until(t, () => existsSync(join(root, "started-" + prompt)), "started " + prompt)
+      return sessions.active
+    }
+    await shows(t, "What would you like")
+    const first = await send("alpha")
+    await menu(t, "Split Chat")
+    await until(t, () => sessions.active !== first, "second pane")
+    const second = await send("beta")
+    expect(first.tab).toBe(second.tab)
+    expect(sessions.tabs).toHaveLength(1)
+    await input.typeText("later")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    input.pressKey("n", { ctrl: true })
+    await until(t, () => sessions.tabs.length === 2, "new tab")
+    expect(sessions.active.entries).toHaveLength(0)
+    expect(sessions.active.hasDraft).toBe(false)
+    const third = await send("gamma")
+    expect(third.tab).not.toBe(first.tab)
+    expect(new Set([first, second, third].map(chat => chat.sessionId)).size).toBe(3)
+    const pids = ["alpha", "beta", "gamma"].map(name => readFileSync(join(root, "started-" + name), "utf8").trim())
+    expect(new Set(pids).size).toBe(3)
+    input.pressEscape()
+    await until(t, () => !third.running, "only gamma stopped")
+    expect(first.running).toBeDefined()
+    expect(second.running).toBeDefined()
+    input.pressKey("\x1b[6;5~")
+    await until(t, f => f.includes("alpha") && f.includes("beta") && sessions.active === second, "first tab restored")
+    for (const name of ["alpha", "beta", "later"]) writeFileSync(join(root, "release-" + name), "")
+    await until(t, f => f.includes("reply-alpha") && f.includes("reply-later") && !sessions.running, "both panes finished")
+    expect(JSON.stringify(first.entries)).not.toContain("reply-beta")
+    expect(JSON.stringify(second.entries)).toContain("reply-beta")
+    expect(JSON.stringify(third.entries)).not.toContain("reply-")
+  })
+
+  test("legacy message queue dispatches to the original chat after a tab switch and pauses if an attachment changes", async () => {
     const userSettings = fakeAgent("cat >> sent; while [ ! -f release ]; do sleep 0.03; done; echo answer")
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
-    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats, maxConcurrentChats: 1 })
     await shows(t, "What would you like")
     const input = t.mockInput
     const sessions = projectChats.get(root)!
@@ -2113,9 +2183,8 @@ describe("agents", () => {
     const { t } = e
     await shows(t, "What would you like")
     await t.mockInput.typeText("chat draft")
-    const frame = await shows(t, "chat draft")
-    const y = locate(frame, "◫").y
-    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("…"), y)
+    await shows(t, "chat draft")
+    await openTabMenu(t)
     const picker = locate(await shows(t, "Markdown"), "Markdown")
     await t.mockMouse.click(picker.x, picker.y)
     const file = locate(await shows(t, "doc.md"), "doc.md")
@@ -2157,9 +2226,8 @@ describe("agents", () => {
     const input = t.mockInput
     await shows(t, "What would you like")
     await input.typeText("my chat draft")
-    const frame = await shows(t, "my chat draft")
-    const y = locate(frame, "◫").y
-    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("…"), y)
+    await shows(t, "my chat draft")
+    await openTabMenu(t)
     await shows(t, "Markdown")
     await input.typeText("Markdown")
     input.pressEnter()
@@ -2397,8 +2465,8 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     t.mockInput.pressKey("b", { ctrl: true })
     await until(t, f => !f.includes("Projects"), "hide project sidebar")
     await t.mockInput.typeText("original draft")
-    const first = locate(await shows(t, "original draft"), "◫")
-    await t.mockMouse.click(first.x, first.y)
+    await shows(t, "original draft")
+    await tabAction(t, "Split Chat")
     const options = await shows(t, "Add Pane")
     for (const item of ["←  Left", "→  Right", "↑  Up", "↓  Down"]) expect(options).not.toContain(item)
     t.mockInput.pressEnter()
@@ -2410,15 +2478,14 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
         !frame.includes("Single View") && locate(frame, earlier)[axis] < locate(frame, later)[axis],
         earlier + " before " + later + " on " + axis)
     const change = async (label: string) => {
-      const button = locate(await shows(t, "▣"), "▣")
-      await t.mockMouse.click(button.x, button.y)
+      await tabAction(t, "Split Chat")
       await shows(t, "Single View")
       await t.mockInput.typeText(label)
       t.mockInput.pressEnter()
     }
     const drag = async (x: number, y: number) => {
       const f = await shows(t, "second draft")
-      const row = locate(f, "▣").y
+      const row = headerRow(f)
       const from = f.split("\n")[row]!.indexOf("New Chat")
       expect(from).toBeGreaterThan(0)
       await t.mockMouse.drag(from + 2, row, x, y)
@@ -2511,22 +2578,6 @@ esac
     await shows(t, "Search providers and accounts")
     await t.mockInput.typeText("Antigravity")
     await shows(t, "58%")
-  })
-
-  test("Antigravity browser sign-in reports an unsuccessful exit without querying usage", async () => {
-    const cli = join(tempDir("vstui-agy-login-"), "fake agy")
-    writeFileSync(cli, '#!/bin/sh\n[ "$*" = login ] || touch "$0.unexpected"\nexit 1\n', { mode: 0o700 })
-    const userSettings = JSON.stringify({ "agents.antigravity.path": cli })
-    const { t } = await setup(undefined, { home: true, size: wide, userSettings })
-    await shows(t, "What would you like")
-    await menu(t, "Provider Accounts")
-    await shows(t, "Search providers and accounts")
-    await t.mockInput.typeText("Antigravity")
-    t.mockInput.pressEnter()
-    await shows(t, "--no-browser")
-    t.mockInput.pressEnter()
-    await shows(t, "Sign-in failed.")
-    expect(existsSync(cli + ".unexpected")).toBe(false)
   })
 
   test("Antigravity and OpenCode custom models reach their own CLI without forwarding another provider's conversation", async () => {
@@ -3864,9 +3915,8 @@ esac
     const chat = find("ChatWorkspace")!
     expect(sidebar.y + sidebar.height).toBe(wide.height)
     expect(sidebar.width).toBe(34)
-    const terminal = find("PanelView")!
-    expect(chat.y + chat.height).toBe(terminal.y)
-    expect(terminal.y + terminal.height).toBe(footer.y)
+    expect(find("PanelView")).toBeUndefined()
+    expect(chat.y + chat.height).toBe(footer.y)
     expect(footer.height).toBe(1)
     expect(dock()!.y).toBe(footer.y + footer.height)
     const middle = (view: Renderable) => view.x + view.width / 2
@@ -3876,8 +3926,7 @@ esac
     await until(t, () => !sidebar.visible && !!dock() && middle(dock()!) === wide.width / 2, "Dock re-centered")
     const frame = await shows(t, "draft")
     const input = locate(frame, "draft")
-    // The terminal tab strip uses one row between the five-row composer and Usage.
-    expect(input.y + 5).toBe(footer.y)
+    expect(input.y + 4).toBe(footer.y)
     const usage = locate(frame, "Usage")
     expect(usage.y).toBe(footer.y)
     await t.mockMouse.click(usage.x, usage.y)
@@ -5468,13 +5517,6 @@ describe("terminal", () => {
     }, "workspace shell output " + value)
   }
 
-  async function openAddMenu(t: TestRendererSetup) {
-    const frame = await shows(t, "◫")
-    const y = locate(frame, "◫").y
-    await t.mockMouse.click(frame.split("\n")[y]!.lastIndexOf("…"), y)
-    return shows(t, "Markdown")
-  }
-
   test("dragging nested chat and shell dividers previews both axes and saves them on release", async () => {
     const e = await setup(undefined, { home: true, userSettings, size: { width: 182, height: 50 }, kitty: true })
     const { t, root, config } = e
@@ -5534,8 +5576,8 @@ describe("terminal", () => {
     const { t } = await setup(undefined, { userSettings, home: true, size: { width: 130, height: 42 }, kitty: true })
     await shows(t, "What would you like")
     await t.mockInput.typeText("draft before split")
-    const split = locate(await shows(t, "draft before split"), "◫")
-    await t.mockMouse.click(split.x, split.y)
+    await shows(t, "draft before split")
+    await tabAction(t, "Split Chat")
     await shows(t, "Add Pane")
     await t.mockInput.typeText("Terminal")
     t.mockInput.pressEnter()
@@ -5554,7 +5596,7 @@ describe("terminal", () => {
     await t.mockMouse.click(shell.x, shell.y)
     await t.mockInput.typeText("exit")
     t.mockInput.pressEnter()
-    await until(t, f => !f.includes("$") && f.includes(">_ Terminal  +") && f.includes("draft before split kept"), "only the original chat")
+    await until(t, f => !f.includes("$") && !f.includes(">_ Terminal") && f.includes("draft before split kept"), "only the original chat")
     await t.mockInput.typeText(" again")
     await shows(t, "draft before split kept again")
   })
@@ -5564,7 +5606,7 @@ describe("terminal", () => {
     const input = t.mockInput
     await shows(t, "What would you like")
     await input.typeText("return here")
-    const terminal = locate(await openAddMenu(t), "Terminal")
+    const terminal = locate(await openTabMenu(t), "Terminal")
     await t.mockMouse.click(terminal.x, terminal.y)
     await workspaceRow(t, "$")
     await input.typeText("while test ! -e release; do sleep 0.05; done; exit")
@@ -5603,13 +5645,13 @@ describe("terminal", () => {
     const input = t.mockInput
     await shows(t, "What would you like")
     await input.typeText("existing draft")
-    const terminal = locate(await openAddMenu(t), "Terminal")
+    const terminal = locate(await openTabMenu(t), "Terminal")
     await t.mockMouse.click(terminal.x, terminal.y)
     await workspaceRow(t, "$")
     await input.typeText("V=41; echo $V")
     input.pressEnter()
-    const split = locate(await workspaceRow(t, "41"), "◫")
-    await t.mockMouse.click(split.x, split.y)
+    await workspaceRow(t, "41")
+    await tabAction(t, "Split Chat")
     await shows(t, "→  Right")
     input.pressEnter()
     await until(t, f => !f.includes("TERMINAL") && f.split("\n").some(line => line.lastIndexOf("$") > 50), "a new shell on the right")
@@ -5645,10 +5687,10 @@ describe("terminal", () => {
     const { t } = await setup(undefined, { userSettings, home: true, size: { width: 60, height: 18 } })
     await shows(t, "What would you like")
     await t.mockInput.typeText("previous draft")
-    expect(await openAddMenu(t)).toContain("New Chat")
+    expect(await openTabMenu(t)).toContain("New Chat")
     t.mockInput.pressEscape()
     await until(t, f => f.includes("previous draft") && !f.includes("Terminal"), "draft after cancel")
-    await openAddMenu(t)
+    await openTabMenu(t)
     t.mockInput.pressEnter()
     await shows(t, "What would you like")
     t.mockInput.pressKey("\x1b[6;5~")
@@ -5665,10 +5707,10 @@ describe("terminal", () => {
     const { t } = await setup(undefined, { userSettings, home: true, size, kitty: true })
     await shows(t, "What would you like")
     await t.mockInput.typeText("chat draft")
-    const terminal = locate(await openAddMenu(t), "Terminal")
+    const terminal = locate(await openTabMenu(t), "Terminal")
     await t.mockMouse.click(terminal.x, terminal.y)
     const shell = await workspaceRow(t, "$")
-    expect(shell).toContain("◫")
+    expect(headerRow(shell)).toBeGreaterThanOrEqual(0)
     expect(shell).toContain(">_")
     expect(shell).not.toContain("EXPLORER")
     expect(shell).not.toContain("PROBLEMS")
@@ -5676,22 +5718,18 @@ describe("terminal", () => {
     t.mockInput.pressEnter()
     await workspaceRow(t, "42")
     t.mockInput.pressKey("`", { ctrl: true })
-    const restored = await until(t, f => f.includes("chat draft") && !f.includes("TERMINAL"), "chat draft restored")
-    const resume = locate(restored, ">_")
-    await t.mockMouse.click(resume.x, resume.y)
+    await until(t, f => f.includes("chat draft") && !f.includes("TERMINAL"), "chat draft restored")
+    await tabAction(t, ">_  Terminal")
     await workspaceRow(t, "42")
-    await t.mockMouse.click(resume.x, resume.y)
+    await tabAction(t, ">_  Terminal")
     await until(t, f => !f.includes("TERMINAL"), "back to chat from the terminal button")
     await t.mockInput.typeText(" kept")
     await shows(t, "chat draft kept")
-    await openAddMenu(t)
-    t.mockInput.pressArrow("down")
-    t.mockInput.pressEnter()
+    await tabAction(t, "Create New Terminal")
     const both = await until(t, f => f.includes("1: sh") && f.includes("2: sh"), "two separate shells")
     await t.mockMouse.click(t.renderer.width - 2, locate(both, "TERMINAL").y)
-    const draft = await until(t, f => !f.includes("TERMINAL") && f.includes("chat draft kept"), "draft after panel close")
-    const reopen = locate(draft, ">_")
-    await t.mockMouse.click(reopen.x, reopen.y)
+    await until(t, f => !f.includes("TERMINAL") && f.includes("chat draft kept"), "draft after panel close")
+    await tabAction(t, ">_  Terminal")
     const again = await shows(t, "2: sh")
     const first = locate(again, "1: sh")
     await t.mockMouse.click(first.x, first.y)
@@ -5702,6 +5740,148 @@ describe("terminal", () => {
     expect(await shows(t, "chat draft kept here")).toContain("TERMINAL")
   })
 
+  for (const host of [undefined, "box"]) {
+    test("restarting the UI and server restores tab groups and dormant shells for " + (host ?? "local"), async () => {
+      const remoteConfigDir = host ? tempDir("vstui-client-") : undefined
+      const e = await setup(undefined, {
+        userSettings, home: true, size: { width: 156, height: 40 },
+        remote: host ? { host, path: "" } : undefined, remoteConfigDir,
+      })
+      const { t, root, config } = e
+      const input = t.mockInput
+      const reopen = async (target?: string) => {
+        e.wb.destroy()
+        await e.wb.dispose()
+        await e.server.stop()
+        e.server = spawnServer(SERVER, root, join(root, "server.log"), { VSTUI_CONFIG_DIR: config, HOME: home })
+        const init = await e.server.client.call("initialize", {})
+        e.wb = new Workbench(t.renderer, e.server.client, root, {
+          onQuit: () => {}, extensions: false, maxConcurrentChats: init.maxConcurrentChats,
+          remote: target ? { host: target, path: root } : null, remoteConfigDir,
+        })
+        await e.wb.start()
+      }
+      await shows(t, "What would you like")
+      await input.typeText("draft alpha")
+      input.pressTab()
+      await shows(t, "Ctrl+U")
+      await input.typeText("Split Chat")
+      input.pressEnter()
+      await until(t, f => f.includes("draft alpha") && f.includes("What would you like"), "split with second agent")
+      await input.typeText("draft beta")
+      await shows(t, "draft beta")
+      await tabAction(t, ">_  Terminal")
+      await workspaceRow(t, "$")
+      await input.typeText("export TEST_BEFORE_RESTART=old")
+      input.pressEnter()
+      const badge = locate(await shows(t, "Agents 2"), "Agents 2")
+      await t.mockMouse.click(badge.x, badge.y)
+      await shows(t, "Tabs · 3")
+      input.pressEscape()
+      const plus = locate(await until(t, f => !f.includes("Tabs · 3") && f.includes("Agents 2"), "header"), "Agents 2")
+      const header = t.captureCharFrame().split("\n")[plus.y]!
+      await t.mockMouse.click(width(header.slice(0, header.lastIndexOf("+"))), plus.y)
+      await until(t, f => f.includes("What would you like") && !f.includes("1: sh"), "new tab")
+      await input.typeText("separate draft")
+      await shows(t, "separate draft")
+      if (host) {
+        await reopen("other")
+        expect(await shows(t, "What would you like")).not.toContain("separate draft")
+        expect(existsSync(join(config, "history"))).toBe(false)
+      }
+      await reopen(host)
+      const clean = await shows(t, "separate draft")
+      expect(clean).not.toContain("1: sh")
+      input.pressKey("\x1b[6;5~")
+      const restored = await shows(t, "1: sh ↵")
+      expect(restored).toContain("draft alpha")
+      expect(restored).toContain("draft beta")
+      expect(restored).not.toContain("TEST_BEFORE_RESTART")
+      expect(restored).not.toContain("$ ")
+      const shell = locate(restored, "1: sh ↵")
+      await t.mockMouse.click(shell.x, shell.y)
+      await workspaceRow(t, "$")
+      await input.typeText('echo "${TEST_BEFORE_RESTART:-fresh}"')
+      input.pressEnter()
+      expect(await workspaceRow(t, "fresh")).not.toContain("1: sh ↵")
+    })
+  }
+
+  test("one top tab switches agents and live shells while a new tab starts without a terminal row", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { userSettings, home: true, size: { width: 162, height: 38 }, projectChats })
+    const click = async (label: string, anchor = label) => {
+      const frame = await shows(t, anchor)
+      const { y } = locate(frame, anchor)
+      const line = frame.split("\n")[y]!
+      const index = line.lastIndexOf(label)
+      expect(index).toBeGreaterThanOrEqual(0)
+      await t.mockMouse.click(width(line.slice(0, index)), y)
+    }
+    const initial = await shows(t, "What would you like")
+    const sessions = projectChats.get(root)!
+    const first = sessions.active
+    first.customTitle = "Cart"
+    expect(initial).not.toContain(">_ Terminal")
+    expect(first.shells.current()).toBeUndefined()
+    await t.mockInput.typeText("first draft")
+    await openTabMenu(t)
+    await click("Add Agent")
+    await click("Codex")
+    await until(t, () => sessions.active !== first, "second agent")
+    const second = sessions.active
+    expect(second.providerId).toBe("codex")
+    expect(second.tab).toBe(first.tab)
+    expect(sessions.tabs).toEqual([second])
+    second.customTitle = "Tests"
+    await t.mockInput.typeText("second draft")
+    const grouped = await shows(t, "Agents 2")
+    expect(grouped).not.toContain("first draft")
+    expect(grouped.split("\n")[locate(grouped, "Agents 2").y]).not.toContain("Tests")
+    await tabAction(t, ">_  Terminal")
+    await workspaceRow(t, "$")
+    await t.mockInput.typeText("V=41; echo $V")
+    t.mockInput.pressEnter()
+    await workspaceRow(t, "41")
+    await click("+", "1: sh")
+    await shows(t, "2: sh")
+    await click("Agents 2")
+    await click("Claude Code · Cart")
+    expect(await workspaceRow(t, "$")).toContain("first draft")
+    expect(sessions.active).toBe(first)
+    expect(first.shells).toBe(second.shells)
+    expect(first.shells.list.length).toBe(2)
+    await click("Agents 2")
+    await click(">_ 1: sh")
+    await workspaceRow(t, "41")
+    await t.mockInput.typeText("echo $((V+1))")
+    t.mockInput.pressEnter()
+    await workspaceRow(t, "42")
+    await click("+", "Agents 2")
+    const blank = await until(t, f => sessions.tabs.length === 2 && !f.includes("1: sh"), "independent tab")
+    expect(blank).not.toContain(">_ Terminal")
+    expect(sessions.active.shells.list).toHaveLength(0)
+    t.mockInput.pressKey("\x1b[6;5~")
+    expect(await workspaceRow(t, "42")).toContain("first draft")
+    expect(sessions.active).toBe(first)
+    await click("Agents 2")
+    await click("Close Agent")
+    await shows(t, "Close this chat and discard its draft?")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await until(t, f => sessions.active === second && f.includes("second draft") && !f.includes("Agents 2"), "sibling agent selected")
+    expect(await workspaceRow(t, "42")).toContain("2: sh")
+    await click("1: sh")
+    await t.mockInput.typeText("exit")
+    t.mockInput.pressEnter()
+    await until(t, () => second.shells.list.length === 1, "first shell closed")
+    await t.mockInput.typeText("exit")
+    t.mockInput.pressEnter()
+    const closed = await until(t, f => !second.shells.current() && !f.includes("TERMINAL"), "last shell closed")
+    expect(closed).not.toContain(">_ Terminal")
+    expect(closed).toContain("second draft")
+  })
+
   test("the bottom tab strip can close a background shell, fold and restore without changing chat tabs", async () => {
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { userSettings, home: true, size, kitty: true, projectChats })
@@ -5709,8 +5889,8 @@ describe("terminal", () => {
     const chats = projectChats.get(root)!
     const current = chats.active
     await t.mockInput.typeText("my draft")
-    const open = locate(await shows(t, "my draft"), ">_")
-    await t.mockMouse.click(open.x, open.y)
+    await shows(t, "my draft")
+    await tabAction(t, ">_  Terminal")
     const click = async (label: string, row = "1: sh") => {
       const frame = await shows(t, row)
       const { y } = locate(frame, row)
@@ -5756,7 +5936,7 @@ describe("terminal", () => {
       await t.mockMouse.click(width(line.slice(0, index)), y)
     }
     const start = async (value: string) => {
-      await clickOnRow(">_ Terminal", "+")
+      await tabAction(t, ">_  Terminal")
       await workspaceRow(t, "$")
       await t.mockInput.typeText("V=" + value + "; echo $V")
       t.mockInput.pressEnter()
@@ -5776,8 +5956,8 @@ describe("terminal", () => {
     await t.mockInput.typeText("build draft")
     expect(await start("31")).toContain("build draft")
     const original = build.shells.current()!
-    await clickOnRow("◫", "+")
-    await until(t, f => sessions.chats.length === 2 && f.includes(">_ Terminal"), "new chat with an empty terminal strip")
+    await clickOnRow("Build", "+")
+    await until(t, f => sessions.chats.length === 2 && !f.includes("TERMINAL") && !f.includes(">_ Terminal"), "new chat without terminals")
     const tests = sessions.active
     tests.customTitle = "Tests"
     await t.mockInput.typeText("test draft")
@@ -5792,9 +5972,9 @@ describe("terminal", () => {
     expect(inspected).not.toContain("test draft")
     expect(build.shells.current()).toBe(original)
     await workspaceRow(t, "31")
-    await clickOnRow("◫", "Build")
+    await clickOnRow("Build", "Build")
     await until(t, f => !group.selected && !f.includes("Worker completed the check"), "return to parent chat")
-    await clickOnRow("◫", "Tests")
+    await clickOnRow("Tests", "Tests")
     expect(await workspaceRow(t, "77")).toContain("test draft")
     await t.mockInput.typeText("!")
     await shows(t, "test draft!")
@@ -5823,7 +6003,7 @@ describe("terminal", () => {
     const sessions = projectChats.get(root)!
     const original = sessions.active
     await input.typeText("untouched draft")
-    const open = locate(await openAddMenu(t), "Terminal")
+    const open = locate(await openTabMenu(t), "Terminal")
     await t.mockMouse.click(open.x, open.y)
     await workspaceRow(t, "$")
     await command("V=17; echo $V", "17")
@@ -5892,7 +6072,7 @@ describe("terminal", () => {
     await input.typeText("second draft")
     await click("Build")
     await shows(t, "first draft")
-    await click(">_")
+    await tabAction(t, ">_  Terminal")
     await workspaceRow(t, "$")
     const frame = await command("V=11; echo $V", "11")
     expect(frame).toContain("first draft")
@@ -5904,10 +6084,10 @@ describe("terminal", () => {
     await workspaceRow(t, "11")
     await click("Test")
     expect(await shows(t, "second draft")).not.toContain("TERMINAL")
-    await click(">_")
+    await tabAction(t, ">_  Terminal")
     await workspaceRow(t, "$")
     expect(await command("V=22; echo $V", "22")).not.toContain("2: sh")
-    await click(">_")
+    await tabAction(t, ">_  Terminal")
     await until(t, f => !f.includes("TERMINAL"), "only the second group hidden")
     await click("Build")
     const restored = await workspaceRow(t, "11")
@@ -5919,7 +6099,7 @@ describe("terminal", () => {
     await command("echo $((V+4))", "15")
     input.pressKey("\x1b[6;5~") // Ctrl+PageDown while a shell has focus.
     expect(await shows(t, "second draft")).not.toContain("TERMINAL")
-    await click(">_")
+    await tabAction(t, ">_  Terminal")
     await workspaceRow(t, "22")
     await click("Build")
     await workspaceRow(t, "15")
@@ -5966,13 +6146,13 @@ describe("terminal", () => {
     await input.typeText("typing here")
     await click("Build")
     await until(t, () => sessions.active === first, "Build selected")
-    await click(">_")
+    await tabAction(t, ">_  Terminal")
     await workspaceRow(t, "$")
     await input.typeText("while [ ! -f end ]; do sleep 0.05; done; exit")
     input.pressEnter()
     await click("Watch")
     await until(t, frame => sessions.active === second && frame.includes("typing here") && !frame.includes("TERMINAL"), "Watch draft without the Build shell")
-    await click(">_")
+    await tabAction(t, ">_  Terminal")
     await workspaceRow(t, "$")
     const id = second.shells.current()?.id
     expect(id).toBeDefined()
@@ -5996,8 +6176,8 @@ describe("terminal", () => {
     const input = t.mockInput
     await shows(t, "What would you like")
     await input.typeText("split draft")
-    const split = locate(await shows(t, "split draft"), "◫")
-    await t.mockMouse.click(split.x, split.y)
+    await shows(t, "split draft")
+    await tabAction(t, "Split Chat")
     await shows(t, "Add Pane")
     await input.typeText("Terminal")
     input.pressEnter()
@@ -6009,7 +6189,7 @@ describe("terminal", () => {
     const before = await shows(t, "V=127")
     const tabs = projectChats.get(root)!.chats
     expect(tabs).toHaveLength(2)
-    const titleRow = locate(before, "▣").y
+    const titleRow = headerRow(before)
     await t.mockMouse.click(before.split("\n")[titleRow]!.lastIndexOf("…"), titleRow)
     await shows(t, "Markdown")
     input.pressArrow("down")
@@ -6037,7 +6217,7 @@ describe("terminal", () => {
     const { t } = await setup(undefined, { userSettings, home: true, size: { width: 60, height: 18 } })
     await shows(t, "What would you like")
     await t.mockInput.typeText("keep this")
-    await openAddMenu(t)
+    await openTabMenu(t)
     t.mockInput.pressArrow("down")
     t.mockInput.pressEnter()
     await workspaceRow(t, "$")

@@ -50,13 +50,32 @@ const petMarks = {
   puppy: mascotIcon(puppyFrame("wag", 0).sprite),
 }
 
+/** Agents in one workspace tab share live terminals, never their prompts or turns. */
+class WorkspaceTab {
+  readonly shells = new TerminalModel()
+  restoredShells: string[] = []
+  restoredIndex = 0
+  shellsVisible = false
+
+  constructor(public selectedId: string) {}
+
+  removeRestoredShell(index: number): string | undefined {
+    const [name] = this.restoredShells.splice(index, 1)
+    if (index < this.restoredIndex) this.restoredIndex--
+    this.restoredIndex = Math.max(0, Math.min(this.restoredIndex, this.restoredShells.length - 1))
+    return name
+  }
+}
+
 export class Chat extends AgentsModel {
   override readonly input = new ChatInput()
   /** A terminal tab keeps only a live process id. A restored slot starts empty. */
-  terminal?: { id?: number }
-  /** Runtime only. Switching chat tabs keeps each shell group and its selected PTY. */
-  readonly shells = new TerminalModel()
-  shellsVisible = false
+  terminal?: { id?: number; owner?: WorkspaceTab }
+  tab: WorkspaceTab
+  get workspaceTab() { return this.terminal?.owner ?? this.tab }
+  get shells() { return this.workspaceTab.shells }
+  get shellsVisible() { return this.workspaceTab.shellsVisible }
+  set shellsVisible(visible: boolean) { this.workspaceTab.shellsVisible = visible }
   accountId?: string
   accountLabel?: string
   customTitle?: string
@@ -76,6 +95,7 @@ export class Chat extends AgentsModel {
   constructor(readonly id: number, public providerId: string, readonly layoutId: string = crypto.randomUUID()) {
     super()
     this.sessionId = id
+    this.tab = new WorkspaceTab(layoutId)
   }
 
   get hasDraft(): boolean {
@@ -152,8 +172,44 @@ export class Conversations {
   messageOrder = 0
   private custom: string[] = []
   private preferred = "claude"
-  active = new Chat(this.nextId++, this.preferred)
-  readonly chats = [this.active]
+  private current = new Chat(this.nextId++, this.preferred)
+  readonly chats = [this.current]
+
+  get defaultProvider(): string { return this.preferred }
+  get active(): Chat { return this.current }
+  set active(chat: Chat) {
+    this.current = chat
+    chat.tab.selectedId = chat.layoutId
+  }
+
+  get tabs(): Chat[] {
+    return this.chats.filter(chat => !chat.terminal && chat.tab.selectedId === chat.layoutId)
+  }
+
+  members(chat: Chat): Chat[] {
+    return this.chats.filter(other => other.tab === chat.workspaceTab)
+  }
+
+  terminalPanes(chat: Chat): Chat[] {
+    return this.chats.filter(other => other.terminal?.owner === chat.workspaceTab)
+  }
+
+  moveTab(chat: Chat, target: Chat): void {
+    if (chat.tab === target.tab) return
+    const members = this.chats.filter(other => other.workspaceTab === chat.tab)
+    const rest = this.chats.filter(other => other.workspaceTab !== chat.tab)
+    const after = this.chats.indexOf(chat) < this.chats.indexOf(target)
+    const index = after ? rest.findLastIndex(other => other.workspaceTab === target.tab) + 1
+      : rest.findIndex(other => other.workspaceTab === target.tab)
+    rest.splice(index, 0, ...members)
+    this.chats.splice(0, this.chats.length, ...rest)
+  }
+
+  maxConcurrentChats = 1
+
+  busy(chat: Chat): boolean {
+    return !!chat.running || this.chats.filter(other => other.running).length >= this.maxConcurrentChats
+  }
 
   get running(): Chat | undefined {
     return this.chats.find((c) => c.running)
@@ -178,20 +234,38 @@ export class Conversations {
     return accountLabel ? name + " · " + accountLabel : name
   }
 
-  start(provider = this.active.providerId, account?: { id: string; label: string }, force = false): void {
-    if (force || this.active.terminal || this.active.hasContent) {
-      // Keep at most 32 conversations in memory. Never drop an unfinished draft.
-      const oldest = this.chats.at(-1)
-      if (this.chats.length >= 32) {
-        if (oldest?.running || oldest?.question || oldest?.hasDraft || oldest?.terminal?.id !== undefined || oldest?.shells.current()) {
-          throw new Error(t("Finish the oldest chat before starting another."))
-        }
-        this.chats.pop()
+  private insert(provider: string, tab?: WorkspaceTab, terminal?: Chat["terminal"]): void {
+    if (this.chats.length >= 32) {
+      const oldest = this.chats.at(-1)!
+      if (oldest === this.active || oldest.tab === tab || oldest.tab.restoredShells.length || oldest.running || oldest.question || oldest.hasDraft ||
+          oldest.terminal?.id !== undefined || oldest.shells.current() || this.members(oldest).length > 1 || this.terminalPanes(oldest).length) {
+        throw new Error(t("Finish the oldest chat before starting another."))
       }
-      this.active = new Chat(this.nextId++, provider)
-      this.chats.unshift(this.active)
+      this.chats.pop()
     }
+    const agent = new Chat(this.nextId++, provider)
+    if (terminal) agent.terminal = terminal
+    else if (tab) agent.tab = tab
+    const index = tab ? this.chats.findLastIndex(chat => chat.workspaceTab === tab) + 1 : 0
+    this.chats.splice(index, 0, agent)
+    this.active = agent
+  }
+
+  start(provider = this.active.providerId, account?: { id: string; label: string }, force = false): void {
+    if (force || this.active.terminal || this.active.hasContent) this.insert(provider)
     this.assignProvider(provider, account)
+  }
+
+  addAgent(provider: string, account?: { id: string; label: string }): void {
+    if (this.active.terminal && !this.active.terminal.owner) return
+    this.insert(provider, this.active.workspaceTab)
+    this.assignProvider(provider, account)
+  }
+
+  addTerminalPane(id: number): void {
+    const previous = this.active
+    const owner = previous.terminal ? previous.terminal.owner : previous.tab
+    this.insert(previous.providerId, owner, { id, owner })
   }
 
   /** Keep the visible conversation, but a different CLI or account gets
@@ -230,10 +304,15 @@ export class Conversations {
   restore(tabs: Readonly<SavedLayout["tabs"]>, active: string,
     accountFor: (provider: string) => { id: string; label: string } | undefined): void {
     const byId = new Map(this.chats.map(chat => [chat.layoutId, chat]))
+    const liveOwners = new Set<WorkspaceTab>()
+    for (const chat of this.chats) {
+      if (chat.shells.current()) liveOwners.add(chat.tab)
+      if (chat.terminal?.id !== undefined && chat.terminal.owner) liveOwners.add(chat.terminal.owner)
+    }
     const restored = tabs.map(({ id, provider, terminal, terminalTitle }) => {
       const chat = byId.get(id)
       byId.delete(id)
-      if (chat && (chat.terminal || chat.shells.current() || chat.providerId === provider || chat.hasContent || chat.running)) return chat
+      if (chat && (chat.terminal || liveOwners.has(chat.tab) || chat.providerId === provider || chat.hasContent || chat.running)) return chat
       const agent = this.providers().some(id => id === provider) ? provider : this.preferred
       const blank = new Chat(this.nextId++, agent, id)
       if (terminal) {
@@ -247,11 +326,36 @@ export class Conversations {
       return blank
     })
     for (const chat of byId.values()) {
-      if (chat.running || chat.hasContent || chat.terminal?.id !== undefined || chat.shells.current()) restored.push(chat)
+      if (chat.running || chat.hasContent || chat.terminal?.id !== undefined || liveOwners.has(chat.tab)) restored.push(chat)
     }
     if (restored.length > 32) throw new Error(t("Too many open chats to restore this layout."))
     const selected = restored.find(chat => chat.layoutId === active)
     if (!selected) throw new Error("Missing active tab in saved layout")
+    // A restored layout can regroup offline agents. A live terminal stays
+    // with its existing owners even when a different named layout is loaded.
+    const groups = new Map<string, WorkspaceTab>()
+    for (const chat of restored) {
+      if (liveOwners.has(chat.tab)) continue
+      const slot = tabs.find(tab => tab.id === chat.layoutId)
+      if (!slot) continue
+      const id = slot.selectedAgent ?? slot.id
+      let group = groups.get(id)
+      if (!group) {
+        group = new WorkspaceTab(id)
+        groups.set(id, group)
+      }
+      chat.tab = group
+    }
+    for (const chat of restored) {
+      if (chat.terminal && chat.terminal.id === undefined) {
+        const owner = tabs.find(tab => tab.id === chat.layoutId)?.terminalOwner
+        if (owner) chat.terminal.owner = restored.find(other => other.layoutId === owner && !other.terminal)?.tab
+        else delete chat.terminal.owner
+      }
+      if (!restored.some(other => other.tab === chat.tab && other.layoutId === chat.tab.selectedId)) {
+        chat.tab.selectedId = chat.layoutId
+      }
+    }
     this.chats.splice(0, this.chats.length, ...restored)
     this.active = selected
   }
@@ -267,7 +371,12 @@ export class Conversations {
       this.chats[0] = this.active = blank
     } else {
       this.chats.splice(index, 1)
-      if (this.active === chat) this.active = this.chats[Math.min(index, this.chats.length - 1)]!
+      const sibling = this.chats.find(other => other.tab === chat.tab)
+      if (sibling && chat.tab.selectedId === chat.layoutId) chat.tab.selectedId = sibling.layoutId
+      if (this.active === chat) {
+        const neighbor = sibling ?? this.chats[Math.min(index, this.chats.length - 1)]!
+        this.active = this.chats.find(other => other.layoutId === neighbor.tab.selectedId) ?? neighbor
+      }
     }
     return true
   }
@@ -286,7 +395,7 @@ export type WorkspaceAction =
   | ClickAction
   | "games" | "details" | "addProject" | { projectPath: string; chatId?: string; toggle?: boolean; newChat?: true }
   | "projects" | "accounts" | "themeColors" | "themePresets" | "agentTheme" | "agentIcon" | "themeJson" | "computerUse" | "refreshUsage"
-  | "layouts" | "paneTerminal" | "terminal" | "addTab" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit"
+  | "layouts" | "paneTerminal" | "terminal" | "addAgent" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit"
   | "settings" | "dock" | "quit" | "theme" | "menu" | "commands" | "chat" | "git" | "new" | "chats" | "provider" | "files" | "tree" | "search"
   | { message: "copy" | "add"; entry: AgentEntry }
   | { copyImage: InlinePicture }
@@ -957,7 +1066,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     // Grow the field upward, keeping the controls and Dock fixed.
     const inputRows = Math.min(chat.input.lineCount, 4, Math.max(1, this.height - footer - 1))
     const available = this.height - footer - (inputRows - 1)
-    const canQueue = !chat.question && !chat.voiceLabel && !chat.queue.editing && !!this.sessions.running &&
+    const canQueue = !chat.question && !chat.voiceLabel && !chat.queue.editing && this.sessions.busy(chat) &&
       (!chat.input.empty || chat.images.count > 0 || chat.files.count > 0)
     const questionRows = chat.question && available > 0 ? 1 : 0
     const queueRows = (chat.queue.count || canQueue) && available > questionRows ? 1 : 0

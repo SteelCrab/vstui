@@ -1,4 +1,7 @@
 {
+	"Add Agent": "Dodaj agenta",
+	"Close Agent": "Zamknij agenta",
+	"Close this tab and all its agents and terminals?": "Zamknąć tę kartę wraz ze wszystkimi jej agentami i terminalami?",
 	"Enter a goal or separate tasks with |.": "Wpisz cel lub oddziel zadania znakiem |.",
 	"Use two to four tasks separated by |.": "Oddziel od dwóch do czterech zadań znakiem |.",
 	"Plan": "Plan",

@@ -1,4 +1,7 @@
 {
+	"Add Agent": "Ügynök hozzáadása",
+	"Close Agent": "Ügynök bezárása",
+	"Close this tab and all its agents and terminals?": "Bezárja ezt a lapot az összes ügynökével és termináljával együtt?",
 	"Enter a goal or separate tasks with |.": "Adjon meg egy célt, vagy válassza el a feladatokat a | jellel.",
 	"Use two to four tasks separated by |.": "Adjon meg 2–4 feladatot a | jellel elválasztva.",
 	"Plan": "Terv",

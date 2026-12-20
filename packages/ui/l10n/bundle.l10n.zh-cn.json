@@ -1,4 +1,7 @@
 {
+	"Add Agent": "添加代理",
+	"Close Agent": "关闭代理",
+	"Close this tab and all its agents and terminals?": "关闭此选项卡及其所有代理和终端？",
 	"Enter a goal or separate tasks with |.": "请输入目标或使用 | 分隔任务。",
 	"Use two to four tasks separated by |.": "请使用 | 分隔两到四个任务。",
 	"Plan": "计划",

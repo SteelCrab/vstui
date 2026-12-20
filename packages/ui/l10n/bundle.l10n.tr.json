@@ -1,4 +1,7 @@
 {
+	"Add Agent": "Ajan ekle",
+	"Close Agent": "Ajanı kapat",
+	"Close this tab and all its agents and terminals?": "Bu sekme ve tüm ajanları ve terminalleri kapatılsın mı?",
 	"Enter a goal or separate tasks with |.": "Bir hedef girin veya görevleri | ile ayırın.",
 	"Use two to four tasks separated by |.": "İki ila dört görevi | ile ayırın.",
 	"Plan": "Plan",

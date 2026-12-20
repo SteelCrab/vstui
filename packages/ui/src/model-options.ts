@@ -115,6 +115,26 @@ export function modelChoices(provider: string, home: string | null = process.env
   return provider === "codex" ? codexModels(home) : []
 }
 
+export type SavedAgentOptions = Pick<AgentOptions, "model" | "effort" | "speed">
+
+/** Only model preferences survive a restart. Never inherit permissions or worker mode. */
+export function savedAgentOptions(provider: string, value: unknown): SavedAgentOptions {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {}
+  const { model, effort, speed } = value as Record<string, unknown>
+  if (model !== undefined && (typeof model !== "string" || !validModel(provider, model))) return {}
+  if (provider === "antigravity" || provider === "opencode") return model ? { model } : {}
+  if (!supportsAgentOptions(provider)) return {}
+  const claude = provider === "claude" && model ? claudeModel(model) : undefined
+  const levels = provider === "codex" ? codexEfforts : claude?.efforts ?? claudeEfforts
+  const level = levels.find(candidate => candidate === effort)
+  const result: SavedAgentOptions = {}
+  if (model) result.model = model
+  if (level) result.effort = level
+  if (speed === "fast" && (provider === "codex" || claude?.fast)) result.speed = speed
+  if (speed === "standard" && claude?.fast) result.speed = speed
+  return result
+}
+
 export function customModel(host: MenuHost, update: (id: string) => void, provider = "codex"): void {
   const enter = (prompt: string) => host.input(prompt, async value => {
     const id = value.trim()

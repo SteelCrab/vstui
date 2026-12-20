@@ -3,7 +3,7 @@ import { join } from "node:path"
 import type { AgentEffort, AgentOptions } from "@vstui/protocol"
 import { expect, test } from "bun:test"
 import type { MenuHost } from "../src/menu-host"
-import { approvalMenu, claudeModel, confirmAgentOptions, customModel, effortLabel, modelChoices } from "../src/model-options"
+import { approvalMenu, claudeModel, confirmAgentOptions, customModel, effortLabel, modelChoices, savedAgentOptions } from "../src/model-options"
 import type { PickerItem } from "../src/picker"
 import { tempDir } from "./temp"
 
@@ -108,11 +108,13 @@ test("Antigravity and OpenCode only accept their CLI's model IDs and never inher
     for (const id of [...invalid, "x/" + "a".repeat(127)]) {
       await menu.type(id)
       expect(menu.title).toBe("Invalid model ID.")
+      expect(savedAgentOptions(provider, { model: id })).toEqual({})
     }
     expect(menu.updates).toEqual([])
     await menu.type(model)
     expect(menu.updates).toEqual([{ model }])
     const options: AgentOptions = { model, approval: "full", confirmed: true, worker: true, speed: "fast", effort: "max" }
+    expect(savedAgentOptions(provider, options)).toEqual({ model })
     await confirmAgentOptions(menu, provider, options, menu.send)
     if (provider === "opencode") {
       expect(menu.sends).toEqual([])
