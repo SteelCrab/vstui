@@ -183,6 +183,11 @@ export class ChatPanes extends BoxRenderable {
     return this.slots.find(slot => slot.visible && slot.view === this.sessions.active)?.anchor(action)
   }
 
+  /** The guide step that the active chat shows, while its keys work. */
+  guide() {
+    return this.slots.find(slot => slot.visible && slot.view === this.sessions.active)?.guide
+  }
+
   overlays(popup: ChatWorkspace["popup"]): void {
     for (const slot of this.slots) slot.popup = popup
   }
