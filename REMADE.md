@@ -20,6 +20,10 @@ curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | s
 
 설치 스크립트는 최신 릴리스 파일을 받아 `SHA256SUMS`로 검증합니다. 업데이트할 때도 같은 명령을 실행하세요. 채팅을 쓰려면 Codex나 Claude Code를 설치하고 로그인하세요.
 
+새로 설치하면 **자동 업데이트**가 켜져 있습니다. 내 컴퓨터의 프로젝트에서 **설정 > 자동 업데이트**를 끄거나 켤 수 있습니다. 자동 업데이트를 꺼도 **지금 업데이트**를 누르거나 `vstui --update`를 실행할 수 있습니다. 새 버전은 앱을 다시 시작하면 적용됩니다.
+
+v0.1.1 이하에서 자동 업데이트를 사용하려면 설치 명령을 한 번 더 실행하세요. Windows에서는 새 실행 파일로 교체하세요.
+
 <details>
 <summary>main에서 개발 버전 빌드하기</summary>
 

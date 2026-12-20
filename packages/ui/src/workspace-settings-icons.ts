@@ -21,6 +21,25 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
     ctx.arc(cx, cy, radius, 0, 2 * Math.PI)
   }
   switch (action) {
+    case "automaticUpdates":
+      ctx.moveTo(3, 11)
+      ctx.bezierCurveTo(4, 2, 15, 0, 20, 8)
+      line(20, 8, 20, 3)
+      line(20, 8, 15, 8)
+      ctx.moveTo(21, 13)
+      ctx.bezierCurveTo(20, 22, 9, 24, 4, 16)
+      line(4, 16, 4, 21)
+      line(4, 16, 9, 16)
+      break
+    case "updateNow":
+      line(12, 2, 12, 15)
+      line(7, 10, 12, 15)
+      line(12, 15, 17, 10)
+      ctx.moveTo(3, 15)
+      ctx.lineTo(3, 20)
+      ctx.lineTo(21, 20)
+      ctx.lineTo(21, 15)
+      break
     case "showMachines":
       ctx.roundRect(2, 3, 20, 14, 2.5)
       line(12, 17, 12, 21)

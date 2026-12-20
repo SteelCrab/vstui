@@ -10,7 +10,7 @@ import { t } from "./l10n"
 export type LaunchTarget = { kind: "local"; path?: string; original?: string; chatId?: string; projectTab?: "active" | "new" }
   | { kind: "remote"; host: string; path: string }
 
-export type CliResult = { kind: "help" } | { kind: "version" } | { kind: "error"; message: string } | { kind: "open"; target: LaunchTarget; textOnly?: true }
+export type CliResult = { kind: "help" } | { kind: "version" } | { kind: "update" } | { kind: "error"; message: string } | { kind: "open"; target: LaunchTarget; textOnly?: true }
 
 const SSH_PREFIX = "ssh-remote+"
 
@@ -96,6 +96,7 @@ export function parseArgs(args: string[]): CliResult {
   const positional: string[] = []
   let result: CliResult | null = null
   let help = false
+  let update = false
   let diff = false
   let textOnly = false
   for (let i = 0; i < args.length; ) {
@@ -109,6 +110,11 @@ export function parseArgs(args: string[]): CliResult {
       continue
     }
     if (help) {
+      i++
+      continue
+    }
+    if (arg === "--update" && !update) {
+      update = true
       i++
       continue
     }
@@ -143,6 +149,10 @@ export function parseArgs(args: string[]): CliResult {
     i++
   }
   if (help) return { kind: "help" }
+  if (update) {
+    if (diff || textOnly || result || positional.length > 0) return { kind: "error", message: t("Run --update on its own.") }
+    return { kind: "update" }
+  }
   if (diff) {
     if (result || positional.length !== 2 || !positional[0] || !positional[1]) return { kind: "error", message: t("--diff needs two local files.") }
     result = { kind: "open", target: { kind: "local", original: positional[0], path: positional[1] } }
@@ -191,6 +201,7 @@ export function usage(): string {
     ...entry(`--locale <${t("locale")}>`, t("The display language of this run, such as ko or zh-tw. Configure Display Language sets it for every run.")),
     ...entry("-d, --diff A B", t("Compare two files.")),
     ...entry("--text", t("Plain Text")),
+    ...entry("--update", t("Install the latest stable version of vstui.")),
     ...entry("-V, --version", t("Show the version.")),
     ...entry("-h, --help", t("Shows this help.")),
     "",

@@ -188,6 +188,12 @@ Use `accountId` for a named profile and `resetsAt` for the reset time in Unix se
 
 On a local Mac with Orca installed and Accessibility permission enabled, select **Computer Use** from Tab. Choose an open browser or app, its window and a control. Review each click or text change before confirming. **Attach to Chat** previews a short list of control labels for your draft. Review it before sending and avoid entering secrets.
 
+### Updates
+
+New installations enable **Settings > Automatic Updates** by default. The installed app checks GitHub for a new stable release at startup and once a day while running. It skips the startup check if it checked successfully in the last 24 hours. It verifies the download against GitHub’s SHA256 digest before replacing the executable. Your current session stays open. Restart vstui to use the new version.
+
+Select **Settings > Update Now** or run `vstui --update` to update manually. To disable automatic checks, turn off **Automatic Updates** or set `"update.auto": false` in your user `settings.json`. Project settings cannot override this choice. Run updates locally from the installed executable. Running the UI directly with Bun leaves the source tree unchanged.
+
 ### Themes, fonts and Dock
 
 Click the sidebar gear, press Ctrl+, or choose **Tab > Settings**. **Advanced Settings** lets you search, change and reset user or project settings in a popup. Esc returns to your work.

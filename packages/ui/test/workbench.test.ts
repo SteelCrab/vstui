@@ -55,6 +55,7 @@ type Options = {
   files?: Record<string, string>
   /** The text of the user settings.json. */
   userSettings?: string
+  updates?: WorkbenchOptions["updates"]
   usage?: unknown
   themes?: unknown[]
   switchInputSource?: WorkbenchOptions["switchInputSource"]
@@ -144,6 +145,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
+    updates: options.updates,
     clipboard: { write: (text) => void e.copied.push(text), writeImage: options.writeImage },
     onSwitch: (target) => void e.switches.push(target),
     remote: options.remote ? { ...options.remote, path: root } : null,
@@ -993,6 +995,27 @@ describe("settings", () => {
     t.mockInput.pressKey(" ")
     await shows(t, "✗")
     expect(readFileSync(join(config, "settings.json"), "utf8")).toBe('{\n  "editor.insertSpaces": false\n}\n')
+  })
+
+  test("advanced settings can turn automatic updates on and off", async () => {
+    const automatic: boolean[] = []
+    const updates = { setAutomatic: (enabled: boolean) => automatic.push(enabled), runNow: () => {} }
+    const { t } = await setup("a.rs", { size: tall, updates, userSettings: '{"update.auto":false}' })
+    await openSettings(t)
+    await pick(t, "update.auto")
+    await shows(t, "Automatic Updates")
+    t.mockInput.pressEnter()
+    await until(t, () => automatic.at(-1) === true, "enabled auto updates")
+    t.mockInput.pressEnter()
+    await until(t, () => automatic.at(-1) === false, "disabled auto updates")
+    expect(automatic).toEqual([false, true, false])
+  })
+
+  test("broken user settings do not start automatic updates on the fallback default", async () => {
+    const automatic: boolean[] = []
+    const updates = { setAutomatic: (enabled: boolean) => automatic.push(enabled), runNow: () => {} }
+    await setup("a.rs", { size: tall, updates, userSettings: '{"update.auto":' })
+    expect(automatic).toEqual([false])
   })
 
   test("a workspace tab size re-renders the editor", async () => {
@@ -2564,13 +2587,16 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
 
   test("agent workspace settings intercept keys and paste across resizes and restore the draft on Escape", async () => {
     // The extended keyboard protocol distinguishes Ctrl+, from Ctrl+backslash. Graphics stay off.
-    const { t } = await setup(undefined, { home: true, size: wide, kitty: true })
+    const size = { width: wide.width, height: 38 }
+    const { t } = await setup(undefined, { home: true, size, kitty: true })
     await shows(t, "What would you like")
     await t.mockInput.typeText("keep this draft")
     await shows(t, "keep this draft")
     t.mockInput.pressKey(",", { ctrl: true })
     const full = await shows(t, "Theme Colors")
     expect(full).toContain("Color Theme")
+    expect(full).toContain("Automatic Updates")
+    expect(full).not.toContain("Update Now")
     expect(full).toContain("Advanced Settings")
     await t.mockInput.typeText("unwanted")
     await t.mockInput.pasteBracketedText("pasted")
@@ -2578,7 +2604,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     t.resize(52, 8)
     const small = await until(t, f => f.includes("Theme Colors") && !f.includes("Advanced Settings"), "compact settings")
     expect(locate(small, "Theme Colors").x).toBeLessThan(locate(full, "Theme Colors").x)
-    t.resize(wide.width, wide.height)
+    t.resize(size.width, size.height)
     await shows(t, "Advanced Settings")
     t.mockInput.pressEscape()
     const closed = await until(t, f => !f.includes("Theme Colors") && f.includes("keep this draft"), "settings dismissed")
@@ -2605,6 +2631,8 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     t.mockInput.pressEscape()
     await until(t, f => !f.includes("Select Color Theme") && f.includes("unfinished"), "theme picker dismissed")
     await t.mockMouse.click(gear.x, gear.y)
+    await shows(t, "Theme Colors")
+    t.mockInput.pressKey("END")
     const settings = locate(await shows(t, "Advanced Settings"), "Advanced Settings")
     await t.mockMouse.click(settings.x, settings.y)
     const advanced = await shows(t, "Search settings")
@@ -3586,6 +3614,61 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await until(t, () => !cursor().visible, "project sidebar takes focus")
     input.pressEscape()
     await until(t, () => cursor().visible && cursor().x === first.x + 5, "chat cursor restored")
+  })
+
+  test("automatic updates default to on, keep the opt-out on restart and still allow a manual update", async () => {
+    const automatic: boolean[] = []
+    let manual = 0
+    const updates = { setAutomatic: (enabled: boolean) => automatic.push(enabled), runNow: () => manual++ }
+    const e = await setup(undefined, { home: true, size: { width: 138, height: 40 }, updates })
+    const { t, root, config } = e
+    const click = async (label: string) => {
+      const at = locate(await shows(t, label), label)
+      await t.mockMouse.click(at.x, at.y)
+    }
+    const status = (value: string) => until(t, frame => frame.split("\n").some(row =>
+      row.includes("Automatic Updates") && row.includes(value)), "automatic updates " + value)
+    const saved = () => JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))["update.auto"]
+    await click("⚙")
+    await status("Enabled")
+    expect(automatic).toEqual([true])
+    await click("Automatic Updates")
+    await status("Disabled")
+    expect(saved()).toBe(false)
+    expect(automatic).toEqual([true, false])
+
+    e.wb.destroy()
+    await e.wb.dispose()
+    e.wb = new Workbench(t.renderer, e.server.client, root, { onQuit: () => {}, extensions: false, updates })
+    await e.wb.start()
+    await click("⚙")
+    await status("Disabled")
+    await click("Update Now")
+    await until(t, frame => manual === 1 && !frame.includes("Update Now"), "manual update while disabled")
+    expect(saved()).toBe(false)
+    expect(automatic).toEqual([true, false, false])
+    await click("⚙")
+    await click("Automatic Updates")
+    await status("Enabled")
+    expect(saved()).toBe(true)
+    expect(automatic).toEqual([true, false, false, true])
+  })
+
+  test("remote settings cannot start updates or control the local executable", async () => {
+    const automatic: boolean[] = []
+    const updates = { setAutomatic: (enabled: boolean) => automatic.push(enabled), runNow: () => {} }
+    const { t } = await setup(undefined, { home: true, size: wide, updates, remote: { host: "box", path: "" } })
+    const gear = locate(await shows(t, "⚙"), "⚙")
+    await t.mockMouse.click(gear.x, gear.y)
+    const frame = await shows(t, "Advanced Settings")
+    expect(frame).not.toContain("Automatic Updates")
+    expect(frame).not.toContain("Update Now")
+    const advanced = locate(frame, "Advanced Settings")
+    await t.mockMouse.click(advanced.x, advanced.y)
+    await shows(t, "Search settings")
+    await t.mockInput.typeText("update.auto")
+    expect(await shows(t, "update.auto")).not.toContain("Automatic Updates")
+    expect(automatic).toEqual([])
   })
 
   test("grouping settings switch the live sidebar and preserve existing appearance overrides", async () => {

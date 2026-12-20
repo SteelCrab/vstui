@@ -43,6 +43,7 @@ async function setup(
   sshOptions: FakeSshOptions = {},
   extensions: AppOptions["extensions"] = false,
   userSettings: Record<string, unknown> = {},
+  update?: AppOptions["update"],
 ): Promise<Env> {
   const ssh = fakeSsh(sshOptions)
   const local = realpathSync(tempDir("vstui-app-local-"))
@@ -60,6 +61,7 @@ async function setup(
   const e: Env = { t, ssh, local, remote, config, quits: 0, app: undefined as never }
   e.app = new App(t.renderer, {
     serverBinary: SERVER,
+    update,
     localFolder: local,
     logDir: tempDir("vstui-app-logs-"),
     env: { VSTUI_CONFIG_DIR: config, HOME: tempDir("vstui-app-home-") },
@@ -72,6 +74,27 @@ async function setup(
   await e.app.start(target)
   return e
 }
+
+test("the installed app starts one background check and cancels it at quit", async () => {
+  const requests: AbortSignal[] = []
+  const { app } = await setup(undefined, {}, false, {}, signal => {
+    requests.push(signal)
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+  })
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.aborted).toBe(false)
+  await app.quit()
+  expect(requests[0]?.aborted).toBe(true)
+})
+
+test("a saved opt-out suppresses the startup request", async () => {
+  let requests = 0
+  await setup(undefined, {}, false, { "update.auto": false }, async () => {
+    requests++
+    return { kind: "current" }
+  })
+  expect(requests).toBe(0)
+})
 
 async function until(t: TestRendererSetup, pred: (frame: string) => boolean, what: string, ms = 8000): Promise<string> {
   const deadline = Date.now() + ms

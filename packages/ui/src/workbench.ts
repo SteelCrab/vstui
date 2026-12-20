@@ -181,6 +181,7 @@ export type Clipboard = { write: (text: string) => void; writeImage?: (png: Uint
 
 export type WorkbenchOptions = {
   onQuit: () => void
+  updates?: { setAutomatic(enabled: boolean): void; runNow(): void }
   projectChats?: Map<string, Conversations>
   onboarding?: Onboarding
   skillEnv?: SkillEnvironment
@@ -748,6 +749,9 @@ export class Workbench {
     this.workspaceSettings = new WorkspaceSettings(renderer, action => {
       this.input(async () => {
         if (!this.workspaceSettings.visible) return
+        if (action === "automaticUpdates") {
+          return this.setSetting("user", "update.auto", !this.workspaceSettings.automaticUpdates)
+        }
         if (action === "groupChats") return this.updateAppearance(user => {
           user.groupChatsByProject = !this.appearance.groupChatsByProject
         })
@@ -758,6 +762,7 @@ export class Workbench {
         }
         this.workspaceSettings.visible = false
         if (action === "close") return
+        if (action === "updateNow") return this.options.updates?.runNow()
         if (action === "font") return this.fontMenu()
         if (action === "dock") return this.dockMenu()
         if (action === "context") {
@@ -4551,10 +4556,19 @@ export class Workbench {
    * change marks, the sidebar width, and `files.exclude` in the explorer.
    * Each error in a settings file is flashed once, when it appears. */
   private async applySettings(state: SettingsState): Promise<void> {
-    this.settingsModel.setState(state)
+    const visibleSettings = this.remote ? { ...state, schema: state.schema.filter(s => s.key !== "update.auto") } : state
+    this.settingsModel.setState(visibleSettings)
     if (!this.themeDirectory) this.refreshThemes()
     this.extensions?.settingsChanged(state)
     const value = state.effective
+    if (!this.remote) {
+      // A broken user file may hide an opt-out. Do not start an update on the fallback default.
+      const enabled = state.user?.values["update.auto"] === true || (state.user?.errors.length === 0 && value["update.auto"] === true)
+      if (this.workspaceSettings.automaticUpdates !== enabled) {
+        this.workspaceSettings.automaticUpdates = enabled
+        this.options.updates?.setAutomatic(enabled)
+      }
+    }
     this.editor.lineNumbers = value["editor.lineNumbers"] !== "off"
     this.editor.changeMarks = value["scm.diffDecorations"] !== false
     this.editor.folding = value["editor.folding"] !== false
@@ -5849,6 +5863,7 @@ export class Workbench {
       this.workspaceSettings.provider = this.agentsModel.provider
       this.workspaceSettings.projectsEnabled = !this.remote
       this.workspaceSettings.contextEnabled = !this.agentsModel.terminal
+      this.workspaceSettings.manualUpdateAvailable = !!this.options.updates
       this.workspaceSettings.place(this.renderer.width, this.renderer.height)
     } else this.settingsView.place(this.renderer.width, this.renderer.height)
     return true

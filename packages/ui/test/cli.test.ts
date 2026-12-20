@@ -4,6 +4,16 @@ import { width } from "../src/draw"
 import { setMessages } from "../src/l10n"
 
 describe("parseArgs", () => {
+  test("manual updates run without opening a workspace", () => {
+    expect(parseArgs(["--update"])).toEqual({ kind: "update" })
+    expect(parseArgs(["--locale", "ko", "--update"])).toEqual({ kind: "update" })
+    expect(parseArgs(["--update", "--help"])).toEqual({ kind: "help" })
+    for (const other of [["."], ["--text"], ["--remote", "ssh-remote+box"], ["--diff", "a", "b"], ["--update"]]) {
+      expect(parseArgs(["--update", ...other]).kind).toBe("error")
+    }
+    expect(usage()).toContain("--update")
+  })
+
   test("no argument opens the current folder; one opens that folder or file", () => {
     expect(parseArgs([])).toEqual({ kind: "open", target: { kind: "local" } })
     expect(parseArgs(["src/a.rs"])).toEqual({ kind: "open", target: { kind: "local", path: "src/a.rs" } })

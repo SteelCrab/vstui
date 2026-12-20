@@ -22,7 +22,9 @@ const run = (...cmd: string[]) => {
 try {
   assert.equal(run(exe, "--version"), "vstui " + version)
   assert.equal(run(bin, "--version"), "vstui-server " + version)
-  assert.match(run(exe, "--locale", "en", "--help"), /Usage: vstui/)
+  const help = run(exe, "--locale", "en", "--help")
+  assert.match(help, /Usage: vstui/)
+  assert.match(help, /--update/)
   assert.match(run(exe, "--locale", "ko", "--help"), /사용법/)
   const { mermaidPicture } = await load("mermaid")
   const picture = await mermaidPicture("graph LR;A-->B;")
@@ -35,6 +37,8 @@ try {
   }, 20000)
   try {
     await server.client.call("initialize", { root: cwd })
+    const settings = await server.client.call("settings/get", {})
+    assert.equal(settings.effective["update.auto"], true)
     const done = Promise.withResolvers<number>()
     let output = ""
     server.client.on("terminal/output", ({ data }) => output += data)

@@ -12,6 +12,7 @@ import { settingsIcon } from "./workspace-settings-icons"
 export type SettingsAction =
   | "close" | "theme" | "themePresets" | "themeColors" | "themeJson" | "agentTheme" | "agentIcon"
   | "accounts" | "provider" | "projects" | "layouts" | "font" | "dock" | "groupChats" | "showMachines" | "context" | "advanced"
+  | "automaticUpdates" | "updateNow"
 
 type Row = { action: Exclude<SettingsAction, "close">; icon: string; label: string; value?: string; swatch?: ThemeSwatch }
 type Hit = { x: number; y: number; cells: number; height: number; index: number }
@@ -32,6 +33,8 @@ export class WorkspaceSettings extends Renderable {
   provider = ""
   projectsEnabled = true
   contextEnabled = true
+  automaticUpdates?: boolean
+  manualUpdateAvailable = false
   private readonly graphic: WorkspaceGraphic
   private selected = 0
   private first = 0
@@ -90,6 +93,10 @@ export class WorkspaceSettings extends Renderable {
       { action: "groupChats", icon: "⊞", label: t("Group Chats by Project"), value: this.appearance.groupChatsByProject ? t("Enabled") : t("Disabled") },
     )
     rows.push({ action: "showMachines", icon: "▣", label: t("Show Machines"), value: this.appearance.showMachines ? t("Enabled") : t("Disabled") })
+    if (this.automaticUpdates !== undefined) {
+      rows.push({ action: "automaticUpdates", icon: "↻", label: t("Automatic Updates"), value: this.automaticUpdates ? t("Enabled") : t("Disabled") })
+      if (this.manualUpdateAvailable) rows.push({ action: "updateNow", icon: "↓", label: t("Update Now") })
+    }
     if (this.contextEnabled) rows.push({ action: "context", icon: "◔", label: t("Context") })
     rows.push({ action: "advanced", icon: "⚙", label: t("Advanced Settings") })
     return rows
