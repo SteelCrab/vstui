@@ -1,4 +1,4 @@
-// Run with the Bun executable in an extracted release, from its top directory.
+// Run inside the bundled runtime with vstui --self-test.
 import { strict as assert } from "node:assert"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url"
 const windows = process.platform === "win32"
 const suffix = windows ? ".exe" : ""
 const version = (await Bun.file("app/package.json").json()).version
-const exe = resolve("vstui" + suffix)
+const exe = process.argv[2]!
+assert.ok(exe, "Missing launcher path")
 const bin = resolve("bin/vstui-server" + suffix)
 const cwd = mkdtempSync(join(tmpdir(), "vstui smoke "))
 const env = { ...process.env, VSTUI_CONFIG_DIR: cwd, VSTUI_NO_DEFAULT_LANGUAGE_SERVERS: "1" }
