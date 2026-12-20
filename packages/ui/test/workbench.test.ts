@@ -3776,6 +3776,28 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await until(t, () => !!find("WorkspaceSettings"), "Dock opens Settings")
   })
 
+  test("Dock toggles the chat Explorer without losing the draft or expanded folders", async () => {
+    const { t } = await setup(undefined, { home: true, size: wide,
+      userSettings: JSON.stringify({ "workbench.chatAppearance": { toolbar: "dock" } }) })
+    const toggle = async () => {
+      const glyph = iconSet(undefined).glyph.explorer
+      const button = locate(await shows(t, glyph), glyph)
+      await t.mockMouse.click(button.x, button.y)
+    }
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("check this folder")
+    await toggle()
+    const frame = await shows(t, "EXPLORER")
+    expect(frame).toContain("check this folder")
+    const folder = locate(frame, "src")
+    await t.mockMouse.click(folder.x, folder.y)
+    await shows(t, "lib.rs")
+    await toggle()
+    await until(t, f => !f.includes("EXPLORER") && f.includes("check this folder"), "return to draft")
+    await toggle()
+    expect(await shows(t, "EXPLORER")).toContain("lib.rs")
+  })
+
   test("Dock toggles from the menu and slash command without losing font settings", async () => {
     const { t, config } = await setup(undefined, { home: true, size: wide,
       userSettings: JSON.stringify({ "workbench.chatAppearance": { fontScale: 110 } }) })

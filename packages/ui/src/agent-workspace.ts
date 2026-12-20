@@ -403,7 +403,7 @@ export class WorkspaceNav extends WorkspaceSurface {
   private readonly dockGraphic: WorkspaceGraphic
   private dock?: DockLayout
   get dockRows(): number { return this.visible ? this.dock?.rows ?? 0 : 0 }
-  page: "chat" | "git" | "review" = "chat"
+  page: "chat" | "git" | "review" | "tree" = "chat"
   host?: string
   count = 0
   hint = ""
@@ -457,7 +457,7 @@ export class WorkspaceNav extends WorkspaceSurface {
     return [...visible, "menu"]
   }
 
-  private drawDock(buf: OptimizedBuffer, dock: DockLayout, names: Record<NavAction, string>, glyphs: Record<NavAction, string>): void {
+  private drawDock(buf: OptimizedBuffer, dock: DockLayout, names: Record<DockButton["action"], string>, glyphs: Record<DockButton["action"], string>): void {
     const p = currentTheme().workspace
     const outside = p["chat.background"] ?? theme.bg
     const background = p["sidebar.background"] ?? theme.panel
@@ -471,7 +471,8 @@ export class WorkspaceNav extends WorkspaceSurface {
       text(buf, x, this.y, "▗" + "▄".repeat(dock.cols - 2) + "▖", dock.cols, color(background), color(outside))
       text(buf, x, this.y + dock.rows - 1, "▝" + "▀".repeat(dock.cols - 2) + "▘", dock.cols, color(background), color(outside))
     }
-    const order: (NavAction | "settings")[] = [...this.visibleActions(dock.cols)]
+    const order: DockButton["action"][] = [...this.visibleActions(dock.cols)]
+    if (dock.cols > order.length) order.splice(order.length - 1, 0, "tree")
     if (dock.cols > order.length) order.splice(order.length - 1, 0, "settings")
     let left = dock.pad
     for (const [index, action] of order.entries()) {
@@ -479,14 +480,14 @@ export class WorkspaceNav extends WorkspaceSurface {
         text(buf, x + left, y + Math.floor(dock.size / 2), "│", 1, color(p.border ?? theme.border), color(background))
         left += dock.divider
       }
-      const icon = action === "settings" ? undefined : this.buttons.get(action)
+      const icon = action === "settings" || action === "tree" ? undefined : this.buttons.get(action)
       if (left + dock.step > dock.cols) {
         icon?.hide()
         continue
       }
-      const hover = this.button(x + left, this.y, dock.step, action, dock.rows)
-      if (hover) this.hint = action === "settings" ? t("Settings") + " · Ctrl+," : names[action]
       const active = this.page === action || (this.page === "review" && action === "git")
+      const hover = this.button(x + left, this.y, dock.step, active && action === "tree" ? "chat" : action, dock.rows)
+      if (hover) this.hint = names[action]
       const badge = action === "git" && this.appearance.showBadge ? Math.min(99, this.count) : 0
       const ink = active ? p["sidebar.activeIcon"] ?? this.accent
         : hover ? p["sidebar.hoverIcon"] ?? theme.bright : p["sidebar.icon"] ?? theme.fg
@@ -498,8 +499,8 @@ export class WorkspaceNav extends WorkspaceSurface {
       if (icon && dock.size > 1) icon.draw(buf, center - dock.size, y, ink, surface, true)
       else {
         icon?.hide()
-        const glyph = action === "settings" ? "⚙" : glyphs[action]
-        const start = x + left + Math.max(0, Math.floor((dock.step - width(glyph)) / 2))
+        const glyph = glyphs[action]
+        const start = Math.max(x + left, center - Math.floor(width(glyph) / 2))
         text(buf, start, y + Math.floor(dock.size / 2), glyph, dock.step, color(ink), color(surface), true)
       }
       if (badge && dock.step >= 5) {
@@ -522,7 +523,9 @@ export class WorkspaceNav extends WorkspaceSurface {
     const host = this.host ? t("Remote-SSH") + " · " + clean(this.host) : t("Host") + " · " + t("Remote-SSH")
     const names = { new: t("New Chat"), chats: t("Chats"), chat: t("Chat"), git: "Git", host, menu: t("Menu") + (this.page === "chat" ? " · Tab" : "") }
     const glyphs = { new: "+", chats: "◷", chat: this.icons.glyph.agents, git: this.icons.glyph.scm, host: "▣", menu: "•••" }
-    if (this.dock) return this.drawDock(buf, this.dock, names, glyphs)
+    if (this.dock) return this.drawDock(buf, this.dock,
+      { ...names, tree: t("Explorer"), settings: t("Settings") + " · Ctrl+," },
+      { ...glyphs, tree: this.icons.glyph.explorer, settings: "⚙" })
     this.dockGraphic.hide()
     const size = this.iconSize
     const slots = navActions.length
@@ -961,13 +964,15 @@ export class ChatWorkspace extends WorkspaceSurface {
     const questionRows = chat.question && available > 0 ? 1 : 0
     const queueRows = (chat.queue.count || canQueue) && available > questionRows ? 1 : 0
     const empty = !chat.entries.length && !queueRows
-    const guide = chat === this.sessions.active && !chat.question && !chat.hasDraft && !chat.running && w >= 26 && available >= 3
-      ? this.sessions.onboarding?.item(chat.provider, empty) : undefined
-    let rows = available - queueRows - questionRows - (guide && !empty ? 2 : 0)
+    const idle = empty && !chat.hasDraft && !chat.question && !chat.running
+    let rows = available - queueRows - questionRows
+    const guide = chat === this.sessions.active && w >= 26 && rows >= 3
+      ? this.sessions.onboarding?.item(chat.provider, idle) : undefined
+    if (guide && !empty) rows -= 2
     let top = this.y + available
     const welcome = empty && a.showMascot && rows >= 10 && w >= 18
     if (empty && rows >= 6 && a.welcomePosition === "center") top = this.y + Math.floor(rows / 2) + (welcome ? 2 : 0)
-    if (guide && empty && this.height >= 11) top = Math.min(top, this.y + this.height - 8)
+    if (guide && idle && this.height >= 11) top = Math.min(top, this.y + this.height - 8)
     const title = t("What would you like to work on?")
     const titleInk = palette["chat.foreground"] ?? theme.bright
     const style = a.iconStyles?.mark ?? a.iconStyle
@@ -977,7 +982,7 @@ export class ChatWorkspace extends WorkspaceSurface {
       ? style : undefined
     const pixelMark = pet && !palette["chat.mark"] ? petMarks[pet] : undefined
     const motionEnabled = pet && a.showMascot && a.animateMascot && !games && w >= 20
-    const guideAbove = guide && (!empty || top + 7 >= this.y + this.height)
+    const guideAbove = guide && (!idle || top + 7 >= this.y + this.height)
     const mascot = motionEnabled && !questionRows && !queueRows && !guideAbove
       && (!empty || welcome) ? mascotLayout(this.welcomeArt, !empty, top - this.y) : undefined
     // Keep the transcript stationary when a menu temporarily covers the mascot.
@@ -1274,7 +1279,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     if (shortcuts) this.shortcuts(buf, x, top + 6, w)
     else this.actions.hide()
     if (guide) {
-      const y = empty && top + 7 < this.y + this.height ? top + (shortcuts ? 9 : 6) : top - 2
+      const y = guideAbove ? top - queueRows - questionRows - 2 : top + (shortcuts ? 9 : 6)
       this.drawGuide(buf, x, y, w, guide)
     } else this.guideCard?.hide()
     this.edges.finish()
@@ -1297,7 +1302,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     const body = cells - controls.length * 4
     const over = this.button(left, y, body, "guideUse", 2)
     const hover = controls.map(({ action }, i) => this.button(left + body + i * 4, y, 4, action, 2))
-    const key = width(item.key) + 12 < body ? item.key : ""
+    const key = width(item.title) + width(item.key) + 8 <= body ? item.key : ""
     const label = fit(item.title, body - width(key) - 8)
     const graphic = this.guideCard ??= new WorkspaceGraphic(this._ctx, this, this.icons.images)
     if (this.unobstructed(left, y, cells, 2) && graphic.draw(left, y, cells, 2,

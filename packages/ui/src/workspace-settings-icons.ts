@@ -151,6 +151,13 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
       ctx.closePath()
       line(2.5, 10.5, 21.5, 10.5)
       break
+    case "welcome":
+      circle(12, 12, 9.5)
+      ctx.moveTo(8.5, 9.5)
+      ctx.bezierCurveTo(8.5, 5, 15.5, 5, 15.5, 9.5)
+      ctx.bezierCurveTo(15.5, 12, 12, 11.8, 12, 14.2)
+      circle(12, 17.4, 0.45)
+      break
     case "themeJson":
       for (const s of [-1, 1]) {
         ctx.moveTo(12 + s * 3, 3)

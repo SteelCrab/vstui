@@ -3657,7 +3657,7 @@ export class Workbench {
           if (this.agentsModel.entries.some(entry => entry.kind === "user")) items.push(["chatHistory", t("Message History"), "/history"])
           if (this.agentsModel.queue.count) items.push(["messageQueue", t("Message Queue"), "/queue"])
           if (this.agentsModel.question) items.unshift(["answerQuestion", t("Choose an answer"), ""])
-          if (!this.remote && !this.agentsModel.hasDraft) items.push(["welcome", t("Getting Started"), "/welcome"])
+          if (!this.remote) items.push(["welcome", t("Getting Started"), "/welcome"])
         }
         if (this.agentsModel.entries.some((e) => e.kind === "tool")) items.push(["tools", t("Output"), ""])
         items.push(["quit", t("Quit"), keyLabelOf(this.bindings, "workbench.action.quit") ?? ""])
@@ -3775,9 +3775,9 @@ export class Workbench {
         return this.agentsSend(prompt, "compact")
       }
       case "welcome":
-        if (this.remote || this.agentsModel.terminal) return
-        this.sessions.onboarding?.open()
-        return this.focusChat()
+        if (this.remote) return
+        this.focusChat()
+        return this.sessions.onboarding?.open()
       case "guideBack":
         return this.sessions.onboarding?.previous()
       case "guideClose":
@@ -3786,9 +3786,16 @@ export class Workbench {
         this.sessions.onboarding?.next()
         return
       case "guideUse": {
-        if (this.remote || this.agentsModel.hasDraft) return
+        if (this.remote) return
         const step = this.sessions.onboarding?.next()
         if (step === "slash") {
+          if (this.agentsModel.hasDraft) {
+            const commands = slashItems("/")
+            return this.inlineMenu("chat").pick("", commands, async index => {
+              const command = commands[index]
+              if (command) await this.workspaceAction(command.action)
+            })
+          }
           this.agentsModel.input.set("/")
           return this.completeSlash(this.agentsModel)
         }
@@ -5961,7 +5968,8 @@ export class Workbench {
       document.place(right ? this.renderer.width - right : left, bottom ? docHeight - bottom : 0, right || docArea, bottom || docHeight)
     }
     this.usageBar.branch = this.scmModel.status?.repo?.branch ?? ""
-    this.workspaceNav.page = review ? "review" : this.focus === "git" ? "git" : "chat"
+    this.workspaceNav.page = review ? "review" : this.focus === "git" ? "git"
+      : docked && browser === this.explorer ? "tree" : "chat"
     this.workspaceNav.count = badgeCount(this.scmModel.status)
     this.projectHeader.running = !!this.sessions.running
     if (!this.details.visible || !appearance.showMachines) {

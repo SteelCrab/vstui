@@ -476,7 +476,7 @@ test("Dock is an optional toolbar position in themes and settings", () => {
   expect(appearance({ toolbar: "center" }).toolbar).toBe("center")
 })
 
-test("the floating bottom Dock keeps its seven hit targets aligned with the capsule, regardless of custom order", async () => {
+test("the floating bottom Dock keeps its eight hit targets aligned with the capsule, regardless of custom order", async () => {
   const { t, nav, header, chat, usageBar, render, actions } = await setup(true)
   nav.count = 23
   const dock = { toolbar: "dock", iconSize: 3, iconOrder: ["git", "new", "chat", "menu", "chats"], iconStyles: { new: "folded" } }
@@ -487,25 +487,30 @@ test("the floating bottom Dock keeps its seven hit targets aligned with the caps
   expect([nav.columns, nav.dockRows, nav.width, nav.y]).toEqual([0, 5, 120, 29])
   expect([header.x, chat.x, chat.width]).toEqual([0, 0, 120])
   expect(usageBar.y + usageBar.height).toBe(nav.y)
-  expect([capsule.x, capsule.y, capsule.width, capsule.height]).toEqual([28, 29, 64, 5])
+  expect([capsule.x, capsule.y, capsule.width, capsule.height]).toEqual([24, 29, 72, 5])
   const source = capsule.source
   const copy = pixels(capsule)
   await render(dock)
   expect(capsule.source).toBe(source)
   await t.mockMouse.click(2, 31)
-  await t.mockMouse.click(72, 31)
-  await t.mockMouse.moveTo(36, 31)
+  await t.mockMouse.click(76, 31)
+  await t.mockMouse.moveTo(32, 31, { delayMs: 10 })
   await render(dock)
   expect(nav.hint).toBe("Git")
   expect(pixels(capsule).equals(copy)).toBe(false)
-  for (const x of [35, 43, 51, 59, 67, 77, 85]) await t.mockMouse.click(x, 31)
-  expect(actions).toEqual(["git", "new", "chat", "menu", "host", "settings", "chats"])
+  for (const x of [31, 39, 47, 55, 63, 71, 81, 89]) await t.mockMouse.click(x, 31)
+  expect(actions).toEqual(["git", "new", "chat", "menu", "host", "tree", "settings", "chats"])
+  await t.mockMouse.moveTo(71, 31, { delayMs: 10 })
+  await render(dock)
+  expect(nav.hint).toBe("Explorer")
+  nav.page = "tree"
   nav.pickerBottom = nav.y + 1
   const frame = await render(dock)
   const row = frame.split("\n")[31]!
   expect(frame).toContain("23")
-  expect(row[71]).toBe("│")
-  expect(frame.split("\n")[33]![51]).toBe("●")
+  expect(row[71]).toBe(iconSet(undefined).glyph.explorer)
+  expect(row[75]).toBe("│")
+  expect(frame.split("\n")[33]![71]).toBe("●")
   expect(images(nav)).toHaveLength(0)
   nav.pickerBottom = 0
   await render({ iconSize: 3 })
@@ -522,26 +527,28 @@ test("the narrow text-only Dock stays on the bottom with a selected page, settin
   const frame = await render({ toolbar: "dock", iconSize: 4, iconGap: 5 })
   expect([nav.width, nav.height, nav.y]).toEqual([28, 1, 9])
   const row = frame.split("\n")[9]!
-  expect(row[12]).toBe("●")
-  expect(row[16]).toBe("▣")
-  expect(row[18]).toBe("│")
-  expect(row[20]).toBe("⚙")
-  for (const x of [4, 7, 10, 13, 16, 20, 23]) await t.mockMouse.click(x, 9)
-  expect(actions).toEqual(["new", "chats", "chat", "git", "host", "settings", "menu"])
+  expect(row[10]).toBe("●")
+  expect(row[14]).toBe("▣")
+  expect(row[17]).toBe(iconSet(undefined).glyph.explorer)
+  expect(row[19]).toBe("│")
+  expect(row[21]).toBe("⚙")
+  for (const x of [2, 5, 8, 11, 14, 17, 21, 24]) await t.mockMouse.click(x, 9)
+  expect(actions).toEqual(["new", "chats", "chat", "git", "host", "tree", "settings", "menu"])
 })
 
 test("Dock sizing and alignment move its buttons without changing the sidebar", async () => {
   const { t, nav, render, actions } = await setup(true)
   const options = { iconSize: 2, iconGap: 2, dockSize: 4, dockGap: 0 }
   applyTheme({ ...before, appearance: { toolbar: "dock", dockAlign: "left" } })
-  for (const [dockAlign, left] of [[undefined, 0], ["center", 24], ["right", 49]] as const) {
+  for (const [dockAlign, left] of [[undefined, 0], ["center", 20], ["right", 40]] as const) {
     await render({ ...options, dockAlign })
     const [dock] = images(nav)
     if (!dock) throw new Error("Missing Dock")
-    expect([dock.x, dock.y, dock.width, dock.height]).toEqual([left, 28, 71, 6])
+    expect([dock.x, dock.y, dock.width, dock.height]).toEqual([left, 28, 80, 6])
     await t.mockMouse.click(left + 8, 31)
     await t.mockMouse.click(left + 54, 31)
-    expect(actions.splice(0)).toEqual(["new", "settings"])
+    await t.mockMouse.click(left + 63, 31)
+    expect(actions.splice(0)).toEqual(["new", "tree", "settings"])
   }
   await render({ ...options, toolbar: "bottom" })
   const buttons = images(nav)
@@ -564,7 +571,7 @@ test("Liquid Glass tints inactive Dock tiles alike and keeps custom artwork on i
     const offset = (48 * image.width * 18 + cell * 18) * 4
     return original.subarray(offset, offset + 3).toString("hex")
   }
-  expect(new Set([7, 15, 31, 39, 49, 57].map(sample)).size).toBe(1)
+  expect(new Set([7, 15, 31, 39, 47, 57, 65].map(sample)).size).toBe(1)
   expect(sample(23)).not.toBe(sample(7))
   // The front bubble has three white dots. A custom chat glyph replaces them.
   const dots = (source: Buffer) => [396, 406, 416].map(x => {
