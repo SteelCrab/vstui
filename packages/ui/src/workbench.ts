@@ -120,7 +120,7 @@ import { LanguageUi } from "./language"
 import { languageName } from "./languages"
 import { markdownProvider, readMarkdownText } from "./markdown-language"
 import { clipboardPng, isArtworkPath, type InlinePicture } from "./chat-artwork"
-import { writeClipboardPng } from "./image-clipboard"
+import { pasteShortcut, workspaceClipboard, type Clipboard } from "./workspace-clipboard"
 import { ChatRemoteImages } from "./chat-remote-images"
 import { isMarkdownPath, lineFragment, resolveLink, slugMatches } from "./markdown-links"
 import { diffTitle, type DiffCommand, type DiffTab } from "./diff-editor"
@@ -171,13 +171,13 @@ import { SettingsModel, SettingsView, type SettingsIntent } from "./settings-vie
 import { applyTheme, color, currentTheme, theme } from "./theme"
 import { bindingFilter, contextKeys, keybindingErrors, KeyRecorder, recordedEntries, shortcutItems } from "./workbench-keys"
 import { TerminalUi } from "./terminal-ui"
-import { drawTerminalScreen } from "./terminal"
+import { bindTerminalSelection, drawTerminalScreen } from "./terminal"
 import { SnippetsUi } from "./snippets-ui"
 import type { TaskTerminal, TaskTerminalSpec } from "./task-runner"
 import { TasksUi } from "./tasks-ui"
 import { WorkspaceTrust } from "./trust"
 
-export type Clipboard = { write: (text: string) => void; writeImage?: (png: Uint8Array) => void | Promise<void> }
+export type { Clipboard } from "./workspace-clipboard"
 
 export type WorkbenchOptions = {
   onQuit: () => void
@@ -188,7 +188,7 @@ export type WorkbenchOptions = {
   initialChatId?: string
   projectTab?: "active" | "new"
   switchInputSource?: typeof switchInputSource
-  /** Text uses OSC 52 by default. Images use the local system clipboard. */
+  /** Override the UI's local clipboard and terminal fallback. */
   clipboard?: Clipboard
   /** Activity bar icons; see `iconSet`. */
   icons?: Icons
@@ -547,7 +547,7 @@ export class Workbench {
   }
   private readonly onPasteEvent = (e: PasteEvent) => {
     if (!this.arcade.visible && this.workspaceMarkdown.ownsInput) return this.workspaceMarkdown.paste(new TextDecoder().decode(e.bytes))
-    this.input(() => this.onPaste(e))
+    this.input(() => this.onPaste(new TextDecoder().decode(e.bytes)))
   }
 
   constructor(
@@ -585,7 +585,7 @@ export class Workbench {
     this.local = options.local ?? rpc
     this.history = new CommandHistory(this.local)
     this.remoteModel.current = this.remote
-    this.clipboard = options.clipboard ?? { write: (text) => void renderer.copyToClipboardOSC52(text), writeImage: writeClipboardPng }
+    this.clipboard = options.clipboard ?? workspaceClipboard(renderer)
 
     // A click outside the picker closes it, as focus moves to what was clicked.
     const click = (task: (confirm: Confirm | null) => Promise<void>) =>
@@ -1054,6 +1054,7 @@ export class Workbench {
     }
     this.panel = new PanelView(renderer, panelEvents)
     this.panel.tabs = [this.lang.problemsContent, this.debug.consoleContent, this.term.content]
+    bindTerminalSelection(this.panel, () => this.panel.active() === this.term.content ? this.term.model.current()?.screen : undefined, 1)
     // A split and the tab's shell group can both be visible. Bind painting
     // and scrolling to the tab's own PTY independently of keyboard focus.
     this.workspaceTerminal = new PanelView(renderer, {
@@ -1067,6 +1068,7 @@ export class Workbench {
       action: id => click(async () => this.shellAction(id)),
     })
     this.workspaceTerminal.sessionStrip = () => this.shellGroup.actions()
+    bindTerminalSelection(this.workspaceTerminal, () => this.shellGroup.current()?.screen, 1)
     const contentTitle = this.term.content
     this.workspaceTerminal.tabs = [{
       id: "terminal", get title() { return contentTitle.title }, badge: () => 0,
@@ -1367,7 +1369,7 @@ export class Workbench {
     this.disposed = true
     this.closePicker()
     if (this.extensionsTimer) clearTimeout(this.extensionsTimer)
-    await this.extensions?.stop()
+    await Promise.all([this.extensions?.stop(), this.clipboard.dispose?.()])
   }
 
   /** Ends the extension host at once, also during `dispose`: the UI exits. */
@@ -1605,6 +1607,7 @@ export class Workbench {
       return this.quit(confirm)
     }
     if (this.slashChat) {
+      if (pasteShortcut(k)) return this.pasteClipboard()
       const input = this.slashChat.input
       if (isChatNewline(k)) {
         input.insert("\n")
@@ -1711,7 +1714,18 @@ export class Workbench {
       if (k.name === "return" || k.name === "enter") return this.workspaceAction("paneTerminal")
       return
     }
-    if (terminal) return this.term.key(k)
+    if (terminal) {
+      if (k.name.toLowerCase() === "c" && (k.super || k.ctrl) && !k.meta && !k.option) {
+        const selected = this.term.takeSelection()
+        if (selected) return this.copyMessage(selected, true)
+        if (k.super || k.shift) return
+      }
+      if (pasteShortcut(k, true)) return this.pasteClipboard()
+      return this.term.key(k)
+    }
+    if ((this.focus === "chat" || (this.focus === "sidebar" && this.sidebarView === "agents")) && pasteShortcut(k)) {
+      return this.pasteClipboard()
+    }
     if (this.focus === "chat") {
       if (k.name === "f2" && !k.ctrl && !k.meta && !k.super && !k.shift && !k.option && this.appearance.showGames) {
         return this.workspaceAction("games")
@@ -3491,11 +3505,11 @@ export class Workbench {
     }
   }
 
-  private copyMessage(text: string): void {
+  private async copyMessage(text: string, quiet = false): Promise<void> {
     if (!text) return
-    this.clipboard.write(text)
     this.clip = { text, linewise: false }
-    this.flash(t("Copied"), false)
+    if (await this.clipboard.write(text) === false) return this.flash(t("Could not copy text to the clipboard."), true)
+    if (!quiet) this.flash(t("Copied"), false)
   }
 
   private async copyImage(picture: InlinePicture): Promise<void> {
@@ -3537,6 +3551,7 @@ export class Workbench {
         if (target.kind === "external") this.askExternal(target.url)
         return
       }
+      if ("copySelection" in action) return this.copyMessage(action.copySelection, true)
       if ("copyImage" in action) return this.copyImage(action.copyImage)
       if ("openPicture" in action) return this.workspaceMarkdown.openPicture(action.openPicture)
       if ("openSvg" in action) return this.workspaceMarkdown.openSvg(action.openSvg)
@@ -4741,28 +4756,41 @@ export class Workbench {
     this.clipboard.write(result.text)
   }
 
-  private async onPaste(e: PasteEvent): Promise<void> {
+  private async pasteClipboard(): Promise<void> {
+    const chat = this.agentsModel
+    const focus = this.focus
+    const terminal = this.terminalFocused() || (focus === "chat" && !!chat.terminal)
+    const target = terminal ? this.term.model.current() : undefined
+    const images = focus === "chat" && !terminal && !this.slashChat
+    const data = await this.clipboard.read?.(images) ?? this.clip?.text
+    if (this.destroyed || this.disposed || focus !== this.focus || chat !== this.agentsModel ||
+        (terminal && (!target || this.term.model.current() !== target))) return
+    if (data === undefined) return this.flash(t("Could not read text from the clipboard."), true)
+    if (typeof data === "string") {
+      if (data) await this.onPaste(data)
+    } else if (images) chat.images.pastePng(Buffer.from(data))
+  }
+
+  private async onPaste(text: string): Promise<void> {
     if (this.arcade.visible) return
     if (this.slashChat) {
       const input = this.slashChat.input
-      const text = new TextDecoder().decode(e.bytes)
       if (input.text === "/" && text.startsWith("/")) input.set("")
       input.insert(text)
       return this.closeComposerMenu()
     }
     if (this.composerOverlay.visible) {
-      if (this.modelPicker.visible) this.modelPicker.paste(new TextDecoder().decode(e.bytes))
+      if (this.modelPicker.visible) this.modelPicker.paste(text)
       return
     }
-    if (this.workspaceMarkdown.ownsInput) return this.workspaceMarkdown.paste(new TextDecoder().decode(e.bytes))
+    if (this.workspaceMarkdown.ownsInput) return this.workspaceMarkdown.paste(text)
     if (this.workspaceSettings.visible) return
     if (this.settingsView.visible) {
-      this.settingsModel.paste(new TextDecoder().decode(e.bytes))
+      this.settingsModel.paste(text)
       return
     }
     this.usageDetails.visible = false
     this.detailsFocused = false
-    const text = new TextDecoder().decode(e.bytes)
     if (this.picker.open) {
       this.picker.input.insert(text)
       return this.onPicker("change")
@@ -4780,10 +4808,12 @@ export class Workbench {
         this.term.select(id)
         return this.term.paste(text)
       }
+      const chat = this.agentsModel
+      chat.selection.clear()
       const localRoot = this.remote ? process.cwd() : this.root
-      if (await this.agentsModel.images.paste(text, localRoot)) return
-      if (await this.agentsModel.files.paste(text, localRoot)) return
-      this.agentsModel.input.insert(text)
+      if (await chat.images.paste(text, localRoot)) return
+      if (await chat.files.paste(text, localRoot)) return
+      chat.input.insert(text)
       return
     }
     if (this.focus === "git" || (this.focus === "sidebar" && this.sidebarView === "scm")) {

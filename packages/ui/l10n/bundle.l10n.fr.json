@@ -25,6 +25,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "Demandez à {0} de travailler dans cet espace de travail. Il y lit et modifie des fichiers et y exécute des commandes.",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "Enter envoie. Escape arrête l'agent. PageUp et PageDown font défiler.",
 	"Agents": "Agents",
+	"Could not copy text to the clipboard.": "Impossible de copier le texte dans le presse-papiers.",
+	"Could not read text from the clipboard.": "Impossible de lire le texte du presse-papiers.",
 	"Ask {0}": "Demander à {0}",
 	"Already connecting to {0}…": "Connexion à {0} déjà en cours…",
 	"Already opening the local folder…": "Ouverture du dossier local déjà en cours…",

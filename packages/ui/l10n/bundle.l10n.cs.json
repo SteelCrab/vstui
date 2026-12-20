@@ -25,6 +25,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "Požádejte agenta {0}, aby pracoval v tomto pracovním prostoru. Čte a upravuje soubory a spouští zde příkazy.",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "Enter odešle. Escape zastaví agenta. PageUp a PageDown posouvají.",
 	"Agents": "Agenti",
+	"Could not copy text to the clipboard.": "Text nelze zkopírovat do schránky.",
+	"Could not read text from the clipboard.": "Text ze schránky nelze přečíst.",
 	"Ask {0}": "Zeptat se: {0}",
 	"Already connecting to {0}…": "Již se připojuje k {0}…",
 	"Already opening the local folder…": "Již se otevírá místní složka…",

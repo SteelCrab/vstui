@@ -25,6 +25,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "{0} aracından bu çalışma alanında çalışmasını isteyin. Burada dosyaları okur, düzenler ve komutları çalıştırır.",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "Enter gönderir. Escape ajanı durdurur. PageUp ve PageDown kaydırır.",
 	"Agents": "Ajanlar",
+	"Could not copy text to the clipboard.": "Metin panoya kopyalanamadı.",
+	"Could not read text from the clipboard.": "Panodaki metin okunamadı.",
 	"Ask {0}": "{0} aracına sor",
 	"Already connecting to {0}…": "Zaten {0} bağlantısı kuruluyor…",
 	"Already opening the local folder…": "Yerel klasör zaten açılıyor…",

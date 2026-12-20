@@ -25,6 +25,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "{0}에게 이 작업 영역에서 작업하도록 요청하세요. 여기서 파일을 읽고 편집하며 명령을 실행합니다.",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "Enter는 보내기, Escape는 에이전트 중지, PageUp과 PageDown은 스크롤입니다.",
 	"Agents": "에이전트",
+	"Could not copy text to the clipboard.": "텍스트를 클립보드에 복사하지 못했습니다.",
+	"Could not read text from the clipboard.": "클립보드에서 텍스트를 읽지 못했습니다.",
 	"Ask {0}": "{0}에게 요청",
 	"Already connecting to {0}…": "이미 {0}에 연결하는 중입니다…",
 	"Already opening the local folder…": "이미 로컬 폴더를 여는 중입니다…",

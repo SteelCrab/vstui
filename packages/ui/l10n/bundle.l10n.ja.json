@@ -25,6 +25,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "このワークスペースでの作業を {0} に依頼します。ここでファイルを読み取り、編集し、コマンドを実行します。",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "Enter で送信します。Escape でエージェントを停止します。PageUp と PageDown でスクロールします。",
 	"Agents": "エージェント",
+	"Could not copy text to the clipboard.": "テキストをクリップボードにコピーできませんでした。",
+	"Could not read text from the clipboard.": "クリップボードからテキストを読み取れませんでした。",
 	"Ask {0}": "{0} に質問",
 	"Already connecting to {0}…": "既に {0} に接続しています…",
 	"Already opening the local folder…": "既にローカル フォルダーを開いています…",

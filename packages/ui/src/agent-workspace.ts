@@ -288,6 +288,7 @@ export type WorkspaceAction =
   | "layouts" | "paneTerminal" | "terminal" | "addTab" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit"
   | "settings" | "dock" | "quit" | "theme" | "menu" | "commands" | "chat" | "git" | "new" | "chats" | "provider" | "files" | "tree" | "search"
   | { message: "copy" | "add"; entry: AgentEntry }
+  | { copySelection: string }
   | { copyImage: InlinePicture }
   | { chat: Chat; group: WorkerGroup; worker?: ChatWorker; fold?: true }
   | "plan" | "parallel" | "orchestrate"
@@ -298,6 +299,7 @@ export type WorkspaceAction =
   | "machines" | "newMachine" | { machine: string | null }
   | "markdown" | "images" | "editor" | "send" | "stop" | "tools" | Chat | { usageProvider: string }
 type Hit = { x: number; y: number; cells: number; action: WorkspaceAction }
+type SelectionDrag = (x: number, y: number, finish: boolean) => void
 
 function onRelease(action?: WorkspaceAction): action is ClickAction {
   return typeof action === "object" && ("openFile" in action || "openSvg" in action || "openPicture" in action || "answer" in action)
@@ -325,23 +327,24 @@ export class WorkspaceSurface extends Renderable {
   }
 
   protected hits: Hit[] = []
-  protected startSelection?: (x: number, y: number) => void
-  protected dragSelection?: (x: number, y: number, finish: boolean) => void
+  protected startSelection?: (x: number, y: number) => SelectionDrag
   protected hover: { x: number; y: number } | null = null
 
   constructor(ctx: RenderContext, options: { flexGrow?: number; flexShrink?: number; height?: number; width?: number }, action: (a: WorkspaceAction) => void) {
     super(ctx, { ...options, visible: false })
     const hit = (x: number, y: number) => this.hits.find((h) => h.y === y && x >= h.x && x < h.x + h.cells)
     let pressed: { x: number; y: number; action: ClickAction } | undefined
+    let dragSelection: SelectionDrag | undefined
     this.onMouseDrag = (e) => {
       if (pressed && pressed.x === e.x && pressed.y === e.y) return
       pressed = undefined
-      this.dragSelection?.(e.x, e.y, false)
+      dragSelection?.(e.x, e.y, false)
     }
     this.onMouseDragEnd = (e) => {
-      if (!pressed) this.dragSelection?.(e.x, e.y, true)
+      if (!pressed) dragSelection?.(e.x, e.y, true)
     }
     this.onMouseUp = (e) => {
+      dragSelection = undefined
       const click = pressed
       pressed = undefined
       if (!click || e.button !== 0 || click.y !== e.y) return
@@ -352,13 +355,14 @@ export class WorkspaceSurface extends Renderable {
     }
     this.onMouseDown = (e) => {
       pressed = undefined
+      dragSelection = undefined
       const target = hit(e.x, e.y)
       if (e.button === 0 && onRelease(target?.action)) {
         pressed = { x: e.x, y: e.y, action: target.action }
-        if (!("answer" in target.action)) this.startSelection?.(e.x, e.y)
+        if (!("answer" in target.action)) dragSelection = this.startSelection?.(e.x, e.y)
         return
       }
-      if (e.button === 0 && (!target || target.action === "chat")) this.startSelection?.(e.x, e.y)
+      if (e.button === 0 && (!target || target.action === "chat")) dragSelection = this.startSelection?.(e.x, e.y)
       if (target && e.button === 0) action(target.action)
       if (e.button === 2 && (target?.action instanceof Chat || target?.action === "terminal")) {
         e.stopPropagation()
@@ -862,16 +866,21 @@ export class ChatWorkspace extends WorkspaceSurface {
     this.mark = new WorkspaceIcon(ctx, this, "mark", icons.images)
     this.send = new WorkspaceIcon(ctx, this, "send", icons.images)
     this.stop = new WorkspaceIcon(ctx, this, "stop", icons.images)
-    this.startSelection = (x, y) => {
+    this.startSelection = (startX, startY) => {
       const chat = this.view ?? sessions.active
-      chat.selection.start(x, y)
+      chat.selection.start(startX, startY)
       this.requestRender()
-    }
-    this.dragSelection = (x, y, finish) => {
-      const chat = this.view ?? sessions.active
-      const scroll = chat.selection.drag(x, y, finish)
-      if (scroll) chat.scroll(scroll)
-      this.requestRender()
+      return (x, y, finish) => {
+        if (chat !== (this.view ?? sessions.active)) return
+        if (!chat.selection.active && x === startX && y === startY) return
+        const scroll = chat.selection.drag(x, y, finish)
+        if (scroll) chat.scroll(scroll)
+        if (finish && chat.selection.active) {
+          const selected = chat.selection.selected(chat.transcript())
+          if (selected) action({ copySelection: selected })
+        }
+        this.requestRender()
+      }
     }
     this.onMouseScroll = (e) => {
       if (e.scroll?.direction !== "up" && e.scroll?.direction !== "down") return

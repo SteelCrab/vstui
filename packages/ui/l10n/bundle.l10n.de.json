@@ -25,6 +25,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "{0} bitten, in diesem Arbeitsbereich zu arbeiten. Dateien werden hier gelesen und bearbeitet, Befehle hier ausgeführt.",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "Enter sendet. Escape beendet den Agent. PageUp und PageDown scrollen.",
 	"Agents": "Agents",
+	"Could not copy text to the clipboard.": "Der Text konnte nicht in die Zwischenablage kopiert werden.",
+	"Could not read text from the clipboard.": "Der Text aus der Zwischenablage konnte nicht gelesen werden.",
 	"Ask {0}": "{0} fragen",
 	"Already connecting to {0}…": "Verbindung mit {0} wird bereits hergestellt…",
 	"Already opening the local folder…": "Der lokale Ordner wird bereits geöffnet…",
