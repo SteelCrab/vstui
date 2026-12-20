@@ -5557,13 +5557,15 @@ describe("terminal", () => {
     await input.typeText("while test ! -e release; do sleep 0.05; done; exit")
     input.pressEnter()
     input.pressKey("\\", { ctrl: true })
-    // The previous pane can already show a prompt before the new shell is ready.
-    const prompts = (frame: string) => frame.split("\n").find(line => line.includes("while test ! -e release"))?.match(/\$/g)?.length ?? 0
-    await until(t, f => !f.includes("TERMINAL") && prompts(f) === 2, "two shell prompts")
+    // Resizing can redraw a prompt. Count ready panes, not prompt characters.
+    const readyPanes = (frame: string) => frame.split("\n")
+      .find(line => line.includes("while test ! -e release"))
+      ?.split("│").filter(pane => pane.includes("$")).length
+    await until(t, f => !f.includes("TERMINAL") && readyPanes(f) === 2, "two shell prompts")
     await input.typeText("V=13")
     input.pressEnter()
     input.pressKey("\\", { ctrl: true })
-    await until(t, f => prompts(f) === 3, "three shell prompts")
+    await until(t, f => readyPanes(f) === 3, "three shell prompts")
     await input.typeText("V=21")
     input.pressEnter()
     await shows(t, "V=21")
