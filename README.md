@@ -1,6 +1,6 @@
 # vstui
 
-[한국어](REMADE.md) · [Install and run](#install-and-run) · [Windows](#windows) · [Themes](#themes) · [40-second tour](docs/images/tour/tour-en.gif)
+[한국어](REMADE.md) · [Install and run](#install-and-run) · [Windows](#windows) · [Themes](#themes) · [40-second tour](docs/images/tour/tour-en.gif?raw=true)
 
 Chat with Codex or Claude Code, run commands and review changes in one terminal. Open a local project or connect over SSH.
 
@@ -22,9 +22,9 @@ Run this in your project folder. Add `--text` before the dot if your terminal la
 The installer checks the latest release against `SHA256SUMS`. Run it again to update. For chat, install and sign in to Codex or Claude Code.
 
 <details>
-<summary>Install the latest sidebar and tabs from main</summary>
+<summary>Install the latest sidebar, tabs and animated pets from main</summary>
 
-The workspace changes below came after v0.1.0. To build them locally, install Git, Python 3, Bun 1.4.5 and Rust with Cargo, then run the installer with `--main`.
+The new workspace layout and animated pets came after v0.1.0. To build them locally, install Git, Python 3, Bun 1.4.5 and Rust with Cargo, then run the installer with `--main`.
 
 ```sh
 gh auth token --hostname github.com | sed 's/^/Authorization: Bearer /' |
@@ -48,7 +48,9 @@ curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | s
 
 ## Projects, chats and terminals
 
-![Open a second chat, inspect a worker, switch between two shells and return to the first chat with its draft intact](docs/images/tour/workspace-en.gif)
+Click any GIF to view the full window at 2016 × 1080.
+
+[![Open a second chat, inspect a worker, switch between two shells and return to the first chat with its draft intact](docs/images/tour/workspace-en.gif)](docs/images/tour/workspace-en.gif?raw=true)
 
 - **Left** · Click **+** beside **Projects** to add a folder. Expand a project to see its chats. Pick a worker to inspect its result inside the parent chat. Click the parent to return.
 - **Top** · Use **+** to start a chat. Click a tab to restore its draft and terminals.
@@ -58,25 +60,25 @@ Press **Ctrl+B** to toggle the sidebar. If you prefer separate lists, turn off *
 
 ## Plan a change
 
-![Ask why shipping is charged twice, then pick a review skill and the file total.ts](docs/images/tour/plan-en.gif)
+[![Ask why shipping is charged twice, then pick a review skill and the file total.ts](docs/images/tour/plan-en.gif)](docs/images/tour/plan-en.gif?raw=true)
 
 Try `/plan Why is shipping charged twice?` and inspect the plan. Use `/plan off` to resume editing. Type `$` to pick an installed skill and `@` to reference a file.
 
 ## Run checks in parallel
 
-![Two workers check the calculation and the tests, then a Mermaid diagram shows the expected total](docs/images/tour/parallel-en.gif)
+[![Two workers check the calculation and the tests, then a Mermaid diagram shows the expected total](docs/images/tour/parallel-en.gif)](docs/images/tour/parallel-en.gif?raw=true)
 
 `/parallel Check the total | Review the tests` starts two read-only tasks. Use `/orchestrate` if you want the parent chat to verify the findings and act on them. Ask for a Mermaid diagram to see how the calculation works.
 
 ## Test and review
 
-![Run bun test in a split terminal and compare the old and new totals in Git](docs/images/tour/review-en.gif)
+[![Run bun test in a split terminal and compare the old and new totals in Git](docs/images/tour/review-en.gif)](docs/images/tour/review-en.gif?raw=true)
 
 Open a terminal and run your project's tests. Press **Ctrl+G** to see changed files. Select a file and press **Enter** for a side-by-side diff.
 
 ## Connect over SSH
 
-![Choose devbox in the host menu and open the remote folder /srv/basket](docs/images/tour/ssh-en.gif)
+[![Choose devbox in the host menu and open the remote folder /srv/basket](docs/images/tour/ssh-en.gif)](docs/images/tour/ssh-en.gif?raw=true)
 
 Type `/host`, select **Remote-SSH**, choose a host and enter its folder. You can also click a host under **Machines** or connect directly from your shell.
 
@@ -116,13 +118,15 @@ Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
 
 ## Themes
 
-![Choose Penguin Dark, save an Indigo copy and switch back to Orange Cat Light](docs/images/tour/themes-en.gif)
+[![Switch from Folded Dark to Puppy Light, watch the puppy fetch a ball, then see the orange cat wave in Orange Cat Light](docs/images/tour/themes-en.gif)](docs/images/tour/themes-en.gif?raw=true)
 
-Press **Tab** in a local chat to open the menu. Choose a light or dark version of **Cat**, **Puppy**, **Liquid Glass** or another style from **Theme Presets**. Each preset creates an editable copy.
+In a local chat, press **Tab** and open **Theme Presets**. Choose **Folded Dark** for the cat with one folded ear or **Puppy Light** for the cream puppy. Each preset creates an editable copy.
+
+On the latest `main` build, **Puppy Light** and **Cat Light** show an animated pet above the chat input in terminals with Kitty graphics support.
 
 - **Theme Colors** lets you preview a new palette while keeping your layout.
 - **Theme JSON** lets you customize icons, chat width, message alignment and toolbar placement. Start with [Daylight](docs/themes/daylight.json) or [Midnight](docs/themes/midnight.json), or use **Create Theme with Agent** to describe the look you want.
 
-To use the theme in the GIFs, save [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json) in `~/.config/vstui/themes/`. Press **Ctrl+K** then **Ctrl+T** and select **Orange Cat Light**.
+For the orange theme shown in the demos, save [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json) in `~/.config/vstui/themes/`. Press **Ctrl+K** then **Ctrl+T** and select **Orange Cat Light**.
 
 [Full guide](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.en.md)
