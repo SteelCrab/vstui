@@ -70,6 +70,7 @@ methods! {
     "agents/stopTurn" => AgentsStopTurn(AgentsStopTurnParams) -> Empty;
     "agents/stop" => AgentsStop(Empty) -> Empty;
     "agents/new" => AgentsNew(Empty) -> Empty;
+    "agents/models" => AgentsModels(Empty) -> AgentModels;
     "remote/hosts" => RemoteHosts(Empty) -> RemoteHostsResult;
     "remote/recent" => RemoteRecent(Empty) -> RemoteRecentResult;
     "remote/addRecent" => RemoteAddRecent(RemoteFolder) -> RemoteRecentResult;
@@ -293,6 +294,26 @@ pub enum AgentApproval {
     Ask,
     Auto,
     Full,
+}
+
+/// Public picker fields only. A CLI cache can also contain instructions and other private data.
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexModel {
+    pub id: String,
+    pub efforts: Vec<AgentEffort>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<AgentEffort>,
+    pub fast: bool,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+pub struct AgentModels {
+    pub codex: Vec<CodexModel>,
 }
 
 /// Explicit chat choices. Never take these from workspace settings or a restored layout.

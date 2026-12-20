@@ -70,7 +70,7 @@ pub(super) fn validate(provider: &str, options: &AgentOptions) -> Result<(), Str
     Ok(())
 }
 
-fn effort_name(effort: AgentEffort) -> &'static str {
+pub(super) fn effort_name(effort: AgentEffort) -> &'static str {
     match effort {
         AgentEffort::Low => "low",
         AgentEffort::Medium => "medium",

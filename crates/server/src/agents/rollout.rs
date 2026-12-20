@@ -20,19 +20,7 @@ pub(super) struct SessionLog {
 
 impl SessionLog {
     pub fn new(account: Option<&Path>) -> Option<Self> {
-        let home = account
-            .map(Path::to_path_buf)
-            .or_else(|| {
-                std::env::var_os("CODEX_HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-            })
-            .or_else(|| {
-                let home = std::env::var_os("HOME").filter(|v| !v.is_empty());
-                #[cfg(windows)]
-                let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
-                home.map(|v| PathBuf::from(v).join(".codex"))
-            })?;
+        let home = super::codex_home(account)?;
         home.is_absolute().then(|| Self {
             home,
             started: SystemTime::now(),

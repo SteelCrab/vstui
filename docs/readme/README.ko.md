@@ -87,6 +87,8 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 - `remote.SSH.installServer`를 켜면 접속할 때마다 원격 호스트의 운영체제와 CPU, Linux C 라이브러리에 맞는 [최신 안정 버전](https://github.com/SteelCrab/vstui/releases/latest)을 확인합니다. 내 컴퓨터에서 패키지 크기와 SHA256을 검증한 뒤 원격에 설치된 파일과 다를 때만 서버를 SSH로 전송합니다. 호스트는 체크섬과 버전을 확인한 뒤 `remote.SSH.serverPath`의 파일을 교체합니다. 기본 경로는 `~/.vstui/bin/vstui-server`입니다.
 - GitHub에 접속할 수 없으면 호스트에 설치된 서버나 내 컴퓨터에 준비된 빌드를 사용할 수 있습니다. 원격 Linux 환경이 내 컴퓨터와 다르면 **내 컴퓨터**의 `~/.vstui/servers/linux-arm64/vstui-server` 또는 `~/.vstui/servers/linux-x64/vstui-server`에 신뢰할 수 있는 실행 파일을 준비하세요. 본인 소유의 파일이어야 하며 홈 폴더 아래 경로에 심볼릭 링크가 없어야 합니다. ELF 헤더는 원격 CPU에 맞아야 하고 버전은 로컬 서버와 같아야 합니다.
 - 서버를 직접 관리하려면 `remote.SSH.installServer`를 끄고 원격 호스트의 `remote.SSH.serverPath`에 실행 파일을 설치하세요. 이 경우 릴리스 확인과 파일 전송을 건너뜁니다.
+- 에이전트는 SSH 호스트에서 실행됩니다. 원격 컴퓨터에 CLI를 설치하고 로그인하세요. 원격 터미널에서 `command -v codex` 또는 `command -v claude`로 위치를 확인할 수 있습니다. 필요하면 원격 사용자 설정의 `agents.codex.path`나 `agents.claude.path`에 실행 파일의 절대 경로를 입력하세요. 로그인 셸의 PATH를 변경했다면 다시 접속하세요.
+- 로그인 후 **모델 옵션**을 다시 열면 원격 Codex 모델 목록을 갱신합니다. 서버가 이전 버전이거나 아직 모델 목록이 없으면 **Codex · SSH**로 원격 CLI 설정을 사용하거나 **모델 ID**를 직접 입력하세요. 로컬 계정과 인증 정보는 내 컴퓨터에만 남습니다.
 - 앱에서는 명령 팔레트의 **Remote-SSH: Connect to Host...** 를 사용하거나, 상태 표시줄 왼쪽의 원격 아이콘을 클릭하세요.
 
 ## 사용법

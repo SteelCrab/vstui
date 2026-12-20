@@ -11,6 +11,7 @@ import {
   probeScript,
   RemoteError,
   remotePathWord,
+  serverScript,
   shellQuote,
   sshArgs,
   type RemoteSession,
@@ -224,10 +225,34 @@ describe("quoting", () => {
 
   test("the remote command is one line, so a csh login shell takes it", () => {
     const s = { path: "ssh", configFile: "", serverPath: DEFAULT_PATH, installServer: true }
-    for (const script of [probeScript("~/my tools/it's"), installScript("~/a b")]) {
+    for (const script of [probeScript("~/my tools/it's"), installScript("~/a b"), serverScript("~/my tools/it's")]) {
       expect(script).not.toContain("\n")
       expect(sshArgs(s, "box", script).at(-1)).not.toContain("\n")
     }
+  })
+
+  test("login PATH preserves spaces, skips relative paths and never consumes RPC input or prints a banner", () => {
+    const home = tempDir("vstui-login-")
+    const bin = join(home, "my tools")
+    mkdirSync(bin)
+    const shell = join(home, "bash")
+    writeFileSync(shell, `#!/bin/sh
+echo "login banner"
+cat
+export PATH=".:$HOME/my tools:project-bin::$PATH"
+exec /bin/sh -c "$2"
+`, { mode: 0o755 })
+    writeFileSync(join(bin, "fake-cli"), "#!/bin/sh\nprintf 'agent: '; cat\n", { mode: 0o755 })
+    writeFileSync(join(home, "server"), "#!/bin/sh\necho \"$PATH\"; fake-cli\n", { mode: 0o755 })
+    const result = Bun.spawnSync(["sh", "-c", serverScript("~/server")], {
+      env: { SHELL: shell, HOME: home, PATH: "/usr/bin:/bin" }, stdin: Buffer.from("request"),
+    })
+    expect(result.exitCode).toBe(0)
+    const lines = result.stdout.toString().split("\n")
+    const paths = lines[0]!.split(":")
+    expect(paths[0]).toBe(bin)
+    expect(paths.every(path => path.startsWith("/"))).toBe(true)
+    expect(lines.slice(1)).toEqual(["agent: request"])
   })
 
   test("lastLines joins the last non-blank lines", () => {

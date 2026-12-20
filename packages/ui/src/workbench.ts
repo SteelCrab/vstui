@@ -2,6 +2,7 @@
 
 import { BoxRenderable, type CliRenderer, type KeyEvent, type PasteEvent } from "@opentui/core"
 import type {
+  AgentModels,
   AgentsEventParams,
   BufferState,
   EditorCommand,
@@ -401,6 +402,7 @@ export class Workbench {
   private readonly composerOverlay: BoxRenderable
   private readonly composerMenu: ComposerMenu
   private readonly modelPicker: ModelPicker
+  private remoteModels: AgentModels = { codex: [] }
   private composerSource: WorkspaceAction = "modelOptions"
   private slashChat?: Chat
   private referenceSearch?: ReferenceSearch
@@ -3402,8 +3404,9 @@ export class Workbench {
   }
 
   private contextWindow(chat: Chat): number | undefined {
-    if (this.remote || chat.providerId !== "codex" || !chat.options.model) return
+    if (chat.providerId !== "codex" || !chat.options.model) return
     if (chat.contextUsage && !chat.contextUsage.turnOnly) return
+    if (this.remote) return modelChoices("codex", this.remoteModels).find(model => model.id === chat.options.model)?.contextWindow
     let home: string | undefined
     if (chat.accountId) {
       // A missing or removed profile must never inherit the system catalog.
@@ -4014,7 +4017,15 @@ export class Workbench {
         const chat = this.agentsModel
         if (chat.terminal) return
         const account = chat.providerId === "codex" ? chat.accountId : this.accounts?.active("codex")?.id
-        const home = this.remote ? null : account ? this.accounts?.directory(account) : undefined
+        // Query the connected server on each open, so a CLI login in the
+        // remote terminal is picked up without reconnecting.
+        if (this.remote) {
+          const catalog = await this.rpc.call("agents/models", {}).catch(() => undefined)
+          if (this.destroyed || chat !== this.agentsModel) return
+          // A remote response must never be treated as a local profile path.
+          this.remoteModels = { codex: Array.isArray(catalog?.codex) ? catalog.codex : [] }
+        }
+        const home = this.remote ? this.remoteModels : account ? this.accounts?.directory(account) : undefined
         this.composerSource = "modelOptions"
         this.modelPicker.open(this.sessions.providers(), chat.providerId, chat.options, home)
         this.composerOverlay.visible = true
@@ -4332,6 +4343,9 @@ export class Workbench {
   }
 
   private async onAgentEvent(params: AgentsEventParams): Promise<void> {
+    if (this.remote && params.event.type === "error") {
+      params = { ...params, event: { type: "error", message: `[SSH: ${this.remote.host}] ${params.event.message}` } }
+    }
     if (params.event.type === "quota") {
       const chat = this.team
         ? this.team.chat.latestGroup?.jobs.some(job => job.turn === params.turn && !job.done) ? this.team.chat : undefined

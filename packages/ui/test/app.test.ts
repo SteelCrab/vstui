@@ -589,6 +589,65 @@ describe("app", () => {
     expect(await send("final prompt")).not.toMatch(/earlier prompt|second request|local reply|continue please/)
   })
 
+  test("the SSH model picker reads the remote catalog and runs its CLI in the remote project", async () => {
+    const { t, app, ssh, remote } = await setup(undefined, { before: "unset CODEX_HOME; export SHELL=/bin/false PATH=/usr/bin:/bin" })
+    const folder = join(ssh.home, ".config/vstui")
+    const tools = join(ssh.home, ".local/bin")
+    for (const dir of [folder, tools, join(ssh.home, ".codex")]) mkdirSync(dir, { recursive: true })
+    writeFileSync(join(folder, "settings.json"), JSON.stringify({ "agents.codex.path": "fixture-codex" }))
+    writeFileSync(join(tools, "fixture-codex"), `#!/bin/sh
+cat > prompt.txt
+printf '%s\\n' "$@" > args.txt
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"remote reply"}}'
+`, { mode: 0o755 })
+    await app.switchTo({ kind: "remote", host: "box", path: "~/proj" })
+    await shows(t, "SSH: box")
+    await chatMenu(t, "Model Options")
+    await shows(t, "Search models and agents")
+    await t.mockInput.typeText("Codex")
+    await shows(t, "Codex · SSH")
+    t.mockInput.pressEscape()
+    await until(t, f => !f.includes("Codex · SSH"), "closed picker")
+    writeFileSync(join(ssh.home, ".codex/models_cache.json"), JSON.stringify({ models: [
+      { slug: "remote-only", visibility: "list", supported_reasoning_levels: ["low", { effort: "high" }] },
+    ] }))
+    await chatMenu(t, "Model Options")
+    await shows(t, "Search models and agents")
+    await t.mockInput.typeText("remote-only")
+    await shows(t, "remote-only")
+    t.mockInput.pressArrow("right", { shift: true })
+    t.mockInput.pressEnter()
+    await shows(t, "remote-only Low")
+    await t.mockInput.typeText("hello remote")
+    t.mockInput.pressEnter()
+    await shows(t, "remote reply")
+    expect(readFileSync(join(remote, "prompt.txt"), "utf8").trim()).toBe("hello remote")
+    const args = readFileSync(join(remote, "args.txt"), "utf8").split("\n")
+    expect(args[args.indexOf("--model") + 1]).toBe("remote-only")
+    expect(args).toContain('model_reasoning_effort="low"')
+  })
+
+  test("legacy SSH servers let the remote Codex CLI choose a model and identify a missing CLI on the host", async () => {
+    const { app, ssh, t } = await setup()
+    const folder = join(ssh.home, ".config/vstui")
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, "settings.json"), JSON.stringify({ "agents.codex.path": "/missing/ssh-codex" }))
+    await app.switchTo({ kind: "remote", host: "box", path: "~/proj" })
+    const client = app.current!.server.client
+    const call = client.call.bind(client)
+    client.call = ((method: string, params: never) => method === "agents/models"
+      ? Promise.reject(new Error("unknown method")) : call(method as never, params)) as typeof client.call
+    await chatMenu(t, "Model Options")
+    await shows(t, "Search models and agents")
+    await t.mockInput.typeText("Codex")
+    await shows(t, "Codex · SSH")
+    t.mockInput.pressEnter()
+    await shows(t, "Codex  ▾")
+    await t.mockInput.typeText("try the SSH host")
+    t.mockInput.pressEnter()
+    await shows(t, "[SSH: box] /missing/ssh-codex was not found")
+  })
+
   test("the Host menu switches between local and SSH without exposing local chat or losing its draft", async () => {
     const { t, app, local, remote } = await setup({ kind: "local" }, {}, false, {
       "agents.provider": "custom",

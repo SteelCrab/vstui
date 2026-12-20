@@ -79,6 +79,26 @@ function configPath(path: string): string {
 
 const hashScript = `digest() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d ' ' -f 1; }`
 
+/** Non-interactive SSH often omits the directories used by the agent CLI
+ * and its runtime. Read only PATH from a login shell, keeping startup output
+ * and stdin away from the RPC stream. Never add a workspace-relative entry. */
+export function serverScript(serverPath: string): string {
+  const readPath = shellQuote(`printf '\\nvstui_path=%s\\n' "$PATH"`)
+  return [
+    `login_path=`,
+    `case "$SHELL" in */bash|*/zsh|*/sh|*/dash|*/ksh|*/fish) ` +
+      `login_path=$("$SHELL" -lc ${readPath} </dev/null 2>/dev/null | sed -n 's/^vstui_path=//p' | tail -n 1) ;; esac`,
+    `set -f`, `IFS=:`, `dirs=`,
+    `for dir in $login_path $PATH "$HOME/.local/bin" "$HOME/bin" "$HOME/.npm-global/bin" "$HOME/.bun/bin" ` +
+      `"$HOME/.opencode/bin" "$HOME/.volta/bin" "$HOME/.nvm/current/bin" /opt/homebrew/bin /usr/local/bin; do ` +
+      `case "$dir" in *:*) continue ;; /*) ;; *) continue ;; esac; ` +
+      `case ":$dirs:" in *":$dir:"*) continue ;; esac; ` +
+      `[ -d "$dir" ] && dirs="$dirs\${dirs:+:}$dir"; done`,
+    `unset IFS`, `set +f`, `export PATH="$dirs"`,
+    `exec ${remotePathWord(serverPath)}`,
+  ].join("; ")
+}
+
 /** Match install.sh's platform selection on the SSH host. */
 export function probeScript(serverPath: string): string {
   return [
@@ -298,7 +318,7 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
   const expected = await prepareServer(options, remote)
   cancelled(options)
 
-  const argv = sshArgs(settings, host, `exec ${remotePathWord(settings.serverPath)}`)
+  const argv = sshArgs(settings, host, serverScript(settings.serverPath))
   let server: ServerProcess
   try {
     server = spawnRpc(argv, { cwd: homedir(), logPath: options.logPath })

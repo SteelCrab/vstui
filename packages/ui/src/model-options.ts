@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import type { AgentApproval, AgentEffort, AgentOptions } from "@vstui/protocol"
+import type { AgentApproval, AgentEffort, AgentModels, AgentOptions, CodexModel } from "@vstui/protocol"
 import { supportsAgentOptions } from "./agent-providers"
 import { t } from "./l10n"
 import { pickMenu, type MenuHost } from "./menu-host"
@@ -21,9 +21,7 @@ function validModel(provider: string, id: string): boolean {
 
 const claudeEfforts: AgentEffort[] = ["low", "medium", "high", "xhigh", "max"]
 const codexEfforts: AgentEffort[] = [...claudeEfforts, "ultra", "persistent"]
-export type ModelChoice = {
-  id: string; label: string; efforts: AgentEffort[]; defaultEffort?: AgentEffort; fast: boolean; contextWindow?: number
-}
+export type ModelChoice = CodexModel & { label: string }
 
 function fastTier(tier: unknown): boolean {
   const id = tier && typeof tier === "object" && "id" in tier ? tier.id : tier
@@ -108,11 +106,25 @@ export function claudeModel(id: string, label = id): ModelChoice {
   }
 }
 
-export function modelChoices(provider: string, home: string | null = process.env.CODEX_HOME || join(homedir(), ".codex")): ModelChoice[] {
+export function modelChoices(provider: string, home: string | null | AgentModels = process.env.CODEX_HOME || join(homedir(), ".codex")): ModelChoice[] {
   if (provider === "claude") {
     return ["Opus", "Sonnet", "Haiku", "Fable"].map(name => claudeModel(name.toLowerCase(), "Claude " + name))
   }
-  return provider === "codex" ? codexModels(home) : []
+  if (provider !== "codex") return []
+  if (!home || typeof home === "string") return codexModels(home)
+  const choices: ModelChoice[] = []
+  for (const model of home.codex) {
+    if (typeof model?.id !== "string" || !modelId.test(model.id)) continue
+    const efforts = codexEfforts.filter(e => Array.isArray(model.efforts) && model.efforts.includes(e))
+    const choice: ModelChoice = { id: model.id, label: model.id, efforts, fast: model.fast === true }
+    if (model.defaultEffort && efforts.includes(model.defaultEffort)) choice.defaultEffort = model.defaultEffort
+    if (typeof model.contextWindow === "number" && Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0) {
+      choice.contextWindow = model.contextWindow
+    }
+    choices.push(choice)
+  }
+  // An older host or a new profile can still run Codex without a model override.
+  return choices.length ? choices : [{ id: "", label: "Codex · SSH", efforts: [], fast: false }]
 }
 
 export type SavedAgentOptions = Pick<AgentOptions, "model" | "effort" | "speed">
