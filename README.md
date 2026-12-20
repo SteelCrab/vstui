@@ -129,7 +129,9 @@ The sidebar and tab updates shown above came after v0.1.0. To run them from a so
 
 ## Themes
 
-Choose a light or dark version of **Cat**, **Puppy**, **Coffee**, **Liquid Glass** or another style from **Theme Presets** in the local chat sidebar. Each preset creates an editable copy.
+![Choose Coffee Dark, save an Indigo copy and switch back to Orange Cat Light](docs/images/tour/themes-en.gif)
+
+Press **Tab** in a local chat to open the menu. Choose a light or dark version of **Cat**, **Puppy**, **Coffee**, **Liquid Glass** or another style from **Theme Presets**. Each preset creates an editable copy.
 
 - **Theme Colors** lets you preview a new palette while keeping your layout.
 - **Theme JSON** lets you customize icons, chat width, message alignment and toolbar placement. Start with [Daylight](docs/themes/daylight.json) or [Midnight](docs/themes/midnight.json), or use **Create Theme with Agent** to describe the look you want.
