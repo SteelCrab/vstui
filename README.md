@@ -20,6 +20,8 @@ Run this in your project folder. Add `--text` before the dot if your terminal la
 
 The installer checks the latest release against `SHA256SUMS`. Run it again to update. For chat, install and sign in to Codex or Claude Code.
 
+vstui follows your system language. Open **Settings > Configure Display Language** to choose one of 15 languages or return to **System default**. Use `vstui --locale en` for a single session in English.
+
 **Automatic Updates** is on by default in new installations. In a local workspace, open **Settings > Automatic Updates** to turn it off. You can still choose **Update Now** or run `vstui --update`. Restart vstui to use the new version.
 
 If you use v0.1.1 or earlier, run the installer once more or replace the Windows executable to get automatic updates.

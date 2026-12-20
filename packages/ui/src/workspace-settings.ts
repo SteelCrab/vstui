@@ -3,14 +3,14 @@ import { clean } from "./agents-view"
 import { accentColor, defaults, type Appearance } from "./chat-appearance"
 import { fill, fit, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
-import { t } from "./l10n"
+import { currentLocale, localeName, t } from "./l10n"
 import { color, currentTheme, theme } from "./theme"
 import { activeSwatch, drawThemeSwatch, type ThemeSwatch } from "./theme-swatch"
 import { fitGraphicText, popupFont, surfaceBox, WorkspaceGraphic } from "./workspace-graphic"
 import { settingsIcon } from "./workspace-settings-icons"
 
 export type SettingsAction =
-  | "close" | "theme" | "themePresets" | "themeColors" | "themeJson" | "agentTheme" | "agentIcon"
+  | "close" | "language" | "theme" | "themePresets" | "themeColors" | "themeJson" | "agentTheme" | "agentIcon"
   | "accounts" | "provider" | "projects" | "layouts" | "font" | "dock" | "groupChats" | "showMachines" | "context" | "advanced"
   | "automaticUpdates" | "updateNow"
 
@@ -83,6 +83,7 @@ export class WorkspaceSettings extends Renderable {
       { action: "accounts", icon: "◎", label: t("Provider Accounts") },
     )
     rows.push({ action: "provider", icon: "⚇", label: t("Agents"), value: this.provider })
+    rows.push({ action: "language", icon: "⊕", label: t("Configure Display Language"), value: localeName(currentLocale()) })
     if (this.projectsEnabled) rows.push(
       { action: "projects", icon: "▱", label: t("Projects") },
       { action: "themeJson", icon: "{}", label: t("Theme JSON") },

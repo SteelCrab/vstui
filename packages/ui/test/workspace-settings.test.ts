@@ -30,7 +30,7 @@ function cell(t: TestRendererSetup, x: number, y: number) {
   throw new Error("Missing rendered cell")
 }
 
-async function setup(columns = 100, rows = 40, local = true, images = false) {
+async function setup(columns = 100, rows = 42, local = true, images = false) {
   const t = await createTestRenderer({ width: columns, height: rows })
   screen = t
   const actions: SettingsAction[] = []
@@ -65,7 +65,7 @@ function card(popup: WorkspaceSettings): NativeImage | undefined {
 
 test("Kitty draws distinct line icons in the theme colors and reuses an unchanged card", async () => {
   applyTheme({ ...original, workspace: { ...original.workspace, "header.branch": "#98a8b8" } })
-  const { popup, render } = await setup(100, 40, true, true)
+  const { popup, render } = await setup(100, 42, true, true)
   popup.appearance = { ...popup.appearance, accent: "#59cdf3" }
   const { box } = await render()
   const first = card(popup)
@@ -76,7 +76,7 @@ test("Kitty draws distinct line icons in the theme colors and reuses an unchange
   const shapes = new Set<string>()
   // The card uses two physical pixels per drawing unit. Read only the
   // pictogram area, not labels that depend on the system font.
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < 19; i++) {
     const y = (4 + 2 * i) * 36
     const [r, g, b] = color(i === 0 ? "#59cdf3" : "#98a8b8").toInts()
     const pixels: number[] = []
@@ -96,7 +96,7 @@ test("Kitty draws distinct line icons in the theme colors and reuses an unchange
     expect(pixels.length).toBeGreaterThan(250)
     shapes.add(pixels.join(","))
   }
-  expect(shapes.size).toBe(18)
+  expect(shapes.size).toBe(19)
   await render()
   expect(card(popup)).toBe(first)
   popup.key(key("down"))
@@ -109,7 +109,7 @@ test("Kitty draws distinct line icons in the theme colors and reuses an unchange
 })
 
 test("clicks on the card's icons, chevrons and close control reach their own actions", async () => {
-  const { t, popup, actions, render } = await setup(100, 40, true, true)
+  const { t, popup, actions, render } = await setup(100, 42, true, true)
   const { box } = await render()
   const before = card(popup)
   expect(before).toBeDefined()
@@ -117,7 +117,7 @@ test("clicks on the card's icons, chevrons and close control reach their own act
   await render()
   expect(card(popup)).not.toBe(before)
   const items: SettingsAction[] = [
-    "themeColors", "theme", "themePresets", "agentIcon", "accounts", "provider", "projects", "themeJson", "layouts", "font",
+    "themeColors", "theme", "themePresets", "agentIcon", "accounts", "provider", "language", "projects", "themeJson", "layouts", "font",
     "agentTheme", "dock", "groupChats", "showMachines", "automaticUpdates", "updateNow", "context", "advanced",
   ]
   for (let i = 0; i < items.length; i++) await t.mockMouse.click(box.left + 4, box.top + 4 + i * 2)
@@ -137,6 +137,7 @@ test("the graphic card fits 80 by 24 and scrolls to the last action", async () =
   await t.mockMouse.click(close - 2, 1)
   await t.mockMouse.click(close + 2, 1)
   await t.mockMouse.click(close, 3)
+  await t.mockMouse.click(box.left + 4, 15)
   await t.mockMouse.click(box.left + 4, 19)
   await t.mockMouse.click(box.left + 4, 20)
   await t.mockMouse.click(box.left + 4, 22)
@@ -146,18 +147,18 @@ test("the graphic card fits 80 by 24 and scrolls to the last action", async () =
   await t.mockMouse.click(box.left + 4, 18)
   await t.mockMouse.click(box.left + 4, 20)
   await t.mockMouse.click(box.left + 4, 22)
-  expect(actions).toEqual(["close", "close", "close", "close", "themeColors", "layouts", "font", "agentTheme", "automaticUpdates", "updateNow", "context", "advanced"])
+  expect(actions).toEqual(["close", "close", "close", "close", "themeColors", "language", "themeJson", "layouts", "font", "automaticUpdates", "updateNow", "context", "advanced"])
 })
 
 test("switching graphics off or shrinking the popup restores clickable terminal symbols", async () => {
-  const { t, popup, actions, render } = await setup(100, 38, true, true)
+  const { t, popup, actions, render } = await setup(100, 40, true, true)
   await render()
   const first = card(popup)
   expect(first).toBeDefined()
   setRendererCapabilities(t.renderer, { kitty_graphics: false })
   const fallback = await render()
   expect(card(popup)).toBeUndefined()
-  for (const symbol of ["◉", "◐", "▦", "✦", "◎", "⚇", "▱", "{}", "◫", "⚙"]) expect(fallback.lines.join("")).toContain(symbol)
+  for (const symbol of ["◉", "◐", "▦", "✦", "◎", "⚇", "⊕", "▱", "{}", "◫", "⚙"]) expect(fallback.lines.join("")).toContain(symbol)
   setRendererCapabilities(t.renderer, { kitty_graphics: true })
   await render()
   expect(card(popup)).toBe(first)
@@ -172,7 +173,7 @@ test("settings are centered and show the current theme, provider and accent with
   const { t, popup, render } = await setup()
   popup.appearance = { ...popup.appearance, accent: "#56d4ff" }
   const { box, lines } = await render()
-  expect(box).toEqual({ left: 20, top: 0, width: 60, height: 40 })
+  expect(box).toEqual({ left: 20, top: 0, width: 60, height: 42 })
   expect([popup.x, popup.y, popup.width, popup.height]).toEqual([box.left, box.top, box.width, box.height])
   expect(lines.join("")).not.toMatch(/[╭╮─│╰╯]/)
   expect(position(lines, "Settings").y).toBe(box.top + 1)
@@ -184,6 +185,7 @@ test("settings are centered and show the current theme, provider and accent with
   expect(lines[selected.y]).toContain("›")
   expect(lines[theme.y]).toContain("Dark Modern")
   expect(lines[position(lines, "Agents").y]).toContain("Codex")
+  expect(lines[position(lines, "Configure Display Language").y]).toContain("English")
   expect(lines[position(lines, "Dock").y]).toContain("Disabled")
   expect(lines[position(lines, "Group Chats by Project").y]).toContain("Enabled")
   expect(lines[position(lines, "Show Machines").y]).toContain("Enabled")
@@ -202,6 +204,7 @@ test("all local rows and the close button dispatch their own action", async () =
   const buttons: [string, SettingsAction][] = [
     ["Theme Colors", "themeColors"], ["Color Theme", "theme"], ["Theme Presets", "themePresets"],
     ["Create Icon with Agent", "agentIcon"], ["Provider Accounts", "accounts"], ["Agents", "provider"],
+    ["Configure Display Language", "language"],
     ["Projects", "projects"], ["Theme JSON", "themeJson"], ["Layouts", "layouts"], ["Font", "font"], ["Create Theme with Agent", "agentTheme"], ["Dock", "dock"],
     ["Group Chats by Project", "groupChats"], ["Show Machines", "showMachines"], ["Automatic Updates", "automaticUpdates"],
     ["Update Now", "updateNow"], ["Context", "context"], ["Advanced Settings", "advanced"], ["×", "close"],
@@ -265,15 +268,15 @@ test("keyboard navigation wraps and opening again resets selection and scroll", 
 test("remote mode hides local actions and skips them in mouse and keyboard navigation", async () => {
   const { t, popup, actions, render } = await setup(90, 36, false)
   const { box, lines } = await render()
-  expect(box.height).toBe(14)
+  expect(box.height).toBe(16)
   expect(lines.join("")).not.toMatch(/Theme Colors|Theme Presets|Create Icon|Provider Accounts|Projects|Theme JSON|Layouts|Dock|Automatic Updates|Update Now/)
   const provider = position(lines, "Agents")
   await t.mockMouse.click(provider.x, provider.y)
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     popup.key(key("enter"))
     popup.key(key("tab"))
   }
-  expect(actions).toEqual(["provider", "theme", "provider", "showMachines", "context", "advanced"])
+  expect(actions).toEqual(["provider", "theme", "provider", "language", "showMachines", "context", "advanced"])
 })
 
 test("mouse wheel, page keys and resizes keep actions attached to their visible rows", async () => {

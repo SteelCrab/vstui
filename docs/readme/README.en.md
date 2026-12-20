@@ -26,7 +26,7 @@ Chat with coding agents, review Git changes and edit files in your terminal.
 - **Workspace Trust**: nothing from a folder runs before you trust it. Language servers wait, and tasks and debug sessions ask first.
 - **Agents view**: chat with a coding agent that runs as a command-line program (setting `agents.provider`).
 - **Markdown preview** (Ctrl+Shift+V, Ctrl+K V), with `markdown.*` settings.
-- **Display languages**: the UI in the 14 languages of VS Code's language packs besides English (Configure Display Language, `--locale`).
+- **Display languages** · vstui follows the local system language, including over SSH. In **Settings > Configure Display Language**, choose one of 15 languages and restart. Choose **System default** to follow system changes again. The `--locale` flag overrides the saved choice for one run.
 
 ## Requirements
 
