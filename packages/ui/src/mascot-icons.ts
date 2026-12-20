@@ -6,12 +6,6 @@ import type { IconStyle } from "./workspace-layout"
 // Each terminal drawing stays within its two, three or four row button.
 // The middle of the frame holds the action, even at four cells wide.
 const frames = {
-  coffee: {
-    2: [" ≋  ", "╰@╯◗"],
-    3: [" ≋ ≋  ", "│@@@│◗", "╰━━━╯ "],
-    4: [" ≋ ≋ ≋  ", "╭─────╮ ", "│ @@@ │◗", "╰━━━━━╯ "],
-    mark: ["  ≋ ≋ ≋     ", "╭────────╮  ", "│ ●    ● ├─╮", "│   ▿    ├─╯", "╰━━━━━━━━╯  "],
-  },
   penguin: {
     2: ["▗▀▀▖", "◖@▾◗"],
     3: [" ▟▀▀▙ ", "◖@@@ ◗", " ▀▄▄▀ "],
@@ -80,23 +74,6 @@ export function mascotMask(style: Style, slot: IconSlot): Mask | null {
   const face = slot === "chat" || slot === "mark"
   const welcome = slot === "mark"
   switch (style) {
-    case "coffee": {
-      stroke("M24 12C33 10 32 22 23 21M4 29H25", 2.4)
-      const cup = "M3 9H25L24 19Q23 26 16 26H12Q5 26 4 19Z"
-      fill(cup, 0.2)
-      stroke(cup, 1.9)
-      stroke("M9 6C6 5 11 4 9 2M14 6C11 4 16 3 14 1M19 6C16 5 21 4 19 2", 1.65)
-      if (face) {
-        stroke("M9.5 15v2M18.5 15v2", 2.35)
-        stroke("M12 19Q14 22 16 19", 1.6)
-        if (welcome) {
-          fill("M6 18h4v2H6zM18 18h4v2H18z", 0.33)
-          stroke("M7 11H21", 0.9)
-        }
-      }
-      ctx.translate(14, 17.5)
-      break
-    }
     case "penguin":
       fill("M4 14C4 4 11 2 16 2C23 2 28 7 28 15Q35 24 27 22Q26 29 16 29Q6 29 5 22Q-3 24 4 14Z")
       fill("M7 29Q9 25 15 28L14 31H7ZM25 29Q23 25 17 28L18 31H25Z", 0.7)

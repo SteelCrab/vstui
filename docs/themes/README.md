@@ -4,10 +4,10 @@
 
 | 메뉴 | 사용 방법 |
 | --- | --- |
-| Theme Presets | 아래의 22개 조합 중 하나를 고르면 편집 가능한 사용자 JSON을 만들고 적용합니다. |
+| Theme Presets | 아래의 20개 조합 중 하나를 고르면 편집 가능한 사용자 JSON을 만들고 적용합니다. |
 | Theme JSON | 사용자 테마를 열거나 밝은 기본 테마와 어두운 기본 테마 중 하나로 새 파일을 만듭니다. |
 | Color Theme | 기본 테마 또는 만든 테마를 선택합니다. `Ctrl+K` 다음 `Ctrl+T`로도 열 수 있습니다. |
-| Theme Colors | 테마 모양을 유지하면서 12가지 색 조합 중 하나를 미리 보고 복사본을 저장합니다. |
+| Theme Colors | 테마 모양을 유지하면서 11가지 색 조합 중 하나를 미리 보고 복사본을 저장합니다. |
 | Dock | 설정에서 하단 Dock의 크기, 아이콘 간격, 정렬을 조절합니다. |
 | Create Theme with Agent | 설명을 입력하고 생성된 테마를 미리 본 뒤 선택한 경우에만 저장합니다. |
 | Create Icon with Agent | 아이콘을 설명하고 결과를 미리 봅니다. 적용을 선택하면 새 테마 파일에 아이콘을 저장합니다. |
@@ -28,7 +28,6 @@
 | Line | 차분한 회색과 청회색, 96칸 왼쪽 정렬 채팅과 말풍선 없는 메시지 |
 | Duo | 청록색과 산호색, 넓은 아이콘 간격과 90칸 채팅 |
 | Solid | 코발트색과 보라색, 가운데 도구 모음과 80칸 채팅 |
-| Coffee | 커피색과 민트색, 가운데 도구 모음과 입력 여백이 넓은 86칸 채팅 |
 | Penguin | 빙하색과 주황색, 위쪽 도구 모음과 100칸 채팅 |
 | Crab | 산호색과 청록색, 아래쪽 도구 모음과 82칸 채팅 |
 | Monkey | 초록색과 바나나색, 가운데 도구 모음과 78칸 채팅 |
@@ -125,7 +124,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | --- | --- | --- |
 | `fontFamily` | 설치된 글꼴 이름 하나, 최대 96자 | 시스템 글꼴 |
 | `fontScale` | 85에서 120 사이의 정수, 퍼센트 단위 | 100 |
-| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `coffee`, `penguin`, `crab`, `monkey` | `cat` |
+| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `penguin`, `crab`, `monkey` | `cat` |
 | `iconStyles` | `new`, `chats`, `chat`, `git`, `menu`, `mark` 중 원하는 항목을 위 스타일에 연결한 객체 | 공통 스타일 |
 | `iconOrder` | 다음 다섯 동작을 한 번씩 넣은 배열 | `["new","chats","chat","git","menu"]` |
 | `iconSize` | 2에서 4 | 160칸 40줄 이상이면 3, 그 외에는 2 |
@@ -150,7 +149,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | `composerMargin` | 0에서 6 | 1 |
 | `welcomePosition` | `center`, `bottom` | `center` |
 
-세로 사이드바에서는 `iconOrder`의 마지막 동작이 아래쪽에 고정됩니다. `cat`과 `folded`는 탐색 버튼에 캐릭터를 표시합니다. 다른 동물과 커피는 첫 화면에만 표시합니다. `new`는 새 채팅, `chats`는 대화 목록, `chat`은 현재 대화, `git`은 변경 사항, `menu`는 메뉴입니다. `mark`는 빈 채팅의 첫 화면 아이콘입니다.
+세로 사이드바에서는 `iconOrder`의 마지막 동작이 아래쪽에 고정됩니다. `cat`과 `folded`는 탐색 버튼에 캐릭터를 표시합니다. 다른 동물은 첫 화면에만 표시합니다. `new`는 새 채팅, `chats`는 대화 목록, `chat`은 현재 대화, `git`은 변경 사항, `menu`는 메뉴입니다. `mark`는 빈 채팅의 첫 화면 아이콘입니다.
 
 다음 항목은 모두 기본값이 `true`입니다. 숨길 항목만 `false`로 바꾸세요.
 

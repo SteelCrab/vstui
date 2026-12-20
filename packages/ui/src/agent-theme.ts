@@ -30,7 +30,7 @@ export function themePrompt(request: string, type: "light" | "dark"): string {
     "Use #RRGGBB colors, with readable text against each background and distinct selection and hover states.",
     "Prioritize chat, composer, sidebar, header and Git. Allowed color keys are " + [...colors].join(", ") + ".",
     "Only include relevant appearance options. Use fontFamily for one installed font name and fontScale for integer percent 85 to 120.",
-    "iconStyle can be cat, folded, puppy, coffee, penguin, crab, monkey, line, duo or solid. iconStyles maps new, chats, chat, git, host, menu or mark to those styles.",
+    "iconStyle can be cat, folded, puppy, penguin, crab, monkey, line, duo or solid. iconStyles maps new, chats, chat, git, host, menu or mark to those styles.",
     "Use integers for iconSize 2 to 4, iconGap 0 to 5, sidebarWidth 5 to 32, headerHeight 1 to 5 and chatWidth 40 to 160.",
     "iconOrder can reorder the array " + JSON.stringify(navActions) + " using every action once. Keep the sidebar visible.",
     "toolbar can be top, center, bottom or dock. chatAlign is left or center, userAlign is left or right and welcomePosition is center or bottom.",

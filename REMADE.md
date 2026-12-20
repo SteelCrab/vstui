@@ -129,9 +129,9 @@ Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
 
 ## 테마
 
-![Coffee Dark를 선택하고 Indigo 색상으로 복사본을 저장한 뒤 Orange Cat Light로 돌아가는 모습](docs/images/tour/themes-ko.gif)
+![Penguin Dark를 선택하고 Indigo 색상으로 복사본을 저장한 뒤 Orange Cat Light로 돌아가는 모습](docs/images/tour/themes-ko.gif)
 
-로컬 채팅에서 **Tab**을 눌러 메뉴를 열고 **테마 프리셋**을 선택하세요. **Cat**, **Puppy**, **Coffee**, **Liquid Glass** 등 다양한 스타일을 밝은 버전과 어두운 버전으로 제공합니다. 프리셋을 선택하면 직접 편집할 수 있는 복사본이 만들어집니다.
+로컬 채팅에서 **Tab**을 눌러 메뉴를 열고 **테마 프리셋**을 선택하세요. **Cat**, **Puppy**, **Liquid Glass** 등 다양한 스타일을 밝은 버전과 어두운 버전으로 제공합니다. 프리셋을 선택하면 직접 편집할 수 있는 복사본이 만들어집니다.
 
 - **테마 색상**에서 현재 배치를 유지한 채 다른 색 조합을 미리 볼 수 있습니다.
 - **테마 JSON**에서 아이콘, 채팅 너비, 메시지 정렬, 도구 모음 위치를 바꿀 수 있습니다. [Daylight](docs/themes/daylight.json)나 [Midnight](docs/themes/midnight.json) 예제를 수정하거나 **AI로 테마 만들기**에서 원하는 모습을 설명해 보세요.

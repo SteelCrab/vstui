@@ -3,7 +3,7 @@
 export const navActions = ["new", "chats", "chat", "git", "host", "menu"] as const
 export type NavAction = typeof navActions[number]
 
-const styles = ["line", "solid", "duo", "puppy", "cat", "folded", "coffee", "penguin", "crab", "monkey"] as const
+const styles = ["line", "solid", "duo", "puppy", "cat", "folded", "penguin", "crab", "monkey"] as const
 export type IconStyle = typeof styles[number]
 export type Appearance = {
   fontFamily?: string

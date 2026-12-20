@@ -2776,9 +2776,9 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
   }
 
   test("agent workspace previews the agent theme and writes it only on Apply", async () => {
-    const design = { name: "Iced Coffee", type: "light", colors: { "vstui.accent": "#714331" },
-      appearance: { iconStyle: "coffee", fontScale: 110 } }
-    const userSettings = fakeAgent("grep -q 'warm earth tones' || exit 1\necho '" + JSON.stringify(design) + "'")
+    const design = { name: "Arctic Blue", type: "light", colors: { "vstui.accent": "#24599c" },
+      appearance: { iconStyle: "penguin", fontScale: 110 } }
+    const userSettings = fakeAgent("grep -q 'cool blue tones' || exit 1\necho '" + JSON.stringify(design) + "'")
     const { t, config } = await setup(undefined, { home: true, size: wide, userSettings })
     await shows(t, "What would you like")
     await t.mockInput.typeText("unfinished changes")
@@ -2786,13 +2786,13 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const ask = async () => {
       await menu(t, "Create Theme with Agent")
       await shows(t, "Describe the theme")
-      await t.mockInput.typeText("warm earth tones")
+      await t.mockInput.typeText("cool blue tones")
       t.mockInput.pressEnter()
       await shows(t, "Apply this theme?")
       expect(currentTheme().appearance).toMatchObject(design.appearance)
     }
     await ask()
-    const file = join(config, "themes", "iced-coffee.json")
+    const file = join(config, "themes", "arctic-blue.json")
     expect(existsSync(file)).toBe(false)
     t.mockInput.pressEscape()
     await until(t, () => currentTheme() === before, "preview canceled")
@@ -2800,9 +2800,9 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     await ask()
     t.mockInput.pressArrow("down")
     t.mockInput.pressEnter()
-    await until(t, () => existsSync(file) && currentTheme().appearance.iconStyle === "coffee", "theme installed")
+    await until(t, () => existsSync(file) && currentTheme().appearance.iconStyle === "penguin", "theme installed")
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject(design)
-    expect(JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))["workbench.colorTheme"]).toBe("Iced Coffee")
+    expect(JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))["workbench.colorTheme"]).toBe("Arctic Blue")
     t.mockInput.pressKey("r", { ctrl: true })
     await shows(t, "unfinished changes")
   })
