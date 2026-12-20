@@ -3,6 +3,7 @@ import { constants } from "node:fs"
 import { access, open } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path"
+import { version } from "../package.json"
 import { t } from "./l10n"
 import { accountIdPattern } from "./provider-accounts"
 
@@ -124,7 +125,7 @@ async function codexUsage(setting: string, codexHome?: string): Promise<Quota[] 
         finish(windows.filter((quota): quota is Quota => !!quota))
       }
     })
-    send({ id, method: "initialize", params: { clientInfo: { name: "vstui", title: "vstui", version: "0.1.0" }, capabilities: null } })
+    send({ id, method: "initialize", params: { clientInfo: { name: "vstui", title: "vstui", version }, capabilities: null } })
   })
 }
 

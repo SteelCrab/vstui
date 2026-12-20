@@ -21,9 +21,9 @@ curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | s
 설치 스크립트는 최신 릴리스 파일을 받아 `SHA256SUMS`로 검증합니다. 업데이트할 때도 같은 명령을 실행하세요. 채팅을 쓰려면 Codex나 Claude Code를 설치하고 로그인하세요.
 
 <details>
-<summary>main에서 최신 사이드바와 탭, 동물 애니메이션 설치하기</summary>
+<summary>main에서 개발 버전 빌드하기</summary>
 
-새 사이드바와 탭, 동물 애니메이션은 v0.1.0 이후에 추가됐습니다. Git, Python 3, Bun 1.4.5, Rust와 Cargo를 설치한 뒤 `--main` 옵션으로 직접 빌드하세요.
+최신 릴리스 이후의 변경 사항을 사용하려면 Git, Python 3, Bun 1.4.5, Rust와 Cargo를 설치한 뒤 `--main` 옵션으로 직접 빌드하세요.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
@@ -109,13 +109,13 @@ Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
 
 로컬 채팅에서 **Tab**을 눌러 **테마 프리셋**을 여세요. 한쪽 귀가 접힌 고양이는 **Folded Dark**, 크림색 강아지는 **Puppy Light**를 고르면 됩니다. 프리셋을 선택하면 직접 편집할 수 있는 복사본이 만들어집니다.
 
-최신 `main`을 빌드하고 Kitty 그래픽을 지원하는 터미널에서 **Puppy Light**나 **Cat Light**를 고르면 채팅 입력창 위에서 동물이 움직입니다.
+Kitty 그래픽을 지원하는 터미널에서 **Puppy Light**나 **Cat Light**를 고르면 채팅 입력창 위에서 동물이 움직입니다.
 
 - **테마 색상**에서 현재 배치를 유지한 채 다른 색 조합을 미리 볼 수 있습니다.
 - **테마 JSON**에서 아이콘, 채팅 너비, 메시지 정렬, 도구 모음 위치를 바꿀 수 있습니다. [Daylight](docs/themes/daylight.json)나 [Midnight](docs/themes/midnight.json) 예제를 수정하거나 **AI로 테마 만들기**에서 원하는 모습을 설명해 보세요.
 
 [테마 만들기 가이드](docs/themes/README.md)에서 설정 항목과 예제를 확인하세요.
 
-GIF에 나온 주황색 테마를 쓰려면 [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json)를 `~/.config/vstui/themes/`에 저장하세요. **Ctrl+K**를 누른 뒤 **Ctrl+T**를 눌러 **Orange Cat Light**를 선택하세요.
+GIF에 나온 주황색 테마를 쓰려면 [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/latest/download/orange-cat-light.json)를 `~/.config/vstui/themes/`에 저장하세요. **Ctrl+K**를 누른 뒤 **Ctrl+T**를 눌러 **Orange Cat Light**를 선택하세요.
 
 [전체 사용법](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.ko.md)
