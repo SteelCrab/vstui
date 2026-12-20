@@ -763,7 +763,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "vstui-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "regex",
  "ropey",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "vstui-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "vstui-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "globset",

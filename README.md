@@ -21,9 +21,9 @@ Run this in your project folder. Add `--text` before the dot if your terminal la
 The installer checks the latest release against `SHA256SUMS`. Run it again to update. For chat, install and sign in to Codex or Claude Code.
 
 <details>
-<summary>Install the latest sidebar, tabs and animated pets from main</summary>
+<summary>Build the development version from main</summary>
 
-The new workspace layout and animated pets came after v0.1.0. To build them locally, install Git, Python 3, Bun 1.4.5 and Rust with Cargo, then run the installer with `--main`.
+To try changes since the latest release, install Git, Python 3, Bun 1.4.5 and Rust with Cargo, then run the installer with `--main`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
@@ -109,11 +109,11 @@ Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
 
 In a local chat, press **Tab** and open **Theme Presets**. Choose **Folded Dark** for the cat with one folded ear or **Puppy Light** for the cream puppy. Each preset creates an editable copy.
 
-On the latest `main` build, **Puppy Light** and **Cat Light** show an animated pet above the chat input in terminals with Kitty graphics support.
+**Puppy Light** and **Cat Light** show an animated pet above the chat input in terminals with Kitty graphics support.
 
 - **Theme Colors** lets you preview a new palette while keeping your layout.
 - **Theme JSON** lets you customize icons, chat width, message alignment and toolbar placement. Start with [Daylight](docs/themes/daylight.json) or [Midnight](docs/themes/midnight.json), or use **Create Theme with Agent** to describe the look you want.
 
-For the orange theme shown in the demos, save [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json) in `~/.config/vstui/themes/`. Press **Ctrl+K** then **Ctrl+T** and select **Orange Cat Light**.
+For the orange theme shown in the demos, save [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/latest/download/orange-cat-light.json) in `~/.config/vstui/themes/`. Press **Ctrl+K** then **Ctrl+T** and select **Orange Cat Light**.
 
 [Full guide](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.en.md)
