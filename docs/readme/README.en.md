@@ -1,6 +1,6 @@
 # vstui
 
-Chat with coding agents, review Git changes and edit files in your terminal.
+Chat with coding agents, preview files and review Git changes in your terminal.
 
 **English** · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
@@ -8,24 +8,15 @@ Chat with coding agents, review Git changes and edit files in your terminal.
 
 ## Features
 
-- **Workbench**: explorer, editor tabs, Go to File (Ctrl+P), the Command Palette (Ctrl+Shift+P, F1) and a status bar. The mouse works too.
-- **Editing**: multiple cursors, undo and redo, find and replace in a file (case, whole word, regular expressions), search and replace across files.
-- **Folding, Outline and breadcrumbs**: fold blocks of code (ranges from the language server, else indentation and `#region` markers), the file's symbols in the Outline section of the Explorer, and the breadcrumbs bar above the editor.
-- **Syntax highlighting** with tree-sitter for Rust, TypeScript, JavaScript and JSON.
-- **Language features** from language servers (LSP): hover, completion, go to definition, references, rename, formatting, symbols and problems. vstui starts rust-analyzer, typescript-language-server, pyright, gopls, clangd and vscode-json-language-server when they are on your PATH. You can add others.
-- **Source Control** with git: changes, stage, unstage, discard, commit, the branch in the status bar and change marks in the editor gutter.
-- **Integrated terminal** in the panel, with several terminals.
-- **Run and Debug** with debug adapters (DAP) and `launch.json`: breakpoints, stepping, call stack, variables, watch and the debug console. Defaults: lldb-dap, debugpy and dlv.
-- **Tasks** from `tasks.json` (Run Task, Run Build Task) with problem matchers such as `$tsc` and `$rustc`.
-- **Snippets** in VS Code's format, for the user and for the workspace.
+- **Projects** organize tabs. Each tab can hold several chat panes and terminals.
+- **Explorer and Search** open files alongside chat. Source files open in a read-only preview.
+- **Markdown** supports writing, editing and live preview.
+- **Git** lets you review, stage and commit changes.
 - **Settings** in a settings view and in `settings.json`, for the user and the workspace (`.vscode/settings.json` too).
-- **Keyboard shortcuts** in `keybindings.json` with `when` clauses, and a Keyboard Shortcuts editor.
 - **Color themes**: Dark Modern, Light Modern, Dark+, Light+, Dark (Visual Studio), Light (Visual Studio), Dark High Contrast, and themes from extensions.
-- **Extensions** from Open VSX or a VSIX file. vstui runs VS Code extensions with a subset of the `vscode` API (commands, settings, status bar items, output channels and language providers). Webviews, tree views and custom editors are not supported.
 - **Remote-SSH**: open a folder on another machine. vstui installs its server there.
 - **Workspace Trust**: nothing from a folder runs before you trust it. Language servers wait, and tasks and debug sessions ask first.
 - **Agents view**: chat with a coding agent that runs as a command-line program (setting `agents.provider`).
-- **Markdown preview** (Ctrl+Shift+V, Ctrl+K V), with `markdown.*` settings.
 - **Display languages**: the UI in the 14 languages of VS Code's language packs besides English (Configure Display Language, `--locale`).
 
 ## Requirements
@@ -77,7 +68,7 @@ Without `bun link`, run the entry file from the repository folder:
 bun packages/ui/src/main.ts [folder | file]
 ```
 
-A file that does not exist yet is created when you save it.
+Create a new document under **Markdown** in the chat menu and press Ctrl+S to save it.
 
 The UI starts the server `vstui-server`. It looks for it in this order: `$VSTUI_SERVER`, `target/debug/vstui-server`, `target/release/vstui-server` (in the repository). When both builds exist, the debug build is used.
 
@@ -99,7 +90,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Usage
 
-Opening a folder puts the cursor in chat. Pass a file path to open the editor or use `--diff` to compare files directly.
+Open a folder to start in chat. Pass a file path or select a file with Ctrl+P, Explorer or Search to preview it. Use Ctrl+L to show chat beside the file, Esc to close it, or `--diff` to compare two files.
 
 **Getting Started** appears in chat the first time you open a local folder with an empty configuration. Follow the arrows to open a project, choose a model, ask a question and explore `/` commands. Click a step to try it, or start typing to hide the guide. Closing or finishing the guide keeps it closed. To replay it, enter `/welcome` or choose **Getting Started** from the Tab menu in an empty chat input.
 
@@ -242,8 +233,6 @@ Use `line`, `solid`, `duo`, `puppy`, `cat`, `folded`, `penguin`, `crab` or `monk
 
 ### Keyboard shortcuts
 
-Press Ctrl+Shift+P in the editor to open the Command Palette. It shows commands available in the current view, with recently used commands first. Clear Command History empties this list.
-
 | Task | Keys | Command in the palette |
 | --- | --- | --- |
 | Chat | Ctrl+L | Agents: Workspace |
@@ -253,68 +242,20 @@ Press Ctrl+Shift+P in the editor to open the Command Palette. It shows commands 
 | Changes | Ctrl+G | Git: Changes |
 | Open a file by name | Ctrl+P | Go to File |
 | Run any command | Ctrl+Shift+P, F1 | Show All Commands |
-| Save | Ctrl+S | File: Save |
-| Close the editor | Ctrl+W | View: Close Editor |
-| Next or previous editor | Ctrl+PageDown, Ctrl+PageUp | View: Next Editor, View: Previous Editor |
-| Find, replace in the file | Ctrl+F, Ctrl+H | Find, Replace |
 | Search in all files | Ctrl+Shift+F | Search: Find in Files |
 | Explorer | Ctrl+Shift+E | View: Show Explorer |
-| Source Control | Ctrl+Shift+G | View: Show Source Control |
 | Show or hide the sidebar | Ctrl+B | View: Toggle Sidebar |
-| Move between the sidebar and the editor | Ctrl+E | View: Focus into Primary Side Bar |
 | Terminal | Ctrl+\` | View: Toggle Terminal |
 | New terminal | Ctrl+Shift+\` | Terminal: Create New Terminal |
-| Problems | Ctrl+Shift+M | View: Toggle Problems |
-| Go to definition, references | F12, Shift+F12 | Go to Definition, Go to References |
-| Rename a symbol | F2 | Rename Symbol |
-| Show completions | Ctrl+Space | Trigger Suggest |
-| Format the file | Shift+Alt+F | Format Document |
-| Quick Fix | Ctrl+. | Quick Fix... |
-| Auto Fix | Shift+Alt+. | Auto Fix... |
-| Refactor | Ctrl+Shift+R | Refactor... |
-| Source Action |  | Source Action... |
-| Organize Imports | Shift+Alt+O | Organize Imports |
-| Fix All |  | Fix All |
-| Trigger Parameter Hints | Ctrl+Shift+Space | Trigger Parameter Hints |
-| Go to Next Symbol Highlight | F7 | Go to Next Symbol Highlight |
-| Go to Previous Symbol Highlight | Shift+F7 | Go to Previous Symbol Highlight |
-| Go to Symbol in Workspace | Ctrl+T | Go to Symbol in Workspace... |
-| Expand Selection | Shift+Alt+Right | Expand Selection |
-| Shrink Selection | Shift+Alt+Left | Shrink Selection |
-| Format Selection | Ctrl+K Ctrl+F | Format Selection |
-| Compare Active File With... |  | File: Compare Active File With... |
-| Compare Active File with Saved | Ctrl+K D | File: Compare Active File with Saved |
-| Select for Compare |  | File: Select for Compare |
-| Compare with Selected |  | File: Compare with Selected |
 | Go to Next Change | N | Go to Next Change |
 | Go to Previous Change | P | Go to Previous Change |
 | Toggle Inline View | Tab | Diff Editor: Toggle Inline View |
-| Open File | Enter | Git: Open File |
-| Add a cursor above or below | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
-| Fold, unfold a block | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
-| Fold all, unfold all | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
-| Go to a file or symbol in the breadcrumbs | Ctrl+Shift+. | Focus and Select Breadcrumbs |
-| Start debugging, continue | F5 | Debug: Start Debugging, Debug: Continue |
-| Toggle a breakpoint | F9 | Debug: Toggle Breakpoint |
-| Step over, into, out | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |
-| Stop debugging | Shift+F5 | Debug: Stop |
-| Run the build task, any task | Ctrl+Shift+B | Tasks: Run Build Task, Tasks: Run Task |
 | Settings | Ctrl+, | Preferences: Open Settings |
-| Keyboard shortcuts | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Color theme | Ctrl+K Ctrl+T | Preferences: Color Theme |
-| Markdown preview, preview to the side | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
 | Display language | | Configure Display Language |
-| Extensions | Ctrl+Shift+X | View: Show Extensions |
-| Agents | Ctrl+Alt+I | Agents: Open Chat |
 | Quit | Ctrl+Q | Quit |
 
-In Go to File, type `>` for commands and `@` for the symbols of the file.
-
-In Go to File, type `#` to search for symbols across the workspace. Click the light bulb beside a line to open Quick Fix. Edits to other files open in unsaved tabs. File creation, renaming and deletion take effect on disk immediately.
-
-`editor.codeActionsOnSave` runs before formatting and saving. The editor waits up to two seconds for action lists and finishes any edit already started. Both `"explicit"` and `"always"` run on each manual save. Use `"never"` to skip a kind.
-
-In Source Control, open a file under Changes to compare the index with the working tree, or under Staged Changes to compare HEAD with the index. Open files include unsaved edits on the working side. Comparisons are read-only. Press Enter to edit the file at the selected line. Each side supports up to 2 MiB and 100,000 lines of UTF-8 text. `∅` marks a missing final newline.
+Press Ctrl+L in a file preview to show chat beside it. In Markdown, use Ctrl+P to switch between source and preview and Ctrl+S to save. In a Git comparison, press Enter to preview the selected line.
 
 ## Configuration
 
@@ -375,31 +316,7 @@ Environment variables:
 
 ## Screenshots
 
-![vstui with the explorer, a Rust file in the editor and the status bar](../images/editor.svg)
-
-The Command Palette (Ctrl+Shift+P):
-
-![The Command Palette with the commands that match "toggle" and their keys](../images/command-palette.svg)
-
-Search across files (Ctrl+Shift+F):
-
-![The search view with the matches of "counts" in five files](../images/search.svg)
-
-Source Control (Ctrl+Shift+G), with change marks in the gutter:
-
-![The Source Control view with a staged file, two changes and a commit message](../images/source-control.svg)
-
-The integrated terminal (Ctrl+\`):
-
-![A terminal under the editor that shows git log and ls](../images/terminal.svg)
-
-The Markdown preview to the side (Ctrl+K V):
-
-![A README in the editor and its preview to the side, with a code block, a table and a task list](../images/markdown-preview.svg)
-
-Settings with the Light Modern theme (Ctrl+,):
-
-![The settings view filtered to editor settings, with the Light Modern theme](../images/settings-light.svg)
+![Chat, terminals and Git review](../images/tour/review-en.gif)
 
 ## Development
 

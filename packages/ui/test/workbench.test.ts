@@ -161,7 +161,9 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     openExternal: options.openExternal,
   })
   // Editor scenarios start with an explicit empty editor group. Folder launches start in chat.
-  const started = e.wb.start(open ? join(root, open) : options.home ? undefined : { files: [], active: null })
+  const started = e.wb.start(options.home ? open && join(root, open) : {
+    home: false, files: [], active: open ? join(root, open) : null,
+  })
   if (!options.hangs) await started
   env = e
   return e
@@ -1268,9 +1270,11 @@ describe("agents", () => {
     await t.mockMouse.click(folder.x, folder.y)
     const file = locate(await shows(t, "lib.rs"), "lib.rs")
     await t.mockMouse.click(file.x, file.y)
-    await shows(t, "pub fn f() {}")
+    const preview = await shows(t, "pub fn f() {}")
+    expect(preview).toContain("Read Only")
+    expect(preview).not.toContain("OUTLINE")
     input.pressKey("l", { ctrl: true })
-    expect(await shows(t, "check the library")).not.toContain("EXPLORER")
+    await until(t, f => f.includes("check the library") && !f.includes("EXPLORER"), "close file and return to chat")
     input.pressTab()
     await input.typeText("Explorer")
     await shows(t, "Ctrl+Shift+E")
@@ -1312,7 +1316,9 @@ describe("agents", () => {
     const results = await shows(t, "1 result in 1 file")
     const match = locate(results, "let x = 1")
     await t.mockMouse.click(match.x, match.y)
-    await shows(t, "Ln 2, Col 4")
+    const matchPreview = await shows(t, "Read Only")
+    expect(matchPreview).toContain("let x = 1")
+    expect(matchPreview).not.toContain("OUTLINE")
     input.pressKey("l", { ctrl: true })
     await shows(t, "What would you like")
     await input.typeText("keep this draft")
@@ -3030,6 +3036,15 @@ esac
     await shows(t, "my-dark.json")
     const path = join(config, "themes", "my-dark.json")
     expect(JSON.parse(readFileSync(path, "utf8")).appearance.iconStyle).toBe("cat")
+    const original = readFileSync(path, "utf8")
+    await t.mockInput.typeText(" ")
+    t.mockInput.pressKey("s", { ctrl: true })
+    await until(t, () => readFileSync(path, "utf8") === " " + original, "saved theme draft")
+    await t.mockInput.typeText(" ")
+    writeFileSync(path, original)
+    t.mockInput.pressKey("s", { ctrl: true })
+    await shows(t, "changed on disk")
+    expect(readFileSync(path, "utf8")).toBe(original)
   })
 
   async function askForIcon(t: TestRendererSetup): Promise<void> {

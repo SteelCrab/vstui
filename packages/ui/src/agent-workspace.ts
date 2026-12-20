@@ -406,7 +406,7 @@ export type WorkspaceAction =
   | "messageQueue" | "chatHistory" | "answerQuestion"
   | "welcome" | "guideNext" | "guideBack" | "guideUse" | "guideClose"
   | "machines" | "newMachine" | { machine: string | null }
-  | "markdown" | "images" | "editor" | "send" | "stop" | "tools" | Chat | { usageProvider: string }
+  | "markdown" | "images" | "send" | "stop" | "tools" | Chat | { usageProvider: string }
 type Hit = { x: number; y: number; cells: number; action: WorkspaceAction }
 
 function onRelease(action?: WorkspaceAction): action is ClickAction {

@@ -384,6 +384,24 @@ describe("app", () => {
     expect(await shows(t, "another draft")).not.toContain("first folder draft")
   })
 
+  test("opening a source file starts in a read-only preview and closes to chat", async () => {
+    const root = realpathSync(tempDir("vstui-preview-"))
+    const path = join(root, "bunfig.toml")
+    writeFileSync(path, "[test]\n")
+    const { t } = await setup({ kind: "local", path })
+    const preview = await shows(t, "Read Only")
+    expect(preview).toContain("[test]")
+    expect(preview).not.toContain("OUTLINE")
+    await t.mockInput.typeText("x")
+    t.mockInput.pressKey("s", { ctrl: true })
+    t.mockInput.pressEscape()
+    await shows(t, "What would you like")
+    t.mockInput.pressKey("1", { ctrl: true })
+    await t.mockInput.typeText("my draft")
+    expect(await shows(t, "my draft")).not.toContain("OUTLINE")
+    expect(readFileSync(path, "utf8")).toBe("[test]\n")
+  })
+
   test("a local --diff opens a comparison in the modified file's folder", async () => {
     const dir = realpathSync(tempDir("vstui-app-compare-"))
     const original = join(dir, "first.txt")
@@ -618,7 +636,7 @@ describe("app", () => {
     expect(back).not.toContain("SSH: box")
   })
 
-  test("connect to a host, edit and save a remote file, then close the connection", async () => {
+  test("connect to a host, preview a remote file, then close the connection", async () => {
     const { t, remote, config } = await setup()
     await shows(t, "vstui-app-local-")
     await connect(t, "~/proj")
@@ -631,10 +649,11 @@ describe("app", () => {
     t.mockInput.pressEnter()
     await shows(t, "hi there")
     await t.mockInput.typeText("oh ")
-    await shows(t, "oh hi there")
     t.mockInput.pressKey("s", { ctrl: true })
-    await shows(t, "Saved hello.txt")
-    expect(readFileSync(join(remote, "hello.txt"), "utf8")).toBe("oh hi there\n")
+    expect(await shows(t, "Read Only")).not.toContain("oh hi there")
+    t.mockInput.pressEscape()
+    await shows(t, "What would you like")
+    expect(readFileSync(join(remote, "hello.txt"), "utf8")).toBe("hi there\n")
     expect(JSON.parse(readFileSync(join(config, "recent-remotes.json"), "utf8"))).toEqual([{ host: "box", path: remote }])
     await palette(t, "Remote: Close Remote Connection")
     frame = await shows(t, "vstui-app-local-")
@@ -643,20 +662,17 @@ describe("app", () => {
   })
 
   test("unsaved changes in the remote window are saved before closing the connection", async () => {
-    const { t, remote } = await setup({ kind: "remote", host: "box", path: "~/proj" })
+    const { app, local, t, remote } = await setup({ kind: "remote", host: "box", path: "~/proj" })
     await shows(t, "SSH: box")
-    t.mockInput.pressKey("p", { ctrl: true })
-    await t.mockInput.typeText("hello")
-    t.mockInput.pressEnter()
-    await shows(t, "hi there")
+    await editNote(t, remote)
     await t.mockInput.typeText("!")
-    await shows(t, "!hi there")
-    await palette(t, "Remote: Close Remote Connection")
+    await shows(t, "!on this machine")
+    const switching = app.switchTo({ kind: "local", path: local })
     await shows(t, "Save changes to 1 file")
-    await shows(t, "Save All")
     t.mockInput.pressEnter()
+    await switching
     await shows(t, "vstui-app-local-")
-    expect(readFileSync(join(remote, "hello.txt"), "utf8")).toBe("!hi there\n")
+    expect(readFileSync(join(remote, "note.md"), "utf8")).toBe("!on this machine\n")
   })
 
   test("Configure Display Language in a remote window restarts on the same host and folder, with its tabs", async () => {
@@ -667,6 +683,9 @@ describe("app", () => {
     await shows(t, "hello.txt")
     t.mockInput.pressEnter()
     await shows(t, "hi there")
+    t.mockInput.pressEscape()
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("preserve this draft")
     const connections = ssh.calls().length
     await palette(t, "Configure Display Language")
     await shows(t, "한국어 (ko)")
@@ -675,8 +694,7 @@ describe("app", () => {
     t.mockInput.pressEnter()
     await shows(t, "vstui needs to restart")
     t.mockInput.pressEnter()
-    const korean = JSON.parse(readFileSync(join(import.meta.dir, "../l10n/bundle.l10n.ko.json"), "utf8")) as Record<string, string>
-    await until(t, (f) => f.includes(korean["Explorer"]!.toUpperCase()) && f.includes("hi there") && f.includes("SSH: box"), "the Korean remote window")
+    await until(t, f => currentLocale() === "ko" && f.includes("preserve this draft") && f.includes("SSH: box"), "the Korean remote window")
     expect(currentLocale()).toBe("ko")
     expect(app.current!.target).toEqual({ kind: "remote", host: "box", path: remote })
     // A new connection, as VS Code reloads a remote window.
@@ -727,44 +745,47 @@ describe("app", () => {
     expect(app.current!.target).toEqual({ kind: "remote", host: "box", path: remote })
   })
 
+  async function editNote(t: TestRendererSetup, dir: string) {
+    writeFileSync(join(dir, "note.md"), "on this machine\n")
+    t.mockInput.pressKey("p", { ctrl: true })
+    await t.mockInput.typeText("note.md")
+    await shows(t, "note.md")
+    t.mockInput.pressEnter()
+    await shows(t, "on this machine")
+    t.mockInput.pressEnter()
+    await shows(t, "Preview")
+  }
+
   test("edits typed while connecting are asked about before the window closes: Cancel keeps them", async () => {
     const { t, local, app, ssh } = await setup({ kind: "local" }, { before: "sleep 0.5" })
     await shows(t, "vstui-app-local-")
-    t.mockInput.pressKey("p", { ctrl: true })
-    await t.mockInput.typeText("local")
-    t.mockInput.pressEnter()
-    await shows(t, "on this machine")
-    await connect(t, "~/proj")
-    await shows(t, "Connecting to box…")
+    await editNote(t, local)
+    const switching = app.switchTo({ kind: "remote", host: "box", path: "~/proj" })
     await t.mockInput.typeText("zz")
     await shows(t, "zzon this machine")
     await shows(t, "Save changes to 1 file before leaving this window?")
-    await t.mockInput.typeText("cancel")
-    await shows(t, "Cancel")
-    t.mockInput.pressEnter()
+    t.mockInput.pressEscape()
+    await switching
     const frame = await until(t, (f) => f.includes("zzon this machine") && !f.includes("Cancel"), "the question closed")
     expect(frame).toContain("zzon this machine")
     expect(frame).not.toContain("SSH: box")
     expect(app.current!.target.kind).toBe("local")
-    expect(readFileSync(join(local, "local.txt"), "utf8")).toBe("on this machine\n")
+    expect(readFileSync(join(local, "note.md"), "utf8")).toBe("on this machine\n")
     // The new connection's server stopped.
     await until(t, () => !running(ssh.home), "the remote server stopped")
   })
 
   test("edits typed while connecting: Save All saves them, then the window switches", async () => {
-    const { t, local } = await setup({ kind: "local" }, { before: "sleep 0.5" })
+    const { app, t, local } = await setup({ kind: "local" }, { before: "sleep 0.5" })
     await shows(t, "vstui-app-local-")
-    t.mockInput.pressKey("p", { ctrl: true })
-    await t.mockInput.typeText("local")
-    t.mockInput.pressEnter()
-    await shows(t, "on this machine")
-    await connect(t, "~/proj")
-    await shows(t, "Connecting to box…")
+    await editNote(t, local)
+    const switching = app.switchTo({ kind: "remote", host: "box", path: "~/proj" })
     await t.mockInput.typeText("zz")
-    await shows(t, "Save All")
+    await shows(t, "Save changes to 1 file")
     t.mockInput.pressEnter()
+    await switching
     await shows(t, "SSH: box")
-    expect(readFileSync(join(local, "local.txt"), "utf8")).toBe("zzon this machine\n")
+    expect(readFileSync(join(local, "note.md"), "utf8")).toBe("zzon this machine\n")
   })
 
   test("a second connect while one is under way says so", async () => {
@@ -817,16 +838,12 @@ describe("app", () => {
     const e = await setup()
     await shows(e.t, "vstui-app-local-")
     const server = e.app.current!.server
-    e.t.mockInput.pressKey("p", { ctrl: true })
-    await e.t.mockInput.typeText("local")
-    await shows(e.t, "local.txt")
-    e.t.mockInput.pressEnter()
-    await shows(e.t, "on this machine")
+    await editNote(e.t, e.local)
     await e.t.mockInput.typeText("unsaved ")
     await shows(e.t, "unsaved on this machine")
     await e.app.terminate(2000)
     expect(e.app.current).toBeNull()
-    expect(readFileSync(join(e.local, "local.txt"), "utf8")).toBe("on this machine\n")
+    expect(readFileSync(join(e.local, "note.md"), "utf8")).toBe("on this machine\n")
     expect(await Promise.race([server.exited.then(() => true), Bun.sleep(5000).then(() => false)])).toBe(true)
     // main.ts exits by itself: onQuit is the Quit of a window.
     expect(e.quits).toBe(0)
