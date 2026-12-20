@@ -1,6 +1,6 @@
 # vstui
 
-[한국어](REMADE.md) · [Install](#install) · [Run](#run) · [40-second tour](docs/images/tour/tour-en.gif)
+[한국어](REMADE.md) · [Install](#install) · [Run](#run) · [Themes](#themes) · [40-second tour](docs/images/tour/tour-en.gif)
 
 Chat with Codex or Claude Code, run commands and review changes in one terminal. Open a local project or connect over SSH.
 
@@ -63,6 +63,13 @@ On macOS or Linux, rename the download to `vstui`, run `chmod +x vstui`, then `.
 The sidebar and tab updates shown above came after v0.1.0. To run them from a source checkout with Bun and Rust installed, run `bun install --frozen-lockfile` followed by `bun run dev` in the repository root.
 
 **Enter** sends a message. **Shift+Enter** adds a line. Type `/` for commands, `/tree` to browse files or `/search` to search the project. **Ctrl+Q** quits.
+
+## Themes
+
+Choose a light or dark version of **Cat**, **Puppy**, **Coffee**, **Liquid Glass** or another style from **Theme Presets** in the local chat sidebar. Each preset creates an editable copy.
+
+- **Theme Colors** lets you preview a new palette while keeping your layout.
+- **Theme JSON** lets you customize icons, chat width, message alignment and toolbar placement. Start with [Daylight](docs/themes/daylight.json) or [Midnight](docs/themes/midnight.json), or use **Create Theme with Agent** to describe the look you want.
 
 To use the theme in the GIFs, save [Orange Cat Light](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/orange-cat-light.json) in `~/.config/vstui/themes/`. Press **Ctrl+K** then **Ctrl+T** and select **Orange Cat Light**.
 
