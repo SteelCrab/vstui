@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import {
-  MAX_PANES, dragSplit, dropTab, moveSibling, paneDrop, parseSplitTree, placeSplits, removeLeaf, replaceLeaf,
+  MAX_PANES, dragSplit, dropTab, moveSibling, paneDrop, paneNeighbor, parseSplitTree, placeSplits, removeLeaf, replaceLeaf,
   resizeSplit, splitLeaf, splitTabs, type SplitTree,
 } from "../src/split-tree"
 
@@ -184,4 +184,22 @@ test("resize always retains focus, tiles the window without overlap, and never c
     }
   }
   expect(placeSplits(tree, "a", 140, 36)).toEqual(initial)
+})
+
+test("a pane's neighbor shares its edge, and the larger overlap wins", () => {
+  const panes = [
+    { tab: "a", x: 0, y: 0, width: 40, height: 20 },
+    { tab: "b", x: 41, y: 0, width: 40, height: 9 },
+    { tab: "c", x: 41, y: 10, width: 40, height: 10 },
+  ]
+  expect(paneNeighbor(panes, "a", "right")).toBe("c")
+  expect(paneNeighbor(panes, "b", "left")).toBe("a")
+  expect(paneNeighbor(panes, "b", "down")).toBe("c")
+  expect(paneNeighbor(panes, "c", "up")).toBe("b")
+  expect(paneNeighbor(panes, "a", "left")).toBeUndefined()
+  expect(paneNeighbor(panes, "b", "up")).toBeUndefined()
+  expect(paneNeighbor(panes, "missing", "left")).toBeUndefined()
+  // Moving swaps the two leaves, so the same pair stays split the same way.
+  const tree = { axis: "row", ratio: 50, first: a, second: b } as const
+  expect(dropTab(tree, "b", paneNeighbor(placeSplits(tree, "b", 120, 20).panes, "b", "left")!)).toEqual({ ...tree, first: b, second: a })
 })

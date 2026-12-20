@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Adicionar agente",
-	"Close Agent": "Fechar agente",
 	"Close this tab and all its agents and terminals?": "Fechar esta guia e todos os seus agentes e terminais?",
 	"Enter a goal or separate tasks with |.": "Informe uma meta ou separe as tarefas com |.",
 	"Use two to four tasks separated by |.": "Separe de duas a quatro tarefas com |.",
@@ -1051,12 +1050,8 @@
 	"Split Chat": "Dividir chat",
 	"Single View": "Exibição única",
 	"Close this chat and discard its draft?": "Fechar este chat e descartar o rascunho?",
-	"Next Tab": "Próxima guia",
-	"Previous Tab": "Guia anterior",
 	"Left": "Esquerda",
 	"Right": "Direita",
-	"Up": "Acima",
-	"Down": "Abaixo",
 	"Show Sidebar": "Mostrar barra lateral",
 	"Hide Sidebar": "Ocultar barra lateral",
 	"Resets {0}": "Redefinição em {0}",
@@ -1091,5 +1086,13 @@
 	"Remember the arrows": "Memorize as setas",
 	"Your turn": "Sua vez",
 	"Tab {0}": "Guia {0}",
-	"Rename Tab": "Renomear guia"
+	"Rename Tab": "Renomear guia",
+	"No room for another pane.": "Não há espaço para outro painel.",
+	"Add Pane to the Right": "Adicionar painel à direita",
+	"Add Pane Below": "Adicionar painel abaixo",
+	"Move Pane Left": "Mover painel para a esquerda",
+	"Move Pane Right": "Mover painel para a direita",
+	"Move Pane Up": "Mover painel para cima",
+	"Move Pane Down": "Mover painel para baixo",
+	"Close Pane": "Fechar painel"
 }

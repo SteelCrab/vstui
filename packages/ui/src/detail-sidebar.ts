@@ -104,6 +104,12 @@ export class DetailSidebar extends WorkspaceSurface {
   constructor(ctx: RenderContext, private readonly dispatch: (action: WorkspaceAction) => void, images = false,
     private readonly readChats: (path: string) => readonly SavedChat[] = () => []) {
     super(ctx, { width: 31, flexShrink: 0 }, dispatch)
+    // A right click opens the menu of a tab, or of an agent inside a tab.
+    this.secondary = (target, x, y) => {
+      if (target && typeof target === "object" && "openTab" in target) return { contextMenu: "tab", chat: target.openTab, x, y }
+      if (!(target instanceof Chat)) return
+      return { contextMenu: this.members(target).length > 1 ? "pane" : "tab", chat: target, x, y }
+    }
     this.marks = Array.from({ length: 4 }, () => new WorkspaceGraphic(ctx, this, images))
     this.onMouseScroll = e => {
       const direction = e.scroll?.direction

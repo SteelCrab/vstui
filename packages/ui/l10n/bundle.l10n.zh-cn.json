@@ -1,6 +1,5 @@
 {
 	"Add Agent": "添加代理",
-	"Close Agent": "关闭代理",
 	"Close this tab and all its agents and terminals?": "关闭此选项卡及其所有代理和终端？",
 	"Enter a goal or separate tasks with |.": "请输入目标或使用 | 分隔任务。",
 	"Use two to four tasks separated by |.": "请使用 | 分隔两到四个任务。",
@@ -1051,12 +1050,8 @@
 	"Split Chat": "拆分聊天",
 	"Single View": "单一视图",
 	"Close this chat and discard its draft?": "关闭此聊天并丢弃草稿吗？",
-	"Next Tab": "下一个选项卡",
-	"Previous Tab": "上一个选项卡",
 	"Left": "左侧",
 	"Right": "右侧",
-	"Up": "上方",
-	"Down": "下方",
 	"Show Sidebar": "显示侧栏",
 	"Hide Sidebar": "隐藏侧栏",
 	"Resets {0}": "{0} 重置",
@@ -1091,5 +1086,13 @@
 	"Remember the arrows": "记住箭头顺序",
 	"Your turn": "轮到你了",
 	"Tab {0}": "标签页 {0}",
-	"Rename Tab": "重命名标签页"
+	"Rename Tab": "重命名标签页",
+	"No room for another pane.": "没有空间再添加窗格。",
+	"Add Pane to the Right": "在右侧添加窗格",
+	"Add Pane Below": "在下方添加窗格",
+	"Move Pane Left": "将窗格向左移动",
+	"Move Pane Right": "将窗格向右移动",
+	"Move Pane Up": "将窗格向上移动",
+	"Move Pane Down": "将窗格向下移动",
+	"Close Pane": "关闭窗格"
 }

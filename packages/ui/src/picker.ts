@@ -25,7 +25,7 @@ export type PickerItem = {
   labelMatches: number[]
   detail?: string
   detailMatches?: number[]
-  agentIcon?: AgentProvider | "accounts"
+  agentIcon?: AgentProvider | "accounts" | "terminal"
   account?: AccountRow
   projectMark?: { icon: string; color: string }
   projectLabel?: string

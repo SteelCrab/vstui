@@ -92,18 +92,23 @@ test("a tab with two agents gets its own row, with both agents side by side unde
   await t.mockMouse.click(rows[tab]!.indexOf("Tab 1"), tab)
   expect(actions.pop()).toEqual({ openTab: second })
   expect(first.tab).toBe(second.tab)
+  // A right click opens the menu of the agent, or of the whole tab.
+  await t.mockMouse.click(x, website, 2)
+  expect(actions.pop()).toEqual({ contextMenu: "pane", chat: first, x, y: website })
+  await t.mockMouse.click(rows[tab]!.indexOf("Tab 1"), tab, 2)
+  expect(actions.pop()).toMatchObject({ contextMenu: "tab", chat: second })
   first.workspaceTab.customTitle = "Release"
   expect((await render()).join("\n")).toContain("Release")
 })
 
-test("a single agent is its own tab, without a tab row", async () => {
+test("a single agent is its own tab: no tab row, and a right click opens the tab menu", async () => {
   const { add, render, actions, t } = await setup(34, 22, false, true)
   const chat = add("Website")
   const rows = await render()
   expect(rows.join("\n")).not.toContain("Tab 1")
   const y = rows.findIndex(row => row.includes("Website"))
-  await t.mockMouse.click(rows[y]!.indexOf("Website"), y)
-  expect(actions.pop()).toBe(chat)
+  await t.mockMouse.click(rows[y]!.indexOf("Website"), y, 2)
+  expect(actions.pop()).toMatchObject({ contextMenu: "tab", chat })
 })
 
 test("subagents fold under a single chat and can be reached by mouse or keyboard", async () => {

@@ -164,6 +164,11 @@ export class ChatTabs extends WorkspaceSurface {
       pressed = undefined
       if (tab && e.button === 0 && this.tabAt(e.x, e.y) === tab) action(tab)
     }
+    // A right click on a tab, or on the bar, opens the same menu as "…" for that tab.
+    this.secondary = (target, x, y) => {
+      const chat = target instanceof Chat ? target : this.active
+      return chat && { contextMenu: "tab", chat, x, y }
+    }
     this.toolbar = new WorkspaceGraphic(ctx, this, images)
     this.titles = new WorkspaceGraphic(ctx, this, images)
     this.visible = true
