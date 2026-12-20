@@ -10,8 +10,10 @@ const steps = [
   { title: () => t("Show All Commands"), key: "/", action: "slash" },
 ] as const
 
-/** One guide per local app, shared across project changes. Inspect the user
- * config before the local server creates files for recent projects. */
+// A file launch can create these before the first folder opens in chat.
+const startupFiles = new Set(["projects.json", "update-check.json"])
+
+/** One guide per local app, shared across project changes. */
 export class Onboarding {
   private index = -1
   private replay = false
@@ -21,7 +23,7 @@ export class Onboarding {
     if (!dir || !isAbsolute(dir)) return
     try {
       const root = lstatSync(dir, { throwIfNoEntry: false })
-      if (root && (!root.isDirectory() || readdirSync(dir).length)) return
+      if (root && (!root.isDirectory() || readdirSync(dir).some(name => !startupFiles.has(name)))) return
       this.marker = join(dir, "onboarding.json")
       this.index = 0
     } catch {

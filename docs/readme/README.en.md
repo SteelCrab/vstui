@@ -92,7 +92,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 Open a folder to start in chat. Pass a file path or select a file with Ctrl+P, Explorer or Search to preview it. Use Ctrl+L to show chat beside the file, Esc to close it, or `--diff` to compare two files.
 
-**Getting Started** appears in chat the first time you open a local folder with an empty configuration. Follow the arrows to open a project, choose a model, ask a question and explore `/` commands. Click a step to try it, or start typing to hide the guide. Closing or finishing the guide keeps it closed. To replay it, enter `/welcome` or choose **Getting Started** from the Tab menu in an empty chat input.
+**Getting Started** appears in chat the first time you open a local folder with no saved preferences. Use the arrows to explore the steps, or click a step to open a project, choose a model, ask a question or browse `/` commands. Typing hides the automatic guide. Closing or finishing it keeps it closed. To replay it without losing a draft, choose **Settings > Getting Started** or **Getting Started** in the Tab menu. You can also enter `/welcome` in an empty chat input.
 
 - **Chat** with Claude Code, Codex, Antigravity, OpenCode or a custom command. Install the CLI you want to use and click the agent name to select it. Enter sends a message and Esc stops the agent. Set the default with `agents.provider`.
 - **Navigate** with Tab in chat, then the arrow keys and Enter. The left sidebar stays visible in chat, Git and the change viewer. Click an icon or hover to see its name.
@@ -112,7 +112,7 @@ Click **+** beside the chat tabs for a separate tab. Choose **… → Add Agent*
 - Hover over an image in chat and click **Copy Image**. You can also open the image and press Ctrl+C, or Cmd+C if your terminal forwards it. The clipboard receives a PNG. For animated GIFs, it contains the first frame. On Linux, install `wl-clipboard` for Wayland or `xclip` for X11.
 - In a trusted local project, visible Markdown images in agent replies load directly from public HTTPS hosts. The host sees your IP address. Requests omit cookies and credentials and stop at redirects, 8 seconds or 5 MiB (2 MiB for SVG). Restricted Mode, Remote-SSH and failed previews keep a clickable link.
 - Click a web link to review the destination, then open it or copy the address. When a tool returns a screenshot through Codex or Claude Code, click its preview to enlarge it. Each chat keeps up to four recent captures in memory, up to 10 MiB combined. The images are omitted from saved history.
-- Open the file tree with `/tree` or Ctrl+Shift+E. Use `/search` or Ctrl+Shift+F to search project text. Ctrl+L returns to chat.
+- Click **Explorer** in the Dock to open the file tree. Click it again to return to chat. You can also open the tree with `/tree` or Ctrl+Shift+E. Use `/search` or Ctrl+Shift+F to search project text. Ctrl+L returns to chat.
 - `/plan` toggles planning for the current chat. `/plan fix keyboard navigation` starts with a goal. Codex uses a read-only sandbox and Claude Code uses plan mode with file reading and search. Use `/plan off` and send a new request to implement the plan. Changing modes carries a limited excerpt of the conversation into a separate CLI session for the same account.
 - Expand a parent chat in **Projects** to see its latest subagents. Click a worker to inspect its status or a report from VSTUI. The **Subagents** row in the transcript opens previous groups during this session. The top tabs switch conversations. The lower tab bar controls terminals for the selected chat.
 - The current theme's mascot marks the beginning of a reply. Hide it with the mascot setting.
@@ -227,7 +227,7 @@ vstui saves these options under `workbench.chatAppearance` in your user settings
 }
 ```
 
-To reorder the sidebar or Dock, set `iconOrder` to an array containing `new`, `chats`, `chat`, `git`, `host` and `menu` once each. Older five-button orders keep the last action pinned and gain Host just before it.
+To reorder the sidebar or Dock, set `iconOrder` to an array containing `new`, `chats`, `chat`, `git`, `host` and `menu` once each. Older five-button orders keep the last action pinned and gain Host just before it. The Dock places Explorer and Settings before the pinned action automatically.
 
 Use `line`, `solid`, `duo`, `puppy`, `cat`, `folded`, `penguin`, `crab` or `monkey` for the icons, 2 to 4 rows for the size and `top`, `center`, `bottom` or `dock` for the position. Chat width ranges from 40 to 160 columns. The accent can be `coral`, `blue`, `green`, `violet`, `gold` or a six-digit hex color. High contrast themes keep their own accent.
 

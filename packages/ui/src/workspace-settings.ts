@@ -12,7 +12,7 @@ import { settingsIcon } from "./workspace-settings-icons"
 export type SettingsAction =
   | "close" | "theme" | "themePresets" | "themeColors" | "themeJson" | "agentTheme" | "agentIcon"
   | "accounts" | "provider" | "projects" | "layouts" | "font" | "dock" | "groupChats" | "showMachines" | "context" | "advanced"
-  | "automaticUpdates" | "updateNow"
+  | "automaticUpdates" | "updateNow" | "welcome"
 
 type Row = { action: Exclude<SettingsAction, "close">; icon: string; label: string; value?: string; swatch?: ThemeSwatch }
 type Hit = { x: number; y: number; cells: number; height: number; index: number }
@@ -85,6 +85,7 @@ export class WorkspaceSettings extends Renderable {
     rows.push({ action: "provider", icon: "⚇", label: t("Agents"), value: this.provider })
     if (this.projectsEnabled) rows.push(
       { action: "projects", icon: "▱", label: t("Projects") },
+      { action: "welcome", icon: "?", label: t("Getting Started"), value: "/welcome" },
       { action: "themeJson", icon: "{}", label: t("Theme JSON") },
       { action: "layouts", icon: "◫", label: t("Layouts") },
       { action: "font", icon: "Aa", label: t("Font"), value: this.appearance.fontFamily ?? "" },
