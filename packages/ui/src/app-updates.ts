@@ -42,7 +42,7 @@ export class AppUpdates {
     let age = day
     try {
       const last = statSync(this.lastCheck, { throwIfNoEntry: false })
-      if (last) age = Date.now() - last.mtimeMs
+      if (last) age = Date.now() - Math.floor(last.mtimeMs)
     } catch {
       // A read-only settings folder must not prevent a check.
     }
