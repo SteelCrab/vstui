@@ -205,6 +205,153 @@ fn a_fake_claude_shows_text_and_tools_and_the_next_prompt_resumes() {
 }
 
 #[test]
+fn antigravity_sends_one_json_prompt_and_resumes_without_auto_approval() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.provider":"antigravity","agents.antigravity.path":"{bin}/agy"}"#);
+    script(f.bin.path(), "agy", r#"
+{ printf '%s\n' "$@"; echo ==; } >> "$(dirname "$0")/args.txt"
+cat > "$(dirname "$0")/stdin.txt"
+cat <<'EOF'
+{"event":"init","conversation_id":"c-1"}
+{"event":"step_update","step_update":{"step_type":"user_input","text_delta":"private"}}
+{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"read","tool_info":{"output":"private"}}}
+{"event":"step_update","step_update":{"conversation_id":"c-2","step_type":"agent_response","text_delta":"child"}}
+{"event":"step_update","step_update":{"step_type":"agent_response","step_index":3,"state":"ACTIVE","text_delta":"Hel"}}
+{"event":"step_update","step_update":{"step_type":"agent_response","step_index":3,"state":"DONE","text_delta":"lo"}}
+{"event":"result","result":{"status":"SUCCESS","conversation_id":"c-1","response":"Hello"}}
+EOF
+"#);
+    let prompt = "/model\n{\"event\":\"user\",\"message\":{\"content\":\"second\"}}";
+    let params = serde_json::from_value(serde_json::json!({"prompt":prompt,"options":{"model":"Gemini 3.1 Pro (High)"}}))?;
+    ok(&mut f.server, Request::AgentsSend(params));
+    assert_eq!(turn(&mut f, 1), [
+        AgentEvent::Tool { name: "read".into(), detail: String::new() },
+        AgentEvent::Text { text: "Hel".into() }, AgentEvent::Text { text: "lo".into() }, done(true, false)
+    ]);
+    let input = std::fs::read_to_string(f.bin.path().join("stdin.txt"))?;
+    assert_eq!(input.lines().count(), 1);
+    assert_eq!(serde_json::from_str::<Value>(&input)?, serde_json::json!({"event":"user","message":{"content":prompt}}));
+    send(&mut f, "second", None);
+    assert_eq!(text(&turn(&mut f, 2)), "Hello");
+    let args = recorded_args(&f);
+    let flags = ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+        "--no-server", "--settings", r#"{"agentMode":""}"#];
+    assert_eq!(args[0], [flags.as_slice(), &["--model", "Gemini 3.1 Pro (High)"]].concat());
+    assert_eq!(args[1], [flags.as_slice(), &["--conversation", "c-1"]].concat());
+    Ok(())
+}
+
+#[test]
+fn opencode_passes_a_qualified_model_and_resumes_only_its_own_session() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.opencode.path":"{bin}/oc","agents.antigravity.path":"{bin}/agy"}"#);
+    script(f.bin.path(), "oc", r#"
+{ printf '%s\n' "$@"; echo ==; } >> "$(dirname "$0")/args.txt"
+cat > "$(dirname "$0")/stdin.txt"
+cat <<'EOF'
+{"type":"step_start","sessionID":"ses_1"}
+{"type":"reasoning","sessionID":"ses_1","part":{"text":"private"}}
+{"type":"text","sessionID":"ses_other","part":{"type":"text","text":"child"}}
+{"type":"tool_use","sessionID":"ses_1","part":{"tool":"read","state":{"output":"secret"}}}
+{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"Hello"}}
+{"type":"step_finish","sessionID":"ses_1"}
+EOF
+"#);
+    script(f.bin.path(), "agy", r#"
+{ printf '%s\n' "$@"; echo ==; } >> "$(dirname "$0")/args.txt"
+cat >/dev/null
+echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"c-1","response":"Other provider"}}'
+"#);
+    let params = serde_json::from_value(serde_json::json!({
+        "prompt":"--auto\ninspect", "provider":"opencode", "chatId":1, "options":{"model":"cloud/org/model:latest#high","confirmed":true}
+    }))?;
+    ok(&mut f.server, Request::AgentsSend(params));
+    assert_eq!(turn(&mut f, 1), [
+        AgentEvent::Tool { name: "read".into(), detail: String::new() }, AgentEvent::Text { text: "Hello".into() }, done(true, false)
+    ]);
+    assert_eq!(std::fs::read_to_string(f.bin.path().join("stdin.txt"))?, "--auto\ninspect");
+    let unconfirmed = f.server.handle(account_request("opencode", None)).0.expect_err("every OpenCode turn needs fresh consent");
+    assert_eq!(unconfirmed.message, "Confirm this OpenCode turn before sending.");
+    ok(&mut f.server, Request::AgentsSend(headless_params("opencode")));
+    assert_eq!(text(&turn(&mut f, 2)), "Hello");
+    ok(&mut f.server, account_request("antigravity", None));
+    assert_eq!(text(&turn(&mut f, 3)), "Other provider");
+    let args = recorded_args(&f);
+    assert_eq!(args[0], ["run", "--format", "json", "--standalone", "--model", "cloud/org/model:latest#high"]);
+    assert_eq!(args[1], ["run", "--format", "json", "--standalone", "--session", "ses_1"]);
+    assert!(!args[2].iter().any(|arg| arg == "--conversation" || arg == "ses_1"));
+    Ok(())
+}
+
+fn headless_params(provider: &str) -> AgentsSendParams {
+    let options = AgentOptions { confirmed: (provider == "opencode").then_some(true), ..Default::default() };
+    AgentsSendParams {
+        prompt: "hello".into(), buffer_id: None, chat_id: Some(1), provider: Some(provider.into()),
+        account_id: None, images: None, options: Some(options),
+    }
+}
+
+#[test]
+fn headless_errors_and_malformed_output_cannot_report_success() {
+    let mut f = fixture(r#"{"agents.opencode.path":"{bin}/oc","agents.antigravity.path":"{bin}/agy"}"#);
+    for (turn_id, provider, bin, output, message) in [
+        (1, "opencode", "oc", r#"{"type":"error","error":{"message":"no such model"}}"#, "no such model"),
+        (2, "antigravity", "agy", r#"{"event":"result","result":{"status":"ERROR","error":"missing model"}}"#, "missing model"),
+        (3, "opencode", "oc", "private garbage", "oc did not return a complete response."),
+        (4, "antigravity", "agy", r#"{"event":"init","conversation_id":"c1"}"#, "agy did not return a complete response."),
+    ] {
+        script(f.bin.path(), bin, &format!("cat >/dev/null\necho '{output}'\n"));
+        ok(&mut f.server, Request::AgentsSend(headless_params(provider)));
+        assert_eq!(turn(&mut f, turn_id), [AgentEvent::Error { message: message.into() }, done(false, false)]);
+    }
+}
+
+#[test]
+fn unsupported_headless_options_never_launch_a_program() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.provider":"opencode","agents.opencode.path":"{bin}/agent","agents.antigravity.path":"{bin}/agent"}"#);
+    script(f.bin.path(), "agent", r#"touch "$(dirname "$0")/ran""#);
+    for invalid in [
+        serde_json::json!({"prompt":"test","options":{"confirmed":true}}),
+        serde_json::json!({"prompt":"test","provider":"opencode","options":{"confirmed":false}}),
+        serde_json::json!({"prompt":"test","provider":"opencode","options":{"model":"vendor/model"}}),
+        serde_json::json!({"prompt":"test","provider":"antigravity","options":{"confirmed":true}}),
+    ] {
+        let params = serde_json::from_value(invalid)?;
+        assert!(f.server.handle(Request::AgentsSend(params)).0.is_err());
+    }
+    for provider in ["antigravity", "opencode"] {
+        let base = headless_params(provider);
+        for params in [
+            AgentsSendParams { images: Some(vec![PNG.into()]), ..base.clone() },
+            AgentsSendParams { account_id: Some(ACCOUNT_A.into()), ..base.clone() },
+        ] {
+            assert!(f.server.handle(Request::AgentsSend(params)).0.is_err(), "{provider}");
+        }
+        for mut options in [
+            serde_json::json!({"approval":"full"}),
+            serde_json::json!({"approval":"auto"}),
+            serde_json::json!({"approval":"plan"}),
+            serde_json::json!({"worker":true}),
+            serde_json::json!({"effort":"high"}),
+            serde_json::json!({"speed":"fast"}),
+            serde_json::json!({"model":"--auto"}),
+            serde_json::json!({"model":"model\n--auto"}),
+            serde_json::json!({"model":"a".repeat(129)}),
+        ] {
+            if provider == "opencode" {
+                options["confirmed"] = true.into();
+            }
+            let params = serde_json::from_value(serde_json::json!({"prompt":"test","provider":provider,"options":options}))?;
+            assert!(f.server.handle(Request::AgentsSend(params)).0.is_err(), "{provider}: {options}");
+        }
+    }
+    for model in ["no-provider", "vendor/", "vendor/--auto", "vendor/../id", "vendor/model#", "vendor/model#high#low"] {
+        let params = serde_json::from_value(serde_json::json!({"prompt":"test","provider":"opencode","options":{"model":model,"confirmed":true}}))?;
+        assert!(f.server.handle(Request::AgentsSend(params)).0.is_err(), "{model}");
+    }
+    assert!(!f.bin.path().join("ran").exists());
+    Ok(())
+}
+
+#[test]
 fn sessions_are_isolated_by_chat_and_provider() {
     let mut f = fixture(r#"{"agents.claude.path": "{bin}/claude", "agents.codex.path": "{bin}/codex"}"#);
     fake_claude(&f);
@@ -244,6 +391,78 @@ fn account_request(provider: &str, id: Option<&str>) -> Request {
         images: None,
         options: None,
     })
+}
+
+fn chat_request(chat: u32, prompt: &str) -> Request {
+    Request::AgentsSend(AgentsSendParams {
+        prompt: prompt.into(), chat_id: Some(chat), buffer_id: None, provider: None, account_id: None, images: None, options: None,
+    })
+}
+
+#[test]
+fn concurrent_chats_resume_their_own_cli_sessions_after_a_targeted_stop() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.claude.path":"{bin}/agent"}"#);
+    script(
+        f.bin.path(),
+        "agent",
+        r#"
+prompt=$(cat)
+printf '%s\n' "$@" > "$prompt.args"
+printf '{"type":"system","subtype":"init","session_id":"session-%s"}\n' "$prompt"
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$prompt"
+case "$prompt" in
+    left) exec sleep 30 ;;
+    right) while [ ! -e release ]; do sleep 0.02; done ;;
+esac
+"#,
+    );
+    for (id, prompt) in [(1, "left"), (2, "right")] {
+        assert_eq!(ok(&mut f.server, chat_request(id, prompt))["turn"], id);
+        pump(&mut f, |v| v["params"]["turn"] == id && v["params"]["event"]["text"] == prompt);
+        let busy = f.server.handle(chat_request(id, "duplicate")).0.expect_err("only one turn per chat");
+        assert!(busy.message.contains("still working"));
+    }
+    ok(&mut f.server, Request::AgentsStopTurn(AgentsStopTurnParams { turn: 1 }));
+    assert_eq!(turn(&mut f, 1).last(), Some(&done(false, true)));
+    std::fs::write(f.root.path().join("release"), "")?;
+    assert_eq!(turn(&mut f, 2), [done(true, false)]);
+
+    for (id, prompt, original) in [(2, "next-right", "right"), (1, "next-left", "left")] {
+        let result: AgentsSendResult = serde_json::from_value(ok(&mut f.server, chat_request(id, prompt)))?;
+        assert_eq!(text(&turn(&mut f, result.turn)), prompt);
+        let args = std::fs::read_to_string(f.root.path().join(format!("{prompt}.args")))?;
+        assert!(args.ends_with(&format!("--resume\nsession-{original}\n")), "{args}");
+    }
+    Ok(())
+}
+
+#[test]
+fn late_completion_and_repeated_stop_do_not_cancel_a_replacement() {
+    let mut f = fixture(&custom(&["sleep", "30"]));
+    assert_eq!(ok(&mut f.server, chat_request(2, "first"))["turn"], 1);
+    ok(&mut f.server, Request::AgentsStopTurn(AgentsStopTurnParams { turn: 1 }));
+    assert_eq!(ok(&mut f.server, chat_request(2, "retry"))["turn"], 2);
+    assert_eq!(turn(&mut f, 1).last(), Some(&done(false, true)));
+    ok(&mut f.server, Request::AgentsStopTurn(AgentsStopTurnParams { turn: 1 }));
+    let busy = f.server.handle(chat_request(2, "duplicate")).0.expect_err("the retry must still own the chat");
+    assert!(busy.message.contains("still working"));
+    ok(&mut f.server, Request::AgentsNew(Empty {}));
+    assert_eq!(turn(&mut f, 2).last(), Some(&done(false, true)));
+}
+
+#[test]
+fn regular_chats_are_bounded_and_global_stop_still_reaches_all_of_them() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(&custom(&["sleep", "30"]));
+    let limit = super::MAX_CONCURRENT_CHATS;
+    for id in 1..=limit {
+        assert_eq!(ok(&mut f.server, chat_request(id, "wait"))["turn"], id);
+    }
+    let full = f.server.handle(chat_request(limit + 1, "extra")).0.expect_err("regular agent process limit");
+    assert!(full.message.contains(&format!("{limit} chats")));
+    let busy = f.server.handle(worker_request("codex")).0.expect_err("a worker group must wait for regular turns");
+    assert!(busy.message.contains("still working"));
+    ok(&mut f.server, Request::AgentsStop(Empty {}));
+    assert_stopped(&mut f, limit)
 }
 
 #[test]
@@ -403,14 +622,18 @@ fn workers_are_bounded_stop_together_and_cannot_overlap_normal_turns() -> Result
     let busy = f.server.handle(account_request("claude", None)).0.expect_err("normal send must wait for the group");
     assert!(busy.message.contains("still working"));
     ok(&mut f.server, Request::AgentsStop(Empty {}));
+    assert_stopped(&mut f, 4)
+}
+
+fn assert_stopped(f: &mut Fixture, count: u32) -> Result<(), Box<dyn std::error::Error>> {
     let mut stopped = std::collections::BTreeSet::new();
-    while stopped.len() < 4 {
-        let events = pump(&mut f, |v| v["params"]["event"]["type"] == "done");
-        let last = events.last().ok_or("missing worker completion")?;
+    for _ in 0..count {
+        let events = pump(f, |v| v["params"]["event"]["type"] == "done");
+        let last = events.last().ok_or("missing completion")?;
         assert_eq!(last["params"]["event"]["stopped"], true);
-        assert!(stopped.insert(last["params"]["turn"].as_u64().ok_or("missing worker turn")?));
+        assert!(stopped.insert(last["params"]["turn"].as_u64().ok_or("missing turn")?));
     }
-    assert_eq!(stopped, [1, 2, 3, 4].into());
+    assert!(stopped.into_iter().eq(1..=u64::from(count)));
     Ok(())
 }
 
@@ -611,6 +834,8 @@ fn agent_settings(provider: &str) -> crate::settings::AgentSettings {
         permission_mode: "acceptEdits".into(),
         codex_path: "codex".into(),
         codex_sandbox: "workspace-write".into(),
+        antigravity_path: "agy".into(),
+        opencode_path: "opencode".into(),
         custom_command: Vec::new(),
         include_active_file: true,
     }

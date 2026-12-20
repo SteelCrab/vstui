@@ -15,6 +15,22 @@ export function chars(s: string): string[] {
   return Array.from(graphemes.segment(s), (g) => g.segment)
 }
 
+/** Inclusive terminal cells, snapped outwards to whole graphemes. */
+export function cellFragment(text: string, from: number, to: number) {
+  if (from === 0 && to === Infinity) return { left: 0, value: text }
+  let at = 0
+  let left = 0
+  let value = ""
+  for (const { segment: ch } of graphemes.segment(text)) {
+    const next = at + width(ch)
+    if (at > to) break
+    if (next <= from) left = next
+    else value += ch
+    at = next
+  }
+  return { left, value }
+}
+
 /** The longest start of `s` at most `max` cells wide, cut between chars. */
 function head(s: string, max: number): string {
   let out = ""

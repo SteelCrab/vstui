@@ -40,23 +40,36 @@ describe("normalizeLocale", () => {
 })
 
 describe("resolveLocale", () => {
-  const available = ["en", "ko", "ja", "zh-cn"]
+  const options = { available: ["en", "ko", "ja", "zh-cn"], preferred: [] }
+
+  test("the system follows desktop preferences in order and skips unavailable packs", () => {
+    const env = { LANG: "en_US.UTF-8", LC_ALL: "C.UTF-8" }
+    const desktop = { env, available: options.available, preferred: ["sv-SE", "ko-KR", "ja-JP"] }
+    expect(resolveLocale(desktop)).toBe("ko")
+    expect(resolveLocale({ ...desktop, argv: "system" })).toBe("ko")
+    expect(resolveLocale({ ...desktop, argv: "ja" })).toBe("ja")
+    expect(resolveLocale({ ...desktop, flag: "system", argv: "ja" })).toBe("ko")
+    expect(resolveLocale({ ...desktop, flag: "en", argv: "ja" })).toBe("en")
+    expect(resolveLocale({ ...desktop, preferred: ["sv-SE"] })).toBe("en")
+  })
 
   test("--locale first, then argv.json, then LC_ALL, LC_MESSAGES and LANG", () => {
     const env = { LC_ALL: "zh_CN.UTF-8", LC_MESSAGES: "ja_JP.UTF-8", LANG: "ko_KR.UTF-8" }
-    expect(resolveLocale({ flag: "ja", argv: "ko", env, available })).toBe("ja")
-    expect(resolveLocale({ argv: "ko", env, available })).toBe("ko")
-    expect(resolveLocale({ env, available })).toBe("zh-cn")
-    expect(resolveLocale({ env: { LC_MESSAGES: "ja_JP.UTF-8", LANG: "ko_KR.UTF-8" }, available })).toBe("ja")
-    expect(resolveLocale({ env: { LC_ALL: "", LANG: "ko_KR.UTF-8" }, available })).toBe("ko")
-    expect(resolveLocale({ env: {}, available })).toBe("en")
+    expect(resolveLocale({ flag: "ja", argv: "ko", env, ...options })).toBe("ja")
+    expect(resolveLocale({ argv: "ko", env, ...options })).toBe("ko")
+    expect(resolveLocale({ env, ...options })).toBe("zh-cn")
+    expect(resolveLocale({ env: { LC_MESSAGES: "ja_JP.UTF-8", LANG: "ko_KR.UTF-8" }, ...options })).toBe("ja")
+    expect(resolveLocale({ env: { LC_ALL: "", LANG: "ko_KR.UTF-8" }, ...options })).toBe("ko")
+    expect(resolveLocale({ env: { LANGUAGE: "sv:ko", LANG: "en_US" }, ...options })).toBe("ko")
+    expect(resolveLocale({ env: { LC_ALL: "ja_JP", LANGUAGE: "ko" }, ...options })).toBe("ja")
+    expect(resolveLocale({ env: {}, ...options })).toBe("en")
   })
 
   test("the first locale given decides; one without a pack is English", () => {
-    expect(resolveLocale({ flag: "sv", env: { LANG: "ko_KR.UTF-8" }, available })).toBe("en")
-    expect(resolveLocale({ argv: "en", env: { LANG: "ko_KR.UTF-8" }, available })).toBe("en")
-    expect(resolveLocale({ env: { LC_ALL: "C", LANG: "ko_KR.UTF-8" }, available })).toBe("en")
-    expect(resolveLocale({ env: { LANG: "POSIX" }, available })).toBe("en")
+    expect(resolveLocale({ flag: "sv", env: { LANG: "ko_KR.UTF-8" }, ...options })).toBe("en")
+    expect(resolveLocale({ argv: "en", env: { LANG: "ko_KR.UTF-8" }, ...options })).toBe("en")
+    expect(resolveLocale({ env: { LC_ALL: "C", LANG: "ko_KR.UTF-8" }, ...options })).toBe("en")
+    expect(resolveLocale({ env: { LANG: "POSIX" }, ...options })).toBe("en")
   })
 })
 
@@ -237,21 +250,35 @@ describe("startLocale", () => {
     const { l10n, config, env } = setup()
     expect(startLocale({ flag: "ko", env, dir: l10n })).toEqual({ locale: "ko", notice: null })
     expect(t("Explorer")).toBe("탐색기")
-    expect(startLocale({ flag: null, env, dir: l10n })).toEqual({ locale: "ja", notice: null })
+    expect(startLocale({ flag: null, env, dir: l10n, preferred: [] })).toEqual({ locale: "ja", notice: null })
     writeFileSync(join(config, "argv.json"), '{ "locale": "ko" }')
-    expect(startLocale({ flag: null, env, dir: l10n })).toEqual({ locale: "ko", notice: null })
+    expect(startLocale({ flag: null, env, dir: l10n, preferred: [] })).toEqual({ locale: "ko", notice: null })
+  })
+
+  test("the saved system choice follows OS changes without writing a fixed locale", () => {
+    const { l10n, config, env } = setup()
+    const file = join(config, "argv.json")
+    const start = (preferred: string[]) => startLocale({ env, dir: l10n, preferred }).locale
+    expect(start(["ko-KR"])).toBe("ko")
+    expect(readArgvLocale(file).locale).toBeNull()
+    writeArgvLocale(file, "ko")
+    expect(start(["ja-JP"])).toBe("ko")
+    writeArgvLocale(file, "system")
+    expect(start(["ja-JP"])).toBe("ja")
+    expect(start(["ko-KR"])).toBe("ko")
+    expect(readArgvLocale(file).locale).toBe("system")
   })
 
   test("a malformed argv.json or bundle means English, with one message", () => {
     const { l10n, config, env } = setup()
     writeFileSync(join(config, "argv.json"), '{ "locale": "ko", ')
-    const bad = startLocale({ flag: null, env, dir: l10n })
+    const bad = startLocale({ flag: null, env, dir: l10n, preferred: [] })
     expect(bad.locale).toBe("en")
     expect(bad.notice).toContain("argv.json")
     expect(t("Explorer")).toBe("Explorer")
     writeFileSync(join(config, "argv.json"), '{ "locale": "ko" }')
     writeFileSync(bundlePath("ko", l10n), "{")
-    const broken = startLocale({ flag: null, env, dir: l10n })
+    const broken = startLocale({ flag: null, env, dir: l10n, preferred: [] })
     expect(broken.locale).toBe("en")
     expect(broken.notice).toContain("bundle.l10n.ko.json")
   })
@@ -278,7 +305,7 @@ describe("startLocale", () => {
     const cwd = process.cwd()
     process.chdir(workspace)
     try {
-      expect(startLocale({ flag: null, env, dir: l10n }).locale).toBe("ja")
+      expect(startLocale({ flag: null, env, dir: l10n, preferred: [] }).locale).toBe("ja")
     } finally {
       process.chdir(cwd)
     }

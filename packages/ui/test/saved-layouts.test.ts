@@ -25,6 +25,54 @@ function fixture() {
   return { root, settings, directory, store, path, layout }
 }
 
+test("tab membership and agent selection survive reorder and restore without launching shells", () => {
+  const { root, settings, store } = fixture()
+  const sessions = new Conversations()
+  const view = new ChatLayout(sessions, () => {})
+  view.open(settings, root)
+  view.track(false, "chat")
+  const first = sessions.active
+  sessions.addAgent("codex")
+  view.started(first)
+  const second = sessions.active
+  first.shells.add(7, "sh", false)
+  sessions.start("claude", undefined, true)
+  view.started(second)
+  const other = sessions.active
+  sessions.moveTab(second, other)
+  expect(sessions.chats).toEqual([first, second, other])
+  view.track(false, "chat")
+  view.flush()
+  const layout = store.current()!
+  const restored = new Conversations()
+  restored.restore(layout.tabs, layout.active, () => undefined)
+  expect(restored.tabs.map(agent => agent.layoutId)).toEqual([second.layoutId, other.layoutId])
+  const [a, b, c] = restored.chats
+  expect(a!.tab).toBe(b!.tab)
+  expect(b!.tab).not.toBe(c!.tab)
+  expect(b!.shells.list).toEqual([])
+  layout.tabs[0]!.selectedAgent = randomUUID()
+  expect(() => store.saveCurrent(layout)).toThrow("Invalid or unsafe layout storage")
+})
+
+test("an Antigravity and OpenCode split reopens without falling back to the configured provider", () => {
+  const { root, settings, store } = fixture()
+  const sessions = new Conversations()
+  sessions.switchProvider("antigravity")
+  const view = new ChatLayout(sessions, message => { throw new Error(message) })
+  view.open(settings, root)
+  view.track(false, "chat")
+  view.divide("right", () => sessions.addAgent("opencode"))
+  view.track(false, "chat")
+  view.flush()
+  const layout = store.current()!
+  const restored = new Conversations()
+  restored.restore(layout.tabs, layout.active, () => undefined)
+  expect(restored.chats.map(chat => chat.providerId)).toEqual(["antigravity", "opencode"])
+  expect(restored.active.provider).toBe("OpenCode")
+  expect(restored.members(restored.active)).toHaveLength(2)
+})
+
 test("terminal tab titles survive renames and restarts without reviving shell processes", () => {
   const { root, settings, store } = fixture()
   const sessions = new Conversations()
@@ -44,6 +92,62 @@ test("terminal tab titles survive renames and restarts without reviving shell pr
     current.tabs[0]!.terminalTitle = "bad\nline"
     expect(() => store.saveCurrent(current)).toThrow()
   }
+})
+
+test("a terminal pane restores its owning tab's selected agent without starting a process", () => {
+  const { root, settings, store } = fixture()
+  const sessions = new Conversations()
+  const layout = new ChatLayout(sessions, message => { throw new Error(message) })
+  layout.open(settings, root)
+  layout.track(false, "chat")
+  const first = sessions.active
+  sessions.addAgent("codex")
+  layout.started(first)
+  const second = sessions.active
+  layout.divide("down", () => {
+    sessions.start("claude", undefined, true)
+    sessions.active.terminal = { id: 7, owner: first.tab }
+  }, true)
+  const shell = sessions.active
+  layout.track(false, "chat")
+  layout.flush()
+  expect(store.current()!.tabs.find(tab => tab.terminal)?.terminalOwner).toBe(second.layoutId)
+  layout.select(first)
+  layout.select(shell)
+  layout.track(false, "chat")
+  layout.flush()
+  const saved = store.current()!
+  expect(saved.tabs.find(tab => tab.terminal)?.terminalOwner).toBe(first.layoutId)
+  const restored = new Conversations()
+  restored.restore(saved.tabs, saved.active, () => undefined)
+  expect(restored.active.layoutId).toBe(shell.layoutId)
+  expect(restored.active.terminal?.id).toBeUndefined()
+  expect(restored.tabs.map(agent => agent.layoutId)).toEqual([first.layoutId])
+  expect(restored.active.workspaceTab).toBe(restored.tabs[0]!.tab)
+  expect(restored.active.tab).not.toBe(restored.active.workspaceTab)
+
+  const unrelated = { id: randomUUID(), provider: "claude" }
+  sessions.restore([unrelated], unrelated.id, () => undefined)
+  expect(sessions.chats).toContain(shell)
+  expect(sessions.chats).toContain(first)
+  expect(shell.workspaceTab).toBe(first.tab)
+})
+
+test("only a terminal can refer to a selected agent as its owner", () => {
+  const { store, layout } = fixture()
+  const [agent, sibling, terminal] = layout.tabs
+  layout.active = terminal!.id
+  sibling!.selectedAgent = agent!.id
+  terminal!.terminal = true
+  terminal!.terminalOwner = agent!.id
+  store.saveCurrent(layout)
+  for (const owner of [sibling!.id, terminal!.id, randomUUID(), 0, null]) {
+    const tabs = [agent!, sibling!, { ...terminal!, terminalOwner: owner }]
+    expect(() => store.saveCurrent({ ...layout, tabs } as SavedLayout)).toThrow("Invalid or unsafe layout storage")
+  }
+  const tabs = [agent!, { ...sibling!, terminalOwner: agent!.id }, terminal!]
+  expect(() => store.saveCurrent({ ...layout, tabs })).toThrow("Invalid or unsafe layout storage")
+  expect(store.current()).toEqual(layout)
 })
 
 test("the last workspace and named layouts survive reopening independently", () => {
@@ -68,6 +172,106 @@ test("the last workspace and named layouts survive reopening independently", () 
   expect(statSync(directory).mode & 0o777).toBe(0o700)
   expect(statSync(path()).mode & 0o777).toBe(0o600)
   expect(readdirSync(directory)).toHaveLength(1)
+})
+
+test("reopening restores hidden terminal-only and agent splits separately for each SSH host", () => {
+  const { root, settings, store } = fixture()
+  const remote = { host: "dev", path: root }
+  const sessions = new Conversations()
+  const layout = new ChatLayout(sessions, message => { throw new Error(message) })
+  layout.open(settings, remote)
+  layout.track(false, "chat")
+  const first = sessions.active
+  sessions.addTerminalPane(7)
+  layout.started(first)
+  layout.divide("right", () => sessions.addTerminalPane(8), true)
+  const shell = sessions.active
+  layout.tree = resizeSplit(layout.tree, shell.layoutId, 35)
+  const split = layout.tree
+  sessions.start("codex", undefined, true)
+  layout.started(shell)
+  const agent = sessions.active
+  layout.divide("down", () => sessions.addAgent("claude"))
+  const second = sessions.active
+  const pair = layout.tree
+  sessions.start("claude", undefined, true)
+  layout.started(second)
+  const active = sessions.active.layoutId
+  layout.track(false, "chat")
+  layout.flush()
+  expect(store.current()).toBeUndefined()
+  expect(new SavedLayouts(settings, { ...remote, host: "another" }).current()).toBeUndefined()
+  expect(new SavedLayouts(settings, { ...remote, path: "/different" }).current()).toBeUndefined()
+  const restored = new Conversations()
+  const view = new ChatLayout(restored, message => { throw new Error(message) })
+  const saved = view.open(settings, remote)!
+  restored.restore(saved.tabs, saved.active, () => undefined)
+  view.restore(saved)
+  expect(restored.active.layoutId).toBe(active)
+  expect(view.tree).toEqual({ tab: active })
+  const byId = (id: string) => restored.chats.find(chat => chat.layoutId === id)!
+  view.select(byId(first.layoutId))
+  expect(view.tree).toEqual(split)
+  expect(restored.active.layoutId).toBe(shell.layoutId)
+  expect(restored.active.terminal?.id).toBeUndefined()
+  expect(restored.terminalPanes(restored.active)).toHaveLength(2)
+  view.select(byId(second.layoutId))
+  expect(view.tree).toEqual(pair)
+  expect(restored.active).toBe(byId(second.layoutId))
+  expect(byId(agent.layoutId).tab).toBe(restored.active.tab)
+})
+
+test("a tab remembers live and inactive shell titles and selection without restoring a process", () => {
+  const { root, settings, store } = fixture()
+  const sessions = new Conversations()
+  const layout = new ChatLayout(sessions, message => { throw new Error(message) })
+  layout.open(settings, root)
+  const first = sessions.active
+  sessions.addAgent("codex")
+  layout.started(first)
+  layout.track(false, "chat")
+  first.shells.add(1, "Build", false)
+  first.shells.add(2, "Test", false)
+  first.tab.restoredShells = ["Watch"]
+  layout.track(false, "chat")
+  layout.flush()
+  const saved = store.current()!
+  expect(saved.tabs[0]?.shells).toBeUndefined()
+  expect(saved.tabs[1]).toMatchObject({ shells: ["Build", "Test", "Watch"], activeShell: 1 })
+  const restored = new Conversations()
+  restored.restore(saved.tabs, saved.active, () => undefined)
+  const view = new ChatLayout(restored, message => { throw new Error(message) })
+  view.open(settings, root)
+  view.restore(saved)
+  view.track(false, "chat")
+  const { tab, shells } = restored.active
+  expect(shells.list).toHaveLength(0)
+  expect(tab.restoredShells).toEqual(["Build", "Test", "Watch"])
+  expect(tab.restoredIndex).toBe(1)
+  tab.restoredShells.splice(1, 1)
+  tab.restoredIndex = 0
+  shells.add(3, "Test", false)
+  view.track(false, "chat")
+  view.flush()
+  expect(store.current()!.tabs[1]).toMatchObject({ shells: ["Test", "Build", "Watch"], activeShell: 0 })
+})
+
+test("invalid shell labels, indices and cross-tab hidden splits cannot overwrite saved work", () => {
+  const { layout, store } = fixture()
+  const [a, b, c] = layout.tabs
+  layout.tree = { tab: layout.active }
+  store.saveCurrent(layout)
+  const first = { tree: { tab: a!.id }, active: a!.id }
+  for (const hidden of [
+    [first, first], [{ tree: layout.tree, active: layout.active }],
+    [{ tree: splitLeaf(first.tree, a!.id, c!.id, "right"), active: a!.id }],
+  ]) expect(() => store.saveCurrent({ ...layout, hidden })).toThrow()
+  for (const patch of [
+    { shells: ["bad\nname"], activeShell: 0 }, { shells: ["ok"], activeShell: 1 },
+    { shells: ["ok"], activeShell: 0.5 }, { shells: ["ok"] }, { activeShell: 0 },
+    { shells: ["ok"], activeShell: 0, selectedAgent: b!.id },
+  ]) expect(() => store.saveCurrent({ ...layout, tabs: [{ ...a!, ...patch }, b!, c!] })).toThrow()
+  expect(store.current()).toEqual(layout)
 })
 
 test("canonical project paths share storage only across aliases of the same project", () => {

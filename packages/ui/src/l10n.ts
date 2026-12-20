@@ -34,6 +34,10 @@ export const LOCALES: readonly Locale[] = [
 /** English, the language of the keys. */
 export const ENGLISH: Locale = { id: "en", name: "English" }
 
+export function localeName(id: string): string {
+  return LOCALES.find(locale => locale.id === id)?.name ?? ENGLISH.name
+}
+
 /** The folder of the bundles. */
 export const L10N_DIR = join(import.meta.dir, "..", "l10n")
 

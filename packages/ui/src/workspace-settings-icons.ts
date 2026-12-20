@@ -68,6 +68,12 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
       line(16.25, 9, 16.25, 15)
       circle(19, 12, 0.6)
       break
+    case "language":
+      circle(12, 12, 9.5)
+      ctx.moveTo(16, 12)
+      ctx.ellipse(12, 12, 4, 9.5, 0, 0, 2 * Math.PI)
+      line(2.5, 12, 21.5, 12)
+      break
     case "font":
       line(2, 20, 8, 4)
       line(8, 4, 14, 20)
@@ -150,6 +156,13 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
       ctx.quadraticCurveTo(2.5, 20, 2.5, 17)
       ctx.closePath()
       line(2.5, 10.5, 21.5, 10.5)
+      break
+    case "welcome":
+      circle(12, 12, 9.5)
+      ctx.moveTo(8.5, 9.5)
+      ctx.bezierCurveTo(8.5, 5, 15.5, 5, 15.5, 9.5)
+      ctx.bezierCurveTo(15.5, 12, 12, 11.8, 12, 14.2)
+      circle(12, 17.4, 0.45)
       break
     case "themeJson":
       for (const s of [-1, 1]) {

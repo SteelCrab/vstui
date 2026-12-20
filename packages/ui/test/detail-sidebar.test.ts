@@ -71,6 +71,21 @@ async function setup(cols = 31, rows = 18, images = false, grouped = false) {
   return { t, sessions, actions, panel, render, add, reads }
 }
 
+test("a second agent is nested under its tab and still opens its own chat", async () => {
+  const { add, render, sessions, actions, t } = await setup(34, 22, false, true)
+  const first = add("Website")
+  sessions.addAgent("codex")
+  const second = sessions.active
+  second.customTitle = "Tests"
+  const rows = await render()
+  const y = rows.findIndex(row => row.includes("Tests"))
+  const x = rows[y]!.indexOf("Tests")
+  expect(x).toBeGreaterThan(rows.find(row => row.includes("Website"))!.indexOf("Website"))
+  await t.mockMouse.click(x, y)
+  expect(actions).toEqual([second])
+  expect(first.tab).toBe(second.tab)
+})
+
 test("subagents fold under a single chat and can be reached by mouse or keyboard", async () => {
   const { add, panel, render, actions, sessions, t } = await setup(31, 18, false, true)
   const chat = add("Main conversation")

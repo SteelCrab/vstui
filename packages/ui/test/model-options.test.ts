@@ -3,7 +3,7 @@ import { join } from "node:path"
 import type { AgentEffort, AgentOptions } from "@vstui/protocol"
 import { expect, test } from "bun:test"
 import type { MenuHost } from "../src/menu-host"
-import { approvalMenu, claudeModel, confirmAgentOptions, customModel, effortLabel, modelChoices } from "../src/model-options"
+import { approvalMenu, claudeModel, confirmAgentOptions, customModel, effortLabel, modelChoices, savedAgentOptions } from "../src/model-options"
 import type { PickerItem } from "../src/picker"
 import { tempDir } from "./temp"
 
@@ -104,6 +104,44 @@ test("a remote machine never inherits the local model cache and model IDs cannot
   expect(menu.updates).toHaveLength(0)
   await menu.type("custom-123")
   expect(menu.updates).toEqual([{ model: "custom-123" }])
+})
+
+test("Antigravity and OpenCode only accept their CLI's model IDs and never inherit agent permissions", async () => {
+  for (const [provider, model, invalid] of [
+    ["antigravity", "Gemini 3.1 Pro (High)", ["--help", "google/gemini", "model\nname", "model; exit"]],
+    ["opencode", "provider/org/model-v2#high", ["--help", "model", "/model", "x//model", "x/..", "x/y#", "x/y#a#b", "x/y#z/a"]],
+  ] as const) {
+    const menu = new Menu()
+    customModel(menu, id => menu.change({ model: id }), provider)
+    for (const id of [...invalid, "x/" + "a".repeat(127)]) {
+      await menu.type(id)
+      expect(menu.title).toBe("Invalid model ID.")
+      expect(savedAgentOptions(provider, { model: id })).toEqual({})
+    }
+    expect(menu.updates).toEqual([])
+    await menu.type(model)
+    expect(menu.updates).toEqual([{ model }])
+    const options: AgentOptions = { model, approval: "full", confirmed: true, worker: true, speed: "fast", effort: "max" }
+    expect(savedAgentOptions(provider, options)).toEqual({ model })
+    await confirmAgentOptions(menu, provider, options, menu.send)
+    if (provider === "opencode") {
+      expect(menu.sends).toEqual([])
+      expect(menu.labels).toEqual(["Cancel", "Full Access"])
+      expect(menu.items[1]?.detail).toBe("OpenCode")
+      await menu.accept(0)
+      await menu.accept(1)
+      expect(menu.sends).toEqual([])
+      await confirmAgentOptions(menu, provider, options, menu.send)
+      await Promise.all([menu.accept(1), menu.accept(1)])
+      expect(menu.sends).toEqual([{ model, confirmed: true }])
+      await confirmAgentOptions(menu, provider, {}, menu.send)
+      expect(menu.sends).toHaveLength(1)
+      await menu.accept(1)
+      expect(menu.sends[1]).toEqual({ confirmed: true })
+    } else {
+      expect(menu.sends).toEqual([{ model }])
+    }
+  }
 })
 
 test("Claude and custom agents advertise only supported controls", () => {

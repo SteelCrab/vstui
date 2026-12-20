@@ -449,7 +449,9 @@ export class DetailSidebar extends WorkspaceSurface {
       const rows = (large || (this.grouped && roomy)) && y + 1 < end ? 2 : 1
       const compact = this.grouped && w < 24
       const markSize = compact && !project ? 2 : fullMark
-      const childIndent = (compact ? 3 : 4) + (worker && w >= 16 ? markSize : 0)
+      const nested = source instanceof Chat && this.chats.find(chat => chat.tab === source.workspaceTab) !== source
+      const depth = Number(nested) + Number(!!worker)
+      const childIndent = (compact ? 3 : 4) + (w >= 16 ? depth * markSize : 0)
       const indent = this.grouped && w >= 12 ? (project ? 2 : childIndent) : 0
       const fold = group && indent ? 2 : 0
       const endPad = !project && node && large ? 2 : inset

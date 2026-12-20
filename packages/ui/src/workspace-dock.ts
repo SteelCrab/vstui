@@ -7,8 +7,8 @@ import { navActions, type Appearance, type NavAction } from "./workspace-layout"
 import { settingsIcon } from "./workspace-settings-icons"
 
 export function dockLayout(width: number, height: number, appearance: Appearance) {
-  const count = navActions.length + 1
-  const pad = width >= 48 ? 3 : width >= 20 ? 2 : 0
+  const count = navActions.length + 2 // Explorer and Settings are Dock shortcuts.
+  const pad = width >= 48 ? 3 : width >= 30 ? 2 : 0
   const divider = width >= 42 ? 2 : width > count ? 1 : 0
   const max = Math.max(1, Math.floor((width - 2 * pad - divider) / count))
   const capacity = height < 15 ? 1 : height < 22 ? 2 : height < 30 ? 3 : 4
@@ -23,7 +23,7 @@ export function dockLayout(width: number, height: number, appearance: Appearance
 
 export type DockLayout = ReturnType<typeof dockLayout>
 export type DockButton = {
-  action: NavAction | "settings"; left: number; active: boolean; hover: boolean; badge: number; ink: string
+  action: NavAction | "tree" | "settings"; left: number; active: boolean; hover: boolean; badge: number; ink: string
   icon?: WorkspaceIcon
 }
 
@@ -144,7 +144,7 @@ export function paintDock(
     ctx.lineWidth = 1
     ctx.stroke()
     ctx.restore()
-    const dividerX = (box.pad + box.step * (navActions.length - 1) + box.divider / 2) * 9
+    const dividerX = (box.pad + box.step * (buttons.length - 2) + box.divider / 2) * 9
     roundedBox(ctx, dividerX - 0.7, cy - side * 0.37, 1.4, side * 0.8, 0.7, line + "49")
     for (const button of buttons) {
       const cx = (button.left + box.step / 2) * 9
@@ -158,7 +158,7 @@ export function paintDock(
       else {
         ctx.save()
         ctx.scale(d / 34, d / 34)
-        settingsIcon(ctx, "gear", 0, 0, ink)
+        settingsIcon(ctx, button.action === "tree" ? "projects" : "gear", 0, 0, ink)
         ctx.restore()
       }
       if (button.badge) {

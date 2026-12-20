@@ -43,23 +43,21 @@ async function setup() {
   return { t, view, model, actions, header, click }
 }
 
-test("an empty chat terminal strip only starts a shell on a click on the title or plus", async () => {
+test("the last shell leaves no launcher or stale terminal controls", async () => {
   const { t, view, model, actions, header, click } = await setup()
   model.add(12, "sh", false)
   const live = await header()
   model.remove(12)
   const empty = await header()
-  expect(empty.trim()).toBe(">_ Terminal  +")
+  expect(empty.trim()).toBe("")
   await t.mockMouse.scroll(view.x + 1, view.y, "down")
   await t.mockMouse.click(view.x + 1, view.y, 2)
   await click(live, "▾")
   await click(live, "▴")
+  await click(live, "+")
+  expect(await header(5)).toBe("")
+  expect(await header(1)).toBe("")
   expect(actions).toEqual([])
-  await click(empty, "Terminal")
-  await click(empty, "+")
-  await click(await header(5), "+")
-  await click(await header(1), "+")
-  expect(actions).toEqual(["new", "new", "new", "new"])
 })
 
 test("the new shell button follows the last named tab and moves with it when collapsed or resized", async () => {

@@ -1,9 +1,9 @@
 // The TERMINAL tab of the panel: the terminals' screens as the server
 // sends them, their colors, and the list of terminals.
 
-import type { OptimizedBuffer } from "@opentui/core"
+import type { OptimizedBuffer, Renderable } from "@opentui/core"
 import type { TerminalCursor, TerminalModes, TerminalRun, TerminalScreenParams } from "@vstui/protocol"
-import { fill, text, width } from "./draw"
+import { cellFragment, fill, text, width } from "./draw"
 import { t, upper } from "./l10n"
 import type { PanelAction, PanelContent } from "./panel"
 import { ANSI_FIELDS } from "./color-theme"
@@ -49,24 +49,96 @@ export function runColors(run: TerminalRun): { fg: string; bg: string; attribute
 
 const NO_MODES: TerminalModes = { applicationCursor: false, bracketedPaste: false, mouse: false, mouseSgr: false, alternateScreen: false }
 
+type Cell = { row: number; col: number }
+
 /** A terminal's screen, as the updates built it. */
 export class TerminalScreen {
   cols = 0
   lines: TerminalRun[][] = []
+  private readonly wrapped: boolean[] = []
   cursor: TerminalCursor = { row: 0, col: 0, visible: false }
   modes: TerminalModes = NO_MODES
+  selection?: { start: Cell; end: Cell }
 
   apply(params: TerminalScreenParams): void {
+    // The server sends changed rows. Never copy new output in place of the
+    // selected cells, but allow the prompt or cursor to change elsewhere.
+    const range = this.selection
+    if (range && (this.cols !== params.cols || this.lines.length !== params.rows ||
+        this.modes.alternateScreen !== params.modes.alternateScreen ||
+        params.lines.some(line => line.row >= range.start.row && line.row <= range.end.row))) {
+      this.selection = undefined
+    }
     this.cols = params.cols
     this.lines.length = Math.min(this.lines.length, params.rows)
     while (this.lines.length < params.rows) this.lines.push([])
-    for (const line of params.lines) if (line.row < params.rows) this.lines[line.row] = line.runs
+    this.wrapped.length = params.rows
+    for (const line of params.lines) {
+      if (line.row >= params.rows) continue
+      this.lines[line.row] = line.runs
+      this.wrapped[line.row] = line.wrapped ?? false
+    }
     this.cursor = params.cursor
     this.modes = params.modes
   }
 
   rowText(row: number): string {
     return (this.lines[row] ?? []).map((r) => r.text).join("")
+  }
+
+  selected(row: number) {
+    if (!this.selection) return
+    const { start, end } = this.selection
+    if (row < start.row || row > end.row) return
+    return cellFragment(this.rowText(row), row === start.row ? start.col : 0, row === end.row ? end.col : Infinity)
+  }
+
+  takeSelection(): string | undefined {
+    if (!this.selection) return
+    const { start, end } = this.selection
+    let text = ""
+    for (let row = start.row; row <= end.row; row++) {
+      if (row > start.row && !this.wrapped[row - 1]) text += "\n"
+      text += this.selected(row)!.value
+    }
+    this.selection = undefined
+    return text || undefined
+  }
+}
+
+/** A split starts at its top edge. A panel has a row of tabs above the PTY. */
+export function bindTerminalSelection(view: Renderable, current: () => TerminalScreen | undefined, headerRows = 0): void {
+  let anchor: { screen: TerminalScreen; cell: Cell } | undefined
+  view.onMouse = event => {
+    if (event.type === "up") {
+      anchor = undefined
+      return
+    }
+    if (event.type !== "down" && event.type !== "drag" && event.type !== "drag-end") return
+    const screen = current()
+    const row = event.y - view.y - headerRows
+    const col = event.x - view.x
+    if (event.type === "down") {
+      anchor = undefined
+      if (!screen || event.button !== 0 || row < 0) return
+      screen.selection = undefined
+      view.requestRender()
+      if (screen.modes.mouse && !event.modifiers.shift) return
+      if (row < screen.lines.length) anchor = { screen, cell: { row, col } }
+      return
+    }
+    if (!anchor || screen !== anchor.screen) return
+    const rows = Math.min(screen.lines.length, view.height - headerRows)
+    const cols = Math.min(screen.cols, view.width)
+    if (rows <= 0 || cols <= 0) return
+    const a = anchor.cell
+    const b = {
+      row: Math.max(0, Math.min(row, rows - 1)),
+      col: row < 0 ? 0 : row >= rows ? cols - 1 : Math.max(0, Math.min(col, cols - 1)),
+    }
+    const forward = a.row < b.row || (a.row === b.row && a.col <= b.col)
+    screen.selection = forward ? { start: a, end: b } : { start: b, end: a }
+    view.requestRender()
   }
 }
 
@@ -199,7 +271,13 @@ export function drawTerminalScreen(buf: OptimizedBuffer, screen: TerminalScreen,
   const bg = color(theme.terminalBg)
   fill(buf, x, y, w, h, bg)
   const { lines, cursor } = screen
-  for (let row = 0; row < Math.min(h, lines.length); row++) drawRow(buf, x, y + row, w, lines[row]!)
+  for (let row = 0; row < Math.min(h, lines.length); row++) {
+    drawRow(buf, x, y + row, w, lines[row]!)
+    const selected = screen.selected(row)
+    if (selected?.value && selected.left + width(selected.value) <= w) {
+      buf.drawText(selected.value, x + selected.left, y + row, color(theme.selectionFg || theme.terminalFg), color(theme.selection))
+    }
+  }
   if (!cursor.visible || cursor.row >= h || cursor.col >= w) return null
   if (focused) return { x: x + cursor.col, y: y + cursor.row }
   const under = charAt(lines[cursor.row] ?? [], cursor.col)

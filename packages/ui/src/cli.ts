@@ -210,7 +210,7 @@ export function usage(): string {
     ...entry("VSTUI_ICONS", t('"nerd" draws one-cell Nerd Font icons, "unicode" plain symbols')),
     ...entry("VSTUI_CONFIG_DIR", t("folder of the user settings.json and argv.json (default ~/.config/vstui)")),
     ...entry("VSTUI_EXTENSIONS_DIR", t("folder of the installed extensions (default ~/.vstui/extensions)")),
-    ...entry("LC_ALL, LC_MESSAGES, LANG", t("the display language when neither --locale nor argv.json sets one")),
+    ...entry(t("System default") + ", LC_ALL, LC_MESSAGES, LANGUAGE, LANG", t("the display language when neither --locale nor argv.json sets one")),
   ].join("\n")
 }
 

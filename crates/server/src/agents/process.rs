@@ -18,8 +18,10 @@ use std::time::Duration;
 
 use vstui_protocol::AgentEvent;
 
+use super::antigravity::{self, AntigravityParser};
 use super::claude::ClaudeParser;
 use super::codex::CodexParser;
+use super::opencode::OpenCodeParser;
 use super::rollout::SessionLog;
 use super::{Output, Parsed};
 use crate::Event;
@@ -37,6 +39,8 @@ const GRACE: Duration = Duration::from_millis(1000);
 pub enum Format {
     Claude,
     Codex,
+    Antigravity,
+    OpenCode,
     /// Text, shown as it arrives.
     Plain,
 }
@@ -218,7 +222,7 @@ fn select_account(command: &mut Command, format: &Format, home: &Path) {
     let variable = match format {
         Format::Claude => "CLAUDE_CONFIG_DIR",
         Format::Codex => "CODEX_HOME",
-        Format::Plain => return,
+        Format::Antigravity | Format::OpenCode | Format::Plain => return,
     };
     for key in [
         "CODEX_API_KEY",
@@ -313,7 +317,9 @@ pub fn start(
     let handle = Handle { group: Arc::clone(&group), stopped: Arc::clone(&stopped) };
     if let Some(mut stdin) = child.stdin.take() {
         // A program that does not read its stdin must not block the server.
+        let stream_input = matches!(launch.format, Format::Antigravity);
         thread::spawn(move || {
+            let prompt = if stream_input { antigravity::input(&prompt) } else { prompt };
             let _ = stdin.write_all(prompt.as_bytes());
         });
     }
@@ -327,6 +333,7 @@ pub fn start(
 fn read_turn(mut child: Child, group: &Group, launch: Launch, root: &Path, log: Option<SessionLog>, stopped: &AtomicBool, send: impl Fn(Parsed)) {
     let name = Path::new(&launch.program).file_name().and_then(|n| n.to_str()).unwrap_or(&launch.program);
     let mut codex = None;
+    let mut missing_response = false;
     let stderr = child.stderr.take().map(|e| thread::spawn(move || tail(e)));
     let failed = Cell::new(false);
     let mut forward = |parsed: Parsed| {
@@ -351,6 +358,16 @@ fn read_turn(mut child: Child, group: &Group, launch: Launch, root: &Path, log: 
                 read_lines(&mut reader, EVENT_LINE_BYTES, |line| parser.line(line).into_iter().for_each(&mut forward));
                 codex = Some(parser);
             }
+            Format::Antigravity => {
+                let mut parser = AntigravityParser::default();
+                read_lines(&mut reader, EVENT_LINE_BYTES, |line| parser.line(line).into_iter().for_each(&mut forward));
+                missing_response = !parser.complete;
+            }
+            Format::OpenCode => {
+                let mut parser = OpenCodeParser::default();
+                read_lines(&mut reader, EVENT_LINE_BYTES, |line| parser.line(line).into_iter().for_each(&mut forward));
+                missing_response = !parser.answered;
+            }
         }
     }
     let status = group.wait(&mut child);
@@ -359,6 +376,10 @@ fn read_turn(mut child: Child, group: &Group, launch: Launch, root: &Path, log: 
         return send(Parsed::Event(AgentEvent::Done { ok: false, stopped: true }));
     }
     let ok = match status {
+        Ok(status) if status.success() && missing_response && !failed.get() => {
+            forward(Parsed::Event(AgentEvent::Error { message: format!("{name} did not return a complete response.") }));
+            false
+        }
         Ok(status) if status.success() => !failed.get(),
         Ok(status) => {
             // The agent's own error says more than its exit.

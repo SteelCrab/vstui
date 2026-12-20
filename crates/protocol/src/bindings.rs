@@ -39,6 +39,7 @@ pub fn generate() -> Vec<(String, String)> {
         AgentsEventParams,
         AgentsSendParams,
         AgentsSendResult,
+        AgentsStopTurnParams,
         BufferRef,
         BufferEditParams,
         BufferRevealParams,

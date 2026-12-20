@@ -1,4 +1,4 @@
-//! The AGENTS view runs one regular agent or a group of read-only workers
+//! The AGENTS view runs independent chats or a group of read-only workers
 //! and turns their output into `agents/event` notifications.
 
 use std::collections::BTreeMap;
@@ -12,11 +12,13 @@ use crate::Event;
 use crate::settings::AgentSettings;
 use process::{Format, Handle, Launch};
 
+mod antigravity;
 mod claude;
 mod codex;
 mod images;
-mod options;
 mod models;
+mod opencode;
+mod options;
 mod process;
 mod rollout;
 mod subagents;
@@ -53,12 +55,15 @@ pub struct Output {
     pub parsed: Parsed,
 }
 
-/// The chat: the turn that runs, and the session that continues it.
+/// One regular turn per chat, up to the number of panes a layout can show.
+pub const MAX_CONCURRENT_CHATS: u32 = 8;
+
 pub struct Agents {
     next_turn: u32,
     /// Window-local chat number to (provider profile, CLI session id).
     sessions: BTreeMap<u32, (Profile, String)>,
-    running: Option<Running>,
+    /// Indexed by turn so delayed output or cancellation cannot affect a replacement.
+    running: BTreeMap<u32, Running>,
     workers: BTreeMap<u32, Handle>,
     /// The server binary, which starts agents in a new session; see
     /// `process::exec_in_new_session`.
@@ -73,7 +78,6 @@ struct Profile {
 }
 
 struct Running {
-    turn: u32,
     chat: u32,
     profile: Profile,
     handle: Handle,
@@ -82,13 +86,13 @@ struct Running {
 
 impl Default for Agents {
     fn default() -> Self {
-        Self { next_turn: 1, sessions: BTreeMap::new(), running: None, workers: BTreeMap::new(), launcher: None }
+        Self { next_turn: 1, sessions: BTreeMap::new(), running: BTreeMap::new(), workers: BTreeMap::new(), launcher: None }
     }
 }
 
 impl Agents {
     /// Starts a turn: runs the agent with `prompt`, the active file's
-    /// context before it. Refused while a turn runs.
+    /// context before it. Worker groups run apart from regular chats.
     pub fn send(
         &mut self,
         root: &Path,
@@ -100,8 +104,17 @@ impl Agents {
     ) -> Result<AgentsSendResult, String> {
         let options = params.options.unwrap_or_default();
         let worker = options.worker == Some(true);
-        if self.running.is_some() || (!worker && !self.workers.is_empty()) {
+        let chat = params.chat_id.unwrap_or_default();
+        let busy = if worker {
+            !self.running.is_empty()
+        } else {
+            !self.workers.is_empty() || self.running.values().any(|run| run.chat == chat)
+        };
+        if busy {
             return Err("The agent is still working. Stop it first with Escape or Agents: Stop.".into());
+        }
+        if self.running.len() >= MAX_CONCURRENT_CHATS as usize {
+            return Err(format!("Up to {MAX_CONCURRENT_CHATS} chats can run at once."));
         }
         if worker {
             if self.workers.len() >= 4 {
@@ -118,8 +131,11 @@ impl Agents {
         if options.approval.is_some() && params.provider.is_none() {
             return Err("Approval requires an explicit provider.".into());
         }
+        if params.provider.is_none() && settings.provider == "opencode" {
+            return Err("Select OpenCode explicitly and confirm this turn.".into());
+        }
         if let Some(provider) = params.provider {
-            if !matches!(provider.as_str(), "claude" | "codex" | "custom") {
+            if !matches!(provider.as_str(), "claude" | "codex" | "antigravity" | "opencode" | "custom") {
                 return Err("Unknown agent provider.".into());
             }
             settings.provider = provider;
@@ -128,7 +144,6 @@ impl Agents {
         let home = params.account_id.as_deref().map(|id| account_home(config_dir, &settings.provider, id)).transpose()?;
         // Never resume a session created under a different approval policy.
         let profile = Profile { provider: settings.provider.clone(), home, approval: options.approval };
-        let chat = params.chat_id.unwrap_or_default();
         let turn = self.next_turn;
         self.next_turn += 1;
         let text = match file {
@@ -160,7 +175,7 @@ impl Agents {
                     if worker {
                         self.workers.insert(turn, handle);
                     } else {
-                        self.running = Some(Running { turn, chat, profile, handle, _images: files });
+                        self.running.insert(turn, Running { chat, profile, handle, _images: files });
                     }
                 }
             }
@@ -173,17 +188,26 @@ impl Agents {
         Ok(AgentsSendResult { turn, context: file.map(ActiveFile::label) })
     }
 
-    /// Stops the running turn; a new one can start at once.
+    /// Stops the requested process group. A new turn can start at once.
+    pub fn stop_turn(&mut self, turn: u32) {
+        if let Some(run) = self.running.remove(&turn) {
+            run.handle.stop();
+        } else if let Some(handle) = self.workers.remove(&turn) {
+            handle.stop();
+        }
+    }
+
+    /// Stops every chat and worker, including during server shutdown.
     pub fn stop(&mut self) {
         for handle in std::mem::take(&mut self.workers).into_values() {
             handle.stop();
         }
-        if let Some(running) = self.running.take() {
+        for running in std::mem::take(&mut self.running).into_values() {
             running.handle.stop();
         }
     }
 
-    /// Stops the running turn and forgets the session.
+    /// Stops all turns and forgets all sessions.
     pub fn new_chat(&mut self) {
         self.stop();
         self.sessions.clear();
@@ -194,7 +218,7 @@ impl Agents {
         let Output { turn, parsed } = output;
         match parsed {
             Parsed::Session(id) => {
-                if let Some(run) = self.running.as_ref().filter(|run| run.turn == turn && options::valid_id(&id)) {
+                if let Some(run) = self.running.get(&turn).filter(|_| options::valid_id(&id)) {
                     self.sessions.insert(run.chat, (run.profile.clone(), id));
                     // The UI numbers chats in creation order and keeps the most recent 32.
                     if self.sessions.len() > 32 {
@@ -206,9 +230,7 @@ impl Agents {
             Parsed::Event(event) => {
                 if matches!(event, AgentEvent::Done { .. }) {
                     self.workers.remove(&turn);
-                    if self.running.as_ref().is_some_and(|run| run.turn == turn) {
-                        self.running = None;
-                    }
+                    self.running.remove(&turn);
                 }
                 Some(AgentsEventParams { turn, event })
             }
@@ -275,13 +297,36 @@ fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOption
             let missing = format!("{path} was not found. Install Codex, or change agents.codex.path or agents.provider.");
             Ok(Launch { program: path, args, format: Format::Codex, missing })
         }
+        "antigravity" | "opencode" => {
+            let (name, path, format, mut args, resume) = if settings.provider == "antigravity" {
+                // An omitted agentMode can enable automatic approval in headless mode.
+                let args = owned(&[
+                    "--input-format", "stream-json", "--output-format", "stream-json",
+                    "--disable-slash-commands", "--no-server", "--settings", r#"{"agentMode":""}"#,
+                ]);
+                ("Antigravity CLI", &settings.antigravity_path, Format::Antigravity, args, "--conversation")
+            } else {
+                let args = owned(&["run", "--format", "json", "--standalone"]);
+                ("OpenCode", &settings.opencode_path, Format::OpenCode, args, "--session")
+            };
+            let key = format!("agents.{}.path", settings.provider);
+            let program = program_path(path, &key, name)?;
+            if let Some(model) = &choices.model {
+                args.extend(["--model".into(), model.clone()]);
+            }
+            if let Some(id) = session {
+                args.extend([resume.to_owned(), id.to_owned()]);
+            }
+            let missing = format!("{program} was not found. Install {name}, or change {key} or agents.provider.");
+            Ok(Launch { program, args, format, missing })
+        }
         "custom" => {
             let (program, args) =
                 settings.custom_command.split_first().ok_or("agents.customCommand is empty. Set it to a program and its arguments.")?;
             let missing = format!("{program} was not found. Change agents.customCommand.");
             Ok(Launch { program: program.clone(), args: args.to_vec(), format: Format::Plain, missing })
         }
-        _ => {
+        "claude" => {
             let mut args = owned(&["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
             options::claude_args(&mut args, choices, &settings.permission_mode);
             if let Some(id) = session {
@@ -291,6 +336,7 @@ fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOption
             let missing = format!("{path} was not found. Install Claude Code, or change agents.claude.path or agents.provider.");
             Ok(Launch { program: path, args, format: Format::Claude, missing })
         }
+        _ => Err("Unknown agent provider.".into()),
     }
 }
 

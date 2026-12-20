@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { readAntigravityUsage } from "../src/antigravity-usage"
+import { antigravityProgram, readAntigravityUsage } from "../src/antigravity-usage"
 import { tempDir } from "./temp"
 
 function executable(body: string): string {
@@ -21,6 +21,14 @@ function fixture(response: string, status = "SUCCESS"): string {
 
 const future = "2099-12-15T07:45:43Z"
 const resetsAt = Date.parse(future) / 1000
+
+test("a configured Antigravity executable never falls back to another installation or a workspace path", () => {
+  const path = executable("exit 0")
+  expect(antigravityProgram(path)).toBe(path)
+  for (const invalid of ["./agy", "../agy", "agy --help", path + "-missing", tempDir("vstui-agy-dir-")]) {
+    expect(antigravityProgram(invalid)).toBeUndefined()
+  }
+})
 
 test("only the requested CLI is launched with the usage flags, returning used quota per group and window", async () => {
   const path = fixture([

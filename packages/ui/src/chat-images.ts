@@ -78,7 +78,10 @@ export class ChatImages {
 
   async clipboard(): Promise<void> {
     if (process.platform !== "darwin") throw new Error(t("The clipboard does not contain an image."))
-    const clipboard = await pasteboard()
+    this.pastePng(await pasteboard())
+  }
+
+  pastePng(clipboard: Buffer): void {
     validate(clipboard)
     this.append([{ name: "clipboard.png", clipboard }])
   }

@@ -1,24 +1,9 @@
 import type { SKRSContext2D } from "@napi-rs/canvas"
 import type { TranscriptLine } from "./agents-view"
-import { chars, width } from "./draw"
+import { cellFragment } from "./draw"
 
 type Point = { row: number; cell: number }
 type Row = { left: number; line: TranscriptLine }
-
-/** Inclusive terminal cells, snapped outwards to whole graphemes. */
-function fragment(text: string, from: number, to: number) {
-  let at = 0
-  let left = 0
-  let value = ""
-  for (const ch of chars(text)) {
-    const next = at + width(ch)
-    if (at > to) break
-    if (next <= from) left = next
-    else value += ch
-    at = next
-  }
-  return { left, value }
-}
 
 /** Keep endpoints in transcript coordinates so scrolling doesn't change the selection. */
 export class TranscriptSelection {
@@ -81,7 +66,7 @@ export class TranscriptSelection {
     const b = this.end!
     const forward = a.row < b.row || (a.row === b.row && a.cell <= b.cell)
     const [start, end] = forward ? [a, b] : [b, a]
-    return fragment(text, row === start.row ? start.cell : 0, row === end.row ? end.cell : Infinity)
+    return cellFragment(text, row === start.row ? start.cell : 0, row === end.row ? end.cell : Infinity)
   }
 
   selected(lines: TranscriptLine[], entry?: TranscriptLine["entry"]): string {

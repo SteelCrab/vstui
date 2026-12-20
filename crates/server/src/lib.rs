@@ -281,6 +281,10 @@ impl Server {
             Request::KeybindingsAdd(p) => json(self.keybindings_add(&p.entries)),
             Request::AgentsModels(_) => json(agents::models()),
             Request::AgentsSend(p) => self.agents_send(p).and_then(json),
+            Request::AgentsStopTurn(p) => {
+                self.agents.stop_turn(p.turn);
+                json(Empty {})
+            }
             Request::AgentsStop(_) => {
                 self.agents.stop();
                 json(Empty {})
@@ -490,7 +494,11 @@ impl Server {
             let extra = self.config_dir.iter().cloned().collect();
             self.watcher = Some(watch::start(self.root.clone(), git_dir, extra, events.clone()));
         }
-        Ok(InitializeResult { root: self.root.display().to_string(), server_version: env!("CARGO_PKG_VERSION").into() })
+        Ok(InitializeResult {
+            root: self.root.display().to_string(),
+            server_version: env!("CARGO_PKG_VERSION").into(),
+            max_concurrent_chats: Some(agents::MAX_CONCURRENT_CHATS),
+        })
     }
 
     fn workspace_search(&mut self, params: WorkspaceSearchParams) -> WorkspaceSearchResult {
@@ -1321,6 +1329,7 @@ mod tests {
         let v = ok(&mut server, Request::Initialize(InitializeParams { root: None }));
         let result: InitializeResult = serde_json::from_value(v).unwrap();
         assert_eq!(PathBuf::from(result.root), dir.path().canonicalize().unwrap());
+        assert_eq!(result.max_concurrent_chats, Some(agents::MAX_CONCURRENT_CHATS));
     }
 
     #[test]

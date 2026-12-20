@@ -8,7 +8,8 @@ import { usageIcon, type UsageIcon } from "./usage-icons"
 
 interface AccountHost extends MenuHost {
   signIn(account: ProviderAccount): Promise<void>
-  antigravityLogin(): Promise<void>
+  antigravityLogin(manual: boolean): Promise<void>
+  activateSystem(provider: "antigravity" | "opencode"): void
   antigravityUsage(): void
   activate(provider: AccountProvider, account?: ProviderAccount): void
   changed(): void
@@ -125,14 +126,21 @@ export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: 
     if (name === "Codex" || name === "Claude") continue
     const quotas = usage.filter(item => providerName(item.name) === name && !item.accountId)
     for (const row of quotas.length ? quotas : [null]) {
-      const agy = name === "Antigravity"
+      const icon = usageIcon(name)
+      const selectable = icon === "antigravity" || icon === "opencode"
       rows.push({
-        label: name, detail: agy ? t("System default") : t("Usage only"), keys: row ? meter(row) : "—",
-        account: { kind: "usage", icon: usageIcon(name), quota: row ? quota(row) : undefined },
-        run: agy ? () => manage("Antigravity", [
-          { label: t("Refresh"), run: host.antigravityUsage },
-          { label: t("Sign In"), detail: t("System default"), run: host.antigravityLogin },
-        ], "antigravity") : host.refresh,
+        label: name, detail: selectable ? t("System default") : t("Usage only"), keys: row ? meter(row) : "—",
+        account: { kind: "usage", icon, quota: row ? quota(row) : undefined },
+        run: selectable ? () => {
+          const items: Item[] = []
+          if (icon === "antigravity") {
+            items.push({ label: t("Sign In"), detail: t("System default"), run: () => host.antigravityLogin(false) })
+            items.push({ label: t("Sign In") + " · --no-browser", run: () => host.antigravityLogin(true) })
+          }
+          items.push({ label: t("Use for New Chats"), run: () => host.activateSystem(icon) })
+          items.push({ label: t("Refresh"), run: icon === "antigravity" ? host.antigravityUsage : host.refresh })
+          manage(name, items, icon)
+        } : host.refresh,
       })
     }
   }

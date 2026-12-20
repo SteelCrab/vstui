@@ -302,8 +302,8 @@ pub fn schema() -> Vec<SettingSchema> {
             "agents.provider",
             "Provider",
             "Agents",
-            "The agent the AGENTS view runs: Claude Code, Codex, or the command in agents.customCommand.",
-            options(&["claude", "codex", "custom"]),
+            "Choose Claude Code, Codex, Antigravity, OpenCode, or the command in agents.customCommand.",
+            options(&["claude", "codex", "antigravity", "opencode", "custom"]),
             SettingValue::Text("claude".into()),
         )),
         user_only(def(
@@ -337,6 +337,22 @@ pub fn schema() -> Vec<SettingSchema> {
             "What commands Codex runs may change: read-only, workspace-write (files in the workspace), or danger-full-access (anything).",
             options(&["read-only", "workspace-write", "danger-full-access"]),
             SettingValue::Text("workspace-write".into()),
+        )),
+        user_only(def(
+            "agents.antigravity.path",
+            "Antigravity Path",
+            "Agents",
+            "The Antigravity CLI program (agy) on PATH or its full path.",
+            SettingKind::String,
+            SettingValue::Text("agy".into()),
+        )),
+        user_only(def(
+            "agents.opencode.path",
+            "OpenCode Path",
+            "Agents",
+            "The OpenCode CLI program on PATH or its full path.",
+            SettingKind::String,
+            SettingValue::Text("opencode".into()),
         )),
         user_only(def(
             "agents.customCommand",
@@ -899,13 +915,15 @@ pub struct TerminalSettings {
 /// The `agents.*` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSettings {
-    /// `claude`, `codex` or `custom`.
+    /// The provider selected in user settings.
     pub provider: String,
     pub claude_path: String,
     pub permission_mode: String,
     pub codex_path: String,
     /// `--sandbox` of `codex exec`.
     pub codex_sandbox: String,
+    pub antigravity_path: String,
+    pub opencode_path: String,
     pub custom_command: Vec<String>,
     pub include_active_file: bool,
 }
@@ -1033,6 +1051,8 @@ impl Settings {
             permission_mode: text("agents.claude.permissionMode"),
             codex_path: text("agents.codex.path"),
             codex_sandbox: text("agents.codex.sandbox"),
+            antigravity_path: text("agents.antigravity.path"),
+            opencode_path: text("agents.opencode.path"),
             custom_command: list("agents.customCommand"),
             include_active_file: flag("agents.includeActiveFile"),
         };
@@ -1196,7 +1216,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 65);
+        assert_eq!(state.schema.len(), 67);
         assert_eq!(state.effective.get("workbench.chatAppearance"), Some(&SettingValue::Object(serde_json::Map::new())));
         assert_eq!(state.effective.get("workbench.commandPalette.history"), Some(&SettingValue::Int(50)));
         assert_eq!(state.effective.get("workbench.commandPalette.preserveInput"), Some(&SettingValue::Bool(false)));
@@ -1308,6 +1328,8 @@ mod tests {
                 "agents.claude.permissionMode",
                 "agents.codex.path",
                 "agents.codex.sandbox",
+                "agents.antigravity.path",
+                "agents.opencode.path",
                 "agents.customCommand",
                 "agents.includeActiveFile",
                 "vstui.languageServers",
@@ -1522,14 +1544,16 @@ mod tests {
     fn user_only_settings_are_ignored_in_workspace_settings() {
         let dir = tempfile::tempdir().unwrap();
         let text = r#"{"agents.customCommand": ["sh"], "agents.provider": "custom", "agents.claude.path": "/x", "agents.codex.path": "/y",
-            "agents.claude.permissionMode": "plan", "agents.codex.sandbox": "read-only", "agents.includeActiveFile": false}"#;
+            "agents.claude.permissionMode": "plan", "agents.codex.sandbox": "read-only", "agents.includeActiveFile": false,
+            "agents.antigravity.path": "/a", "agents.opencode.path": "/o"}"#;
         let layer = read_layer(SettingsScope::Workspace, &file(&dir, text));
         assert_eq!(layer.values.keys().collect::<Vec<_>>(), ["agents.includeActiveFile"]);
-        let keys = ["customCommand", "provider", "claude.path", "codex.path", "claude.permissionMode", "codex.sandbox"];
+        let keys = ["customCommand", "provider", "claude.path", "codex.path", "claude.permissionMode", "codex.sandbox",
+            "antigravity.path", "opencode.path"];
         let errors: Vec<String> = keys.iter().map(|k| format!("agents.{k}: can only be set in user settings")).collect();
         assert_eq!(layer.errors, errors);
         let layer = read_layer(SettingsScope::User, &file(&dir, text));
-        assert_eq!((layer.values.len(), layer.errors.len()), (7, 0));
+        assert_eq!((layer.values.len(), layer.errors.len()), (9, 0));
         let user_only: Vec<String> = schema().into_iter().filter(|s| s.user_only).map(|s| s.key).collect();
         let expected = [
             "workbench.chatAppearance",
@@ -1540,6 +1564,8 @@ mod tests {
             "agents.claude.permissionMode",
             "agents.codex.path",
             "agents.codex.sandbox",
+            "agents.antigravity.path",
+            "agents.opencode.path",
             "agents.customCommand",
             "vstui.languageServers",
             "vstui.debugAdapters",
@@ -1674,6 +1700,8 @@ mod tests {
         assert_eq!(a.claude_path, "claude");
         assert_eq!(a.permission_mode, "acceptEdits");
         assert_eq!(a.codex_path, "codex");
+        assert_eq!(a.antigravity_path, "agy");
+        assert_eq!(a.opencode_path, "opencode");
         assert!(a.custom_command.is_empty());
         assert!(a.include_active_file);
         assert_eq!(a.codex_sandbox, "workspace-write");
@@ -1698,7 +1726,7 @@ mod tests {
         assert_eq!(
             layer.errors,
             [
-                "agents.provider: expected \"claude\", \"codex\" or \"custom\"",
+                "agents.provider: expected \"claude\", \"codex\", \"antigravity\", \"opencode\" or \"custom\"",
                 "agents.claude.permissionMode: expected \"default\", \"acceptEdits\", \"plan\" or \"bypassPermissions\"",
             ]
         );

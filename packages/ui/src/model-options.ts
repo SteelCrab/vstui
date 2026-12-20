@@ -1,12 +1,24 @@
 import { lstatSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import type { AgentModels, CodexModel } from "@vstui/protocol"
-import type { AgentApproval, AgentEffort, AgentOptions } from "@vstui/protocol"
+import type { AgentApproval, AgentEffort, AgentModels, AgentOptions, CodexModel } from "@vstui/protocol"
+import { supportsAgentOptions } from "./agent-providers"
 import { t } from "./l10n"
 import { pickMenu, type MenuHost } from "./menu-host"
 
 const modelId = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/
+
+function validModel(provider: string, id: string): boolean {
+  if (provider === "antigravity") return /^[a-zA-Z0-9][a-zA-Z0-9._:() -]{0,127}$/.test(id) && id === id.trim()
+  if (provider === "opencode") {
+    if (id.length > 128) return false
+    const [path, variant, ...extra] = id.split("#")
+    const parts = path!.split("/")
+    return !extra.length && (variant === undefined || modelId.test(variant)) && parts.length >= 2 && parts.every(part => modelId.test(part))
+  }
+  return modelId.test(id)
+}
+
 const claudeEfforts: AgentEffort[] = ["low", "medium", "high", "xhigh", "max"]
 const codexEfforts: AgentEffort[] = [...claudeEfforts, "ultra", "persistent"]
 export type ModelChoice = CodexModel & { label: string }
@@ -115,10 +127,30 @@ export function modelChoices(provider: string, home: string | null | AgentModels
   return choices.length ? choices : [{ id: "", label: "Codex · SSH", efforts: [], fast: false }]
 }
 
-export function customModel(host: MenuHost, update: (id: string) => void): void {
+export type SavedAgentOptions = Pick<AgentOptions, "model" | "effort" | "speed">
+
+/** Only model preferences survive a restart. Never inherit permissions or worker mode. */
+export function savedAgentOptions(provider: string, value: unknown): SavedAgentOptions {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {}
+  const { model, effort, speed } = value as Record<string, unknown>
+  if (model !== undefined && (typeof model !== "string" || !validModel(provider, model))) return {}
+  if (provider === "antigravity" || provider === "opencode") return model ? { model } : {}
+  if (!supportsAgentOptions(provider)) return {}
+  const claude = provider === "claude" && model ? claudeModel(model) : undefined
+  const levels = provider === "codex" ? codexEfforts : claude?.efforts ?? claudeEfforts
+  const level = levels.find(candidate => candidate === effort)
+  const result: SavedAgentOptions = {}
+  if (model) result.model = model
+  if (level) result.effort = level
+  if (speed === "fast" && (provider === "codex" || claude?.fast)) result.speed = speed
+  if (speed === "standard" && claude?.fast) result.speed = speed
+  return result
+}
+
+export function customModel(host: MenuHost, update: (id: string) => void, provider = "codex"): void {
   const enter = (prompt: string) => host.input(prompt, async value => {
     const id = value.trim()
-    if (modelId.test(id)) update(id)
+    if (validModel(provider, id)) update(id)
     else enter(t("Invalid model ID."))
   })
   enter(t("Model ID"))
@@ -126,7 +158,7 @@ export function customModel(host: MenuHost, update: (id: string) => void): void 
 
 export function approvalMenu(host: MenuHost, provider: string, current: AgentOptions, update: (options: AgentOptions) => void,
   unsafeDefault = false): void {
-  if (provider !== "codex" && provider !== "claude") return
+  if (!supportsAgentOptions(provider)) return
   const choices: (AgentApproval | undefined)[] = [undefined, "ask", "auto", "full"]
   pickMenu(host, unsafeDefault ? t("Full access requires confirmation.") : t("Approval"), choices.map(approval => ({
     label: approvalLabel(approval),
@@ -144,16 +176,19 @@ export function approvalMenu(host: MenuHost, provider: string, current: AgentOpt
 /** Confirmation belongs to one send, never to a saved preference or a restored chat. */
 export async function confirmAgentOptions(host: MenuHost, provider: string, current: AgentOptions,
   send: (options: AgentOptions) => Promise<void>): Promise<void> {
-  if (provider !== "codex" && provider !== "claude") return send({})
-  const options = { ...current }
+  // OpenCode can edit files and run commands under its own default permissions.
+  const openCode = provider === "opencode"
+  const options: AgentOptions = supportsAgentOptions(provider) ? { ...current }
+    : (openCode || provider === "antigravity") && current.model ? { model: current.model } : {}
   delete options.confirmed
-  if (options.approval !== "ask" && options.approval !== "full") return send(options)
-  const full = options.approval === "full"
+  if (!openCode && options.approval !== "ask" && options.approval !== "full") return send(options)
+  const full = openCode || options.approval === "full"
+  const name = openCode ? "OpenCode" : provider === "codex" ? "Codex" : "Claude Code"
   const title = full ? t("Allow unrestricted actions for this turn?") : t("Approve this turn? Tool prompts are blocked.")
   let settled = false
   host.pick(title, [
     { id: "0", label: t("Cancel"), labelMatches: [] },
-    { id: "1", label: full ? t("Full Access") : t("Send"), detail: provider === "codex" ? "Codex" : "Claude Code", labelMatches: [] },
+    { id: "1", label: full ? t("Full Access") : t("Send"), detail: name, labelMatches: [] },
   ], async index => {
     if (settled) return
     settled = true
