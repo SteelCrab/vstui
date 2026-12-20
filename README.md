@@ -6,38 +6,35 @@ Chat with Codex or Claude Code, run commands and review changes in one terminal.
 
 ## Install and run
 
-On **Linux** (x86_64 or ARM64, glibc or musl) and **macOS** (Apple Silicon), run the following command with curl. On Alpine, install `libstdc++` and `libgcc` first.
+Run the commands for your operating system in your project folder.
+
+### Linux (x86_64, ARM64 · glibc, musl)
+
+On Alpine, run `apk add curl libstdc++ libgcc` first.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
-```
-
-Run this in your project folder. Add `--text` before the dot if your terminal lacks Kitty graphics.
-
-```sh
 "$HOME/.local/bin/vstui" .
 ```
 
-The installer checks the latest release against `SHA256SUMS`. Run it again to update. For chat, install and sign in to Codex or Claude Code.
-
-vstui follows your system language. Open **Settings > Configure Display Language** to choose one of 15 languages or return to **System default**. Use `vstui --locale en` for a single session in English.
-
-**Automatic Updates** is on by default in new installations. In a local workspace, open **Settings > Automatic Updates** to turn it off. You can still choose **Update Now** or run `vstui --update`. Restart vstui to use the new version.
-
-If you use v0.1.1 or earlier, run the installer once more or replace the Windows executable to get automatic updates.
-
-<details>
-<summary>Build the development version from main</summary>
-
-To try changes since the latest release, install Git, Python 3, Bun 1.4.5 and Rust with Cargo, then run the installer with `--main`.
+### macOS (Apple Silicon)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
+curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
+"$HOME/.local/bin/vstui" .
 ```
 
-</details>
+### Windows
 
-For a manual install, [download the executable for your platform](https://github.com/SteelCrab/vstui/releases/latest), save it as `~/.local/bin/vstui` and run `chmod +x "$HOME/.local/bin/vstui"`.
+PowerShell · [x86_64](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-x86_64-windows.exe) · [ARM64](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-aarch64-windows.exe)
+
+```powershell
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
+New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
+$url = "https://github.com/SteelCrab/vstui/releases/latest/download/vstui-${arch}-windows.exe"
+Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$HOME\bin\vstui.exe"
+& "$HOME\bin\vstui.exe" .
+```
 
 ## Projects, chats and terminals
 
@@ -82,30 +79,6 @@ Type `/host`, select **Remote-SSH**, choose a host and enter its folder. You can
 ```
 
 Replace `devbox` and the folder with your SSH alias and remote path. Set up key or agent login first. If the remote OS or CPU differs from yours, [prepare a matching server](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.en.md#a-folder-on-another-machine-remote-ssh).
-
-## Windows
-
-**Install**
-
-Check **Settings > System > About > System type**. Download the matching file and open PowerShell.
-
-| CPU | Download |
-| --- | --- |
-| Intel / AMD (x64) | [vstui-x86_64-windows.exe](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-x86_64-windows.exe) |
-| ARM64 | [vstui-aarch64-windows.exe](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-aarch64-windows.exe) |
-
-For ARM64, replace `x86_64` with `aarch64` below.
-
-```powershell
-New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
-Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
-```
-
-**Run**
-
-```powershell
-& "$HOME\bin\vstui.exe" .
-```
 
 ## Keyboard shortcuts
 
