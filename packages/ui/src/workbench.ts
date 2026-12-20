@@ -1068,7 +1068,6 @@ export class Workbench {
       action: id => click(async () => this.shellAction(id)),
     })
     this.workspaceTerminal.sessionStrip = () => this.shellGroup.actions()
-    bindTerminalSelection(this.workspaceTerminal, () => this.shellGroup.current()?.screen, 1)
     const contentTitle = this.term.content
     this.workspaceTerminal.tabs = [{
       id: "terminal", get title() { return contentTitle.title }, badge: () => 0,
@@ -1080,6 +1079,7 @@ export class Workbench {
       },
     }]
     this.workspaceTerminal.flexShrink = 0
+    bindTerminalSelection(this.workspaceTerminal, () => this.shellGroup.current()?.screen, 1)
     this.extensionsView = new ExtensionsView(renderer, this.extensionsModel, {
       focus: (field) =>
         click(async () => {
