@@ -107,6 +107,8 @@ export function wrapText(s: string, max: number, onWrap?: (row: number, droppedS
 /** The agent's name for the hint and the input's placeholder. */
 export function providerName(provider: string, customCommand: string[]): string {
   if (provider === "codex") return "Codex"
+  if (provider === "antigravity") return "Antigravity"
+  if (provider === "opencode") return "OpenCode"
   if (provider === "custom") return customCommand[0]?.split("/").pop() || t("a custom command")
   return "Claude Code"
 }

@@ -86,7 +86,7 @@ pub(super) fn attach(
     if images.len() > MAX_IMAGES {
         return Err("Attach up to 4 images.".into());
     }
-    if matches!(launch.format, Format::Plain) {
+    if !matches!(launch.format, Format::Claude | Format::Codex) {
         return Err("Images require Claude Code or Codex.".into());
     }
     let mut files = Vec::new();

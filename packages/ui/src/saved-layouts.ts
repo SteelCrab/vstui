@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { lstatSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { isChatTitle } from "./chat-title"
+import { isAgentProvider } from "./agent-providers"
 import { t } from "./l10n"
 import { isPrivate, readPrivateJson, writePrivateJson } from "./private-config"
 import { projectPath } from "./projects"
@@ -47,8 +48,7 @@ function parseLayout(value: unknown, path: string): SavedLayout {
   for (const tab of tabs) {
     if (!record(tab)) invalid(path)
     const { id, provider } = tab
-    if (typeof id !== "string" || !tabId.test(id) || ids.has(id)
-      || (provider !== "codex" && provider !== "claude" && provider !== "custom")) invalid(path)
+    if (typeof id !== "string" || !tabId.test(id) || ids.has(id) || !isAgentProvider(provider)) invalid(path)
     ids.add(id)
     if (tab.terminal !== undefined && tab.terminal !== true) invalid(path)
     const title = tab.terminalTitle

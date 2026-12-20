@@ -7,6 +7,7 @@ import { accountGlyph, type AccountRow } from "./account-picker"
 import { fill, text, width } from "./draw"
 import type { QuickPickItemData } from "./extensions/protocol"
 import { fuzzyMatch } from "./fuzzy"
+import type { AgentProvider } from "./agent-providers"
 import { t } from "./l10n"
 import type { KeyInput } from "./keymap"
 import { LineInput } from "./line-input"
@@ -24,7 +25,7 @@ export type PickerItem = {
   labelMatches: number[]
   detail?: string
   detailMatches?: number[]
-  agentIcon?: "claude" | "codex" | "custom" | "accounts"
+  agentIcon?: AgentProvider | "accounts"
   account?: AccountRow
   projectMark?: { icon: string; color: string }
   projectLabel?: string

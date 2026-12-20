@@ -12,9 +12,11 @@ use crate::Event;
 use crate::settings::AgentSettings;
 use process::{Format, Handle, Launch};
 
+mod antigravity;
 mod claude;
 mod codex;
 mod images;
+mod opencode;
 mod options;
 mod process;
 mod rollout;
@@ -100,8 +102,11 @@ impl Agents {
         if options.approval.is_some() && params.provider.is_none() {
             return Err("Approval requires an explicit provider.".into());
         }
+        if params.provider.is_none() && settings.provider == "opencode" {
+            return Err("Select OpenCode explicitly and confirm this turn.".into());
+        }
         if let Some(provider) = params.provider {
-            if !matches!(provider.as_str(), "claude" | "codex" | "custom") {
+            if !matches!(provider.as_str(), "claude" | "codex" | "antigravity" | "opencode" | "custom") {
                 return Err("Unknown agent provider.".into());
             }
             settings.provider = provider;
@@ -257,13 +262,36 @@ fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOption
             let missing = format!("{path} was not found. Install Codex, or change agents.codex.path or agents.provider.");
             Ok(Launch { program: path, args, format: Format::Codex, missing })
         }
+        "antigravity" | "opencode" => {
+            let (name, path, format, mut args, resume) = if settings.provider == "antigravity" {
+                // An omitted agentMode can enable automatic approval in headless mode.
+                let args = owned(&[
+                    "--input-format", "stream-json", "--output-format", "stream-json",
+                    "--disable-slash-commands", "--no-server", "--settings", r#"{"agentMode":""}"#,
+                ]);
+                ("Antigravity CLI", &settings.antigravity_path, Format::Antigravity, args, "--conversation")
+            } else {
+                let args = owned(&["run", "--format", "json", "--standalone"]);
+                ("OpenCode", &settings.opencode_path, Format::OpenCode, args, "--session")
+            };
+            let key = format!("agents.{}.path", settings.provider);
+            let program = program_path(path, &key, name)?;
+            if let Some(model) = &choices.model {
+                args.extend(["--model".into(), model.clone()]);
+            }
+            if let Some(id) = session {
+                args.extend([resume.to_owned(), id.to_owned()]);
+            }
+            let missing = format!("{program} was not found. Install {name}, or change {key} or agents.provider.");
+            Ok(Launch { program, args, format, missing })
+        }
         "custom" => {
             let (program, args) =
                 settings.custom_command.split_first().ok_or("agents.customCommand is empty. Set it to a program and its arguments.")?;
             let missing = format!("{program} was not found. Change agents.customCommand.");
             Ok(Launch { program: program.clone(), args: args.to_vec(), format: Format::Plain, missing })
         }
-        _ => {
+        "claude" => {
             let mut args = owned(&["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
             options::claude_args(&mut args, choices, &settings.permission_mode);
             if let Some(id) = session {
@@ -273,6 +301,7 @@ fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOption
             let missing = format!("{path} was not found. Install Claude Code, or change agents.claude.path or agents.provider.");
             Ok(Launch { program: path, args, format: Format::Claude, missing })
         }
+        _ => Err("Unknown agent provider.".into()),
     }
 }
 

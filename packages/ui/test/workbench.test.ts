@@ -2475,6 +2475,119 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     expect(await shows(t, "bottom draft")).toContain("top draft")
   })
 
+  test("Antigravity manual sign-in uses the configured executable and refreshes its quota on success", async () => {
+    const cli = join(tempDir("vstui-agy-login-"), "fake agy")
+    const usage = JSON.stringify({ status: "SUCCESS", response: "Gemini Models\tWeekly Limit Remaining\t42%\t2099-12-15T07:45:43Z" })
+    writeFileSync(cli, `#!/bin/sh
+set -eu
+case "$*" in
+  "login --no-browser")
+    echo "Enter test code"
+    read -r answer
+    [ "$answer" = "fake-code" ]
+    touch "$0.login" ;;
+  "usage --json")
+    [ -f "$0.login" ]
+    printf '%s' '${usage}'
+    touch "$0.usage" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 })
+    const userSettings = JSON.stringify({ "agents.antigravity.path": cli })
+    const { t } = await setup(undefined, { home: true, size: wide, userSettings })
+    await shows(t, "What would you like")
+    await menu(t, "Provider Accounts")
+    await shows(t, "Search providers and accounts")
+    await t.mockInput.typeText("Antigravity")
+    t.mockInput.pressEnter()
+    await shows(t, "--no-browser")
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "Enter test code")
+    expect(existsSync(cli + ".usage")).toBe(false)
+    await t.mockInput.typeText("fake-code")
+    t.mockInput.pressEnter()
+    await until(t, () => existsSync(cli + ".usage"), "quota queried with the same CLI after sign-in")
+    await shows(t, "Search providers and accounts")
+    await t.mockInput.typeText("Antigravity")
+    await shows(t, "58%")
+  })
+
+  test("Antigravity browser sign-in reports an unsuccessful exit without querying usage", async () => {
+    const cli = join(tempDir("vstui-agy-login-"), "fake agy")
+    writeFileSync(cli, '#!/bin/sh\n[ "$*" = login ] || touch "$0.unexpected"\nexit 1\n', { mode: 0o700 })
+    const userSettings = JSON.stringify({ "agents.antigravity.path": cli })
+    const { t } = await setup(undefined, { home: true, size: wide, userSettings })
+    await shows(t, "What would you like")
+    await menu(t, "Provider Accounts")
+    await shows(t, "Search providers and accounts")
+    await t.mockInput.typeText("Antigravity")
+    t.mockInput.pressEnter()
+    await shows(t, "--no-browser")
+    t.mockInput.pressEnter()
+    await shows(t, "Sign-in failed.")
+    expect(existsSync(cli + ".unexpected")).toBe(false)
+  })
+
+  test("Antigravity and OpenCode custom models reach their own CLI without forwarding another provider's conversation", async () => {
+    const bin = tempDir("vstui-cli-providers-")
+    const cli = (name: string, event: unknown) => {
+      const path = join(bin, name)
+      writeFileSync(path, "#!/bin/sh\nprintf '%s\\n' \"$@\" > cli-args\ncat > cli-message\necho '" + JSON.stringify(event) + "'\n", { mode: 0o700 })
+      return path
+    }
+    const userSettings = JSON.stringify({
+      "agents.antigravity.path": cli("fake agy", { event: "result", result: { conversation_id: "test-agy", status: "SUCCESS", response: "gemini-response" } }),
+      "agents.opencode.path": cli("fake opencode", { type: "text", sessionID: "ses_1", part: { type: "text", text: "opencode-response" } }),
+    })
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const input = t.mockInput
+    await shows(t, "Claude Code  ▾")
+    const chat = projectChats.get(root)!.active
+    for (const [name, model, response] of [
+      ["Antigravity", "Gemini Pro (High)", "gemini-response"],
+      ["OpenCode", "vendor/org/model#high", "opencode-response"],
+    ] as const) {
+      input.pressKey("u", { ctrl: true })
+      await shows(t, "Provider Accounts")
+      await input.typeText(name)
+      input.pressEnter()
+      const label = name + "  ▾"
+      const at = locate(await shows(t, label), label)
+      await t.mockMouse.click(at.x, at.y)
+      await shows(t, name + " · Default")
+      await input.typeText("custom " + name)
+      input.pressEnter()
+      await until(t, f => f.includes("Model ID") && !f.includes("Search models and agents"), "manual model input")
+      await input.typeText(model)
+      input.pressEnter()
+      await until(t, () => chat.options.model === model, "model selection applied")
+      expect(chat.provider).toBe(name)
+      await input.typeText("test " + name)
+      input.pressEnter()
+      if (name === "OpenCode") {
+        await shows(t, "Allow unrestricted actions for this turn?")
+        input.pressEnter()
+        await until(t, f => !f.includes("Allow unrestricted actions"), "cancel OpenCode by default")
+        expect(chat.input.text).toBe("test OpenCode")
+        expect(readFileSync(join(root, "cli-message"), "utf8")).not.toContain("test OpenCode")
+        input.pressEnter()
+        await shows(t, "Allow unrestricted actions for this turn?")
+        input.pressArrow("down")
+        input.pressEnter()
+      }
+      await shows(t, response)
+      await until(t, () => !chat.running, "CLI finished")
+      const args = readFileSync(join(root, "cli-args"), "utf8")
+      expect(args).toContain("--model\n" + model + "\n")
+      expect(args).not.toMatch(/--session|--conversation|--approval|--effort/)
+      const message = readFileSync(join(root, "cli-message"), "utf8")
+      expect(message).toContain("test " + name)
+      expect(message).not.toContain("gemini-response")
+    }
+  })
+
   test("agent workspace uses a new provider profile for the CLI without moving the previous draft", async () => {
     const cli = join(tempDir("vstui-codex-profile-"), "codex")
     const answer = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "profile confirmed" } })

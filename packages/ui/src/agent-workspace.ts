@@ -30,6 +30,7 @@ import type { KeyInput } from "./keymap"
 import { ChatInput, isChatNewline } from "./line-input"
 import { accentColor, defaults } from "./chat-appearance"
 import { fill, fit, outline, text, width } from "./draw"
+import { builtinProviders, supportsAgentOptions, type AgentProvider } from "./agent-providers"
 import { t } from "./l10n"
 import type { ModelUsage } from "./model-usage"
 import type { Icons } from "./panels"
@@ -168,8 +169,8 @@ export class Conversations {
     for (const chat of this.chats) chat.provider = this.name(chat.providerId, chat.accountLabel)
   }
 
-  providers(): string[] {
-    return this.custom.length ? ["claude", "codex", "custom"] : ["claude", "codex"]
+  providers(): AgentProvider[] {
+    return this.custom.length ? [...builtinProviders, "custom"] : [...builtinProviders]
   }
 
   name(id: string, accountLabel?: string): string {
@@ -233,7 +234,7 @@ export class Conversations {
       const chat = byId.get(id)
       byId.delete(id)
       if (chat && (chat.terminal || chat.shells.current() || chat.providerId === provider || chat.hasContent || chat.running)) return chat
-      const agent = this.providers().includes(provider) ? provider : this.preferred
+      const agent = this.providers().some(id => id === provider) ? provider : this.preferred
       const blank = new Chat(this.nextId++, agent, id)
       if (terminal) {
         blank.terminal = {}
@@ -1439,7 +1440,7 @@ export class ChatWorkspace extends WorkspaceSurface {
   }
 
   private approvalButton(buf: OptimizedBuffer, chat: Chat, x: number, y: number, room: number, panel: boolean, surface: string): number {
-    if (room < 5 || chat.providerId === "custom") {
+    if (room < 5 || !supportsAgentOptions(chat.providerId)) {
       this.approval.hide()
       return 0
     }

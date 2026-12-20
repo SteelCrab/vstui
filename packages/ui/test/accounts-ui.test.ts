@@ -20,9 +20,11 @@ class AccountsMenu implements MenuHost {
   signedIn: ProviderAccount[] = []
   changes = 0
   refreshes = 0
-  agyLogins = 0
+  agyLogins: boolean[] = []
+  system?: string
+  activateSystem(provider: string) { this.system = provider }
   antigravityUsage = () => { this.refreshes++ }
-  antigravityLogin = async () => { this.agyLogins++ }
+  antigravityLogin = async (manual: boolean) => { this.agyLogins.push(manual) }
   private accept?: (index: number) => Promise<void>
   private submit?: (value: string) => Promise<void>
 
@@ -159,11 +161,21 @@ test("the header filters account IDs while the picker shows every window for eac
   expect(host.row("Antigravity").detail).toBe("System default")
   await host.choose("Antigravity")
   await host.choose("Refresh")
-  expect(host.agyLogins).toBe(0)
+  expect(host.agyLogins).toEqual([])
   host.open()
   await host.choose("Antigravity")
   await host.choose("Sign In")
-  expect(host.agyLogins).toBe(1)
+  expect(host.agyLogins).toEqual([false])
+  host.open()
+  await host.choose("Antigravity")
+  await host.choose("--no-browser")
+  expect(host.agyLogins).toEqual([false, true])
+  for (const provider of ["Antigravity", "OpenCode"]) {
+    host.open()
+    await host.choose(provider)
+    await host.choose("Use for New Chats")
+    expect(host.system).toBe(provider.toLowerCase())
+  }
   host.open()
   await host.choose("Refresh")
   expect(host.refreshes).toBe(2)

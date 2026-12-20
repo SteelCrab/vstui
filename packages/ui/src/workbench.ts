@@ -28,6 +28,7 @@ import { iconPrompt, iconResponse, iconSlots, iconText, type IconSlot } from "./
 import { runComputerUse } from "./computer-use"
 import { ModelUsageReader, type ModelUsage } from "./model-usage"
 import { ClaudeUsage, readClaudeUsage } from "./claude-usage"
+import { supportsAgentOptions } from "./agent-providers"
 import { antigravityProgram, readAntigravityUsage } from "./antigravity-usage"
 import { DetailSidebar } from "./detail-sidebar"
 import { UsageDetails } from "./usage-details"
@@ -1205,7 +1206,7 @@ export class Workbench {
           this.selectChatProvider(provider, next)
           this.focus = "chat"
         }
-        if (custom) return customModel(this.menuHost, model => apply({ model, approval: options.approval }))
+        if (custom) return customModel(this.menuHost, model => apply({ ...options, model }), provider)
         apply(options)
       })
     }, cancel)
@@ -3195,7 +3196,7 @@ export class Workbench {
     }
     const previous = label()
     const switched = provider !== chat.providerId
-    if (chat.planning && provider === "custom") throw new Error(t("Exit plan mode first with /plan off."))
+    if (chat.planning && !supportsAgentOptions(provider)) throw new Error(t("Exit plan mode first with /plan off."))
     if (switched) {
       const account = provider === "codex" || provider === "claude" ? this.accounts?.active(provider) : undefined
       this.sessions.switchProvider(provider, account)
@@ -3357,10 +3358,16 @@ export class Workbench {
         const spec = signInCommand(account, store.directory(account.id), program)
         await this.signIn(spec)
       },
-      antigravityLogin: async () => {
-        const program = antigravityProgram()
+      antigravityLogin: async manual => {
+        const program = antigravityProgram(this.settingsModel.state?.user?.values["agents.antigravity.path"])
         if (!program) return this.flash(t("{0} not found", "agy"), true)
-        await this.signIn({ name: "Antigravity", command: [program, "login"], cwd: homedir(), focus: true })
+        const command = manual ? [program, "login", "--no-browser"] : [program, "login"]
+        await this.signIn({ name: "Antigravity", command, cwd: homedir(), focus: true, reuse: true },
+          () => this.refreshAntigravity(program))
+      },
+      activateSystem: provider => {
+        this.startChat(provider)
+        this.focus = "chat"
       },
       antigravityUsage: () => this.refreshAntigravity(),
       activate: (provider, account) => {
@@ -3374,23 +3381,34 @@ export class Workbench {
     }, store, this.usageItems)
   }
 
-  private refreshAntigravity(): void {
-    if (this.usageBar.refreshing) return
+  private refreshAntigravity(signedIn?: string): void {
+    if (this.usageBar.refreshing && !signedIn) return
+    const program = signedIn ?? antigravityProgram(this.settingsModel.state?.user?.values["agents.antigravity.path"])
+    if (!program) return this.flash(t("{0} not found", "agy"), true)
     const request = ++this.usageRequest
     this.usageBar.refreshing = true
-    void readAntigravityUsage().then(items => this.run(async () => {
+    void readAntigravityUsage(program).then(items => this.run(async () => {
       if (request !== this.usageRequest) return
       this.usageBar.refreshing = false
       this.antigravity = items.length ? { items, expires: Date.now() + 300_000 } : undefined
-      if (!items.length) this.flash(t("No usage data available."), true)
+      if (!items.length && !signedIn) this.flash(t("No usage data available."), true)
+      if (items.length) {
+        this.usageItems = [...this.usageItems.filter(row => usageProviderName(row.name) !== "Antigravity"), ...items]
+        if (this.usageDetails.visible && this.usageDetails.provider === "Antigravity") {
+          this.usageDetails.show("Antigravity", t("System default"), undefined, this.usageItems)
+        }
+        if (this.picker.open && this.picker.selected === 0 && this.picker.input.empty
+          && this.picker.current()?.account?.kind === "profile") this.openAccounts()
+      }
       this.refreshUsage()
     }))
   }
 
-  private async signIn(spec: TaskTerminalSpec): Promise<void> {
+  private async signIn(spec: TaskTerminalSpec, success?: () => void): Promise<void> {
     const { id, exited } = await (this.options.taskTerminal?.(spec) ?? this.runInTerminal(spec))
     void exited.then(code => this.run(async () => {
       if (code !== 0) return this.flash(t("Sign-in failed."), true)
+      success?.()
       if (this.term.model.current()?.id === id && this.terminalFocused()) {
         this.panelOpen = false
         this.focus = "chat"
@@ -3650,7 +3668,7 @@ export class Workbench {
           }
           items.push(["images", t("Attachments"), ""])
           items.push(["modelOptions", t("Model Options"), ""])
-          if (this.agentsModel.providerId !== "custom") {
+          if (supportsAgentOptions(this.agentsModel.providerId)) {
             items.push(["approval", t("Approval"), ""], ["plan", t("Toggle Plan Mode"), "/plan"])
           }
           items.push(["chatContext", t("Context"), ""], ["voice", t("Voice Input"), ""])
@@ -3806,7 +3824,7 @@ export class Workbench {
         const ids = this.sessions.providers()
         const items: PickerItem[] = ids.map((id, i) => ({
           ...choice(String(i), this.sessions.name(id), this.agentsModel.terminal ? t("New Chat") : id === this.agentsModel.providerId ? t("Active") : ""),
-          agentIcon: id === "codex" || id === "claude" ? id : "custom",
+          agentIcon: id,
         }))
         if (this.accounts) items.push({ ...choice(String(ids.length), t("Provider Accounts")), agentIcon: "accounts" })
         return this.showPick(t("Agents"), items, async (i) => {
@@ -3814,7 +3832,7 @@ export class Workbench {
           if (id) this.selectChatProvider(id)
           if (!id && this.accounts) return this.openAccounts()
           this.focus = "chat"
-        }, { selected: ids.indexOf(this.agentsModel.providerId) })
+        }, { selected: ids.findIndex(id => id === this.agentsModel.providerId) })
       }
       case "renameShell":
         return this.onTerminal("rename")
@@ -3856,7 +3874,7 @@ export class Workbench {
       }
       case "approval": {
         const chat = this.agentsModel
-        if (chat.terminal || chat.providerId === "custom") return
+        if (chat.terminal || !supportsAgentOptions(chat.providerId)) return
         const settings = this.settingsModel.state?.user?.values
         const unsafe = chat.providerId === "codex" ? settings?.["agents.codex.sandbox"] === "danger-full-access"
           : settings?.["agents.claude.permissionMode"] === "bypassPermissions"
@@ -4009,7 +4027,7 @@ export class Workbench {
     const message = chat?.queue.next
     if (!chat || !message) return
     const { approval, confirmed } = message.options
-    if ((approval === "full" || approval === "ask") && !confirmed) {
+    if ((message.provider === "opencode" || approval === "full" || approval === "ask") && !confirmed) {
       chat.queue.paused = true
       return this.flash(t("Queue paused") + " · " + t("Approval"), false)
     }
@@ -4025,7 +4043,7 @@ export class Workbench {
 
   private setPlanning(chat: Chat, enabled: boolean): void {
     if (chat.terminal) return
-    if (enabled && chat.providerId === "custom") throw new Error(t("Plan mode requires Claude Code or Codex."))
+    if (enabled && !supportsAgentOptions(chat.providerId)) throw new Error(t("Plan mode requires Claude Code or Codex."))
     chat.planning = enabled
     this.flash(enabled ? t("Plan mode on · Read-only") : t("Plan mode off"), false)
   }
@@ -4052,10 +4070,10 @@ export class Workbench {
     if (slot && chat.queue.count) return this.flash(t("Finish or remove queued messages first."), false)
     const plan = slot ? undefined : teamPlan(prompt)
     if (plan) {
-      if (chat.providerId === "custom") return this.flash(t("Workers require Claude Code or Codex."), true)
+      if (!supportsAgentOptions(chat.providerId)) return this.flash(t("Workers require Claude Code or Codex."), true)
       if (chat.images.count || chat.files.count) return this.flash(t("Remove attachments before starting workers."), true)
     }
-    if (!slot && !answer && chat.images.count && chat.providerId === "custom") return this.flash(t("Images require Claude Code or Codex."), true)
+    if (!slot && !answer && chat.images.count && !supportsAgentOptions(chat.providerId)) return this.flash(t("Images require Claude Code or Codex."), true)
     if (!slot && !answer && !confirmed && chat.files.count) {
       return chat.files.confirm(this.menuHost, async () => {
         if (chat === this.agentsModel) await this.agentsSend(chat.draftPrompt(), undefined, true)
