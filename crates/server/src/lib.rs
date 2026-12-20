@@ -279,6 +279,7 @@ impl Server {
             Request::KeybindingsGet(_) => json(self.read_keybindings()),
             Request::KeybindingsFile(_) => self.keybindings_file().and_then(json),
             Request::KeybindingsAdd(p) => json(self.keybindings_add(&p.entries)),
+            Request::AgentsModels(_) => json(agents::models()),
             Request::AgentsSend(p) => self.agents_send(p).and_then(json),
             Request::AgentsStop(_) => {
                 self.agents.stop();

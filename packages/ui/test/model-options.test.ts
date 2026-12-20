@@ -87,6 +87,14 @@ test("context limits use only a visible model's positive default window from the
   expect(modelChoices("codex", home).map(model => model.contextWindow)).toEqual([272000, undefined, undefined, undefined])
 })
 
+test("SSH choices cannot inject CLI flags or unsupported options", () => {
+  const models = modelChoices("codex", { codex: [
+    { id: "--config", efforts: [], fast: false },
+    { id: "host", efforts: ["ultra", "medium"], defaultEffort: "low", fast: true, contextWindow: -5 },
+  ] })
+  expect(models).toEqual([{ id: "host", label: "host", efforts: ["medium", "ultra"], fast: true }])
+})
+
 test("a remote machine never inherits the local model cache and model IDs cannot be flags", async () => {
   const menu = new Menu()
   expect(modelChoices("codex", null)).toEqual([])

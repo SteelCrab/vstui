@@ -16,17 +16,35 @@ mod claude;
 mod codex;
 mod images;
 mod options;
+mod models;
 mod process;
 mod rollout;
 mod subagents;
 mod usage;
 
+pub(crate) use models::models;
 pub(crate) use process::{child_command, find_program};
 #[cfg(unix)]
 pub use process::{NEW_SESSION_FLAG, exec_in_new_session};
 // The fakes are `sh` scripts.
 #[cfg(all(test, unix))]
 mod tests;
+
+fn codex_home(account: Option<&Path>) -> Option<PathBuf> {
+    account
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("CODEX_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| {
+            let home = std::env::var_os("HOME").filter(|v| !v.is_empty());
+            #[cfg(windows)]
+            let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+            home.map(|v| PathBuf::from(v).join(".codex"))
+        })
+}
 
 /// Output of a turn's agent, for the main loop.
 #[derive(Debug)]

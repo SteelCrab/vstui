@@ -31,6 +31,8 @@ pub fn generate() -> Vec<(String, String)> {
         AgentApproval,
         AgentEffort,
         AgentEvent,
+        AgentModels,
+        CodexModel,
         AgentOptions,
         AgentSpeed,
         SubagentStatus,

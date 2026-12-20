@@ -1,6 +1,6 @@
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { SKRSContext2D } from "@napi-rs/canvas"
-import type { AgentEffort, AgentOptions } from "@vstui/protocol"
+import type { AgentEffort, AgentModels, AgentOptions } from "@vstui/protocol"
 import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
@@ -88,7 +88,7 @@ export class ModelPicker extends Renderable {
     super.destroySelf()
   }
 
-  open(providers: string[], active: string, current: AgentOptions, home?: string | null): void {
+  open(providers: string[], active: string, current: AgentOptions, home?: string | null | AgentModels): void {
     this.providers = [...new Set(providers)]
     this.active = active
     this.current = { ...current }
