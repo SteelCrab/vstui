@@ -1,8 +1,50 @@
 # vstui
 
-[한국어](REMADE.md) · [Install and run](#install-and-run) · [Linux](#linux) · [macOS](#macos) · [Windows](#windows) · [Themes](#themes) · [40-second tour](docs/images/tour/tour-en.gif)
+[한국어](REMADE.md) · [Install and run](#install-and-run) · [Windows](#windows) · [Themes](#themes) · [40-second tour](docs/images/tour/tour-en.gif)
 
 Chat with Codex or Claude Code, run commands and review changes in one terminal. Open a local project or connect over SSH.
+
+## Install and run
+
+On **Linux** (x86_64 or ARM64, glibc or musl) and **macOS** (Apple Silicon), install curl and the GitHub CLI. This repository is private. Sign in with `gh auth login` using an account with access. On Alpine, install `libstdc++` and `libgcc` first.
+
+```sh
+gh auth token --hostname github.com | sed 's/^/Authorization: Bearer /' |
+  curl -fsSL -H @- https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
+```
+
+Run this in your project folder. Add `--text` before the dot if your terminal lacks Kitty graphics.
+
+```sh
+"$HOME/.local/bin/vstui" .
+```
+
+The installer checks the latest release against `SHA256SUMS`. Run it again to update. For chat, install and sign in to Codex or Claude Code.
+
+<details>
+<summary>Install the latest sidebar and tabs from main</summary>
+
+The workspace changes below came after v0.1.0. To build them locally, install Git, Python 3, Bun 1.4.5 and Rust with Cargo, then run the installer with `--main`.
+
+```sh
+gh auth token --hostname github.com | sed 's/^/Authorization: Bearer /' |
+  curl -fsSL -H @- https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
+```
+
+</details>
+
+<details>
+<summary>Install without the GitHub CLI</summary>
+
+For private access, sign in to GitHub and [download the matching executable](https://github.com/SteelCrab/vstui/releases/latest). Save it as `~/.local/bin/vstui` and run `chmod +x "$HOME/.local/bin/vstui"`.
+
+Use this one-line installer only when both the repository and releases are public.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
+```
+
+</details>
 
 ## Projects, chats and terminals
 
@@ -44,58 +86,7 @@ Type `/host`, select **Remote-SSH**, choose a host and enter its folder. You can
 
 Replace `devbox` and the folder with your SSH alias and remote path. Set up key or agent login first. If the remote OS or CPU differs from yours, [prepare a matching server](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.en.md#a-folder-on-another-machine-remote-ssh).
 
-## Install and run
-
-Download one [v0.1.0 executable](https://github.com/SteelCrab/vstui/releases/tag/v0.1.0) while signed in to GitHub. The commands below assume you saved it in your Downloads folder. On first launch, vstui unpacks Bun and the server into your user cache. For chat, install and sign in to Codex or Claude Code.
-
-Run the launch command from your project folder. The dot opens the current folder. If your terminal does not support Kitty graphics, add `--text` before the dot.
-
-### Linux
-
-**Install**
-
-Run `uname -m` to check your CPU, then choose the build for your distribution.
-
-| Distribution | x86_64 | aarch64 (ARM64) |
-| --- | --- | --- |
-| Ubuntu, Debian, Fedora (glibc) | [vstui-x86_64-linux-glibc](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-linux-glibc) | [vstui-aarch64-linux-glibc](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-linux-glibc) |
-| Alpine (musl) | [vstui-x86_64-linux-musl](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-linux-musl) | [vstui-aarch64-linux-musl](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-linux-musl) |
-
-On Alpine, run `apk add libstdc++ libgcc` as root and change `glibc` to `musl` in the command below.
-
-```sh
-mkdir -p "$HOME/.local/bin"
-cp "$HOME/Downloads/vstui-$(uname -m)-linux-glibc" "$HOME/.local/bin/vstui"
-chmod +x "$HOME/.local/bin/vstui"
-```
-
-**Run**
-
-```sh
-"$HOME/.local/bin/vstui" .
-```
-
-### macOS
-
-**Install**
-
-Download [vstui-aarch64-macos](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-macos) for Apple Silicon. This release does not support Intel Macs.
-
-```sh
-mkdir -p "$HOME/.local/bin"
-cp "$HOME/Downloads/vstui-aarch64-macos" "$HOME/.local/bin/vstui"
-chmod +x "$HOME/.local/bin/vstui"
-```
-
-**Run**
-
-```sh
-"$HOME/.local/bin/vstui" --text .
-```
-
-In a terminal with Kitty graphics, omit `--text` to enable graphics.
-
-### Windows
+## Windows
 
 **Install**
 
@@ -103,8 +94,8 @@ Check **Settings > System > About > System type**. Download the matching file an
 
 | CPU | Download |
 | --- | --- |
-| Intel / AMD (x64) | [vstui-x86_64-windows.exe](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-x86_64-windows.exe) |
-| ARM64 | [vstui-aarch64-windows.exe](https://github.com/SteelCrab/vstui/releases/download/v0.1.0/vstui-aarch64-windows.exe) |
+| Intel / AMD (x64) | [vstui-x86_64-windows.exe](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-x86_64-windows.exe) |
+| ARM64 | [vstui-aarch64-windows.exe](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-aarch64-windows.exe) |
 
 For ARM64, replace `x86_64` with `aarch64` below.
 
@@ -119,11 +110,7 @@ Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
 & "$HOME\bin\vstui.exe" .
 ```
 
-### Run from source
-
-The sidebar and tab updates shown above came after v0.1.0. To run them from a source checkout with Bun and Rust installed, run `bun install --frozen-lockfile` followed by `bun run dev` in the repository root.
-
-### Keyboard shortcuts
+## Keyboard shortcuts
 
 **Enter** sends a message. **Shift+Enter** adds a line. Type `/` for commands, `/tree` to browse files or `/search` to search the project. **Ctrl+Q** quits.
 
