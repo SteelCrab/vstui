@@ -6,38 +6,35 @@
 
 ## 설치 및 실행
 
-**Linux**는 x86_64와 ARM64에서 glibc와 musl을 지원합니다. **macOS**는 Apple Silicon을 지원합니다. curl로 아래 명령을 실행하세요. Alpine에서는 먼저 `libstdc++`와 `libgcc`를 설치하세요.
+프로젝트 폴더에서 운영체제에 맞는 명령을 실행하세요.
+
+### Linux (x86_64, ARM64 · glibc, musl)
+
+Alpine에서는 먼저 `apk add curl libstdc++ libgcc`를 실행하세요.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
-```
-
-프로젝트 폴더에서 아래 명령을 실행하세요. Kitty 그래픽을 지원하지 않는 터미널에서는 점 앞에 `--text`를 넣으세요.
-
-```sh
 "$HOME/.local/bin/vstui" .
 ```
 
-설치 스크립트는 최신 릴리스 파일을 받아 `SHA256SUMS`로 검증합니다. 업데이트할 때도 같은 명령을 실행하세요. 채팅을 쓰려면 Codex나 Claude Code를 설치하고 로그인하세요.
-
-vstui는 시스템 언어로 시작합니다. **설정 > 표시 언어 구성**에서 15개 언어 중 하나를 선택하거나 **시스템 기본값**으로 돌아갈 수 있습니다. 이번에만 한국어로 실행하려면 `vstui --locale ko`를 사용하세요.
-
-새로 설치하면 **자동 업데이트**가 켜져 있습니다. 내 컴퓨터의 프로젝트에서 **설정 > 자동 업데이트**를 끄거나 켤 수 있습니다. 자동 업데이트를 꺼도 **지금 업데이트**를 누르거나 `vstui --update`를 실행할 수 있습니다. 새 버전은 앱을 다시 시작하면 적용됩니다.
-
-v0.1.1 이하에서 자동 업데이트를 사용하려면 설치 명령을 한 번 더 실행하세요. Windows에서는 새 실행 파일로 교체하세요.
-
-<details>
-<summary>main에서 개발 버전 빌드하기</summary>
-
-최신 릴리스 이후의 변경 사항을 사용하려면 Git, Python 3, Bun 1.4.5, Rust와 Cargo를 설치한 뒤 `--main` 옵션으로 직접 빌드하세요.
+### macOS (Apple Silicon)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh -s -- --main
+curl -fsSL https://raw.githubusercontent.com/SteelCrab/vstui/main/install.sh | sh
+"$HOME/.local/bin/vstui" .
 ```
 
-</details>
+### Windows
 
-직접 설치하려면 [내 환경에 맞는 실행 파일](https://github.com/SteelCrab/vstui/releases/latest)을 받아 `~/.local/bin/vstui`로 저장하고 `chmod +x "$HOME/.local/bin/vstui"`를 실행하세요.
+PowerShell · [x86_64](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-x86_64-windows.exe) · [ARM64](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-aarch64-windows.exe)
+
+```powershell
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
+New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
+$url = "https://github.com/SteelCrab/vstui/releases/latest/download/vstui-${arch}-windows.exe"
+Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$HOME\bin\vstui.exe"
+& "$HOME\bin\vstui.exe" .
+```
 
 ## 프로젝트와 채팅, 터미널
 
@@ -82,30 +79,6 @@ GIF를 클릭하면 앱 전체 화면을 2016 × 1080 원본 해상도로 볼 �
 ```
 
 `devbox`와 폴더를 사용할 SSH 별칭과 원격 경로로 바꾸세요. 먼저 SSH 키나 에이전트로 비밀번호 입력 없이 접속할 수 있게 설정하세요. 운영체제나 CPU가 다르면 [원격 환경에 맞는 서버를 준비하세요](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.ko.md).
-
-## Windows
-
-**설치 방법**
-
-**설정 > 시스템 > 정보 > 시스템 종류**에서 CPU를 확인하세요. 해당 파일을 내려받고 PowerShell을 여세요.
-
-| CPU | 다운로드 |
-| --- | --- |
-| Intel / AMD (x64) | [vstui-x86_64-windows.exe](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-x86_64-windows.exe) |
-| ARM64 | [vstui-aarch64-windows.exe](https://github.com/SteelCrab/vstui/releases/latest/download/vstui-aarch64-windows.exe) |
-
-ARM64에서는 아래 명령의 `x86_64`를 `aarch64`로 바꾸세요.
-
-```powershell
-New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
-Copy-Item "$HOME\Downloads\vstui-x86_64-windows.exe" "$HOME\bin\vstui.exe"
-```
-
-**실행 방법**
-
-```powershell
-& "$HOME\bin\vstui.exe" .
-```
 
 ## 단축키
 
