@@ -2846,7 +2846,7 @@ esac
 
   test("agent workspace settings intercept keys and paste across resizes and restore the draft on Escape", async () => {
     // The extended keyboard protocol distinguishes Ctrl+, from Ctrl+backslash. Graphics stay off.
-    const size = { width: wide.width, height: 38 }
+    const size = { width: wide.width, height: 42 }
     const { t } = await setup(undefined, { home: true, size, kitty: true })
     await shows(t, "What would you like")
     await t.mockInput.typeText("keep this draft")

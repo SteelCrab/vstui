@@ -3,12 +3,13 @@
 // bundles, so a better translation does not break a test.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { App } from "../src/app"
 import { chars, width } from "../src/draw"
-import { bundlePath, currentLocale, loadLocale, setMessages, upper } from "../src/l10n"
+import { availableLocales, bundlePath, currentLocale, loadLocale, setMessages, upper } from "../src/l10n"
+import { resolveLocale } from "../src/locale"
 import { tempDir } from "./temp"
 
 const SERVER = join(import.meta.dir, "../../../target/debug/vstui-server")
@@ -321,7 +322,7 @@ describe("display language", () => {
     expect(currentLocale()).toBe("ko")
   })
 
-  test("choosing the language in use changes nothing", async () => {
+  test("choosing the language in use pins it without a restart", async () => {
     const { t, argv } = await setup("en")
     await until(t, (f) => f.includes("Claude Code"), "the chat workspace")
     t.mockInput.pressKey("F1")
@@ -334,7 +335,33 @@ describe("display language", () => {
     await Bun.sleep(100)
     const frame = await until(t, (f) => !f.includes("English (en)"), "the picker closed")
     expect(frame).not.toContain("needs to restart")
-    expect(existsSync(argv)).toBe(false)
+    expect(JSON.parse(readFileSync(argv, "utf8"))).toEqual({ locale: "en" })
+  })
+
+  test("the settings language row can switch back to the system default", async () => {
+    const system = resolveLocale({ env: process.env, available: availableLocales() })
+    const start = system === "en" ? "ko" : "en"
+    const { t, argv } = await setup(start)
+    writeFileSync(argv, JSON.stringify({ locale: start, other: true }))
+    const label = (key: string) => start === "en" ? key : message(start, key)
+    await until(t, f => f.includes(label("What would you like to work on?")), "the chat workspace")
+    t.mockInput.pressKey("F1")
+    await type(t, "Preferences: Open Settings")
+    t.mockInput.pressEnter()
+    const title = label("Configure Display Language")
+    const settings = await until(t, f => f.includes(title), "the language row")
+    const rows = settings.split("\n")
+    const y = rows.findIndex(row => row.includes(title))
+    const x = width(rows[y]!.slice(0, rows[y]!.indexOf(title)))
+    await t.mockMouse.click(x, y)
+    const automatic = label("System default")
+    await until(t, f => f.includes(automatic), "the system option")
+    await type(t, automatic)
+    t.mockInput.pressEnter()
+    await until(t, f => f.includes(label("To change the display language, vstui needs to restart.")), "the restart question")
+    expect(JSON.parse(readFileSync(argv, "utf8"))).toEqual({ locale: "system", other: true })
+    t.mockInput.pressEnter()
+    await until(t, () => currentLocale() === system, "the system language")
   })
 
   test("ja at 80 columns: titles, rows, the status bar and a question stay inside their views", async () => {

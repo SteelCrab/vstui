@@ -95,8 +95,8 @@ import type { ExtensionInfo } from "./extensions/protocol"
 import { ExtensionsService, type PickRequest, type WorkbenchPort } from "./extensions/service"
 import { extensionsDir } from "./extensions/store"
 import { hostError, remotePathError, type LaunchTarget } from "./cli"
-import { availableLocales, currentLocale, ENGLISH, LOCALES, plural, t, upper } from "./l10n"
-import { argvPath, readArgvLocale, resolveLocale, writeArgvLocale } from "./locale"
+import { availableLocales, currentLocale, ENGLISH, localeName, LOCALES, plural, t, upper } from "./l10n"
+import { argvPath, readArgvLocale, resolveLocale, SYSTEM_LOCALE, writeArgvLocale } from "./locale"
 import { EditorGroup } from "./editor-group"
 import { EditorView } from "./editor-view"
 import { FileTree } from "./file-tree"
@@ -245,7 +245,7 @@ type Asking =
   /** A link of a Markdown preview to a web site or a mail address. */
   | { kind: "openExternal"; url: string }
   /** Configure Display Language: which language. */
-  | { kind: "locale" }
+  | { kind: "locale"; system: string }
   /** Restart now to show the display language `locale`? */
   | { kind: "restart"; locale: string }
   /** Clear Command History: clear it? */
@@ -778,6 +778,7 @@ export class Workbench {
         this.workspaceSettings.visible = false
         if (action === "close") return
         if (action === "updateNow") return this.options.updates?.runNow()
+        if (action === "language") return this.configureLocale()
         if (action === "font") return this.fontMenu()
         if (action === "dock") return this.dockMenu()
         if (action === "context") {
@@ -2184,33 +2185,34 @@ export class Workbench {
     if (this.atHome && currentTheme().appearance.showGames && this.appearance.showGames) this.arcade.open()
   }
 
-  /** Configure Display Language (VS Code): English and the languages with a
-   * bundle, each by its own name, the one in use marked. */
   private configureLocale(): void {
     const current = currentLocale()
     const available = availableLocales()
+    const system = resolveLocale({ env: process.env, available })
+    const saved = readArgvLocale(this.options.argvFile ?? argvPath())
+    const automatic = !saved.locale?.trim() || saved.locale.trim().toLowerCase() === SYSTEM_LOCALE
+    const selected = automatic && system === current ? SYSTEM_LOCALE : current
     const items = [ENGLISH, ...LOCALES]
-      .filter((l) => available.includes(l.id))
-      .map((l) => choice(l.id, `${l.name} (${l.id})`, l.id === current ? t("Current") : undefined))
-    this.ask({ kind: "locale" }, { placeholder: t("Select Display Language"), items, selected: current })
+      .filter(l => available.includes(l.id))
+      .map(l => choice(l.id, `${l.name} (${l.id})`, l.id === selected ? t("Current") : undefined))
+    const detail = selected === SYSTEM_LOCALE ? t("Current") + " · " + localeName(system) : localeName(system)
+    items.unshift(choice(SYSTEM_LOCALE, t("System default"), detail))
+    this.ask({ kind: "locale", system }, { placeholder: t("Select Display Language"), items, selected })
   }
 
-  /** Writes the chosen language to argv.json, as VS Code does, and asks to
-   * restart. The language in use needs no restart, but argv.json still
-   * gets it when the next start would show another (after a Cancel). */
-  private chooseLocale(locale: string): void {
+  /** Save the preference even when the automatic and explicit languages match. */
+  private chooseLocale(preference: string, system: string): void {
     const file = this.options.argvFile ?? argvPath()
-    const running = locale === currentLocale()
     const saved = readArgvLocale(file)
-    const next = resolveLocale({ argv: saved.locale, env: process.env, available: availableLocales() })
-    if (!running || saved.error || next !== locale) {
+    if (saved.error || (saved.locale?.trim() || SYSTEM_LOCALE) !== preference) {
       try {
-        writeArgvLocale(file, locale)
+        writeArgvLocale(file, preference)
       } catch (e) {
         return this.flash(t("Could not write argv.json: {0}", errorText(e)), true)
       }
     }
-    if (running) return
+    const locale = preference === SYSTEM_LOCALE ? system : preference
+    if (locale === currentLocale()) return
     this.ask(
       { kind: "restart", locale },
       {
@@ -2997,7 +2999,7 @@ export class Workbench {
       case "openExternal":
         return this.openExternal(asking.url, item.id)
       case "locale":
-        return this.chooseLocale(item.id)
+        return this.chooseLocale(item.id, asking.system)
       case "restart":
         if (item.id === "restart") return this.restartIn(asking.locale)
         return

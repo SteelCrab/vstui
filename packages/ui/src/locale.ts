@@ -1,8 +1,6 @@
-// Which display language to use, in VS Code's order: `--locale`, then
-// `"locale"` in argv.json of the user config folder, then the system's
-// LC_ALL, LC_MESSAGES and LANG. A workspace has no say: argv.json is the
-// user's alone, as in VS Code.
+// Display language is a local user preference, even in a remote workspace.
 
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -29,28 +27,53 @@ export function normalizeLocale(value: string): string | null {
   return language || null
 }
 
-/** The display language: the first of `flag`, `argv` and the system's
- * locale that is given decides; one without a pack in `available` is English. */
-export function resolveLocale(options: { flag?: string | null; argv?: string | null; env: Env; available: string[] }): string {
-  const { env } = options
-  const system = [env.LC_ALL, env.LC_MESSAGES, env.LANG].find((v) => v !== undefined && v.trim() !== "")
-  for (const given of [options.flag, options.argv, system]) {
-    if (given === undefined || given === null) continue
-    const id = normalizeLocale(given)
-    if (id === null) continue
-    return options.available.includes(id) ? id : ENGLISH.id
+export const SYSTEM_LOCALE = "system"
+
+/** A terminal's LANG can describe its encoding rather than its user's display language. */
+function desktopLanguages(): string[] {
+  if (process.platform === "win32") return [Intl.DateTimeFormat().resolvedOptions().locale]
+  if (process.platform !== "darwin") return []
+  try {
+    const output = execFileSync("/usr/bin/defaults", ["read", "-g", "AppleLanguages"], {
+      encoding: "utf8", timeout: 500, stdio: ["ignore", "pipe", "ignore"],
+    })
+    return output.match(/\b[a-z]{2,3}(?:[-_][a-z0-9]+)*\b/gi) ?? []
+  } catch {
+    return []
   }
-  return ENGLISH.id
+}
+
+type LocaleOptions = { flag?: string | null; env: Env; preferred?: readonly string[] }
+
+/** Explicit choices override system preferences. Missing desktop preferences
+ * fall back to the terminal's locale, including on headless Unix hosts. */
+export function resolveLocale(options: LocaleOptions & { argv?: string | null; available: string[] }): string {
+  const { env, available } = options
+  const choice = options.flag?.trim() || options.argv?.trim()
+  if (choice && choice.toLowerCase() !== SYSTEM_LOCALE) {
+    const id = normalizeLocale(choice)
+    return id && available.includes(id) ? id : ENGLISH.id
+  }
+  const messages = env.LC_ALL?.trim() || env.LC_MESSAGES?.trim()
+  const desktop = options.preferred ?? desktopLanguages()
+  const languages = !desktop.length && !messages && env.LANGUAGE ? env.LANGUAGE.split(":") : desktop
+  for (const value of languages) {
+    const id = normalizeLocale(value)
+    if (id && available.includes(id)) return id
+  }
+  const system = messages || env.LANG
+  const id = system && normalizeLocale(system)
+  return id && available.includes(id) ? id : ENGLISH.id
 }
 
 /** Loads the display language at start: of `flag` (`--locale`), argv.json
  * or the system. A malformed argv.json or bundle means English, and
  * `notice` says why. */
-export function startLocale(options: { flag: string | null; env: Env; dir?: string }): { locale: string; notice: string | null } {
+export function startLocale(options: LocaleOptions & { dir?: string }): { locale: string; notice: string | null } {
   const dir = options.dir ?? L10N_DIR
   const argv = readArgvLocale(argvPath(options.env))
   const available = availableLocales(dir)
-  const locale = argv.error && !options.flag ? ENGLISH.id : resolveLocale({ flag: options.flag, argv: argv.locale, env: options.env, available })
+  const locale = argv.error && !options.flag ? ENGLISH.id : resolveLocale({ ...options, argv: argv.locale, available })
   const notice = useLocale(locale, dir)
   if (notice) return { locale: ENGLISH.id, notice }
   if (argv.error && !options.flag) return { locale, notice: t("The display language is English: argv.json could not be read: {0}", argv.error) }
