@@ -47,6 +47,16 @@ const screenText = (ui: TerminalUi) => {
 }
 
 describe("command terminals, as tasks use them", () => {
+  test("copy rejoins soft wraps with spaces but keeps hard breaks even at the right edge", async () => {
+    const { ui } = await setup()
+    ui.guessWidth(10)
+    const entry = await ui.create({ command: ["sh", "-c", "printf 'echo test hello\\n1234567890\\nnext'; read line"] })
+    await until(() => entry.screen.rowText(3) === "next", "wrapped output")
+    entry.screen.selection = { start: { row: 0, col: 0 }, end: { row: 3, col: 3 } }
+    expect(ui.takeSelection()).toBe("echo test hello\n1234567890\nnext")
+    await ui.close(entry.id)
+  })
+
   test("the exit code is reported, the closing message shows, and a key closes the terminal", async () => {
     const { ui, removed } = await setup()
     const entry = await ui.create({ command: ["sh", "-c", "echo working; exit 4"], name: "build" })

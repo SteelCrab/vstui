@@ -28,6 +28,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "Kérje meg a(z) {0} ügynököt, hogy dolgozzon ebben a munkaterületben. Fájlokat olvas és szerkeszt, és itt parancsokat futtat.",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "Az Enter küld. Az Escape leállítja az ügynököt. A PageUp és a PageDown görget.",
 	"Agents": "Ügynökök",
+	"Could not copy text to the clipboard.": "Nem sikerült a vágólapra másolni a szöveget.",
+	"Could not read text from the clipboard.": "Nem sikerült beolvasni a szöveget a vágólapról.",
 	"Ask {0}": "{0} megkérése",
 	"Already connecting to {0}…": "Már csatlakozik ehhez: {0}…",
 	"Already opening the local folder…": "A helyi mappa megnyitása már folyamatban van…",

@@ -28,6 +28,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "请 {0} 在此工作区中工作。它会在此读取和编辑文件，并运行命令。",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "按 Enter 发送，按 Escape 停止代理，按 PageUp 和 PageDown 滚动。",
 	"Agents": "代理",
+	"Could not copy text to the clipboard.": "无法将文本复制到剪贴板。",
+	"Could not read text from the clipboard.": "无法读取剪贴板中的文本。",
 	"Ask {0}": "向 {0} 提问",
 	"Already connecting to {0}…": "已在连接到 {0}…",
 	"Already opening the local folder…": "已在打开本地文件夹…",

@@ -59,6 +59,7 @@ type Options = {
   usage?: unknown
   themes?: unknown[]
   switchInputSource?: WorkbenchOptions["switchInputSource"]
+  readClipboard?: NonNullable<WorkbenchOptions["clipboard"]>["read"]
   writeImage?: (png: Uint8Array) => void | Promise<void>
   projectChats?: WorkbenchOptions["projectChats"]
   /** The text of the user keybindings.json. */
@@ -148,7 +149,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
     updates: options.updates,
-    clipboard: { write: (text) => void e.copied.push(text), writeImage: options.writeImage },
+    clipboard: { write: (text) => void e.copied.push(text), writeImage: options.writeImage, read: options.readClipboard },
     onSwitch: (target) => void e.switches.push(target),
     remote: options.remote ? { ...options.remote, path: root } : null,
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
@@ -3334,6 +3335,72 @@ esac
     expect(chat.entries).toHaveLength(0)
   })
 
+  test("paste shortcuts insert the current clipboard at the chat cursor without submitting", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const reads: boolean[] = []
+    let clipboard = "안녕\r\nWorld"
+    const { t, root } = await setup(undefined, { home: true, size: wide, kitty: true, projectChats,
+      readClipboard: async images => { reads.push(images); return clipboard },
+    })
+    await shows(t, "What would you like")
+    const chat = projectChats.get(root)!.active
+    await t.mockInput.typeText("ac")
+    t.mockInput.pressArrow("left")
+    t.mockInput.pressKey("\x1b[118;9u") // Cmd+V
+    await until(t, () => chat.input.text === "a안녕\nWorldc", "macOS paste at cursor")
+    clipboard = "!"
+    t.mockInput.pressKey("v", { ctrl: true })
+    t.mockInput.pressKey("v", { ctrl: true, shift: true })
+    t.mockInput.pressKey("\x1b[2;2~") // Shift+Insert
+    await until(t, () => chat.input.text === "a안녕\nWorld!!!c", "other paste shortcuts")
+    chat.input.set("")
+    await t.mockInput.typeText("/")
+    await shows(t, "/new")
+    clipboard = "/plan plan text"
+    t.mockInput.pressKey("v", { ctrl: true })
+    await until(t, f => chat.input.text === clipboard && !f.includes("/new"), "literal slash command")
+    expect(reads).toEqual([true, true, true, true, false])
+    expect(chat.entries).toHaveLength(0)
+    await t.mockInput.pasteBracketedText("일반 붙여넣기")
+    await until(t, () => chat.input.text === clipboard + "일반 붙여넣기", "bracketed paste only once")
+    expect(reads).toHaveLength(5)
+  })
+
+  test("pasting a PNG attaches it without sending or replacing the draft, and rejects invalid bytes", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAALSURBVAiZY2BABwAAEgABb/pjtwAAAABJRU5ErkJggg=="
+    let image = Buffer.from(png, "base64")
+    const { t, root } = await setup(undefined, { home: true, size: wide, projectChats,
+      readClipboard: async images => images ? image : undefined,
+    })
+    await shows(t, "What would you like")
+    const chat = projectChats.get(root)!.active
+    await t.mockInput.typeText("unsent draft")
+    t.mockInput.pressKey("v", { ctrl: true })
+    await shows(t, "clipboard.png")
+    expect(await chat.images.payload()).toEqual([png])
+    image = Buffer.from("invalid")
+    t.mockInput.pressKey("v", { ctrl: true })
+    await shows(t, "Choose a PNG")
+    expect(chat.images.names).toEqual(["clipboard.png"])
+    expect(chat.input.text).toBe("unsent draft")
+    expect(chat.entries).toHaveLength(0)
+  })
+
+  test("chat paste can reuse a drag copy when host clipboard access is unavailable", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root, copied } = await setup(undefined, { home: true, size: wide, projectChats })
+    await shows(t, "What would you like")
+    const chat = projectChats.get(root)!.active
+    chat.entries.push({ kind: "agent", text: "copy this answer" })
+    t.renderer.requestRender()
+    const p = locate(await shows(t, "copy this answer"), "copy this answer")
+    await t.mockMouse.drag(p.x, p.y, p.x + 8, p.y)
+    t.mockInput.pressKey("v", { ctrl: true })
+    await until(t, () => chat.input.text === "copy this", "paste dragged text")
+    expect(copied).toEqual(["copy this"])
+  })
+
   test("multiline chat closes slash completion without invoking a command and survives a small split", async () => {
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { home: true, size: wide, kitty: true, projectChats })
@@ -3584,7 +3651,7 @@ esac
     await shows(t, "status-badge")
   })
 
-  test("clicking a project file opens the viewer while a drag selects the link text", async () => {
+  test("dragging a project link copies its selected text on release and clicking still opens it", async () => {
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root, copied } = await setup(undefined, { home: true, size: wide, projectChats })
     await shows(t, "What would you like")
@@ -3592,14 +3659,45 @@ esac
     projectChats.get(root)!.active.entries.push({ kind: "agent", text: "[open-guide](guide.md)" })
     t.renderer.requestRender()
     const pos = locate(await shows(t, "open-guide"), "open-guide")
-    await t.mockMouse.drag(pos.x, pos.y, pos.x + 3, pos.y)
-    t.mockInput.pressKey("c", { ctrl: true })
-    await until(t, () => copied.length === 1, "link selected")
-    expect(copied[0]).toBe("open")
+    await t.mockMouse.pressDown(pos.x, pos.y)
+    await t.mockMouse.moveTo(pos.x + 2, pos.y)
+    await t.renderOnce()
+    expect(copied).toEqual([])
+    await t.mockMouse.release(pos.x + 3, pos.y)
+    await until(t, () => copied.length > 0, "link text copied on release")
+    expect(copied).toEqual(["open"])
     await t.mockMouse.click(pos.x + 1, pos.y)
     await shows(t, "unique-reader")
+    expect(copied).toEqual(["open"])
     t.mockInput.pressEscape()
     await shows(t, "open-guide")
+  })
+
+  test("dragging in an inactive chat copies multiline text once and ignores clicks and empty drags", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root, copied } = await setup(undefined, { home: true, size: wide, projectChats })
+    await shows(t, "What would you like")
+    const chat = projectChats.get(root)!.active
+    chat.entries.push({ kind: "agent", text: "첫 줄\n둘째 줄" })
+    await menu(t, "Split Chat")
+    await until(t, () => projectChats.get(root)!.active !== chat, "second chat")
+    const other = projectChats.get(root)!.active
+    await t.mockInput.typeText("other draft")
+    const frame = await shows(t, "other draft")
+    const first = locate(frame, "첫 줄")
+    const last = locate(frame, "둘째 줄")
+    await t.mockMouse.drag(first.x + 1, first.y, last.x + width("둘째 줄") - 1, last.y)
+    await until(t, () => copied.length > 0, "multiline selection copied")
+    expect(copied).toEqual(["첫 줄\n둘째 줄"])
+    expect(chat.selection.active).toBe(true)
+    await t.mockMouse.click(first.x, first.y)
+    await t.mockMouse.drag(first.x, first.y, first.x, first.y)
+    await t.mockMouse.drag(first.x + 10, first.y, first.x + 15, first.y)
+    await t.mockInput.pasteBracketedText(copied[0]!.replace("\n", "\r\n"))
+    await until(t, () => chat.input.text === "첫 줄\n둘째 줄", "multiline chat paste")
+    expect(copied).toEqual(["첫 줄\n둘째 줄"])
+    expect(chat.entries).toHaveLength(1)
+    expect(other.input.text).toBe("other draft")
   })
 
   test("message actions show only on hover and copy or append Markdown without sending or losing a draft", async () => {
@@ -3632,9 +3730,11 @@ esac
     expect(copied[0]?.trimEnd()).toBe(reply)
     const word = locate(await shows(t, "Working well today"), "well today")
     await t.mockMouse.drag(word.x + 3, word.y, word.x, word.y)
+    await until(t, () => copied.length >= 2, "copy on backwards drag")
+    expect(copied.slice(1)).toEqual(["well"])
     t.mockInput.pressKey("c", { ctrl: true })
-    await until(t, () => copied.length === 2, "copy selected text")
-    expect(copied[1]).toBe("well")
+    await until(t, () => copied.length >= 3, "copy selected text again")
+    expect(copied.slice(1)).toEqual(["well", "well"])
     const addSelection = await tools("well today", "Status")
     await t.mockMouse.click(addSelection.x + 3, addSelection.y)
     const appended = await until(t, f => f.split("\n")[locate(f, "existing draft").y + 1]?.includes("well") ?? false, "append selection")
@@ -6548,6 +6648,50 @@ describe("terminal", () => {
     await shows(t, "Ctrl+Shift+` opens a terminal.")
     t.mockInput.pressKey("p", { ctrl: true })
     await shows(t, "Go to file. Type > for commands")
+  })
+
+  test("a workspace terminal copies selected output and pastes only to the focused shell", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, copied, root } = await setup(undefined, { userSettings, home: true, kitty: true, projectChats,
+      size: { width: 140, height: 38 }, readClipboard: async images => {
+        expect(images).toBe(false)
+        return "echo $((20+21))"
+      },
+    })
+    t.mockInput.pressKey("`", { ctrl: true })
+    await workspaceRow(t, "$")
+    t.mockInput.pressKey("\x1b[118;9u")
+    t.mockInput.pressEnter()
+    const frame = await workspaceRow(t, "41")
+    const p = locate(frame, "41")
+    await t.mockMouse.drag(p.x, p.y, p.x + 1, p.y)
+    t.mockInput.pressKey("\x1b[99;9u") // Cmd+C
+    await until(t, () => copied.length === 1, "copy workspace output")
+    expect(copied).toEqual(["41"])
+    await t.mockMouse.drag(p.x, p.y, p.x + 1, p.y)
+    t.mockInput.pressKey("c", { ctrl: true, shift: true })
+    await until(t, () => copied.length === 2, "copy twice")
+    expect(copied).toEqual(["41", "41"])
+    await t.mockInput.typeText("echo interrupted")
+    t.mockInput.pressKey("c", { ctrl: true })
+    await t.mockInput.typeText("echo $((7*13))")
+    t.mockInput.pressEnter()
+    await workspaceRow(t, "91")
+    expect(copied).toHaveLength(2)
+    expect(projectChats.get(root)!.active.input.text).toBe("")
+  })
+
+  test("the editor terminal pastes, copies and does not send a copy key to the shell", async () => {
+    const { t, copied } = await setup(undefined, { userSettings, size, kitty: true, readClipboard: async () => "echo $((31*4))" })
+    await palette(t, "Terminal: Create New Terminal")
+    await row(t, "$")
+    t.mockInput.pressKey("v", { ctrl: true, shift: true })
+    t.mockInput.pressEnter()
+    const p = locate(await row(t, "124"), "124")
+    await t.mockMouse.drag(p.x, p.y, p.x + 2, p.y)
+    t.mockInput.pressKey("c", { ctrl: true })
+    await until(t, () => copied.length === 1, "copy editor terminal")
+    expect(copied).toEqual(["124"])
   })
 
   test("a paste runs in the terminal", async () => {

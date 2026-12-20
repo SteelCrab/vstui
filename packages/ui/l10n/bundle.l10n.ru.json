@@ -28,6 +28,8 @@
 	"Ask {0} to work in this workspace. It reads and edits files and runs commands here.": "Попросите {0} поработать в этой рабочей области. Агент читает и изменяет файлы и выполняет здесь команды.",
 	"Enter sends. Escape stops the agent. PageUp and PageDown scroll.": "Enter отправляет. Escape останавливает агента. PageUp и PageDown прокручивают.",
 	"Agents": "Агенты",
+	"Could not copy text to the clipboard.": "Не удалось скопировать текст в буфер обмена.",
+	"Could not read text from the clipboard.": "Не удалось прочитать текст из буфера обмена.",
 	"Ask {0}": "Спросить {0}",
 	"Already connecting to {0}…": "Подключение к {0} уже выполняется…",
 	"Already opening the local folder…": "Локальная папка уже открывается…",

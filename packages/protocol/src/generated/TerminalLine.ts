@@ -3,5 +3,6 @@ import type { TerminalRun } from "./TerminalRun";
 
 /**
  * A row of the screen. Cells after the last run are blank.
+ * When `wrapped` is true, the next row continues this line without a newline.
  */
-export type TerminalLine = { row: number, runs: Array<TerminalRun>, };
+export type TerminalLine = { row: number, runs: Array<TerminalRun>, wrapped?: boolean, };

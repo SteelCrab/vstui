@@ -97,11 +97,15 @@ pub struct TerminalRun {
 }
 
 /// A row of the screen. Cells after the last run are blank.
-#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+/// When `wrapped` is true, the next row continues this line without a newline.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalLine {
     pub row: u32,
     pub runs: Vec<TerminalRun>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
