@@ -1,17 +1,22 @@
-import { createHash } from "node:crypto"
 import { lstatSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
+import type { RemoteFolder } from "@vstui/protocol"
 import { isChatTitle } from "./chat-title"
 import { isAgentProvider } from "./agent-providers"
 import { t } from "./l10n"
 import { isPrivate, readPrivateJson, writePrivateJson } from "./private-config"
-import { projectPath } from "./projects"
-import { parseSplitTree, type SplitTree } from "./split-tree"
+import { workspaceKey } from "./projects"
+import { parseSplitTree, splitTabs, type SplitTree } from "./split-tree"
 
 export type SavedLayout = {
-  tabs: { id: string; provider: string; terminal?: true; terminalTitle?: string }[]
+  tabs: {
+    id: string; provider: string; selectedAgent?: string
+    terminal?: true; terminalTitle?: string; terminalOwner?: string
+    shells?: string[]; activeShell?: number
+  }[]
   tree: SplitTree
   active: string
+  hidden?: { tree: SplitTree; active: string }[]
   details: boolean
   view: "chat" | "git"
 }
@@ -44,7 +49,7 @@ function parseLayout(value: unknown, path: string): SavedLayout {
   if (!Array.isArray(tabs) || tabs.length < 1 || tabs.length > 32 || typeof active !== "string"
     || typeof details !== "boolean" || (view !== "chat" && view !== "git")) invalid(path)
   const ids = new Set<string>()
-  const ordered = []
+  const ordered: SavedLayout["tabs"] = []
   for (const tab of tabs) {
     if (!record(tab)) invalid(path)
     const { id, provider } = tab
@@ -53,11 +58,47 @@ function parseLayout(value: unknown, path: string): SavedLayout {
     if (tab.terminal !== undefined && tab.terminal !== true) invalid(path)
     const title = tab.terminalTitle
     if (title !== undefined && (!tab.terminal || !isChatTitle(title))) invalid(path)
-    ordered.push({ id, provider, ...(tab.terminal ? { terminal: true as const } : {}), ...(title ? { terminalTitle: title } : {}) })
+    const selectedAgent = tab.selectedAgent
+    if (selectedAgent !== undefined && (tab.terminal || typeof selectedAgent !== "string" || selectedAgent === id)) invalid(path)
+    const terminalOwner = tab.terminalOwner
+    if (terminalOwner !== undefined && (!tab.terminal || typeof terminalOwner !== "string")) invalid(path)
+    const { shells, activeShell } = tab
+    if (shells !== undefined || activeShell !== undefined) {
+      if (tab.terminal || selectedAgent !== undefined || !Array.isArray(shells) || !shells.every(isChatTitle)
+        || typeof activeShell !== "number" || !Number.isInteger(activeShell) || activeShell < 0 || activeShell >= shells.length) invalid(path)
+    }
+    ordered.push({
+      id, provider, ...(selectedAgent !== undefined && { selectedAgent }),
+      ...(tab.terminal && { terminal: true as const }), ...(title && { terminalTitle: title }),
+      ...(terminalOwner !== undefined && { terminalOwner }),
+      ...(shells !== undefined && { shells: [...shells], activeShell }),
+    })
+  }
+  for (const tab of ordered) {
+    const owner = tab.terminalOwner ?? tab.selectedAgent
+    if (owner === undefined) continue
+    const selected = ordered.find(other => other.id === owner)
+    if (!selected || selected.terminal || selected.selectedAgent || (tab.selectedAgent && tab.id === active)) invalid(path)
   }
   const tree = parseSplitTree(value.tree, ids, active)
   if (!tree) invalid(path)
-  return { tabs: ordered, tree, active, details, view }
+  const layout: SavedLayout = { tabs: ordered, tree, active, details, view }
+  if (value.hidden !== undefined) {
+    if (!Array.isArray(value.hidden) || value.hidden.length >= tabs.length) invalid(path)
+    const owners = new Map(ordered.map(tab => [tab.id, tab.terminalOwner ?? tab.selectedAgent ?? tab.id]))
+    const used = new Set(splitTabs(tree).map(id => owners.get(id)))
+    layout.hidden = value.hidden.map(state => {
+      if (!record(state) || typeof state.active !== "string") invalid(path)
+      const owner = owners.get(state.active)
+      if (!owner || used.has(owner)) invalid(path)
+      used.add(owner)
+      const members = new Set(ordered.filter(tab => owners.get(tab.id) === owner).map(tab => tab.id))
+      const branch = parseSplitTree(state.tree, members, state.active)
+      if (!branch) invalid(path)
+      return { tree: branch, active: state.active }
+    })
+  }
+  return layout
 }
 
 /** Keep the last layout and named snapshots independent. Always read the
@@ -65,10 +106,9 @@ function parseLayout(value: unknown, path: string): SavedLayout {
 export class SavedLayouts {
   private readonly file: string
 
-  constructor(settingsPath: string, root: string) {
+  constructor(settingsPath: string, root: string | RemoteFolder) {
     if (!isAbsolute(settingsPath)) invalid(settingsPath)
-    const key = createHash("sha256").update(projectPath(root)).digest("hex")
-    this.file = join(dirname(settingsPath), "layouts", key + ".json")
+    this.file = join(dirname(settingsPath), "layouts", workspaceKey(root) + ".json")
   }
 
   current(): SavedLayout | undefined {

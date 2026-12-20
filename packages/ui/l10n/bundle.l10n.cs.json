@@ -1,4 +1,7 @@
 {
+	"Add Agent": "Přidat agenta",
+	"Close Agent": "Zavřít agenta",
+	"Close this tab and all its agents and terminals?": "Zavřít tuto kartu včetně všech agentů a terminálů?",
 	"Enter a goal or separate tasks with |.": "Zadejte cíl nebo oddělte úlohy znakem |.",
 	"Use two to four tasks separated by |.": "Oddělte dvě až čtyři úlohy znakem |.",
 	"Plan": "Plán",

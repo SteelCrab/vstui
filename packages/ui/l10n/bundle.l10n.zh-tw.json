@@ -1,4 +1,7 @@
 {
+	"Add Agent": "新增代理程式",
+	"Close Agent": "關閉代理程式",
+	"Close this tab and all its agents and terminals?": "要關閉此索引標籤及其所有代理程式和終端機嗎？",
 	"Enter a goal or separate tasks with |.": "請輸入目標或使用 | 分隔工作。",
 	"Use two to four tasks separated by |.": "請使用 | 分隔二到四項工作。",
 	"Plan": "計畫",

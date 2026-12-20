@@ -7,6 +7,7 @@ export * from "./SubagentStatus";
 export * from "./AgentsEventParams";
 export * from "./AgentsSendParams";
 export * from "./AgentsSendResult";
+export * from "./AgentsStopTurnParams";
 export * from "./BufferRef";
 export * from "./BufferEditParams";
 export * from "./BufferRevealParams";

@@ -44,8 +44,10 @@ Click any GIF to view the full window at 2016 × 1080.
 [![Open a second chat, inspect a worker, switch between two shells and return to the first chat with its draft intact](docs/images/tour/workspace-en.gif)](docs/images/tour/workspace-en.gif?raw=true)
 
 - **Left** · Click **+** beside **Projects** to add a folder. Expand a project to see its chats. Pick a worker to inspect its result inside the parent chat. Click the parent to return.
-- **Top** · Use **+** to start a chat. Click a tab to restore its draft and terminals.
-- **Bottom** · Click **+** beside **Terminal** to start a shell for this chat. Click it again for another shell. Switch between them without stopping either one.
+- **Tabs** · Click **+** for a new tab. Choose **… → Add Agent**, pick a provider, then choose **Left**, **Right**, **Up** or **Down** to split the focused pane in this tab. Click the count on the active tab to switch agents or shells. Each agent keeps its own draft and history.
+- **Terminals** · Choose **… → Terminal** to open or hide a shell below the chat. Use **+** beside the shell name to add more. Agents in the same tab share these shells. Other tabs keep their own.
+- **Split** · Choose **… → Split Chat → Add Pane** for a second conversation. Drag the divider to resize the panes.
+- **Restore** · Reopen the same local or SSH folder to restore the layout, chats and drafts. Select a saved terminal to start a fresh shell. Commands are never replayed.
 
 Press **Ctrl+B** to toggle the sidebar. If you prefer separate lists, turn off **Settings > Group Chats by Project**.
 

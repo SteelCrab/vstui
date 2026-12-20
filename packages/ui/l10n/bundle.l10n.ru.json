@@ -1,4 +1,7 @@
 {
+	"Add Agent": "Добавить агента",
+	"Close Agent": "Закрыть агента",
+	"Close this tab and all its agents and terminals?": "Закрыть эту вкладку и все её агенты и терминалы?",
 	"Enter a goal or separate tasks with |.": "Введите цель или разделите задачи символом |.",
 	"Use two to four tasks separated by |.": "Разделите от двух до четырёх задач символом |.",
 	"Plan": "План",

@@ -10,18 +10,18 @@ import { fitGraphicText, font, surfaceBox, WorkspaceGraphic } from "./workspace-
 import { settingsIcon } from "./workspace-settings-icons"
 import { workspaceSymbol } from "./workspace-symbols"
 
-type Tool = "new" | "addTab" | "splitMenu" | "terminal" | "tabs"
+type Tool = "new" | "tabs"
 type Control = { glyph: string; hint: string; action: Tool }
 type Button = { action: Tool; ink: string; paint: string }
-type Tab = { chat: Chat; title: string; marker: string; cells: number }
-type TabImage = Omit<Tab, "chat"> & {
+type Tab = { chat: Chat; title: string; summary: string; marker: string; cells: number; running: boolean }
+type TabImage = Omit<Tab, "chat" | "running"> & {
   provider?: UsageIcon; providerInk: string; markerInk: string
   ink: string; paint: string; focused: boolean; close: number; closeInk: string
 }
 const MIN_TAB = 12
 
-function icon(ctx: SKRSContext2D, action: Tool | "closeChat", x: number, y: number, ink: string, split = false): void {
-  if (action === "addTab") return workspaceSymbol(ctx, "menu", x, y, ink)
+function icon(ctx: SKRSContext2D, action: Tool | "split" | "closeChat", x: number, y: number, ink: string): void {
+  if (action === "tabs") return workspaceSymbol(ctx, "menu", x, y, ink)
   ctx.save()
   ctx.translate(x, y)
   ctx.strokeStyle = ink
@@ -36,27 +36,11 @@ function icon(ctx: SKRSContext2D, action: Tool | "closeChat", x: number, y: numb
       ctx.moveTo(0, -10)
       ctx.lineTo(0, 10)
       break
-    case "splitMenu":
+    case "split":
       ctx.lineWidth = 2.5
       ctx.roundRect(-11, -9, 22, 18, 3)
       ctx.moveTo(0, -9)
       ctx.lineTo(0, 9)
-      if (split) {
-        ctx.fillStyle = ink
-        ctx.fillRect(1, -8, 9, 16)
-      }
-      break
-    case "terminal":
-      ctx.moveTo(-10, -7)
-      ctx.lineTo(-3, 0)
-      ctx.lineTo(-10, 7)
-      ctx.moveTo(1, 7)
-      ctx.lineTo(10, 7)
-      break
-    case "tabs":
-      ctx.moveTo(-9, -4)
-      ctx.lineTo(0, 5)
-      ctx.lineTo(9, -4)
       break
     case "closeChat":
       ctx.lineWidth = 2.5
@@ -70,12 +54,12 @@ function icon(ctx: SKRSContext2D, action: Tool | "closeChat", x: number, y: numb
   ctx.restore()
 }
 
-function drawButton(ctx: SKRSContext2D, x: number, y: number, size: number, button: Button, split: boolean, glass?: string): void {
+function drawButton(ctx: SKRSContext2D, x: number, y: number, size: number, button: Button, glass?: string): void {
   surfaceBox(ctx, x, y - 20, size, 40, 12, button.paint, glass)
   ctx.save()
   ctx.translate(x + size / 2, y)
   if (size < 36) ctx.scale(0.72, 0.72)
-  icon(ctx, button.action, 0, 0, button.ink, split)
+  icon(ctx, button.action, 0, 0, button.ink)
   ctx.restore()
 }
 
@@ -98,7 +82,7 @@ function drawTitle(ctx: SKRSContext2D, x: number, y: number, tab: TabImage, glas
       ctx.fillText("?", 0, 0)
     } else {
       ctx.scale(0.72, 0.72)
-      icon(ctx, "splitMenu", 0, 0, tab.markerInk)
+      icon(ctx, "split", 0, 0, tab.markerInk)
     }
     ctx.restore()
     left += size + 5
@@ -113,8 +97,13 @@ function drawTitle(ctx: SKRSContext2D, x: number, y: number, tab: TabImage, glas
   }
   left += size + (compact ? 4 : 6)
   const room = x + body - left - (tab.close ? 0 : 10)
+  const badge = width(tab.summary) * 9
   ctx.fillStyle = tab.ink
-  ctx.fillText(fitGraphicText(ctx, tab.title, room * 1.12), left, y, room)
+  if (room > badge) ctx.fillText(fitGraphicText(ctx, tab.title, (room - badge) * 1.12), left, y, room - badge)
+  if (badge) {
+    ctx.font = font(14, 550)
+    ctx.fillText(tab.summary, x + body - badge, y, badge)
+  }
   if (tab.close) icon(ctx, "closeChat", x + body + tab.close * 4.5, y, tab.closeInk)
 }
 
@@ -138,10 +127,10 @@ export class ChatTabs extends WorkspaceSurface {
   private readonly toolbar: WorkspaceGraphic
   private readonly titles: WorkspaceGraphic
   private chats: readonly Chat[] = []
-  private terminalPanes = false
+  private groups = new Map<Chat["tab"], Chat[]>()
+  private splitShells = new Map<Chat["tab"], number>()
   private active?: Chat
   private others: readonly Chat[] = []
-  terminal: "active" | "hidden" | "ready" | undefined
 
   constructor(ctx: RenderContext, action: (a: WorkspaceAction) => void, private readonly images = false) {
     let pressed: Chat | undefined
@@ -192,10 +181,22 @@ export class ChatTabs extends WorkspaceSurface {
   }
 
   sync(chats: readonly Chat[], active: Chat, other?: Chat | readonly Chat[]): void {
-    // Split-only PTYs are reached through their pane or the project tree.
-    this.terminalPanes = chats.some(chat => !!chat.terminal)
-    this.chats = this.terminalPanes ? chats.filter(chat => !chat.terminal) : chats
-    this.active = active
+    this.groups.clear()
+    this.splitShells.clear()
+    const tabs: Chat[] = []
+    for (const chat of chats) {
+      if (chat.terminal) {
+        const owner = chat.terminal.owner
+        if (owner) this.splitShells.set(owner, (this.splitShells.get(owner) ?? 0) + 1)
+        continue
+      }
+      const members = this.groups.get(chat.tab)
+      if (members) members.push(chat)
+      else this.groups.set(chat.tab, [chat])
+      if (chat.tab.selectedId === chat.layoutId) tabs.push(chat)
+    }
+    this.chats = tabs
+    this.active = tabs.find(chat => chat.tab === active.workspaceTab) ?? active
     this.others = other instanceof Chat ? [other] : other ?? []
   }
 
@@ -221,47 +222,32 @@ export class ChatTabs extends WorkspaceSurface {
       return
     }
 
-    const split = this.others.length > 0
-    const controls: Control[] = [
-      { glyph: "…", hint: t("Open"), action: "addTab" },
-      { glyph: split ? "▣" : "◫", hint: t("Split Chat"), action: "splitMenu" },
-    ]
-    if (this.terminal) controls.unshift({ glyph: ">_", hint: t("Terminal"), action: "terminal" })
-    if (this.chats.length > 1 || this.terminalPanes) controls.push({ glyph: "▾", hint: t("Tabs"), action: "tabs" })
     const roomy = this.height >= 3 && this.width >= 32
     const margin = roomy ? 2 : 0
     const gap = roomy ? 1 : 0
-    const count = Math.min(controls.length, Math.max(0, this.width - 2))
-    // Reserve a button for New Chat beside the last title, even when the right toolbar shrinks.
     const space = this.width - 2 * margin
-    const wideButtons = roomy && space - (count + 1) * 6 >= 18 * Math.min(this.chats.length, 2)
-    const buttonWidth = wideButtons ? 5 : space - (count + 1) * 3 >= 10 ? 3 : 1
-    const buttonGap = buttonWidth >= 5 ? 1 : 0
-    const tools = this.x + this.width - margin - count * buttonWidth - (count - 1) * buttonGap
+    const wideButtons = roomy && space - 12 >= 18 * Math.min(this.chats.length, 2)
+    const buttonWidth = wideButtons ? 5 : space >= 16 ? 3 : 1
+    const tools = this.x + this.width - margin - buttonWidth
     const graphics = this.images && roomy && this.y >= this.pickerBottom
     let hint = ""
     const controlAt = (x: number, control: Control): Button => {
       const hover = this.button(x, this.y, buttonWidth, control.action, this.height)
       if (hover) hint = control.hint
-      const on = control.action === "terminal" && this.terminal === "active"
-      const paint = on ? selected : hover ? hovered : buttonSurface
+      const paint = hover ? hovered : buttonSurface
       if (paint !== background) fill(buf, x, y, buttonWidth, 1, color(paint))
-      const ink = on ? selectedInk : hover ? hoverInk : control.action === "new" ? accent : fg
+      const ink = hover ? hoverInk : control.action === "new" ? accent : fg
       const glyph = control.glyph.slice(0, buttonWidth)
       text(buf, x + Math.floor((buttonWidth - glyph.length) / 2), y, glyph, glyph.length, color(ink), color(paint), true)
       return { action: control.action, ink, paint }
     }
-    const buttons: Button[] = []
-    for (let i = 0; i < count; i++) buttons.push(controlAt(tools + i * (buttonWidth + buttonGap), controls[i]!))
+    const menu = controlAt(tools, { glyph: "…", hint: t("Tabs"), action: "tabs" })
     if (graphics) {
-      const key = JSON.stringify([background, split, buttons, palette.glass])
-      this.toolbar.draw(tools, y - 1, this.x + this.width - margin - tools, 3, key, (ctx, w, h) => {
+      const key = JSON.stringify([background, menu, palette.glass])
+      this.toolbar.draw(tools, y - 1, buttonWidth, 3, key, (ctx, w, h) => {
         ctx.fillStyle = background
         ctx.fillRect(0, 0, w, h)
-        for (const [i, button] of buttons.entries()) {
-          const left = i * (buttonWidth + buttonGap) * 9
-          drawButton(ctx, left, h / 2, buttonWidth * 9, button, split, palette.glass)
-        }
+        drawButton(ctx, 0, h / 2, w, menu, palette.glass)
       })
     } else this.toolbar.hide()
 
@@ -273,20 +259,31 @@ export class ChatTabs extends WorkspaceSurface {
     const tabs: Tab[] = []
     for (let i = 0; i < visible; i++) {
       const chat = this.chats[first + i]!
-      const title = chat.sidebarTitle()
-      const marker = chat.question ? "?" : chat.running ? "●" : this.others.includes(chat) ? "◫" : ""
-      const close = chat === active && !chat.running ? (roomy ? 4 : 3) : 0
+      const members = this.groups.get(chat.tab)!
+      const agents = members.reduce((n, agent) => n + 1 + (agent.latestGroup?.jobs.length ?? 0), 0)
+      const shells = chat.shells.list.length + chat.tab.restoredShells.length + (this.splitShells.get(chat.tab) ?? 0)
+      const title = members[0]!.sidebarTitle()
+      const summary = agents > 1 || shells > 0
+        ? " " + t("Agents") + " " + agents + (shells ? "  ›_ " + shells : "") : ""
+      const running = members.some(agent => agent.running)
+      const marker = members.some(agent => agent.question) ? "?" : running ? "●" : this.others.includes(chat) ? "◫" : ""
+      const close = chat === active && !running ? (roomy ? 4 : 3) : 0
       const icons = 2 + (marker ? width(marker) + 1 : 0)
-      const cells = Math.min(roomy ? 48 : 24, Math.max(MIN_TAB, width(title) + icons + close + (roomy ? 4 : 2)))
-      tabs.push({ chat, title, marker, cells })
+      const cells = Math.min(roomy ? 48 : 24, Math.max(MIN_TAB, width(title) + width(summary) + icons + close + (roomy ? 4 : 2)))
+      tabs.push({ chat, title, summary, marker, cells, running })
     }
     fitTabs(tabs, active, room - tabs.length * gap)
     const titles: TabImage[] = []
-    for (const { chat, title, marker, cells } of tabs) {
+    for (const tab of tabs) {
+      const { chat, title, marker, cells, running } = tab
       const focused = chat === active
-      const close = focused && !chat.running && cells >= 5 ? (roomy && cells >= 14 ? 4 : cells >= 10 ? 3 : 1) : 0
+      const close = focused && !running && cells >= 5 ? (roomy && cells >= 14 ? 4 : cells >= 10 ? 3 : 1) : 0
       const body = cells - close
-      const hover = this.button(x, this.y, body, chat, this.height)
+      const summary = width(tab.summary) + 9 <= body ? tab.summary : ""
+      const badge = width(summary)
+      const target = focused ? body - badge : body
+      const hover = this.button(x, this.y, target, chat, this.height)
+      if (focused && badge) this.button(x + target, this.y, badge, "tabs", this.height)
       const closing = !!close && this.button(x + body, this.y, close, "closeChat", this.height)
       const paint = focused ? selected : hover ? hovered : background
       const back = color(paint)
@@ -296,15 +293,16 @@ export class ChatTabs extends WorkspaceSurface {
       const providerInk = provider ? usageInk(provider, ink, type === "light") : accent
       const markerInk = marker === "●" ? theme.editorWarning : marker === "?" ? accent : ink
       const closeInk = closing ? theme.error : selectedInk
-      if (graphics) titles.push({ title, marker, markerInk, provider, providerInk, cells, ink, paint, focused, close, closeInk })
+      if (graphics) titles.push({ title, summary, marker, markerInk, provider, providerInk, cells, ink, paint, focused, close, closeInk })
       const status = marker && body >= (marker === "?" ? 3 : 7) ? width(marker) + 1 : 0
       const logo = body - status >= 6 ? 2 : 0
-      const label = body - status - logo
+      const label = body - badge - status - logo
       const inset = roomy && label >= width(title) + 4 ? 2 : label >= 6 ? 1 : 0
       const left = x + inset
       if (status) text(buf, left, y, marker, status, color(markerInk), back, true)
       if (logo) text(buf, left + status, y, provider ? usageGlyphs[provider][0]!.trim() : "⚇", logo, color(providerInk), back)
       text(buf, left + status + logo, y, title, label - 2 * inset, color(ink), back, focused)
+      if (badge) text(buf, x + body - badge, y, summary, badge, color(ink), back)
       if (close) {
         if (closing) hint = t("Close tab")
         text(buf, x + body + Math.floor((close - 1) / 2), y, "×", 1, color(closeInk), back)
@@ -324,7 +322,7 @@ export class ChatTabs extends WorkspaceSurface {
           drawTitle(ctx, left, h / 2, tab, tab.paint !== background ? palette.glass : undefined)
           left += (tab.cells + gap) * 9
         }
-        drawButton(ctx, left, h / 2, buttonWidth * 9, add, split, palette.glass)
+        drawButton(ctx, left, h / 2, buttonWidth * 9, add, palette.glass)
       })
     } else this.titles.hide()
     if (hint && tools - x > width(hint)) text(buf, tools - width(hint) - 1, y, hint, width(hint), color(dim), bg)

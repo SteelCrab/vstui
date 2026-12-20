@@ -393,6 +393,78 @@ fn account_request(provider: &str, id: Option<&str>) -> Request {
     })
 }
 
+fn chat_request(chat: u32, prompt: &str) -> Request {
+    Request::AgentsSend(AgentsSendParams {
+        prompt: prompt.into(), chat_id: Some(chat), buffer_id: None, provider: None, account_id: None, images: None, options: None,
+    })
+}
+
+#[test]
+fn concurrent_chats_resume_their_own_cli_sessions_after_a_targeted_stop() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.claude.path":"{bin}/agent"}"#);
+    script(
+        f.bin.path(),
+        "agent",
+        r#"
+prompt=$(cat)
+printf '%s\n' "$@" > "$prompt.args"
+printf '{"type":"system","subtype":"init","session_id":"session-%s"}\n' "$prompt"
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$prompt"
+case "$prompt" in
+    left) exec sleep 30 ;;
+    right) while [ ! -e release ]; do sleep 0.02; done ;;
+esac
+"#,
+    );
+    for (id, prompt) in [(1, "left"), (2, "right")] {
+        assert_eq!(ok(&mut f.server, chat_request(id, prompt))["turn"], id);
+        pump(&mut f, |v| v["params"]["turn"] == id && v["params"]["event"]["text"] == prompt);
+        let busy = f.server.handle(chat_request(id, "duplicate")).0.expect_err("only one turn per chat");
+        assert!(busy.message.contains("still working"));
+    }
+    ok(&mut f.server, Request::AgentsStopTurn(AgentsStopTurnParams { turn: 1 }));
+    assert_eq!(turn(&mut f, 1).last(), Some(&done(false, true)));
+    std::fs::write(f.root.path().join("release"), "")?;
+    assert_eq!(turn(&mut f, 2), [done(true, false)]);
+
+    for (id, prompt, original) in [(2, "next-right", "right"), (1, "next-left", "left")] {
+        let result: AgentsSendResult = serde_json::from_value(ok(&mut f.server, chat_request(id, prompt)))?;
+        assert_eq!(text(&turn(&mut f, result.turn)), prompt);
+        let args = std::fs::read_to_string(f.root.path().join(format!("{prompt}.args")))?;
+        assert!(args.ends_with(&format!("--resume\nsession-{original}\n")), "{args}");
+    }
+    Ok(())
+}
+
+#[test]
+fn late_completion_and_repeated_stop_do_not_cancel_a_replacement() {
+    let mut f = fixture(&custom(&["sleep", "30"]));
+    assert_eq!(ok(&mut f.server, chat_request(2, "first"))["turn"], 1);
+    ok(&mut f.server, Request::AgentsStopTurn(AgentsStopTurnParams { turn: 1 }));
+    assert_eq!(ok(&mut f.server, chat_request(2, "retry"))["turn"], 2);
+    assert_eq!(turn(&mut f, 1).last(), Some(&done(false, true)));
+    ok(&mut f.server, Request::AgentsStopTurn(AgentsStopTurnParams { turn: 1 }));
+    let busy = f.server.handle(chat_request(2, "duplicate")).0.expect_err("the retry must still own the chat");
+    assert!(busy.message.contains("still working"));
+    ok(&mut f.server, Request::AgentsNew(Empty {}));
+    assert_eq!(turn(&mut f, 2).last(), Some(&done(false, true)));
+}
+
+#[test]
+fn regular_chats_are_bounded_and_global_stop_still_reaches_all_of_them() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(&custom(&["sleep", "30"]));
+    let limit = super::MAX_CONCURRENT_CHATS;
+    for id in 1..=limit {
+        assert_eq!(ok(&mut f.server, chat_request(id, "wait"))["turn"], id);
+    }
+    let full = f.server.handle(chat_request(limit + 1, "extra")).0.expect_err("regular agent process limit");
+    assert!(full.message.contains(&format!("{limit} chats")));
+    let busy = f.server.handle(worker_request("codex")).0.expect_err("a worker group must wait for regular turns");
+    assert!(busy.message.contains("still working"));
+    ok(&mut f.server, Request::AgentsStop(Empty {}));
+    assert_stopped(&mut f, limit)
+}
+
 #[test]
 fn account_directories_and_resumes_are_isolated() -> Result<(), Box<dyn std::error::Error>> {
     let mut f = fixture(r#"{"agents.claude.path":"{bin}/agent","agents.codex.path":"{bin}/agent"}"#);
@@ -550,14 +622,18 @@ fn workers_are_bounded_stop_together_and_cannot_overlap_normal_turns() -> Result
     let busy = f.server.handle(account_request("claude", None)).0.expect_err("normal send must wait for the group");
     assert!(busy.message.contains("still working"));
     ok(&mut f.server, Request::AgentsStop(Empty {}));
+    assert_stopped(&mut f, 4)
+}
+
+fn assert_stopped(f: &mut Fixture, count: u32) -> Result<(), Box<dyn std::error::Error>> {
     let mut stopped = std::collections::BTreeSet::new();
-    while stopped.len() < 4 {
-        let events = pump(&mut f, |v| v["params"]["event"]["type"] == "done");
-        let last = events.last().ok_or("missing worker completion")?;
+    for _ in 0..count {
+        let events = pump(f, |v| v["params"]["event"]["type"] == "done");
+        let last = events.last().ok_or("missing completion")?;
         assert_eq!(last["params"]["event"]["stopped"], true);
-        assert!(stopped.insert(last["params"]["turn"].as_u64().ok_or("missing worker turn")?));
+        assert!(stopped.insert(last["params"]["turn"].as_u64().ok_or("missing turn")?));
     }
-    assert_eq!(stopped, [1, 2, 3, 4].into());
+    assert!(stopped.into_iter().eq(1..=u64::from(count)));
     Ok(())
 }
 

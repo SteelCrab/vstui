@@ -32,6 +32,7 @@ export class ChatQueue {
   get count(): number { return this.pending.length }
   get editing(): QueuedMessage | undefined { return this.edit?.item }
   get savedDraft(): string | undefined { return this.edit?.saved.prompt }
+  get savedOptions(): AgentOptions | undefined { return this.edit?.saved.options }
   get next(): QueuedMessage | undefined { return this.paused || this.edit ? undefined : this.pending[0] }
 
   get label(): string {
@@ -94,12 +95,12 @@ export class ChatQueue {
   }
 }
 
-/** Ordinary turns share one server slot, even if a different chat now has focus. */
+/** Prefer the oldest eligible message across independent chats. */
 export function nextQueuedChat(chats: readonly Chat[], reviewing?: Chat): Chat | undefined {
   let next: Chat | undefined
   let oldest = Infinity
   for (const chat of chats) {
-    if (chat.question) continue
+    if (chat.question || chat.running) continue
     const item = chat.queue.next
     if (item && chat !== reviewing && item.order < oldest) {
       next = chat

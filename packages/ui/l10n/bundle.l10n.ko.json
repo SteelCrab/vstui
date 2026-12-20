@@ -1,4 +1,7 @@
 {
+	"Add Agent": "에이전트 추가",
+	"Close Agent": "에이전트 닫기",
+	"Close this tab and all its agents and terminals?": "이 탭의 모든 에이전트와 터미널을 닫을까요?",
 	"a custom command": "사용자 지정 명령",
 	"Enter a goal or separate tasks with |.": "목표를 입력하거나 작업을 | 기호로 구분하세요.",
 	"Use two to four tasks separated by |.": "작업을 | 기호로 구분해 두 개에서 네 개까지 입력하세요.",
@@ -1043,7 +1046,7 @@
 	"Invalid layout name.": "올바르지 않은 레이아웃 이름입니다.",
 	"Invalid or unsafe layout storage: {0}": "레이아웃 저장소가 올바르지 않거나 안전하지 않습니다: {0}",
 	"Too many open chats to restore this layout.": "열린 채팅이 너무 많아 이 레이아웃을 복원할 수 없습니다.",
-	"Split Chat": "채팅 분할",
+	"Split Chat": "창 분할",
 	"Single View": "단일 보기",
 	"Close this chat and discard its draft?": "채팅을 닫고 작성 중인 초안을 버릴까요?",
 	"Next Tab": "다음 탭",

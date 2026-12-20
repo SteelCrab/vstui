@@ -1,4 +1,4 @@
-//! The AGENTS view runs one regular agent or a group of read-only workers
+//! The AGENTS view runs independent chats or a group of read-only workers
 //! and turns their output into `agents/event` notifications.
 
 use std::collections::BTreeMap;
@@ -37,12 +37,15 @@ pub struct Output {
     pub parsed: Parsed,
 }
 
-/// The chat: the turn that runs, and the session that continues it.
+/// One regular turn per chat, up to the number of panes a layout can show.
+pub const MAX_CONCURRENT_CHATS: u32 = 8;
+
 pub struct Agents {
     next_turn: u32,
     /// Window-local chat number to (provider profile, CLI session id).
     sessions: BTreeMap<u32, (Profile, String)>,
-    running: Option<Running>,
+    /// Indexed by turn so delayed output or cancellation cannot affect a replacement.
+    running: BTreeMap<u32, Running>,
     workers: BTreeMap<u32, Handle>,
     /// The server binary, which starts agents in a new session; see
     /// `process::exec_in_new_session`.
@@ -57,7 +60,6 @@ struct Profile {
 }
 
 struct Running {
-    turn: u32,
     chat: u32,
     profile: Profile,
     handle: Handle,
@@ -66,13 +68,13 @@ struct Running {
 
 impl Default for Agents {
     fn default() -> Self {
-        Self { next_turn: 1, sessions: BTreeMap::new(), running: None, workers: BTreeMap::new(), launcher: None }
+        Self { next_turn: 1, sessions: BTreeMap::new(), running: BTreeMap::new(), workers: BTreeMap::new(), launcher: None }
     }
 }
 
 impl Agents {
     /// Starts a turn: runs the agent with `prompt`, the active file's
-    /// context before it. Refused while a turn runs.
+    /// context before it. Worker groups run apart from regular chats.
     pub fn send(
         &mut self,
         root: &Path,
@@ -84,8 +86,17 @@ impl Agents {
     ) -> Result<AgentsSendResult, String> {
         let options = params.options.unwrap_or_default();
         let worker = options.worker == Some(true);
-        if self.running.is_some() || (!worker && !self.workers.is_empty()) {
+        let chat = params.chat_id.unwrap_or_default();
+        let busy = if worker {
+            !self.running.is_empty()
+        } else {
+            !self.workers.is_empty() || self.running.values().any(|run| run.chat == chat)
+        };
+        if busy {
             return Err("The agent is still working. Stop it first with Escape or Agents: Stop.".into());
+        }
+        if self.running.len() >= MAX_CONCURRENT_CHATS as usize {
+            return Err(format!("Up to {MAX_CONCURRENT_CHATS} chats can run at once."));
         }
         if worker {
             if self.workers.len() >= 4 {
@@ -115,7 +126,6 @@ impl Agents {
         let home = params.account_id.as_deref().map(|id| account_home(config_dir, &settings.provider, id)).transpose()?;
         // Never resume a session created under a different approval policy.
         let profile = Profile { provider: settings.provider.clone(), home, approval: options.approval };
-        let chat = params.chat_id.unwrap_or_default();
         let turn = self.next_turn;
         self.next_turn += 1;
         let text = match file {
@@ -147,7 +157,7 @@ impl Agents {
                     if worker {
                         self.workers.insert(turn, handle);
                     } else {
-                        self.running = Some(Running { turn, chat, profile, handle, _images: files });
+                        self.running.insert(turn, Running { chat, profile, handle, _images: files });
                     }
                 }
             }
@@ -160,17 +170,26 @@ impl Agents {
         Ok(AgentsSendResult { turn, context: file.map(ActiveFile::label) })
     }
 
-    /// Stops the running turn; a new one can start at once.
+    /// Stops the requested process group. A new turn can start at once.
+    pub fn stop_turn(&mut self, turn: u32) {
+        if let Some(run) = self.running.remove(&turn) {
+            run.handle.stop();
+        } else if let Some(handle) = self.workers.remove(&turn) {
+            handle.stop();
+        }
+    }
+
+    /// Stops every chat and worker, including during server shutdown.
     pub fn stop(&mut self) {
         for handle in std::mem::take(&mut self.workers).into_values() {
             handle.stop();
         }
-        if let Some(running) = self.running.take() {
+        for running in std::mem::take(&mut self.running).into_values() {
             running.handle.stop();
         }
     }
 
-    /// Stops the running turn and forgets the session.
+    /// Stops all turns and forgets all sessions.
     pub fn new_chat(&mut self) {
         self.stop();
         self.sessions.clear();
@@ -181,7 +200,7 @@ impl Agents {
         let Output { turn, parsed } = output;
         match parsed {
             Parsed::Session(id) => {
-                if let Some(run) = self.running.as_ref().filter(|run| run.turn == turn && options::valid_id(&id)) {
+                if let Some(run) = self.running.get(&turn).filter(|_| options::valid_id(&id)) {
                     self.sessions.insert(run.chat, (run.profile.clone(), id));
                     // The UI numbers chats in creation order and keeps the most recent 32.
                     if self.sessions.len() > 32 {
@@ -193,9 +212,7 @@ impl Agents {
             Parsed::Event(event) => {
                 if matches!(event, AgentEvent::Done { .. }) {
                     self.workers.remove(&turn);
-                    if self.running.as_ref().is_some_and(|run| run.turn == turn) {
-                        self.running = None;
-                    }
+                    self.running.remove(&turn);
                 }
                 Some(AgentsEventParams { turn, event })
             }

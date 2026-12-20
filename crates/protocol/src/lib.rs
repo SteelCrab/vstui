@@ -67,6 +67,7 @@ methods! {
     "keybindings/file" => KeybindingsFile(Empty) -> SettingsFileResult;
     "keybindings/add" => KeybindingsAdd(KeybindingsAddParams) -> KeybindingsResult;
     "agents/send" => AgentsSend(AgentsSendParams) -> AgentsSendResult;
+    "agents/stopTurn" => AgentsStopTurn(AgentsStopTurnParams) -> Empty;
     "agents/stop" => AgentsStop(Empty) -> Empty;
     "agents/new" => AgentsNew(Empty) -> Empty;
     "remote/hosts" => RemoteHosts(Empty) -> RemoteHostsResult;
@@ -356,6 +357,12 @@ pub struct AgentsSendResult {
     pub context: Option<String>,
 }
 
+/// Stops only this turn. A turn that ended already has no effect.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
+pub struct AgentsStopTurnParams {
+    pub turn: u32,
+}
+
 #[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SubagentStatus {
@@ -408,7 +415,7 @@ pub enum AgentEvent {
         #[serde(rename = "resetsAt")]
         resets_at: Option<u32>,
     },
-    /// The turn ended. `stopped`: by `agents/stop` or `agents/new`.
+    /// The turn ended. `stopped`: by `agents/stopTurn`, `agents/stop` or `agents/new`.
     Done {
         ok: bool,
         stopped: bool,
@@ -590,12 +597,17 @@ pub struct InitializeParams {
     pub root: Option<String>,
 }
 
+/// Servers that support `agents/stopTurn` report their limit in `maxConcurrentChats`.
+/// Older servers allow one regular chat and only support global stop.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeResult {
     /// Absolute path of the workspace folder.
     pub root: String,
     pub server_version: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_chats: Option<u32>,
 }
 
 /// The value of a setting.
@@ -1451,6 +1463,16 @@ mod tests {
     fn unknown_method_is_an_error() {
         let line = r#"{"jsonrpc":"2.0","id":1,"method":"nope","params":{}}"#;
         assert!(serde_json::from_str::<Incoming>(line).is_err());
+    }
+
+    #[test]
+    fn stopping_one_turn_requires_an_explicit_id_and_support_from_the_server() -> Result<(), serde_json::Error> {
+        let old: InitializeResult = serde_json::from_str(r#"{"root":"/w","serverVersion":"0.1.2"}"#)?;
+        assert_eq!(old.max_concurrent_chats, None);
+        let request: Incoming = serde_json::from_str(r#"{"id":1,"method":"agents/stopTurn","params":{"turn":7}}"#)?;
+        assert!(matches!(request.request, Request::AgentsStopTurn(AgentsStopTurnParams { turn: 7 })));
+        assert!(serde_json::from_str::<Incoming>(r#"{"id":2,"method":"agents/stopTurn","params":{}}"#).is_err());
+        Ok(())
     }
 
     #[test]

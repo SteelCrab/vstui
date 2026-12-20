@@ -2,6 +2,7 @@
 import type { AgentsEventParams } from "./AgentsEventParams";
 import type { AgentsSendParams } from "./AgentsSendParams";
 import type { AgentsSendResult } from "./AgentsSendResult";
+import type { AgentsStopTurnParams } from "./AgentsStopTurnParams";
 import type { BufferEditParams } from "./BufferEditParams";
 import type { BufferRef } from "./BufferRef";
 import type { BufferRevealParams } from "./BufferRevealParams";
@@ -174,6 +175,7 @@ export interface Methods {
   "keybindings/file": { params: Empty; result: SettingsFileResult };
   "keybindings/add": { params: KeybindingsAddParams; result: KeybindingsResult };
   "agents/send": { params: AgentsSendParams; result: AgentsSendResult };
+  "agents/stopTurn": { params: AgentsStopTurnParams; result: Empty };
   "agents/stop": { params: Empty; result: Empty };
   "agents/new": { params: Empty; result: Empty };
   "remote/hosts": { params: Empty; result: RemoteHostsResult };

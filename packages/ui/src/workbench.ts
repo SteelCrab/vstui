@@ -34,7 +34,7 @@ import { DetailSidebar } from "./detail-sidebar"
 import { UsageDetails } from "./usage-details"
 import { setWorkspaceFont, workspaceFonts } from "./workspace-graphic"
 import { parseAppearance } from "./workspace-layout"
-import { pickMenu } from "./menu-host"
+import { pickMenu, type Item as MenuItem } from "./menu-host"
 import { WorkspaceSettings } from "./workspace-settings"
 import { ArcadeView } from "./arcade/view"
 import { activeUsage, providerName as usageProviderName, showAccounts, signInCommand } from "./accounts-ui"
@@ -57,7 +57,7 @@ import { AgentTeam, teamPlan } from "./agent-team"
 import { chatContext, restoreChatContext } from "./chat-context"
 import { ChatVoice } from "./chat-voice"
 import { committedKey, inputSourceKey, switchInputSource } from "./input-source"
-import { approvalMenu, confirmAgentOptions, customModel, modelChoices } from "./model-options"
+import { approvalMenu, confirmAgentOptions, customModel, modelChoices, savedAgentOptions } from "./model-options"
 import { ComposerMenu } from "./composer-menu"
 import { ModelPicker } from "./model-picker"
 import { ChatHistory } from "./chat-history"
@@ -66,7 +66,7 @@ import { isChatTitle } from "./chat-title"
 import { ChatLayout } from "./chat-layout"
 import { ChatPanes } from "./chat-panes"
 import type { SavedLayout } from "./saved-layouts"
-import { MAX_PANES, dropTab, parentSplit, resizeSplit, splitTabs, type SplitDirection } from "./split-tree"
+import { dropTab, parentSplit, resizeSplit, type SplitDirection } from "./split-tree"
 import { Chat, Conversations, ProjectHeader, UsageBar, WorkspaceNav, type WorkspaceAction } from "./agent-workspace"
 import { isChatNewline } from "./line-input"
 import {
@@ -184,6 +184,9 @@ export type WorkbenchOptions = {
   onQuit: () => void
   updates?: { setAutomatic(enabled: boolean): void; runNow(): void }
   projectChats?: Map<string, Conversations>
+  maxConcurrentChats?: number
+  /** Only the local launcher provides this path. Never take it from the remote server. */
+  remoteConfigDir?: string
   onboarding?: Onboarding
   skillEnv?: SkillEnvironment
   initialChatId?: string
@@ -250,6 +253,13 @@ type Asking =
 
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
+
+function splitDirections() {
+  return [
+    ["left", "←  " + t("Left")], ["right", "→  " + t("Right")],
+    ["up", "↑  " + t("Up")], ["down", "↓  " + t("Down")],
+  ] as const
+}
 
 type Focus = "editor" | "chat" | "git" | "sidebar" | "find" | "panel" | "breadcrumbs"
 
@@ -347,6 +357,7 @@ export class Workbench {
   private readonly sessions: Conversations
   private readonly reusedChats: boolean
   private chatHistory?: ChatHistory
+  private openedChatStorage = false
   private projects?: Projects
   private project?: Project
   private accounts?: ProviderAccounts
@@ -378,7 +389,7 @@ export class Workbench {
   private usageReader: ModelUsageReader | null = null
   private team?: AgentTeam
   private reviewingQueue?: Chat
-  private turnInterrupted = false
+  private readonly interrupted = new WeakSet<Chat>()
   private compacting?: { turn: number; text: string; failed: boolean }
   private generating: { turn: number; slot: IconSlot | "theme"; text: string } | null = null
   private readonly generated = new WeakMap<Chat, GeneratedDesign>()
@@ -566,6 +577,7 @@ export class Workbench {
     const history = !this.remote ? options.projectChats?.get(root) : undefined
     this.reusedChats = !!history
     this.sessions = history ?? new Conversations()
+    this.sessions.maxConcurrentChats = Math.min(8, Math.max(1, options.maxConcurrentChats ?? 1))
     if (!this.remote) this.sessions.onboarding = options.onboarding ?? new Onboarding()
     this.layout = new ChatLayout(this.sessions, (message, error) => {
       this.flash(message, error)
@@ -711,17 +723,17 @@ export class Workbench {
     this.panes.onMouseDown = () => this.workspaceMarkdown.focusSide(true)
     this.chatTabs = new ChatTabs(renderer, workspaceClick, this.icons.images)
     this.chatTabs.dragTab = (tab, x, y, commit) => {
-      const pane = this.panes.dropTarget(tab.layoutId, x, y, commit)
+      const pane = tab.tab === this.agentsModel.workspaceTab
+        ? this.panes.dropTarget(tab.layoutId, x, y, commit) : undefined
       if (!commit) return
       const other = this.chatTabs.tabAt(x, y)
       click(async () => {
         const tabs = this.sessions.chats
         if (!tabs.includes(tab)) return
         if (other && other !== tab && tabs.includes(other)) {
-          const index = tabs.indexOf(other)
-          tabs.splice(tabs.indexOf(tab), 1)
-          tabs.splice(index, 0, tab)
-        } else if (pane && pane.tab !== tab.layoutId) {
+          this.sessions.moveTab(tab, other)
+        } else if (pane && pane.tab !== tab.layoutId &&
+            tabs.some(target => target.layoutId === pane.tab && target.workspaceTab === tab.tab)) {
           const tree = dropTab(this.layout.tree, tab.layoutId, pane.tab, pane.direction)
           if (tree === this.layout.tree) return
           this.layout.tree = tree
@@ -1067,7 +1079,7 @@ export class Workbench {
       },
       action: id => click(async () => this.shellAction(id)),
     })
-    this.workspaceTerminal.sessionStrip = () => this.shellGroup.actions()
+    this.workspaceTerminal.sessionStrip = () => this.shellActions()
     const contentTitle = this.term.content
     this.workspaceTerminal.tabs = [{
       id: "terminal", get title() { return contentTitle.title }, badge: () => 0,
@@ -1239,6 +1251,7 @@ export class Workbench {
         delete message.options.confirmed
       }
     }
+    this.layout.track(this.detailsOpen, this.focus === "git" || this.focus === "chat" ? this.focus : undefined)
     this.layout.flush()
     try {
       this.chatHistory?.track(this.sessions)
@@ -1247,7 +1260,7 @@ export class Workbench {
       this.flash(errorText(error), true)
     }
     for (const chat of this.sessions.chats) {
-      if (chat.terminal) chat.terminal = {}
+      if (chat.terminal) delete chat.terminal.id
       chat.shells.list.length = 0
       chat.shells.active = 0
       chat.shellsVisible = false
@@ -1255,8 +1268,9 @@ export class Workbench {
     this.destroyed = true
     clearTimeout(this.quotaExpiry)
     this.voice.dispose()
-    const running = this.sessions.running
-    if (running?.running) running.apply(running.running.turn, { type: "done", ok: false, stopped: true })
+    for (const chat of this.sessions.chats) {
+      if (chat.running) chat.apply(chat.running.turn, { type: "done", ok: false, stopped: true })
+    }
     this.lang.actions.dispose()
     this.docSymbols.dispose()
     this.foldingSource.dispose()
@@ -2220,14 +2234,14 @@ export class Workbench {
       owner.shells.remove(id)
       if (!owner.shells.current()) owner.shellsVisible = false
     }
-    if (owner === this.agentsModel && this.terminalFromChat) {
+    if (owner?.workspaceTab === this.agentsModel.workspaceTab && this.terminalFromChat) {
       const next = this.shellGroup.current()
       if (next) this.term.select(next.id)
       else this.hidePanel()
     }
     const tab = this.sessions.chats.find(chat => chat.terminal?.id === id)
     if (tab) {
-      if (tab.shells.current()) {
+      if (!tab.terminal?.owner && tab.shells.current()) {
         // The explicit pane ended, but its other shells still need an owner.
         tab.terminal = undefined
         tab.customTitle = undefined
@@ -2270,7 +2284,7 @@ export class Workbench {
   private async toggleTerminal(): Promise<void> {
     if (this.atHome) {
       if (this.agentsModel.shellsVisible) return this.hideShell()
-      return this.shellGroup.current() ? this.focusShell() : this.newTerminal()
+      return this.shellGroup.current() ? this.focusShell() : this.newTerminal(this.agentsModel.workspaceTab.restoredIndex)
     }
     if (this.terminalFocused()) return this.hidePanel()
     const entry = this.term.model.current()
@@ -2280,42 +2294,67 @@ export class Workbench {
   }
 
   /** Terminal: Create New Terminal. */
-  private async newTerminal(): Promise<void> {
-    const fromChat = this.atHome
-    this.term.guessWidth(fromChat ? this.workspaceHeader.width : this.editor.width)
+  private async newTerminal(restore?: number): Promise<void> {
+    const owner = this.atHome ? this.agentsModel.workspaceTab : undefined
+    this.term.guessWidth(owner ? this.workspaceHeader.width : this.editor.width)
     const entry = await this.term.create()
-    if (fromChat) {
-      this.shellGroup.attach(entry)
-      return this.focusShell()
+    if (!owner) return this.showPanel("terminal")
+    if (restore !== undefined) {
+      const label = owner.removeRestoredShell(restore)
+      if (label) this.term.rename(label, entry.id)
     }
-    this.showPanel("terminal")
+    owner.shells.attach(entry)
+    if (owner === this.agentsModel.workspaceTab) this.focusShell()
+  }
+
+  private shellActions() {
+    const { shells, restoredShells, restoredIndex } = this.agentsModel.workspaceTab
+    const actions = shells.actions()
+    for (const [index, name] of restoredShells.entries()) {
+      actions.push({
+        id: "restore:" + index, label: (actions.length + 1) + ": " + name + " ↵",
+        active: !shells.current() && index === restoredIndex,
+      })
+    }
+    return actions
   }
 
   private async shellAction(id: string): Promise<void> {
     if (id === "new") return this.newTerminal()
-    if (!this.shellGroup.current()) return
+    const slot = /^(close:)?restore:(\d+)$/.exec(id)
+    if (slot) {
+      const index = Number(slot[2])
+      const owner = this.agentsModel.workspaceTab
+      if (owner.restoredShells[index] === undefined) return
+      if (!slot[1]) return this.newTerminal(index)
+      owner.removeRestoredShell(index)
+      return
+    }
     if (id.startsWith("close:")) {
       const entry = this.shellGroup.find(Number(id.slice(6)))
       if (entry) this.confirmCloseShell(entry.id)
       return
     }
-    this.focusShell()
-    if (id === "next" || id === "previous" || id === "rename" || id === "kill") return this.onTerminal(id)
+    if (id === "next" || id === "previous" || id === "rename" || id === "kill") {
+      if (!this.shellGroup.current()) return
+      this.focusShell()
+      return this.onTerminal(id)
+    }
     if (id === "list") {
       const current = this.shellGroup.current()
-      const actions = this.shellGroup.actions()
-      if (actions.length > 1) actions.push(
+      const actions = this.shellActions()
+      if (this.shellGroup.list.length > 1) actions.push(
         { id: "next", label: t("Focus Next Terminal"), active: false },
         { id: "previous", label: t("Focus Previous Terminal"), active: false })
-      actions.push({ id: "new", label: t("Create New Terminal"), active: false },
-        { id: "rename", label: t("Rename the terminal"), active: false },
+      actions.push({ id: "new", label: t("Create New Terminal"), active: false })
+      if (current) actions.push({ id: "rename", label: t("Rename the terminal"), active: false },
         { id: "kill", label: t("Kill the Active Terminal Instance"), active: false })
       const items = actions.map((action, i) => choice(String(i), action.label, action.active ? "✓" : ""))
       return this.showPick(t("Terminal"), items, async index => {
         const item = actions[index]
         if ((item?.id === "rename" || item?.id === "kill") && current !== this.shellGroup.current()) return
         if (item) await this.shellAction(item.id)
-      }, { header: true, selected: this.shellGroup.active })
+      }, { header: true, selected: current ? this.shellGroup.active : this.agentsModel.workspaceTab.restoredIndex })
     }
     const entry = this.shellGroup.find(Number(id))
     if (!entry) return
@@ -2935,8 +2974,8 @@ export class Workbench {
 
   private focusChat(): void {
     if (this.agentsModel.terminal) {
-      const chat = this.sessions.chats.find(tab => !tab.terminal)
-      if (chat) return this.activateChat(chat)
+      const chat = this.sessions.members(this.agentsModel).find(tab => tab.layoutId === this.agentsModel.workspaceTab.selectedId)
+      if (chat && !chat.terminal) return this.activateChat(chat)
       this.startChat(this.agentsModel.providerId, true)
     }
     this.focus = "chat"
@@ -3047,15 +3086,31 @@ export class Workbench {
   private restoreLayout(layout: SavedLayout, onStartup = false): void {
     this.sessions.restore(layout.tabs, layout.active,
       id => id === "codex" || id === "claude" ? this.accounts?.active(id) : undefined)
-    this.layout.tree = layout.tree
+    this.layout.restore(layout)
     this.detailsOpen = layout.details
     this.detailsFocused = false
     if (!onStartup || this.atHome) this.focus = layout.view
   }
 
-  private splitChat(direction: SplitDirection | "auto" = "auto"): void {
+  private splitChat(direction: SplitDirection | "auto" = "auto", newProvider?: string): void {
     this.focus = "chat"
-    this.layout.divide(direction, () => this.startChat(this.agentsModel.providerId, true, true))
+    this.layout.divide(direction, () => {
+      const { terminal } = this.agentsModel
+      const providerId = newProvider ?? this.agentsModel.providerId
+      if (terminal && !terminal.owner) return this.startChat(providerId, true, true)
+      const account = providerId === "codex" || providerId === "claude" ? this.accounts?.active(providerId) : undefined
+      this.sessions.addAgent(providerId, account)
+    }, newProvider !== undefined)
+  }
+
+  private chooseAgentSplit(provider: string): void {
+    const target = this.agentsModel
+    const directions = splitDirections()
+    const items = directions.map(([, label], index) => choice(String(index), label))
+    this.showPick(t("Split Chat"), items, async index => {
+      const direction = directions[index]?.[0]
+      if (direction && target === this.agentsModel) this.splitChat(direction, provider)
+    }, { header: true, selected: 1 })
   }
 
   /** Move the shell opened from + into the tree without restarting its process. */
@@ -3068,8 +3123,8 @@ export class Workbench {
     const existing = this.sessions.chats.find(tab => tab.terminal?.id === id)
     if (existing) this.activateChat(existing)
     else {
-      this.startChat(this.agentsModel.providerId, true)
-      this.agentsModel.terminal = { id }
+      this.sessions.addTerminalPane(id)
+      this.layout.started(owner)
       const entry = this.term.model.find(id)
       if (entry && entry.name !== entry.ownName && isChatTitle(entry.name)) this.agentsModel.customTitle = entry.name
     }
@@ -3080,14 +3135,11 @@ export class Workbench {
   }
 
   private async splitTerminal(direction: SplitDirection | "auto" = "auto"): Promise<void> {
-    if (splitTabs(this.layout.tree).length >= MAX_PANES) return
+    if (!this.layout.canDivide) return
     this.dockTerminal()
     const entry = await this.term.create()
     try {
-      this.layout.divide(direction, () => {
-        this.startChat(this.agentsModel.providerId, true, true)
-        this.agentsModel.terminal = { id: entry.id }
-      }, true)
+      this.layout.divide(direction, () => this.sessions.addTerminalPane(entry.id), true)
       this.focus = "chat"
     } catch (error) {
       await this.term.close(entry.id)
@@ -3099,14 +3151,10 @@ export class Workbench {
     const shell = this.terminalFromChat || !!this.agentsModel.terminal
     const moving = this.layout.split && !terminalOnly && !this.terminalFromChat
     const terminal = terminalOnly || (!moving && shell)
-    const space = splitTabs(this.layout.tree).length < MAX_PANES
+    const space = this.layout.canDivide
     const items: [string, () => void | Promise<void>][] = []
     if (terminal && space) {
-      const directions = [
-        ["left", "←  " + t("Left")], ["right", "→  " + t("Right")],
-        ["up", "↑  " + t("Up")], ["down", "↓  " + t("Down")],
-      ] as const
-      for (const [direction, title] of directions) items.push([title, () => this.splitTerminal(direction)])
+      for (const [direction, title] of splitDirections()) items.push([title, () => this.splitTerminal(direction)])
     }
     if (!terminalOnly && space) {
       items.push([terminal ? t("New Chat") : t("Add Pane"), () => {
@@ -3137,8 +3185,30 @@ export class Workbench {
     }, { header: true, selected: terminal && space ? 1 : 0 })
   }
 
-  private closeChat(): void {
+  private closeChat(scope: "tab" | "agent" | "pane" = "tab"): void {
     const chat = this.agentsModel
+    const members = this.sessions.members(chat)
+    const panes = this.sessions.terminalPanes(chat)
+    if (scope === "tab" && (members.length > 1 || panes.length || chat.shells.current() || chat.workspaceTab.restoredShells.length)) {
+      const busy = () => members.some(agent => agent.running || agent.question)
+      if (busy()) return this.flash(t("Wait for the agent to finish."), false)
+      const title = members.length > 1 ? t("Close this tab and all its agents and terminals?") : t("Close this tab and its terminals?")
+      this.showPick(title, [choice("0", t("Cancel")), choice("1", t("Close tab"), members[0]!.sidebarTitle())], async index => {
+        if (index !== 1 || this.agentsModel !== chat || busy()) return
+        if (this.voice.chat && members.includes(this.voice.chat)) this.voice.cancel()
+        const ids = chat.shells.list.map(entry => entry.id)
+        for (const pane of panes) {
+          if (pane.terminal?.id !== undefined) ids.push(pane.terminal.id)
+          else this.layout.close(pane)
+        }
+        if (chat.terminal?.id !== undefined && !chat.terminal.owner) ids.push(chat.terminal.id)
+        await Promise.all(ids.map(id => this.term.close(id)))
+        for (const agent of members) if (agent !== chat) this.layout.close(agent)
+        if (members.includes(chat)) this.layout.close(chat)
+        this.focus = "chat"
+      }, { holdQueue: chat })
+      return
+    }
     if (chat.running) return this.flash(t("Wait for the agent to finish."), false)
     const close = () => {
       if (this.voice.chat === chat) this.voice.cancel()
@@ -3146,16 +3216,6 @@ export class Workbench {
       this.focus = "chat"
     }
     const id = chat.terminal?.id
-    if (chat.shells.current()) {
-      const title = t("Close this tab and its terminals?")
-      this.showPick(title, [choice("0", t("Cancel")), choice("1", t("Close tab"), chat.sidebarTitle())], async index => {
-        if (index !== 1 || chat.running || !this.sessions.chats.includes(chat)) return
-        await Promise.all([...chat.shells.list].map(entry => this.term.close(entry.id)))
-        if (id !== undefined && this.term.model.find(id)) return this.term.close(id)
-        close()
-      }, { holdQueue: chat })
-      return
-    }
     if (id !== undefined && this.term.model.find(id)) return this.confirmCloseShell(id)
     if (!chat.entries.length && !chat.hasDraft) return close()
     this.showPick(t("Close this chat and discard its draft?"), [choice("0", t("Cancel")), choice("1", t("Close tab"))], async index => {
@@ -3164,18 +3224,49 @@ export class Workbench {
   }
 
   private tabMenu(): void {
-    const items: [WorkspaceAction, string][] = [
-      ["new", t("New Chat")], ["chats", t("Chats")],
-      ["splitMenu", "◫  " + t("Split Chat") + "…"],
-      ["nextChat", t("Next Tab")],
-      ["previousChat", t("Previous Tab")],
-      ["renameChat", this.agentsModel.terminal ? t("Rename the terminal") : t("Rename Chat")],
-      ["closeChat", t("Close tab")],
-    ]
-    if (this.layout.split) items.splice(3, 0, ["unsplit", t("Single View")])
-    this.showPick(t("Tabs"), items.map(([, title], i) => choice(String(i), title)), async i => {
-      const item = items[i]
-      if (item) await this.workspaceAction(item[0])
+    const current = this.agentsModel
+    const agents = this.sessions.members(current).filter(chat => !chat.terminal)
+    const items: MenuItem[] = []
+    const add = (label: string, run: MenuItem["run"], detail?: string) => {
+      items.push({ label, detail, run })
+    }
+    add(t("New Chat"), () => this.workspaceAction("new"), "Ctrl+N")
+    add(">_  " + t("Terminal"), () => this.toggleTerminal(), "Ctrl+`")
+    if (agents.length && this.layout.canDivide) add("+ " + t("Add Agent"), () => this.workspaceAction("addAgent"))
+    add("◫  " + t("Split Chat") + "…", () => this.splitMenu())
+    add(t("Markdown"), () => this.workspaceAction("markdown"))
+    const start = items.length
+    for (const agent of agents) {
+      const status = agent.question ? "? " : agent.running ? "● " : agent === current ? "✓ " : ""
+      add(status + agent.provider + " · " + agent.sidebarTitle(), () => this.activateChat(agent))
+      const group = agent.latestGroup
+      if (group) for (const worker of group.jobs) {
+        add("    " + worker.symbol + " " + worker.title, () => this.workspaceAction({ chat: agent, group, worker }))
+      }
+    }
+    const shells = this.shellActions()
+    for (const shell of shells) {
+      add(">_ " + shell.label, () => this.shellAction(shell.id), shell.active && this.terminalFromChat ? t("Active") : "")
+    }
+    for (const [i, pane] of this.sessions.terminalPanes(current).entries()) {
+      const id = pane.terminal?.id
+      const name = id === undefined ? pane.title() : this.term.model.find(id)?.name ?? pane.title()
+      add(">_ " + (shells.length + i + 1) + ": " + name, () => {
+        if (this.sessions.chats.includes(pane)) this.activateChat(pane)
+      }, pane === current ? t("Active") : "◫")
+    }
+    const count = items.length - start
+    if (agents.length > 1 && !current.terminal) add(t("Close Agent"), () => this.closeChat("agent"), current.provider)
+    if (current.shells.current()) add(t("Create New Terminal"), () => this.newTerminal())
+    add(t("Next Tab"), () => this.workspaceAction("nextChat"), "Ctrl+PageDown")
+    add(t("Previous Tab"), () => this.workspaceAction("previousChat"), "Ctrl+PageUp")
+    add(t("Chats"), () => this.workspaceAction("chats"), "Ctrl+R")
+    add(current.terminal ? t("Rename the terminal") : t("Rename Chat"), () => this.workspaceAction("renameChat"))
+    add(t("Close tab"), () => this.closeChat())
+    const rows = items.map(({ label, detail }, i) => choice(String(i), label, detail))
+    const title = t("Tabs") + (count ? " · " + count : "")
+    this.showPick(title, rows, async i => {
+      if (current === this.agentsModel) await items[i]?.run()
     }, { header: true })
   }
 
@@ -3597,12 +3688,6 @@ export class Workbench {
       }
       case "terminal":
         return this.toggleTerminal()
-      case "addTab":
-        return this.showPick(t("Open"), [choice("0", t("New Chat")), choice("1", t("Terminal")), choice("2", t("Markdown"))], async index => {
-          if (index === 0) return this.workspaceAction("new")
-          if (index === 2) return this.workspaceAction("markdown")
-          if (index === 1) return this.newTerminal()
-        }, { header: true })
       case "tabs":
         return this.tabMenu()
       case "layouts":
@@ -3618,9 +3703,10 @@ export class Workbench {
         return this.closeChat()
       case "nextChat":
       case "previousChat": {
-        const tabs = this.sessions.chats.filter(chat => !chat.terminal)
+        const groups = this.sessions.tabs
+        const tabs = groups.length === 1 ? this.sessions.members(groups[0]!) : groups
         if (!tabs.length) return
-        const index = tabs.indexOf(this.agentsModel)
+        const index = tabs.findIndex(tab => tab.layoutId === this.agentsModel.workspaceTab.selectedId)
         const next = action === "nextChat" ? index + 1 : Math.max(0, index) - 1
         return this.activateChat(tabs[(next + tabs.length) % tabs.length]!)
       }
@@ -3663,6 +3749,7 @@ export class Workbench {
         items.push(["details", this.detailsOpen ? t("Hide Sidebar") : t("Show Sidebar"), "Ctrl+B"])
         if (this.details.visible && this.appearance.showMachines) items.push(["machines", t("Machines"), ""])
         if (!this.agentsModel.terminal) {
+          if (this.layout.canDivide) items.push(["addAgent", t("Add Agent"), ""])
           if (this.focus === "chat" && !this.agentsModel.input.empty) {
             items.push(["deleteChatLine", t("Delete Current Line"), keyLabelOf(this.bindings, "vstui.chat.deleteLine") ?? ""])
           }
@@ -3820,19 +3907,25 @@ export class Workbench {
         this.startChat(this.agentsModel.providerId, true)
         this.focus = "chat"
         return
+      case "addAgent":
       case "provider": {
+        const adding = action === "addAgent"
+        const current = this.agentsModel
+        const detail = adding ? t("Split Chat") : current.terminal ? t("New Chat") : undefined
         const ids = this.sessions.providers()
         const items: PickerItem[] = ids.map((id, i) => ({
-          ...choice(String(i), this.sessions.name(id), this.agentsModel.terminal ? t("New Chat") : id === this.agentsModel.providerId ? t("Active") : ""),
+          ...choice(String(i), this.sessions.name(id), detail ?? (id === current.providerId ? t("Active") : "")),
           agentIcon: id,
         }))
-        if (this.accounts) items.push({ ...choice(String(ids.length), t("Provider Accounts")), agentIcon: "accounts" })
-        return this.showPick(t("Agents"), items, async (i) => {
+        if (this.accounts && !adding) items.push({ ...choice(String(ids.length), t("Provider Accounts")), agentIcon: "accounts" })
+        return this.showPick(adding ? t("Add Agent") : t("Agents"), items, async (i) => {
+          if (current !== this.agentsModel) return
           const id = ids[i]
+          if (id && adding) return this.chooseAgentSplit(id)
           if (id) this.selectChatProvider(id)
           if (!id && this.accounts) return this.openAccounts()
           this.focus = "chat"
-        }, { selected: ids.findIndex(id => id === this.agentsModel.providerId) })
+        }, { selected: ids.findIndex(id => id === current.providerId) })
       }
       case "renameShell":
         return this.onTerminal("rename")
@@ -3931,8 +4024,14 @@ export class Workbench {
   }
 
   private async stopAgentGroup(): Promise<void> {
-    this.turnInterrupted = true
-    this.pauseQueues()
+    const chat = this.agentsModel
+    if (!chat.running) return
+    this.interrupted.add(chat)
+    if (chat.queue.count) chat.queue.paused = true
+    if (!this.team && this.sessions.maxConcurrentChats > 1) {
+      await this.rpc.call("agents/stopTurn", { turn: chat.running.turn })
+      return
+    }
     this.team?.cancel()
     await this.rpc.call("agents/stop", {})
   }
@@ -4022,22 +4121,26 @@ export class Workbench {
   }
 
   private async sendNextQueued(): Promise<void> {
-    if (this.destroyed || this.sessions.running || this.team || this.remoteModel.disconnected) return
-    const chat = nextQueuedChat(this.sessions.chats, this.reviewingQueue)
-    const message = chat?.queue.next
-    if (!chat || !message) return
-    const { approval, confirmed } = message.options
-    if ((message.provider === "opencode" || approval === "full" || approval === "ask") && !confirmed) {
-      chat.queue.paused = true
-      return this.flash(t("Queue paused") + " · " + t("Approval"), false)
-    }
-    try {
-      await this.startRequest(chat, message)
-      chat.queue.remove(message)
-    } catch (error) {
-      delete message.options.confirmed
-      this.pauseQueues()
-      this.flash(t("Queue paused") + " · " + errorText(error), true)
+    if (this.destroyed || this.remoteModel.disconnected) return
+    while (!this.team) {
+      const chat = nextQueuedChat(this.sessions.chats, this.reviewingQueue)
+      const message = chat?.queue.next
+      if (!chat || !message || this.sessions.busy(chat)) return
+      const { approval, confirmed } = message.options
+      if ((message.provider === "opencode" || approval === "full" || approval === "ask") && !confirmed) {
+        chat.queue.paused = true
+        this.flash(t("Queue paused") + " · " + t("Approval"), false)
+        continue
+      }
+      try {
+        if (this.sessions.running && teamPlan(message.prompt)) return
+        await this.startRequest(chat, message)
+        chat.queue.remove(message)
+      } catch (error) {
+        delete message.options.confirmed
+        chat.queue.paused = true
+        this.flash(t("Queue paused") + " · " + errorText(error), true)
+      }
     }
   }
 
@@ -4066,7 +4169,7 @@ export class Workbench {
     if (slot && chat.planning) return this.flash(t("Exit plan mode first with /plan off."), false)
     const question = chat.question
     if (question && slot) return this.flash(t("Choose an answer"), false)
-    if (question && this.sessions.running && !chat.queue.editing) return this.flash(t("Wait for the agent to finish."), false)
+    if (question && this.sessions.busy(chat) && !chat.queue.editing) return this.flash(t("Wait for the agent to finish."), false)
     if (slot && chat.queue.count) return this.flash(t("Finish or remove queued messages first."), false)
     const plan = slot ? undefined : teamPlan(prompt)
     if (plan) {
@@ -4094,11 +4197,12 @@ export class Workbench {
         bufferId: slot || answer || !chatContext(chat).includeFile || this.settingsModel.state?.effective["agents.includeActiveFile"] === false
           ? null : chat.queue.editing ? chat.queue.editing.bufferId : this.activeTab()?.bufferId ?? null,
       }
-      if (!slot && (chat.queue.editing || (!question && (this.sessions.running || chat.queue.count)))) {
+      const busy = this.sessions.busy(chat) || !!this.team || (!!plan && !!this.sessions.running)
+      if (!slot && (chat.queue.editing || (!question && (busy || chat.queue.count)))) {
         chat.queue.submit(chat, request, ++this.sessions.messageOrder)
         return this.sendNextQueued()
       }
-      if (question && this.sessions.running) return this.flash(t("Wait for the agent to finish."), false)
+      if (question && busy) return this.flash(t("Wait for the agent to finish."), false)
       await this.startRequest(chat, request, slot)
       if (question) chat.question = undefined
       if (!slot && !answer) {
@@ -4118,7 +4222,7 @@ export class Workbench {
       throw new Error(t("{0} not found", chat.provider) + " · " + t("New Chat") + " (Ctrl+N)")
     }
     if (accountId) this.accounts!.directory(accountId)
-    this.turnInterrupted = false
+    this.interrupted.delete(chat)
     const plan = slot ? undefined : teamPlan(prompt)
     if (plan) {
       const team = new AgentTeam(this.rpc, chat, plan, options)
@@ -4190,15 +4294,17 @@ export class Workbench {
         if (!this.sessions.running) {
           this.stopAgentsTimer()
           this.refreshUsage()
-          if (team.completedWithoutCoordinator && !this.turnInterrupted) await this.sendNextQueued()
-          else this.pauseQueues()
+          if ((!team.completedWithoutCoordinator || this.interrupted.has(team.chat)) && team.chat.queue.count) {
+            team.chat.queue.paused = true
+          }
         }
+        await this.sendNextQueued()
       }
       return
     }
     const chat = this.sessions.chats.find((candidate) => candidate.running?.turn === params.turn)
     if (!chat) return
-    if (params.event.type === "error") this.turnInterrupted = true
+    if (params.event.type === "error") this.interrupted.add(chat)
     const compact = this.compacting
     if (compact?.turn === params.turn) {
       const event = params.event
@@ -4214,7 +4320,7 @@ export class Workbench {
           const text = clean(compact.text).trim()
           if (text) this.sessions.continueFromSummary(chat, text)
           else {
-            this.turnInterrupted = true
+            this.interrupted.add(chat)
             chat.apply(params.turn, { type: "error", message: t("The agent returned an empty summary.") })
           }
         }
@@ -4247,7 +4353,7 @@ export class Workbench {
               this.previewDesign(chat)
             }
           } catch {
-            this.turnInterrupted = true
+            this.interrupted.add(chat)
             this.generated.delete(chat)
             chat.apply(params.turn, { type: "error", message: slot === "theme" ? t("The agent returned an invalid theme.") : t("The agent returned an invalid icon.") })
           }
@@ -4260,12 +4366,12 @@ export class Workbench {
       this.scheduleScm()
       this.refreshUsage()
       const event = params.event
-      if (event.type === "done" && event.ok && !event.stopped && !this.turnInterrupted) {
+      if (event.type === "done" && event.ok && !event.stopped && !this.interrupted.has(chat)) {
         if (request?.turn !== params.turn && compact?.turn !== params.turn) {
           chat.question = finishQuestion(chat.entries)
         }
-        await this.sendNextQueued()
-      } else this.pauseQueues()
+      } else if (chat.queue.count) chat.queue.paused = true
+      await this.sendNextQueued()
     }
   }
 
@@ -4607,13 +4713,21 @@ export class Workbench {
       }
       this.accounts = new ProviderAccounts(path)
       this.usageReader = new ModelUsageReader(path)
+    }
+    const path = this.remote
+      ? this.options.remoteConfigDir && join(this.options.remoteConfigDir, "settings.json")
+      : state.user?.path
+    if (path && !this.openedChatStorage) {
+      this.openedChatStorage = true
+      const project = this.remote ?? this.root
+      let restored = this.reusedChats
       try {
-        const history = new ChatHistory(path, this.root, error => {
+        const history = new ChatHistory(path, project, error => {
           if (this.destroyed) return
           this.flash(error.message, true)
           this.sync()
         })
-        if (!this.reusedChats) history.restore(this.sessions)
+        if (!this.reusedChats) restored = history.restore(this.sessions)
         this.chatHistory = history
         this.layout.single()
       } catch (e) {
@@ -4621,7 +4735,7 @@ export class Workbench {
       }
       for (const chat of this.sessions.chats) {
         if (this.reusedChats && !chat.terminal) {
-          chat.options = {}
+          chat.options = savedAgentOptions(chat.providerId, chat.options)
           chat.contextUsage = undefined
           restoreChatContext(chat)
         }
@@ -4629,13 +4743,13 @@ export class Workbench {
         if (last && last.kind !== "note") chat.entries.push({ kind: "note", text: t("Reopened project. The agent starts a new session.") })
       }
       try {
-        if (!this.reusedChats && !this.agentsModel.terminal && !this.agentsModel.hasContent) this.startChat()
-        this.accountsChanged()
+        if (!restored && !this.agentsModel.terminal && !this.agentsModel.hasContent) this.startChat()
+        if (this.accounts) this.accountsChanged()
       } catch (e) {
         this.flash(errorText(e), true)
       }
       try {
-        const saved = this.layout.open(path, this.root)
+        const saved = this.layout.open(path, project)
         if (saved) this.restoreLayout(saved, true)
       } catch (e) {
         this.flash(errorText(e), true)
@@ -4853,7 +4967,10 @@ export class Workbench {
       case "save":
         return this.save()
       case "closeTab":
-        if (this.focus === "chat") return this.closeChat()
+        if (this.focus === "chat") {
+          const chat = this.agentsModel
+          return this.closeChat(chat.terminal?.owner ? "pane" : this.sessions.members(chat).length > 1 ? "agent" : "tab")
+        }
         return this.closeTab(confirm)
       case "quit":
         return this.quit(confirm)
@@ -5924,16 +6041,14 @@ export class Workbench {
       this.terminalFromChat = false
       if (this.panel.active()?.id === "terminal") this.panelOpen = false
     }
-    const hasShell = !!this.shellGroup.current()
-    const canStartShell = !this.agentsModel.terminal && this.renderer.height >= 24
-    const strip = (this.focus === "chat" || shellFocus) && (hasShell || canStartShell)
-    const shell = strip && hasShell && this.agentsModel.shellsVisible
+    const hasShells = !!this.shellGroup.current() || this.agentsModel.workspaceTab.restoredShells.length > 0
+    const strip = (this.focus === "chat" || shellFocus) && hasShells
+    const shell = strip && this.agentsModel.shellsVisible && !!this.shellGroup.current()
     this.workspaceTerminal.visible = strip
     this.status.message = this.voice.chat ? { text: this.voice.label, error: false } : this.message ?? (!home && tab?.problem ? { text: tab.problem, error: false } : null)
     this.status.visible = (this.focus !== "chat" && !shell) || !!this.status.message || !!this.remote || this.trust.restricted || this.debug.debugging
     this.workspace.visible = home
     if (!this.workspace.visible) this.panes.releaseTerminals()
-    this.chatTabs.terminal = shell ? "active" : this.shellGroup.current() ? "hidden" : "ready"
     this.workspaceNav.visible = home || review
     this.workspaceHeader.visible = this.projectHeader.visible = this.usageBar.visible = home || review
     const document = this.workspaceMarkdown

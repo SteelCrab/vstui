@@ -1,4 +1,7 @@
 {
+	"Add Agent": "エージェントを追加",
+	"Close Agent": "エージェントを閉じる",
+	"Close this tab and all its agents and terminals?": "このタブとすべてのエージェントおよびターミナルを閉じますか？",
 	"Enter a goal or separate tasks with |.": "目標を入力するか、タスクを | で区切ってください。",
 	"Use two to four tasks separated by |.": "2～4 件のタスクを | で区切ってください。",
 	"Plan": "計画",
