@@ -8,6 +8,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { version } from "../package.json"
 import { App } from "./app"
+import { updateError, updateMessage } from "./app-updates"
+import { createUpdater } from "./update"
 import { localeArg, parseArgs, usage } from "./cli"
 import { exitCode, RENDERER_EXIT_SIGNALS, watchHangup, type Hangup } from "./hangup"
 import { supportsKittyGraphics } from "./kitty-graphics"
@@ -34,6 +36,10 @@ function serverBinary(): string {
 const END_GRACE_MS = 2000
 
 async function main(): Promise<void> {
+  // Only the bundled launcher supplies an install path. Do not pass it
+  // through to terminals, extensions or other child processes.
+  const launcher = process.env.VSTUI_LAUNCHER
+  delete process.env.VSTUI_LAUNCHER
   const argv = process.argv.slice(2)
   // The display language first: the other messages come in it.
   const { notice } = startLocale({ flag: localeArg(argv), env: process.env })
@@ -47,6 +53,17 @@ async function main(): Promise<void> {
     return
   }
   if (args.kind === "error") throw new Error(args.message)
+  const bundled = import.meta.dir === join(dirname(process.execPath), "../app/src")
+  const update = launcher && bundled ? createUpdater(launcher) : undefined
+  if (args.kind === "update") {
+    if (!update) throw new Error(t("Updates require the installed vstui executable."))
+    try {
+      console.log(updateMessage(await update(new AbortController().signal)))
+    } catch (error) {
+      throw new Error(updateError(error))
+    }
+    return
+  }
   const graphics = !args.textOnly && await supportsKittyGraphics()
   if (!graphics && (!process.stdin.isTTY || !process.stdout.isTTY || (!args.textOnly && process.platform !== "win32"))) {
     throw new Error(t("Use a terminal with the Kitty graphics protocol or run vstui --text."))
@@ -67,6 +84,7 @@ async function main(): Promise<void> {
   watchKittyResize(renderer, process)
   const app = new App(renderer, {
     serverBinary: bin,
+    update,
     localFolder,
     logDir: tmpdir(),
     icons: iconSet(graphics ? process.env.VSTUI_ICONS : "unicode"),

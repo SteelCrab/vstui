@@ -56,7 +56,8 @@ fn main() -> io::Result<()> {
             .arg(root.join("smoke-release.ts"))
             .arg(env::current_exe()?);
     } else {
-        ui.arg(root.join("app/src/main.ts"))
+        ui.env("VSTUI_LAUNCHER", env::current_exe()?)
+            .arg(root.join("app/src/main.ts"))
             .args(env::args_os().skip(1));
     }
     #[cfg(target_os = "linux")]

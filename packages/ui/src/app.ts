@@ -6,6 +6,8 @@ import type { CliRenderer } from "@opentui/core"
 import { existsSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import type { Conversations } from "./agent-workspace"
+import { AppUpdates } from "./app-updates"
+import type { Updater } from "./update"
 import type { LaunchTarget } from "./cli"
 import { processLauncher, type HostLauncher } from "./extensions/client"
 import { extensionsDir } from "./extensions/store"
@@ -20,6 +22,7 @@ import { Workbench, type Clipboard, type OpenEditors } from "./workbench"
 export type AppOptions = {
   /** The local vstui-server binary; also what is installed on remote hosts. */
   serverBinary: string
+  update?: Updater
   /** The local folder: the one shown while a remote start connects, and
    * the one Close Remote Connection returns to when the start was remote. */
   localFolder: string
@@ -84,6 +87,7 @@ export class App {
   /** A message for the next window to show. */
   private notice: string | null
   private onboarding?: Onboarding
+  private readonly updates?: AppUpdates
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -91,6 +95,10 @@ export class App {
   ) {
     this.localFolder = options.localFolder
     this.notice = options.notice ?? null
+    if (options.update) {
+      this.updates = new AppUpdates(options.update, configDir({ ...process.env, ...options.env }),
+        (text, error) => this.workbench?.notify(text, error))
+    }
   }
 
   /** The folder shown; null before start and after quit. */
@@ -187,7 +195,7 @@ export class App {
       this.connecting?.abort()
       const helper = this.helper
       this.helper = null
-      await Promise.all([this.close(), helper?.stop()])
+      await Promise.all([this.close(), helper?.stop(), this.updates?.stop()])
     })()
     return this.stopping
   }
@@ -266,6 +274,7 @@ export class App {
       onQuit: () => void this.quit(),
       projectChats: this.projectChats,
       onboarding: this.onboarding,
+      updates: remote ? undefined : this.updates,
       skillEnv: this.options.env,
       initialChatId: project?.chatId,
       projectTab: project?.projectTab,

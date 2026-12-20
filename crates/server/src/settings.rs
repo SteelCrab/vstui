@@ -266,6 +266,14 @@ pub fn schema() -> Vec<SettingSchema> {
             SettingKind::Boolean,
             SettingValue::Bool(false),
         ),
+        user_only(def(
+            "update.auto",
+            "Automatic Updates",
+            "Workbench",
+            "Automatically install new vstui releases. Restart vstui to use the new version.",
+            SettingKind::Boolean,
+            SettingValue::Bool(true),
+        )),
         def(
             "breadcrumbs.enabled",
             "Enabled",
@@ -1188,7 +1196,7 @@ mod tests {
         assert_eq!(state.effective.get("editor.tabSize"), Some(&SettingValue::Int(8)));
         assert_eq!(state.effective.get("editor.insertSpaces"), Some(&SettingValue::Bool(false)));
         assert_eq!(state.effective.get("workbench.sideBar.width"), Some(&SettingValue::Int(28)));
-        assert_eq!(state.schema.len(), 64);
+        assert_eq!(state.schema.len(), 65);
         assert_eq!(state.effective.get("workbench.chatAppearance"), Some(&SettingValue::Object(serde_json::Map::new())));
         assert_eq!(state.effective.get("workbench.commandPalette.history"), Some(&SettingValue::Int(50)));
         assert_eq!(state.effective.get("workbench.commandPalette.preserveInput"), Some(&SettingValue::Bool(false)));
@@ -1291,6 +1299,7 @@ mod tests {
                 "workbench.chatAppearance",
                 "workbench.commandPalette.history",
                 "workbench.commandPalette.preserveInput",
+                "update.auto",
                 "breadcrumbs.enabled",
                 "breadcrumbs.filePath",
                 "breadcrumbs.symbolPath",
@@ -1489,6 +1498,27 @@ mod tests {
     }
 
     #[test]
+    fn automatic_updates_default_to_on_and_only_the_user_can_disable_them() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings { user: Some(read_layer(SettingsScope::User, &path)), ..Settings::default() };
+        assert_eq!(settings.state().effective.get("update.auto"), Some(&SettingValue::Bool(true)));
+
+        std::fs::write(&path, r#"{"update.auto": false}"#)?;
+        settings.user = Some(read_layer(SettingsScope::User, &path));
+        std::fs::write(&path, r#"{"update.auto": true}"#)?;
+        settings.workspace = read_layer(SettingsScope::Workspace, &path);
+        assert_eq!(settings.workspace.errors, ["update.auto: can only be set in user settings"]);
+        assert_eq!(settings.state().effective.get("update.auto"), Some(&SettingValue::Bool(false)));
+
+        std::fs::write(&path, r#"{"update.auto": "false"}"#)?;
+        let invalid = read_layer(SettingsScope::User, &path);
+        assert_eq!(invalid.errors, ["update.auto: expected true or false"]);
+        assert!(!invalid.values.contains_key("update.auto"));
+        Ok(())
+    }
+
+    #[test]
     fn user_only_settings_are_ignored_in_workspace_settings() {
         let dir = tempfile::tempdir().unwrap();
         let text = r#"{"agents.customCommand": ["sh"], "agents.provider": "custom", "agents.claude.path": "/x", "agents.codex.path": "/y",
@@ -1504,6 +1534,7 @@ mod tests {
         let expected = [
             "workbench.chatAppearance",
             "workbench.commandPalette.history",
+            "update.auto",
             "agents.provider",
             "agents.claude.path",
             "agents.claude.permissionMode",
