@@ -133,7 +133,9 @@ export class TerminalUi {
 
   async clear(): Promise<void> {
     const entry = this.model.current()
-    if (entry) await this.rpc.call("terminal/clear", { id: entry.id })
+    if (!entry) return
+    entry.screen.selection = undefined
+    await this.rpc.call("terminal/clear", { id: entry.id })
   }
 
   /** Renames the given terminal or the active one; an empty name gives back its own. */
@@ -147,11 +149,19 @@ export class TerminalUi {
     this.model.select(id)
   }
 
+  takeSelection(): string | undefined {
+    return this.model.current()?.screen.takeSelection()
+  }
+
   /** A key for the active terminal. After a task's command ended, any key
    * closes its terminal. */
   async key(k: KeyInput): Promise<void> {
     const entry = this.model.current()
     if (!entry) return
+    if (k.name === "escape" && entry.screen.selection) {
+      entry.screen.selection = undefined
+      return
+    }
     if (entry.exited) return this.kill()
     const data = encodeKey(k, entry.screen.modes)
     if (data !== null) await this.input(entry, data)
@@ -181,12 +191,14 @@ export class TerminalUi {
 
   private async scroll(entry: TerminalEntry, direction: number, row: number, col: number): Promise<void> {
     if (this.gone || this.model.find(entry.id) !== entry) return
+    entry.screen.selection = undefined
     const step = encodeWheel(direction, row, col, entry.screen.modes)
     if ("scroll" in step) await this.rpc.call("terminal/scroll", { id: entry.id, lines: step.scroll })
     else if (!entry.exited && step.input) await this.input(entry, step.input)
   }
 
   private async input(entry: TerminalEntry, data: string): Promise<void> {
+    entry.screen.selection = undefined
     await this.rpc.call("terminal/input", { id: entry.id, data }).catch(() => {})
   }
 

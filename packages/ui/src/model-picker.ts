@@ -96,14 +96,18 @@ export class ModelPicker extends Renderable {
     // Read each CLI's cache at most once, including when a search spans providers.
     this.all = this.providers.flatMap(provider => {
       const choices: Row[] = modelChoices(provider, home).map(choice => ({ ...choice, provider }))
-      if (provider === "codex" || provider === "claude") {
+      if (provider === "antigravity" || provider === "opencode") {
+        const name = provider === "antigravity" ? "Antigravity" : "OpenCode"
+        choices.push({ provider, id: "", label: name + " · " + t("Default"), efforts: [], fast: false })
+      }
+      if (provider !== "custom") {
         if (active === provider && current.model && !choices.some(row => row.id === current.model)) {
           const model = provider === "claude" ? claudeModel(current.model)
             : { id: current.model, label: current.model, efforts: [], fast: false }
           choices.push({ provider, ...model })
         }
         choices.push({ provider, id: "", label: t("Custom") + " · " + t("Model ID") + "…", efforts: [], fast: false, custom: true })
-      } else if (provider === "custom") {
+      } else {
         choices.push({ provider, id: "", label: t("Custom"), efforts: [], fast: false })
       }
       return choices

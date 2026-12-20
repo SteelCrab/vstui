@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import type { TerminalModes, TerminalRun, TerminalScreenParams } from "@vstui/protocol"
 import { PanelView, type PanelContent } from "../src/panel"
-import { paletteColor, runColors, TerminalContent, TerminalModel, TerminalScreen } from "../src/terminal"
+import { bindTerminalSelection, paletteColor, runColors, TerminalContent, TerminalModel, TerminalScreen } from "../src/terminal"
 import { ANSI_FIELDS, findTheme, loadTheme } from "../src/color-theme"
 import { applyTheme, color, currentTheme, theme } from "../src/theme"
 
@@ -69,6 +69,21 @@ describe("TerminalScreen", () => {
     expect([0, 1, 2].map((r) => s.rowText(r))).toEqual(["a", "B", "c"])
     s.apply({ ...screen(1, ["only"]), rows: 1 })
     expect(s.lines.length).toBe(1)
+  })
+
+  test("a prompt change leaves selected output alone, replacing a selected row or resizing clears it", () => {
+    const s = new TerminalScreen()
+    const frame = screen(1, ["output", "$ "])
+    s.apply(frame)
+    const range = { start: { row: 0, col: 0 }, end: { row: 0, col: 5 } }
+    s.selection = range
+    s.apply({ ...frame, lines: [{ row: 1, runs: [{ text: "$ changed" }] }] })
+    expect(s.selected(0)?.value).toBe("output")
+    s.apply({ ...frame, lines: [{ row: 0, runs: [{ text: "other" }] }] })
+    expect(s.takeSelection()).toBeUndefined()
+    s.selection = range
+    s.apply({ ...frame, cols: 25, lines: [] })
+    expect(s.takeSelection()).toBeUndefined()
   })
 })
 
@@ -142,6 +157,7 @@ describe("the terminal in the panel", () => {
     })
     view.tabs = [...extra, content]
     view.activeId = "terminal"
+    bindTerminalSelection(view, () => view.active() === content ? model.current()?.screen : undefined, 1)
     view.visible = true
     view.hasFocus = focused
     view.height = 8
@@ -164,6 +180,31 @@ describe("the terminal in the panel", () => {
     expect(rows[1]!.startsWith("$ echo hi")).toBe(true)
     expect(rows[2]!.startsWith("hi")).toBe(true)
     expect(events.resized).toEqual([[40, 7]])
+  })
+
+  test("a backward drag across styled text copies whole graphemes, indentation and blank lines", async () => {
+    const model = withScreen(["", "", "  end!"])
+    const s = model.current()!.screen
+    s.lines[0] = [{ text: "a한", fg: 1 }, { text: "글 e\u0301", style: BOLD }]
+    const { t } = await panel(model, true)
+    await t.mockMouse.drag(4, 3, 2, 1)
+    await t.renderOnce()
+    const selected = t.captureSpans().lines[1]!.spans.filter(span => span.bg.equals(color(theme.selection)))
+    expect(selected.map(span => span.text).join("")).toBe("한글 e\u0301")
+    expect(s.takeSelection()).toBe("한글 e\u0301\n\n  end")
+    expect(s.takeSelection()).toBeUndefined()
+  })
+
+  test("panel tabs and single clicks never start a text selection", async () => {
+    const model = withScreen(["hello", "there"])
+    const s = model.current()!.screen
+    const { t } = await panel(model, true)
+    await t.mockMouse.drag(1, 0, 3, 2)
+    expect(s.takeSelection()).toBeUndefined()
+    await t.mockMouse.drag(1, 1, 3, 1)
+    expect(s.selected(0)?.value).toBe("ell")
+    await t.mockMouse.click(2, 1)
+    expect(s.takeSelection()).toBeUndefined()
   })
 
   test("draws runs in their colors", async () => {

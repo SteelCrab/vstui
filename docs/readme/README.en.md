@@ -1,6 +1,6 @@
 # vstui
 
-Chat with coding agents, review Git changes and edit files in your terminal.
+Chat with coding agents, preview files and review Git changes in your terminal.
 
 **English** · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
@@ -8,24 +8,15 @@ Chat with coding agents, review Git changes and edit files in your terminal.
 
 ## Features
 
-- **Workbench**: explorer, editor tabs, Go to File (Ctrl+P), the Command Palette (Ctrl+Shift+P, F1) and a status bar. The mouse works too.
-- **Editing**: multiple cursors, undo and redo, find and replace in a file (case, whole word, regular expressions), search and replace across files.
-- **Folding, Outline and breadcrumbs**: fold blocks of code (ranges from the language server, else indentation and `#region` markers), the file's symbols in the Outline section of the Explorer, and the breadcrumbs bar above the editor.
-- **Syntax highlighting** with tree-sitter for Rust, TypeScript, JavaScript and JSON.
-- **Language features** from language servers (LSP): hover, completion, go to definition, references, rename, formatting, symbols and problems. vstui starts rust-analyzer, typescript-language-server, pyright, gopls, clangd and vscode-json-language-server when they are on your PATH. You can add others.
-- **Source Control** with git: changes, stage, unstage, discard, commit, the branch in the status bar and change marks in the editor gutter.
-- **Integrated terminal** in the panel, with several terminals.
-- **Run and Debug** with debug adapters (DAP) and `launch.json`: breakpoints, stepping, call stack, variables, watch and the debug console. Defaults: lldb-dap, debugpy and dlv.
-- **Tasks** from `tasks.json` (Run Task, Run Build Task) with problem matchers such as `$tsc` and `$rustc`.
-- **Snippets** in VS Code's format, for the user and for the workspace.
+- **Projects** organize tabs. Each tab can hold several chat panes and terminals.
+- **Explorer and Search** open files alongside chat. Source files open in a read-only preview.
+- **Markdown** supports writing, editing and live preview.
+- **Git** lets you review, stage and commit changes.
 - **Settings** in a settings view and in `settings.json`, for the user and the workspace (`.vscode/settings.json` too).
-- **Keyboard shortcuts** in `keybindings.json` with `when` clauses, and a Keyboard Shortcuts editor.
 - **Color themes**: Dark Modern, Light Modern, Dark+, Light+, Dark (Visual Studio), Light (Visual Studio), Dark High Contrast, and themes from extensions.
-- **Extensions** from Open VSX or a VSIX file. vstui runs VS Code extensions with a subset of the `vscode` API (commands, settings, status bar items, output channels and language providers). Webviews, tree views and custom editors are not supported.
 - **Remote-SSH**: open a folder on another machine. vstui installs its server there.
 - **Workspace Trust**: nothing from a folder runs before you trust it. Language servers wait, and tasks and debug sessions ask first.
 - **Agents view**: chat with a coding agent that runs as a command-line program (setting `agents.provider`).
-- **Markdown preview** (Ctrl+Shift+V, Ctrl+K V), with `markdown.*` settings.
 - **Display languages** · vstui follows the local system language, including over SSH. In **Settings > Configure Display Language**, choose one of 15 languages and restart. Choose **System default** to follow system changes again. The `--locale` flag overrides the saved choice for one run.
 
 ## Requirements
@@ -77,7 +68,7 @@ Without `bun link`, run the entry file from the repository folder:
 bun packages/ui/src/main.ts [folder | file]
 ```
 
-A file that does not exist yet is created when you save it.
+Create a new document under **Markdown** in the chat menu and press Ctrl+S to save it.
 
 The UI starts the server `vstui-server`. It looks for it in this order: `$VSTUI_SERVER`, `target/debug/vstui-server`, `target/release/vstui-server` (in the repository). When both builds exist, the debug build is used.
 
@@ -99,15 +90,15 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## Usage
 
-Opening a folder puts the cursor in chat. Pass a file path to open the editor or use `--diff` to compare files directly.
+Open a folder to start in chat. Pass a file path or select a file with Ctrl+P, Explorer or Search to preview it. Use Ctrl+L to show chat beside the file, Esc to close it, or `--diff` to compare two files.
 
-**Getting Started** appears in chat the first time you open a local folder with an empty configuration. Follow the arrows to open a project, choose a model, ask a question and explore `/` commands. Click a step to try it, or start typing to hide the guide. Closing or finishing the guide keeps it closed. To replay it, enter `/welcome` or choose **Getting Started** from the Tab menu in an empty chat input.
+**Getting Started** appears in chat the first time you open a local folder with no saved preferences. Use the arrows to explore the steps, or click a step to open a project, choose a model, ask a question or browse `/` commands. Typing hides the automatic guide. Closing or finishing it keeps it closed. To replay it without losing a draft, choose **Settings > Getting Started** or **Getting Started** in the Tab menu. You can also enter `/welcome` in an empty chat input.
 
-- **Chat** with Claude Code, Codex or a custom command. Install the CLI you want to use and click the agent name to select it. Enter sends a message and Esc stops the agent. Set the default with `agents.provider`.
+- **Chat** with Claude Code, Codex, Antigravity, OpenCode or a custom command. Install the CLI you want to use and click the agent name to select it. Enter sends a message and Esc stops the agent. Set the default with `agents.provider`.
 - **Navigate** with Tab in chat, then the arrow keys and Enter. The left sidebar stays visible in chat, Git and the change viewer. Click an icon or hover to see its name.
 - **Review Git changes** with Enter on a file. N and P move between changes and Esc takes you back. In the file list, Space toggles staging and Tab focuses the commit message.
 
-Click **+** beside the chat tabs to start a chat. The **…** menu offers New Chat, Terminal and Markdown. In chat, Ctrl+N starts a conversation, Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W asks before discarding messages or a draft.
+Click **+** beside the chat tabs for a separate tab. Choose **… → Add Agent**, pick a provider, then select **Left**, **Right**, **Up** or **Down** to open a new conversation next to the focused pane in the current tab. Press Esc to cancel before opening the pane. Click the tab count to switch between its agents and terminals. In chat, Ctrl+N starts a conversation, Ctrl+PageUp and Ctrl+PageDown switch tabs, and Ctrl+W asks before discarding messages or a draft.
 
 - Enter sends the message. Shift+Enter, Alt+Enter and Ctrl+J insert a line break. Use Ctrl+J if the terminal sends Shift+Enter as Enter.
 - If the agent ends a reply with a question and 2–8 numbered options, click an answer or press Enter in an empty input and use the arrows and Enter. With a draft, open **Choose an answer** from the Tab menu. You can also type your own reply. Selecting an option sends just that choice as the next message and preserves your draft and attachments. The usual approval rules still apply.
@@ -116,12 +107,14 @@ Click **+** beside the chat tabs to start a chat. The **…** menu offers New Ch
 - Each chat keeps up to 16 queued messages in memory. Ready messages run in submission order after a successful reply, including the final step of an orchestration. Each keeps its model, account and attachments. Stop or failure pauses waiting queues. Choose **Resume Queue** in each chat to continue. Quitting discards pending messages.
 - Click the ticks at the right of a chat or type `/history` to jump to a question. Filter by question number or text, then click a result or press Enter. The highlighted tick follows your scroll position. Dates appear only for questions with a recorded time.
 - Ctrl+D or **Tab → Delete Current Line** removes the current line from your draft. Ctrl+Shift+K also works in terminals that distinguish it. On macOS, Cmd+Backspace deletes back to the start of the line when the terminal forwards Cmd.
-- Drag across a reply to select text and press Ctrl+C to copy it. Hover over a message for **Copy** and **Add to Chat**. Copy keeps the original Markdown when nothing is selected. Add to Chat appends editable text to your draft.
+- Drag across chat text and release to copy it. Ctrl+C copies the selection again. Hover over a message for **Copy** and **Add to Chat**. Copy keeps the original Markdown when nothing is selected. Add to Chat appends editable text to your draft.
+- Paste into the chat draft with Ctrl+V, Ctrl+Shift+V or Shift+Insert. Cmd+V also works when your terminal forwards it. Text stays editable until you press Enter. A PNG on the clipboard becomes an attachment.
+- In an integrated terminal, drag to select output and press Ctrl+C, Ctrl+Shift+C or Cmd+C to copy. Hold Shift while dragging if the running program uses the mouse. With no selection, Ctrl+C reaches the shell. Paste with Ctrl+Shift+V, Shift+Insert or Cmd+V.
 - Click a local file link or a code span such as `src/main.ts:12` to open it. Text files open read-only with line numbers. In a graphics terminal, chat previews static SVG, PNG, JPEG, WebP and the first frame of GIF. Click a thumbnail to enlarge it. Ctrl+P toggles SVG source. The viewer skips binary documents and unsafe SVG content.
 - Hover over an image in chat and click **Copy Image**. You can also open the image and press Ctrl+C, or Cmd+C if your terminal forwards it. The clipboard receives a PNG. For animated GIFs, it contains the first frame. On Linux, install `wl-clipboard` for Wayland or `xclip` for X11.
 - In a trusted local project, visible Markdown images in agent replies load directly from public HTTPS hosts. The host sees your IP address. Requests omit cookies and credentials and stop at redirects, 8 seconds or 5 MiB (2 MiB for SVG). Restricted Mode, Remote-SSH and failed previews keep a clickable link.
 - Click a web link to review the destination, then open it or copy the address. When a tool returns a screenshot through Codex or Claude Code, click its preview to enlarge it. Each chat keeps up to four recent captures in memory, up to 10 MiB combined. The images are omitted from saved history.
-- Open the file tree with `/tree` or Ctrl+Shift+E. Use `/search` or Ctrl+Shift+F to search project text. Ctrl+L returns to chat.
+- Click **Explorer** in the Dock to open the file tree. Click it again to return to chat. You can also open the tree with `/tree` or Ctrl+Shift+E. Use `/search` or Ctrl+Shift+F to search project text. Ctrl+L returns to chat.
 - `/plan` toggles planning for the current chat. `/plan fix keyboard navigation` starts with a goal. Codex uses a read-only sandbox and Claude Code uses plan mode with file reading and search. Use `/plan off` and send a new request to implement the plan. Changing modes carries a limited excerpt of the conversation into a separate CLI session for the same account.
 - Expand a parent chat in **Projects** to see its latest subagents. Click a worker to inspect its status or a report from VSTUI. The **Subagents** row in the transcript opens previous groups during this session. The top tabs switch conversations. The lower tab bar controls terminals for the selected chat.
 - The current theme's mascot marks the beginning of a reply. Hide it with the mascot setting.
@@ -139,6 +132,7 @@ Type `/` in an empty composer to see up to five suggestions directly above it. K
 Click the monitor icon beside Git on the sidebar or Dock, choose **Host** from the Tab menu, or enter `/host` to switch between **Local Machine** and **Remote-SSH**. Choose **Quit** in the menu, type `/quit` or press Ctrl+Q to exit. In a shell, `exit` closes just that terminal.
 
 - Click the model name or enter `/model` to search providers and models. Tab switches providers. Enter a model ID manually if needed. The selected row shows the model's advertised default effort when available. Leave the slider at **Default** to keep the CLI's own settings.
+  - For Antigravity and OpenCode, choose **Default** to let the CLI select a model or **Custom · Model ID** to pin one for this chat. Use [`agy models`](https://antigravity.google/docs/cli/reference/) to find an Antigravity model. In OpenCode, run [`/models`](https://opencode.ai/docs/models/) and copy the full `provider/model` ID. VSTUI remembers this choice when you reopen the chat. Effort, speed and approval controls are available for compatible Claude Code and Codex models.
   - The local Codex profile determines which [effort levels](https://learn.chatgpt.com/docs/config-file/config-reference) appear, including Max and Ultra. Use the mode buttons to select Max, Ultra or Persistent. If the current model lacks that mode, select a compatible model from the filtered list. On supported models, **∞** also selects [Persistent mode](https://learn.chatgpt.com/docs/long-running-work). It can run longer and use substantially more tokens.
   - [Claude effort](https://code.claude.com/docs/en/model-config) goes up to Max. The lightning button enables Fast on supported Codex and [Claude models](https://code.claude.com/docs/en/fast-mode). Fast may cost more.
 - Use `/agent` or `/model` to switch within the current tab. The transcript and draft stay visible. A line such as **GPT → Opus** marks the change in an ongoing chat. Changing the provider or account starts a fresh session. To share earlier text, review and enable **Restored Messages** in **Settings > Context**.
@@ -148,14 +142,14 @@ Click the monitor icon beside Git on the sidebar or Dock, choose **Host** from t
 - On a local Mac, use Ctrl+Space in chat or a search field to switch between enabled Korean and English input sources. If the shortcut is intercepted, choose **Switch Korean / English** from the Tab menu.
 - On macOS, click the microphone or enter `/voice` to record. Press again to stop, or Esc to cancel. On-device recognition inserts an editable draft and stops after 55 seconds. Install Xcode Command Line Tools and allow microphone and speech recognition access. The speech language follows the UI and must be available on device.
 
-**Each chat tab has its own terminals.** Click `>_` to open or hide a shell below the current conversation. Switch tabs by clicking a title or pressing Ctrl+PageUp or Ctrl+PageDown. Each tab remembers its draft, running shells, selected shell and whether the panel is open.
+**Each chat tab has its own terminals.** Choose **… → Terminal** to open or hide a shell below the conversation. All agents in this tab share the tab's terminals. Switch tabs by clicking a title or pressing Ctrl+PageUp or Ctrl+PageDown. Each tab remembers its draft, running shells, selected shell and whether the panel is open.
 
-- Click the composer or shell to move keyboard focus. Choose **… > Terminal**, click **+** on the shell strip or press Ctrl+Shift+\` to add another shell. Click a numbered name, scroll over the strip or open **▾** to switch. With shell focus, Ctrl+Tab and Ctrl+Shift+Tab cycle through this tab’s shells.
+- Click the composer or shell to move keyboard focus. Choose **… → Create New Terminal**, click **+** on the shell strip or press Ctrl+Shift+\` to add another shell. Click a numbered name, scroll over the strip or open **▾** to switch. With shell focus, Ctrl+Tab and Ctrl+Shift+Tab cycle through this tab’s shells.
 - The top strip shows chat tabs. Shell tabs stay below the conversation. Click **✎** to rename the active shell or **×** on a shell to close it after confirmation. In narrow windows, **⊗** closes the selected shell. **−** folds the panel to one row. Select a shell or press **▴** to reopen it. Closing the chat asks before stopping its shells. Shell processes end when you leave the project or quit.
 
-Choose **Add Pane** from the split button in the top right for automatic placement. Drag a tab onto another tab title to reorder it. Drop it at a pane edge to split there or in the middle to swap two visible panes. Choose **Terminal** to put a shell beside a chat. In a running terminal, choosing a direction keeps that shell alive and adds another. Click a pane to focus it. Drag a horizontal or vertical divider to resize adjacent panes. Use **Add Pane**, **Split Ratio** and **Single View** to arrange up to eight panes. Smaller windows temporarily fit fewer panes.
+Choose **… → Split Chat → Add Pane** for automatic placement within the tab. Drag a tab onto another tab title to reorder it. Drop it at a pane edge to split there or in the middle to swap two visible panes. Choose **Terminal** to put a shell beside a chat. In a running terminal, choosing a direction keeps that shell alive and adds another. Click a pane to focus it. Drag a horizontal or vertical divider to resize adjacent panes. Use **Add Pane**, **Split Ratio** and **Single View** to arrange up to eight panes. Smaller windows temporarily fit fewer panes.
 
-**Settings > Layouts** saves, restores, replaces and removes named arrangements. The last layout reopens automatically for each local project. It includes tab order, split positions, ratios, selected tab and sidebar state. Restored terminal panes wait for a click or Enter to start a fresh shell.
+**Settings > Layouts** saves, restores, replaces and removes named arrangements. The last layout reopens automatically for the same local folder or SSH host and folder. It includes tab order, split positions, ratios, selected tab and sidebar state. Restored terminal panes wait for a click or Enter to start a fresh shell.
 
 Click the **project name** or choose **Projects** from the Tab menu. The panel icon or Ctrl+B shows conversations under each project. Turn off **Settings > Group Chats by Project** to show the lists separately. Select a project to rename it, choose from 32 icons and 12 colors, or enter a custom symbol and hex color. These choices live in `projects.json` beside your settings.
 
@@ -165,7 +159,9 @@ On a wide screen, the project tree opens automatically unless a saved layout ove
 
 Expand a project with its arrow to see tabs in order, including empty chats and terminal panes. The check mark identifies the last active tab of another project. Choose a tab to open it directly, or click **✎** on a project row to add a chat there. With the sidebar focused, Left and Right collapse and expand projects, and **+** opens the folder picker.
 
-Local chat history and drafts persist across restarts. Private JSON files in `history/` hold up to 32 conversations per project, with a 1 MiB limit. Older messages may be shortened to retain the first prompt and most recent replies. Treat these files as sensitive local text. Closing a chat removes it from history. The separate `layouts/` files contain no messages. Tool logs, shell output, image bytes and live CLI sessions are excluded. Reopening a project starts a new agent session.
+Reopen the same folder after a restart to restore each agent's conversation, draft, provider, model, effort and speed. Local chats also remember their account ID. SSH history is stored on your computer, separately for each host and folder. Each agent starts a fresh CLI session. Approval choices, pending requests, tool logs, shell output and image data stay out of history.
+
+Private JSON files in `history/` hold up to 32 conversations per project, with a 1 MiB limit. Treat them as sensitive plain text. Older messages may be shortened to retain the first prompt and most recent replies. Closing a chat removes it from history. The separate `layouts/` files contain no messages.
 
 The **Machines** section at the bottom of the sidebar shows the local machine, the current SSH connection and destinations from your SSH config and recent folders. Click a host to choose its folder, a disconnected host to reconnect, or **Local Machine** to return. Click **Machines** to search all hosts or **+** to enter another host. The list reads local records without probing the network. Toggle **Settings > Show Machines** or set `workbench.chatAppearance.showMachines` to false.
 
@@ -173,7 +169,14 @@ The **Machines** section at the bottom of the sidebar shows the local machine, t
 
 Choose **Provider Accounts** from Tab or click **Usage** at the bottom right. Clicking a percentage shows its provider's used and remaining quota and reset times when available. Esc closes this view. The branch at the bottom left opens Git. Search by provider or account name. For Codex or Claude, select **Add Account**, enter a label and use **Sign In** in the integrated terminal. After login, choose **Use for New Chats**. You can switch back to the system default. Existing chats keep their account. Removing a profile from the list keeps its CLI files on disk.
 
-vstui stores account labels and selected IDs in `accounts.json`. The CLIs manage authentication in `accounts/<id>` via `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. Keep those directories private. Refresh checks the selected Codex and Claude accounts. Claude Code also reports usage during chats. A dash means the CLI did not provide a current percentage. For Antigravity, select the provider in the accounts list and choose Sign In or Refresh to use the system `agy` CLI. Other providers can supply usage in `usage.json` beside your settings. This example shows two formats.
+vstui stores account labels and selected IDs in `accounts.json`. The CLIs manage authentication in `accounts/<id>` via `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. Keep those directories private. Refresh checks the selected Codex and Claude accounts. Claude Code also reports usage during chats. A dash means the CLI did not provide a current percentage.
+
+- **Antigravity** uses the system `agy` CLI. In **Provider Accounts**, select **Antigravity** and **Sign In**. If the browser cannot open automatically, choose **Sign In · --no-browser** and follow the [CLI instructions](https://antigravity.google/docs/install/?tab=cli) in the terminal. VSTUI checks usage after sign-in. Choose **Use for New Chats** to start chatting.
+- **OpenCode** uses the system `opencode` CLI. Open it in the project and run [`/connect`](https://opencode.ai/docs/providers/) to connect your provider. In VSTUI, press Ctrl+U and select **OpenCode**. OpenCode can [change files and run commands](https://opencode.ai/docs/permissions/#defaults) by default. VSTUI asks for confirmation before each request.
+
+Set `agents.antigravity.path` or `agents.opencode.path` in user settings to use a specific executable. Use an absolute path for a nonstandard installation. For Remote-SSH, install and sign in to the CLI on the remote host.
+
+Other providers can supply usage in `usage.json` beside your settings. This example shows two formats.
 
 ```json
 {"providers":[
@@ -226,13 +229,11 @@ vstui saves these options under `workbench.chatAppearance` in your user settings
 }
 ```
 
-To reorder the sidebar or Dock, set `iconOrder` to an array containing `new`, `chats`, `chat`, `git`, `host` and `menu` once each. Older five-button orders keep the last action pinned and gain Host just before it.
+To reorder the sidebar or Dock, set `iconOrder` to an array containing `new`, `chats`, `chat`, `git`, `host` and `menu` once each. Older five-button orders keep the last action pinned and gain Host just before it. The Dock places Explorer and Settings before the pinned action automatically.
 
 Use `line`, `solid`, `duo`, `puppy`, `cat`, `folded`, `penguin`, `crab` or `monkey` for the icons, 2 to 4 rows for the size and `top`, `center`, `bottom` or `dock` for the position. Chat width ranges from 40 to 160 columns. The accent can be `coral`, `blue`, `green`, `violet`, `gold` or a six-digit hex color. High contrast themes keep their own accent.
 
 ### Keyboard shortcuts
-
-Press Ctrl+Shift+P in the editor to open the Command Palette. It shows commands available in the current view, with recently used commands first. Clear Command History empties this list.
 
 | Task | Keys | Command in the palette |
 | --- | --- | --- |
@@ -243,68 +244,20 @@ Press Ctrl+Shift+P in the editor to open the Command Palette. It shows commands 
 | Changes | Ctrl+G | Git: Changes |
 | Open a file by name | Ctrl+P | Go to File |
 | Run any command | Ctrl+Shift+P, F1 | Show All Commands |
-| Save | Ctrl+S | File: Save |
-| Close the editor | Ctrl+W | View: Close Editor |
-| Next or previous editor | Ctrl+PageDown, Ctrl+PageUp | View: Next Editor, View: Previous Editor |
-| Find, replace in the file | Ctrl+F, Ctrl+H | Find, Replace |
 | Search in all files | Ctrl+Shift+F | Search: Find in Files |
 | Explorer | Ctrl+Shift+E | View: Show Explorer |
-| Source Control | Ctrl+Shift+G | View: Show Source Control |
 | Show or hide the sidebar | Ctrl+B | View: Toggle Sidebar |
-| Move between the sidebar and the editor | Ctrl+E | View: Focus into Primary Side Bar |
 | Terminal | Ctrl+\` | View: Toggle Terminal |
 | New terminal | Ctrl+Shift+\` | Terminal: Create New Terminal |
-| Problems | Ctrl+Shift+M | View: Toggle Problems |
-| Go to definition, references | F12, Shift+F12 | Go to Definition, Go to References |
-| Rename a symbol | F2 | Rename Symbol |
-| Show completions | Ctrl+Space | Trigger Suggest |
-| Format the file | Shift+Alt+F | Format Document |
-| Quick Fix | Ctrl+. | Quick Fix... |
-| Auto Fix | Shift+Alt+. | Auto Fix... |
-| Refactor | Ctrl+Shift+R | Refactor... |
-| Source Action |  | Source Action... |
-| Organize Imports | Shift+Alt+O | Organize Imports |
-| Fix All |  | Fix All |
-| Trigger Parameter Hints | Ctrl+Shift+Space | Trigger Parameter Hints |
-| Go to Next Symbol Highlight | F7 | Go to Next Symbol Highlight |
-| Go to Previous Symbol Highlight | Shift+F7 | Go to Previous Symbol Highlight |
-| Go to Symbol in Workspace | Ctrl+T | Go to Symbol in Workspace... |
-| Expand Selection | Shift+Alt+Right | Expand Selection |
-| Shrink Selection | Shift+Alt+Left | Shrink Selection |
-| Format Selection | Ctrl+K Ctrl+F | Format Selection |
-| Compare Active File With... |  | File: Compare Active File With... |
-| Compare Active File with Saved | Ctrl+K D | File: Compare Active File with Saved |
-| Select for Compare |  | File: Select for Compare |
-| Compare with Selected |  | File: Compare with Selected |
 | Go to Next Change | N | Go to Next Change |
 | Go to Previous Change | P | Go to Previous Change |
 | Toggle Inline View | Tab | Diff Editor: Toggle Inline View |
-| Open File | Enter | Git: Open File |
-| Add a cursor above or below | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
-| Fold, unfold a block | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
-| Fold all, unfold all | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
-| Go to a file or symbol in the breadcrumbs | Ctrl+Shift+. | Focus and Select Breadcrumbs |
-| Start debugging, continue | F5 | Debug: Start Debugging, Debug: Continue |
-| Toggle a breakpoint | F9 | Debug: Toggle Breakpoint |
-| Step over, into, out | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |
-| Stop debugging | Shift+F5 | Debug: Stop |
-| Run the build task, any task | Ctrl+Shift+B | Tasks: Run Build Task, Tasks: Run Task |
 | Settings | Ctrl+, | Preferences: Open Settings |
-| Keyboard shortcuts | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | Color theme | Ctrl+K Ctrl+T | Preferences: Color Theme |
-| Markdown preview, preview to the side | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
 | Display language | | Configure Display Language |
-| Extensions | Ctrl+Shift+X | View: Show Extensions |
-| Agents | Ctrl+Alt+I | Agents: Open Chat |
 | Quit | Ctrl+Q | Quit |
 
-In Go to File, type `>` for commands and `@` for the symbols of the file.
-
-In Go to File, type `#` to search for symbols across the workspace. Click the light bulb beside a line to open Quick Fix. Edits to other files open in unsaved tabs. File creation, renaming and deletion take effect on disk immediately.
-
-`editor.codeActionsOnSave` runs before formatting and saving. The editor waits up to two seconds for action lists and finishes any edit already started. Both `"explicit"` and `"always"` run on each manual save. Use `"never"` to skip a kind.
-
-In Source Control, open a file under Changes to compare the index with the working tree, or under Staged Changes to compare HEAD with the index. Open files include unsaved edits on the working side. Comparisons are read-only. Press Enter to edit the file at the selected line. Each side supports up to 2 MiB and 100,000 lines of UTF-8 text. `∅` marks a missing final newline.
+Press Ctrl+L in a file preview to show chat beside it. In Markdown, use Ctrl+P to switch between source and preview and Ctrl+S to save. In a Git comparison, press Enter to preview the selected line.
 
 ## Configuration
 
@@ -365,31 +318,7 @@ Environment variables:
 
 ## Screenshots
 
-![vstui with the explorer, a Rust file in the editor and the status bar](../images/editor.svg)
-
-The Command Palette (Ctrl+Shift+P):
-
-![The Command Palette with the commands that match "toggle" and their keys](../images/command-palette.svg)
-
-Search across files (Ctrl+Shift+F):
-
-![The search view with the matches of "counts" in five files](../images/search.svg)
-
-Source Control (Ctrl+Shift+G), with change marks in the gutter:
-
-![The Source Control view with a staged file, two changes and a commit message](../images/source-control.svg)
-
-The integrated terminal (Ctrl+\`):
-
-![A terminal under the editor that shows git log and ls](../images/terminal.svg)
-
-The Markdown preview to the side (Ctrl+K V):
-
-![A README in the editor and its preview to the side, with a code block, a table and a task list](../images/markdown-preview.svg)
-
-Settings with the Light Modern theme (Ctrl+,):
-
-![The settings view filtered to editor settings, with the Light Modern theme](../images/settings-light.svg)
+![Chat, terminals and Git review](../images/tour/review-en.gif)
 
 ## Development
 

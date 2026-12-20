@@ -1,7 +1,7 @@
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import { fill, text, width } from "./draw"
 import { t } from "./l10n"
-import { drawTerminalScreen, type TerminalEntry } from "./terminal"
+import { bindTerminalSelection, drawTerminalScreen, type TerminalEntry } from "./terminal"
 import type { TerminalUi } from "./terminal-ui"
 import { color, theme } from "./theme"
 
@@ -12,6 +12,7 @@ export class TerminalPane extends Renderable {
 
   constructor(ctx: RenderContext, private readonly terminal: TerminalUi, focus: (id?: number) => void) {
     super(ctx, { position: "absolute" })
+    bindTerminalSelection(this, () => this.view?.screen)
     this.onMouseDown = event => {
       if (event.button === 0) focus(this.view?.id)
     }

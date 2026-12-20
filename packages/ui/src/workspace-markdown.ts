@@ -1,7 +1,7 @@
 // A Markdown reader and draft in the agent workspace. Neither switching views
 // nor starting a new document changes files on disk.
 import { BoxRenderable, TextareaRenderable, type KeyEvent, type OptimizedBuffer, type RenderContext } from "@opentui/core"
-import { extname, isAbsolute, relative, resolve, sep } from "node:path"
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import { isArtworkPath, type InlinePicture } from "./chat-artwork"
 import { paintChatMarkdown } from "./chat-markdown"
 import { fill, text, width } from "./draw"
@@ -177,7 +177,8 @@ export class WorkspaceMarkdown extends BoxRenderable {
   }
 
   private inlineType = ""
-  get fileName(): string { return this.path ? relative(this.root, this.path) : this.file ? t("Preview {0}", this.inlineType) : "" }
+  private themeSaved?: () => void
+  get fileName(): string { return this.themeSaved ? basename(this.path) : this.path ? relative(this.root, this.path) : this.file ? t("Preview {0}", this.inlineType) : "" }
 
   place(left: number, top: number, width: number, height: number): void {
     this.left = left
@@ -215,15 +216,15 @@ export class WorkspaceMarkdown extends BoxRenderable {
 
   /** Check every component before following a path supplied by a project. A
    * missing path is different from a failed read, especially for new drafts. */
-  private async read(path: string): Promise<string | null> {
-    const name = relative(this.root, path)
+  private async read(path: string, root = this.root): Promise<string | null> {
+    const name = relative(root, path)
     if (!name || name === ".." || name.startsWith(".." + sep) || isAbsolute(name) || /[\x00-\x1f\x7f-\x9f]/.test(name)) {
       throw new Error(t("Skipped changes outside the workspace."))
     }
     const raster = isArtworkPath(path) && extname(path).toLowerCase() !== ".svg"
     const limit = raster ? 5 * 1024 * 1024 : MAX_BYTES
     const oversized = () => new Error(t("Could not read {0}: it is larger than {1} MB.", name, limit / 1024 / 1024))
-    let entry = this.root
+    let entry = root
     for (const part of name.split(sep)) {
       entry = resolve(entry, part)
       const stat = await this.rpc.call("fs/stat", { path: entry }).catch(error => {
@@ -279,6 +280,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     const preview = await filePreview(path || "inline" + extension, bytes, this.images && this.reader.imagesEnabled())
     if (this.stale(request)) return preview.image?.dispose()
     this.file?.destroyRecursively()
+    this.themeSaved = undefined
     this.inlineType = extension.slice(1).toUpperCase()
     this.chatFocused = false
     this.file = new WorkspaceFilePreview(this._ctx, preview, line)
@@ -297,6 +299,17 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.changed()
   }
 
+  /** Only the local settings picker supplies a theme path. Project links use openFile. */
+  async openTheme(path: string, saved: () => void): Promise<void> {
+    if (this.dirty || this.saving) return
+    if (extname(path).toLowerCase() !== ".json") throw new Error(t("Skipped changes outside the workspace."))
+    const request = ++this.loading
+    const data = await this.read(path, dirname(path))
+    if (this.stale(request)) return
+    if (data === null) throw new Error(t("Could not read {0}: {1}", basename(path), "FileNotFound"))
+    this.loadDraft(path, data, false, 1, saved)
+  }
+
   async open(name: string, create = false, line = 1): Promise<void> {
     if (this.dirty || this.saving) return
     const request = ++this.loading
@@ -306,10 +319,15 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (this.stale(request)) return
     if (create && data !== null) throw new Error(t("Could not write {0}", name))
     if (!create && data === null) throw new Error(t("Could not read {0}: {1}", name, "FileNotFound"))
+    this.loadDraft(path, data, create, line)
+  }
+
+  private loadDraft(path: string, data: string | null, create: boolean, line: number, themeSaved?: () => void): void {
     const raw = previewText(Buffer.from(data ?? "", "base64"))
     if (raw === undefined) throw new Error(t("Cannot preview binary files."))
     this.file?.destroyRecursively()
     this.file = undefined
+    this.themeSaved = themeSaved
     this.path = path
     this.original = data
     this.bom = raw.startsWith("\uFEFF") ? "\uFEFF" : ""
@@ -318,7 +336,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.editor.setText(this.baseline)
     this.editor.setCursor(Number.isSafeInteger(line) ? Math.max(0, Math.min(this.editor.lineCount - 1, line - 1)) : 0, 0)
     this.clearPreview()
-    this.reader.preview = this.markdown.create(path, true, false)
+    if (!themeSaved) this.reader.preview = this.markdown.create(path, true, false)
     this.backgroundColor = color(currentTheme().workspace["chat.background"] ?? theme.bg)
     this.outline = undefined
     this.previewScroll = 0
@@ -327,7 +345,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.confirmation = undefined
     this.visible = true
     this.chatFocused = false
-    if (create) this.edit(0)
+    if (create || themeSaved) this.edit(0)
     else this.preview()
     this.changed()
   }
@@ -423,7 +441,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
       const draft = this.editor.plainText
       const bytes = Buffer.from(this.bom + draft.replace(/\n/g, this.ending))
       if (bytes.length > MAX_BYTES) throw new Error(t("Could not write {0}", this.fileName))
-      if (await this.read(this.path) !== this.original) {
+      if (await this.read(this.path, this.themeSaved ? dirname(this.path) : this.root) !== this.original) {
         this.status = t("{0} changed on disk. Your unsaved changes are kept.", this.fileName)
         return false
       }
@@ -431,6 +449,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
       await this.rpc.call("fs/writeFile", { path: this.path, data })
       this.original = data
       this.baseline = draft
+      this.themeSaved?.()
       // A mouse-initiated save can finish after more input has arrived.
       this.modified = !this.isDestroyed && this.editor.plainText !== draft
       this.status = this.modified ? "" : t("Saved {0}", this.fileName)
@@ -455,6 +474,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.clearPreview()
     this.outline = undefined
     this.toolbar.highlight()
+    this.themeSaved = undefined
     this.path = this.baseline = ""
     this.editor.setText("")
     this.original = null
@@ -486,6 +506,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
   private actions(): Action[] {
     if (this.file) return ["chat", ...this.file.actions()]
     if (this.confirmation) return ["save", "discard", "cancel"]
+    if (this.themeSaved) return ["save", "close"]
     if (this.editor.visible) return ["chat", "split", "preview", "save", "close"]
     return this.reader.preview?.doc.headings.length ? ["outline", "chat", "split", "edit", "save", "close"] : ["chat", "split", "edit", "save", "close"]
   }
@@ -534,6 +555,10 @@ export class WorkspaceMarkdown extends BoxRenderable {
         this.requestRender()
       }
       return
+    }
+    if (this.themeSaved) {
+      this.editor.apply(k)
+      return this.edited()
     }
     if ((k.ctrl || k.super) && k.name === "\\") return this.act("split")
     if ((k.ctrl || k.super) && k.name === "p") return this.act(this.editor.visible ? "preview" : "edit")

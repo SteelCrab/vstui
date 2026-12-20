@@ -20,7 +20,7 @@ const RGB: u32 = 0x100_0000;
 struct Sent {
     rows: u16,
     cols: u16,
-    lines: Vec<Vec<TerminalRun>>,
+    lines: Vec<TerminalLine>,
     cursor: Option<TerminalCursor>,
     modes: TerminalModes,
 }
@@ -108,13 +108,14 @@ impl Emulator {
         let (rows, cols) = (rows.get(), cols.get());
         let resized = (rows, cols) != (self.sent.rows, self.sent.cols);
         let mut lines = Vec::new();
-        self.sent.lines.resize(rows as usize, Vec::new());
+        self.sent.lines.resize_with(rows as usize, TerminalLine::default);
         for row in 0..rows {
-            let runs = runs(screen, row, cols);
+            let wrapped = screen.row_wrapped(row);
+            let line = TerminalLine { row: row as u32, runs: runs(screen, row, cols, wrapped), wrapped: wrapped.then_some(true) };
             let old = &mut self.sent.lines[row as usize];
-            if resized || *old != runs {
-                lines.push(TerminalLine { row: row as u32, runs: runs.clone() });
-                *old = runs;
+            if resized || *old != line {
+                lines.push(line.clone());
+                *old = line;
             }
         }
         let (row, col) = screen.cursor_position();
@@ -162,8 +163,8 @@ fn color(c: vt100::Color) -> Option<u32> {
 }
 
 /// The runs of equal style of a row. Blank cells at the end that show
-/// nothing (default background, no underline or inverse) are left out.
-fn runs(screen: &vt100::Screen, row: u16, cols: u16) -> Vec<TerminalRun> {
+/// nothing are left out, except spaces inside a wrapped line.
+fn runs(screen: &vt100::Screen, row: u16, cols: u16, wrapped: bool) -> Vec<TerminalRun> {
     let mut runs: Vec<TerminalRun> = Vec::new();
     for col in 0..cols {
         let Some(cell) = screen.cell(row, col) else { break };
@@ -182,6 +183,9 @@ fn runs(screen: &vt100::Screen, row: u16, cols: u16) -> Vec<TerminalRun> {
             Some(last) if last.fg == fg && last.bg == bg && last.style == style => last.text.push_str(text),
             _ => runs.push(TerminalRun { text: text.to_string(), fg, bg, style }),
         }
+    }
+    if wrapped {
+        return runs;
     }
     while let Some(last) = runs.last_mut() {
         if last.bg.is_some() || last.style.is_some_and(|s| s & (UNDERLINE | INVERSE) != 0) {
@@ -219,6 +223,20 @@ mod tests {
         assert_eq!(screen.lines[1].runs, [run("there")]);
         assert_eq!(screen.lines[2].runs, []);
         assert_eq!(screen.cursor, TerminalCursor { row: 1, col: 5, visible: true });
+    }
+
+    #[test]
+    fn wrapping_updates_the_previous_row_and_keeps_word_separators() -> Result<(), &'static str> {
+        let mut e = Emulator::new(5, 4, 0);
+        e.process(b"abcd");
+        let full = e.update(1).ok_or("expected the first screen")?;
+        assert_eq!(full.lines[0].wrapped, None);
+
+        e.process(b"e\r\nabc f");
+        let next = e.update(1).ok_or("expected the wrapped lines")?;
+        assert_eq!(texts(&next), [(0, "abcd".into()), (1, "e".into()), (2, "abc ".into()), (3, "f".into())]);
+        assert_eq!(next.lines.iter().map(|line| line.wrapped).collect::<Vec<_>>(), [Some(true), None, Some(true), None]);
+        Ok(())
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # vstui
 
-터미널에서 에이전트와 대화하고 Git 변경 내용을 검토하세요. 파일을 열면 바로 편집할 수 있습니다.
+터미널에서 에이전트와 대화하고 파일을 미리 보며 Git 변경 내용을 검토하세요.
 
 [English](../../README.md) · **한국어** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · [Polski](README.pl.md) · [Čeština](README.cs.md) · [Magyar](README.hu.md)
 
@@ -8,24 +8,15 @@
 
 ## 기능
 
-- **워크벤치**: 탐색기, 편집기 탭, Go to File (Ctrl+P), 명령 팔레트(Ctrl+Shift+P, F1), 상태 표시줄. 마우스도 사용할 수 있습니다.
-- **편집**: 다중 커서, 실행 취소와 다시 실행, 파일 안에서 찾기와 바꾸기(대/소문자 구분, 단어 단위, 정규식), 여러 파일에서 검색과 바꾸기.
-- **접기, 개요, 이동 경로**: 코드 블록을 접습니다(언어 서버의 범위, 없으면 들여쓰기와 `#region` 표시). 탐색기의 개요 섹션에 파일의 기호를 보여 주고, 편집기 위에 이동 경로 표시줄을 보여 줍니다.
-- **구문 강조**: tree-sitter로 Rust, TypeScript, JavaScript, JSON을 강조합니다.
-- **언어 기능**: 언어 서버(LSP)가 제공합니다. 가리키기(hover), 자동 완성, 정의로 이동, 참조, 이름 바꾸기, 서식, 기호, 문제를 지원합니다. PATH에 rust-analyzer, typescript-language-server, pyright, gopls, clangd, vscode-json-language-server가 있으면 vstui가 이들을 시작합니다. 다른 언어 서버도 추가할 수 있습니다.
-- **소스 제어**(git): 변경 내용, 스테이징, 스테이징 취소, 변경 내용 취소, 커밋, 상태 표시줄의 분기, 편집기 여백의 변경 표시.
-- **통합 터미널**: 패널에 있습니다. 터미널을 여러 개 열 수 있습니다.
-- **실행 및 디버그**: 디버그 어댑터(DAP)와 `launch.json`을 사용합니다. 중단점, 단계 실행, 호출 스택, 변수, 조사식, 디버그 콘솔을 지원합니다. 기본 어댑터는 lldb-dap, debugpy, dlv입니다.
-- **작업**: `tasks.json`의 작업을 실행합니다(Run Task, Run Build Task). `$tsc`, `$rustc` 같은 문제 선택기를 지원합니다.
-- **코드 조각**: VS Code 형식입니다. 사용자용과 작업 영역용이 있습니다.
+- **프로젝트**에서 탭을 전환하고 같은 탭에서 대화와 셸을 나란히 사용합니다.
+- **파일 트리와 검색**에서 파일을 선택해 채팅과 함께 봅니다. 소스 코드는 읽기 전용으로 열립니다.
+- **Markdown**은 문서를 작성하거나 미리 보면서 편집할 수 있습니다.
+- **Git**에서 변경 내역을 비교하고 스테이징하거나 커밋합니다.
 - **설정**: 설정 보기와 `settings.json`에서 바꿉니다. 사용자 설정과 작업 영역 설정이 있습니다(`.vscode/settings.json`도 읽습니다).
-- **바로 가기 키**: `keybindings.json`에서 `when` 절과 함께 정의합니다. 바로 가기 키 편집기도 있습니다.
 - **색 테마**: Dark Modern, Light Modern, Dark+, Light+, Dark (Visual Studio), Light (Visual Studio), Dark High Contrast, 그리고 확장이 제공하는 테마.
-- **확장**: Open VSX 또는 VSIX 파일에서 설치합니다. vstui는 `vscode` API의 일부(명령, 설정, 상태 표시줄 항목, 출력 채널, 언어 공급자)로 VS Code 확장을 실행합니다. 웹뷰, 트리 뷰, 사용자 지정 편집기는 지원하지 않습니다.
 - **Remote-SSH**: 다른 컴퓨터의 폴더를 엽니다. vstui가 그 컴퓨터에 자신의 서버를 설치합니다.
 - **작업 영역 신뢰**: 폴더를 신뢰하기 전에는 그 폴더의 어떤 것도 실행하지 않습니다. 언어 서버는 기다립니다. 작업과 디버그 세션은 먼저 묻습니다.
 - **에이전트 보기**: 명령줄 프로그램으로 실행되는 코딩 에이전트와 채팅합니다(설정 `agents.provider`).
-- **Markdown 미리 보기**(Ctrl+Shift+V, Ctrl+K V): `markdown.*` 설정을 지원합니다.
 - **표시 언어** · SSH로 접속해도 내 컴퓨터의 시스템 언어를 따릅니다. **설정 > 표시 언어 구성**에서 15개 언어 중 하나를 선택하고 다시 시작하세요. 시스템 언어를 다시 따르려면 **시스템 기본값**을 선택하세요. `--locale`을 지정하면 이번 실행에만 해당 언어를 사용합니다.
 
 ## 요구 사항
@@ -78,7 +69,7 @@ vstui --help
 bun packages/ui/src/main.ts [folder | file]
 ```
 
-아직 없는 파일은 저장할 때 만들어집니다.
+새 Markdown 문서는 채팅 메뉴의 **Markdown**에서 만들고 Ctrl+S로 저장하세요.
 
 UI는 서버 `vstui-server`를 시작합니다. UI는 다음 순서로 서버를 찾습니다: `$VSTUI_SERVER`, `target/debug/vstui-server`, `target/release/vstui-server`(저장소 안). 두 빌드가 모두 있으면 디버그 빌드를 사용합니다.
 
@@ -100,15 +91,15 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 ## 사용법
 
-폴더를 열면 채팅 입력창에 커서가 놓입니다. 파일 경로를 지정하면 편집기가 열리고, `--diff`로 실행하면 비교 화면이 열립니다.
+폴더를 열면 채팅에서 시작합니다. 파일 경로를 지정하거나 Ctrl+P, 파일 트리, 검색 결과에서 파일을 선택하면 미리보기가 열립니다. Ctrl+L로 채팅과 함께 보거나 Esc로 닫습니다. 파일 두 개를 비교하려면 `--diff`를 사용하세요.
 
-설정 폴더가 비어 있는 상태에서 처음 로컬 프로젝트를 열면 채팅에 **시작 안내**가 나타납니다. 화살표로 프로젝트 열기, 모델 선택, 질문 보내기, `/` 명령을 차례로 살펴보세요. 안내 문구를 누르면 해당 기능이 열리고, 채팅을 입력하면 안내가 숨겨집니다. 닫거나 끝까지 본 안내는 자동으로 다시 열리지 않습니다. 다시 보려면 빈 채팅 입력창에 `/welcome`을 입력하거나 Tab 메뉴에서 **시작 안내**를 선택하세요.
+저장된 사용자 설정이 없는 상태에서 처음 로컬 프로젝트를 열면 채팅에 **시작 안내**가 나타납니다. 화살표로 프로젝트 열기, 모델 선택, 질문 보내기, `/` 명령을 차례로 살펴보세요. 안내 문구를 누르면 해당 기능이 열립니다. 채팅을 입력하면 자동으로 열린 안내가 숨겨집니다. 닫거나 끝까지 본 안내는 자동으로 다시 열리지 않습니다. **설정 > 시작 안내** 또는 Tab 메뉴의 **시작 안내**를 선택하면 작성 중인 초안을 유지하면서 다시 볼 수 있습니다. 빈 채팅 입력창에 `/welcome`을 입력해도 됩니다.
 
-- **채팅**에서 아래쪽 에이전트 이름을 눌러 설치된 Claude Code, Codex 또는 사용자 명령을 선택하세요. Enter로 보내고 Esc로 실행을 중지합니다. 기본 에이전트는 `agents.provider`로 설정합니다.
+- **채팅**에서 아래쪽 에이전트 이름을 눌러 설치된 Claude Code, Codex, Antigravity, OpenCode 또는 사용자 명령을 선택하세요. Enter로 보내고 Esc로 실행을 중지합니다. 기본 에이전트는 `agents.provider`로 설정합니다.
 - **메뉴**는 Tab으로 엽니다. 방향키와 Enter로 선택하거나 왼쪽 아이콘을 클릭하세요. 채팅, Git, 변경 비교 화면에서 사이드바가 계속 보입니다. 아이콘 위에 마우스를 올리면 이름이 표시됩니다.
 - **Git**에서 파일을 선택하고 Enter를 누르면 변경 내용을 볼 수 있습니다. N과 P로 이동하고 Esc로 돌아옵니다. Space로 스테이징을 전환하고 Tab으로 커밋 메시지를 입력합니다.
 
-상단 채팅 탭 옆의 **+**를 누르면 새 채팅이 열립니다. **…** 메뉴에서 **새 채팅**, **터미널**, **Markdown**을 선택할 수 있습니다. 채팅에서 Ctrl+N은 새 대화를 열고 Ctrl+PageUp과 Ctrl+PageDown은 탭을 전환합니다. Ctrl+W로 메시지나 초안이 있는 채팅을 닫으면 먼저 확인을 요청합니다.
+상단 채팅 탭 옆의 **+**로 새 탭을 엽니다. **… → 에이전트 추가**에서 제공자를 고른 뒤 **왼쪽**, **오른쪽**, **위쪽**, **아래쪽** 중 하나를 선택합니다. 현재 탭에서 선택한 방향으로 창이 나뉘고 새 대화가 열립니다. 방향을 고르기 전에 Esc를 누르면 취소됩니다. 탭의 숫자를 누르면 에이전트와 터미널을 전환할 수 있습니다. 채팅에서 Ctrl+N은 새 대화를 열고 Ctrl+PageUp과 Ctrl+PageDown은 탭을 전환합니다. Ctrl+W로 메시지나 초안이 있는 채팅을 닫으면 먼저 확인을 요청합니다.
 
 - Enter로 전송하고 Shift+Enter, Alt+Enter 또는 Ctrl+J로 줄을 바꿉니다. 터미널에서 Shift+Enter와 Enter를 구별하지 못하면 Ctrl+J를 사용하세요.
 - 답변 끝에 질문과 번호가 붙은 선택지 2~8개가 나오면 원하는 답을 클릭하세요. 빈 입력창에서 Enter를 누른 뒤 방향키와 Enter로 고르거나 직접 답을 입력할 수도 있습니다. 초안이 있다면 Tab 메뉴의 **답변 선택**을 여세요. 선택한 답만 다음 메시지로 보내고 초안과 첨부파일은 유지합니다. 기존 승인 설정도 적용됩니다.
@@ -117,11 +108,13 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 - 채팅마다 최대 16개까지 메모리에 보관합니다. 답변이나 병렬 작업의 최종 단계가 성공하면 등록한 순서대로 전송하며 각 메시지의 모델, 계정과 첨부를 유지합니다. 중지하거나 실패하면 대기열이 멈춥니다. 계속하려면 각 채팅에서 **대기열 재개**를 선택하세요. 앱을 종료하면 대기 중인 메시지는 사라집니다.
 - 채팅 오른쪽의 눈금을 클릭하거나 `/history`를 입력하면 해당 채팅에서 보낸 질문이 표시됩니다. 번호나 내용으로 검색한 뒤 결과를 클릭하거나 Enter를 누르면 그 질문으로 이동합니다. 강조된 눈금은 현재 위치를 나타냅니다. 전송 시각이 기록된 질문에만 날짜가 표시됩니다.
 - Ctrl+D 또는 **Tab → 현재 줄 삭제**로 작성 중인 줄을 지웁니다. 터미널이 키 조합을 구별하면 Ctrl+Shift+K도 사용할 수 있습니다. Cmd 키를 전달하는 macOS 터미널에서는 Cmd+Backspace로 커서부터 줄 시작까지 지웁니다.
-- 답변을 드래그하고 Ctrl+C를 누르면 선택한 내용이 복사됩니다. 메시지에 마우스를 올리면 **복사**와 **채팅에 추가**가 표시됩니다. 선택 영역이 없으면 원본 Markdown을 복사합니다. **채팅에 추가**는 편집 가능한 텍스트를 초안 뒤에 붙입니다.
+- 채팅에서 글자를 드래그한 뒤 마우스를 놓으면 선택한 내용이 자동으로 복사됩니다. Ctrl+C로 다시 복사할 수도 있습니다. 메시지에 마우스를 올리면 **복사**와 **채팅에 추가**가 표시됩니다. 선택 영역이 없으면 원본 Markdown을 복사합니다. **채팅에 추가**는 편집 가능한 텍스트를 초안 뒤에 붙입니다.
+- Ctrl+V, Ctrl+Shift+V 또는 Shift+Insert로 채팅 초안에 붙여 넣으세요. Cmd 키를 전달하는 터미널에서는 Cmd+V도 쓸 수 있습니다. 붙여 넣은 글은 Enter를 누르기 전까지 편집할 수 있습니다. 클립보드의 PNG 이미지는 첨부 파일로 추가됩니다.
+- 통합 터미널에서는 출력 내용을 드래그한 뒤 Ctrl+C, Ctrl+Shift+C 또는 Cmd+C로 복사하세요. 실행 중인 프로그램이 마우스를 사용하면 Shift를 누른 채 드래그합니다. 선택한 내용이 없으면 Ctrl+C가 셸로 전달됩니다. 붙여넣기는 Ctrl+Shift+V, Shift+Insert 또는 Cmd+V를 사용합니다.
 - 프로젝트 파일 링크나 `src/main.ts:12`처럼 코드로 표시된 경로를 누르면 파일이 열립니다. 텍스트는 줄 번호와 함께 읽기 전용으로 표시합니다. 그래픽 터미널에서는 정적 SVG, PNG, JPEG, WebP, GIF 첫 장을 채팅에서 미리 보고 눌러서 확대할 수 있습니다. Ctrl+P로 SVG 원문을 확인하세요. 바이너리 문서와 안전하게 표시할 수 없는 SVG 요소는 그리지 않습니다.
 - 채팅 이미지에 마우스를 올리고 **이미지 복사**를 누르세요. 이미지를 확대하고 Ctrl+C를 눌러도 됩니다. Cmd 키를 전달하는 터미널에서는 Cmd+C도 쓸 수 있습니다. 이미지는 PNG로 복사되며 움직이는 GIF는 첫 화면만 복사됩니다. Linux에서는 Wayland용 `wl-clipboard` 또는 X11용 `xclip`을 설치하세요.
 - 신뢰한 로컬 프로젝트에서는 에이전트 답변의 Markdown 이미지가 화면에 보일 때 공개 HTTPS 호스트에서 직접 불러옵니다. 호스트는 접속한 IP 주소를 볼 수 있습니다. 쿠키나 인증 정보는 보내지 않고 리디렉션을 따르지 않습니다. 제한은 8초와 5 MiB이며 SVG는 2 MiB입니다. 제한 모드와 Remote-SSH에서 작업하거나 미리보기에 실패하면 링크를 눌러 열 수 있습니다.
-- `/tree` 또는 Ctrl+Shift+E로 파일 트리를 엽니다. `/search` 또는 Ctrl+Shift+F로 프로젝트 안의 내용을 검색합니다. Ctrl+L로 채팅에 돌아갑니다.
+- Dock에서 **탐색기**를 누르면 파일 트리가 열립니다. 다시 누르면 채팅으로 돌아갑니다. `/tree` 또는 Ctrl+Shift+E로도 파일 트리를 열 수 있습니다. `/search` 또는 Ctrl+Shift+F로 프로젝트 안의 내용을 검색합니다. Ctrl+L로 채팅에 돌아갑니다.
 - `/plan`으로 현재 채팅의 계획 모드를 켜거나 끕니다. `/plan 키보드 이동 문제 수정`처럼 목표를 함께 보낼 수도 있습니다. Codex는 읽기 전용으로 실행하고 Claude Code는 계획 모드에서 파일 읽기와 검색만 허용합니다. 계획을 실행하려면 `/plan off`로 끄고 새 요청을 보내세요. 모드를 바꿀 때 같은 계정의 별도 세션으로 최근 대화 일부를 전달합니다.
 - **프로젝트**에서 채팅을 펼치면 최근 서브 에이전트가 표시됩니다. 항목을 누르면 진행 상태와 VSTUI에서 실행한 작업의 결과를 확인할 수 있습니다. 이전 작업은 앱을 닫기 전까지 대화 속 **서브 에이전트**에서 다시 펼칠 수 있습니다. 위쪽 탭은 채팅을 전환하고 아래쪽 탭은 해당 채팅에 연결된 터미널을 관리합니다.
 - 답변 첫 줄에 현재 테마의 마스코트를 표시합니다. 마스코트 설정에서 숨길 수 있습니다.
@@ -140,6 +133,7 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 사이드바나 Dock의 Git 옆 모니터를 누르면 **내 컴퓨터**와 **Remote-SSH**를 선택할 수 있습니다. Tab 메뉴의 **호스트** 또는 `/host`로도 엽니다. 앱을 끝내려면 메뉴에서 **끝내기**를 누르거나 `/quit` 또는 Ctrl+Q를 사용하세요. 셸에 `exit`를 입력하면 그 터미널만 닫힙니다.
 
 - 모델 이름을 누르거나 `/model`을 입력해서 에이전트와 모델을 검색하세요. Tab으로 공급자를 바꾸고 모델 ID를 직접 입력할 수도 있습니다. 선택한 행에는 모델이 제공하는 기본 강도가 표시됩니다. 슬라이더를 **기본값**에 두면 CLI 설정을 유지합니다.
+  - Antigravity와 OpenCode에서 **기본값**을 고르면 CLI가 모델을 선택합니다. 대화마다 모델을 지정하려면 **사용자 지정 · 모델 ID**를 선택하세요. Antigravity는 [`agy models`](https://antigravity.google/docs/cli/reference/)로 모델 이름을 확인할 수 있습니다. OpenCode에서는 [`/models`](https://opencode.ai/docs/models/)를 실행해 `provider/model` 형식의 전체 ID를 복사하세요. 채팅을 다시 열면 선택한 모델이 복원됩니다. 강도와 속도, 승인 설정은 이 기능을 지원하는 Claude Code와 Codex 모델에서 사용할 수 있습니다.
   - Codex는 로컬 계정에 저장된 모델 정보에 따라 최대와 울트라 등 [지원하는 강도](https://learn.chatgpt.com/docs/config-file/config-reference)를 표시합니다. 버튼으로 최대, 울트라, 지속 실행을 선택할 수 있습니다. 선택한 모델이 해당 강도를 지원하지 않으면 호환되는 모델 목록에서 직접 고르세요. 지원 모델에서는 슬라이더 옆 **∞**를 눌러도 [지속 실행](https://learn.chatgpt.com/docs/long-running-work)을 선택합니다. 작업 시간이 길어지고 토큰 사용량이 크게 늘 수 있습니다.
   - [Claude 강도](https://code.claude.com/docs/en/model-config)는 최대까지 선택할 수 있습니다. 지원하는 Codex와 [Claude 모델](https://code.claude.com/docs/en/fast-mode)에서 번개 버튼을 누르면 빠른 모드가 켜지며 추가 요금이 발생할 수 있습니다.
 - `/agent`나 `/model`로 모델을 바꾸면 같은 탭에 대화와 초안이 남습니다. 대화 중에는 **GPT → Opus**처럼 변경 전후를 표시합니다. 공급자나 계정을 바꾸면 새 세션이 시작됩니다. 앞선 내용을 공유하려면 **설정 > 컨텍스트**에서 복원한 메시지를 확인하고 포함하도록 선택하세요.
@@ -149,14 +143,14 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 - 로컬 Mac에서는 채팅과 검색창에서 Ctrl+Space로 한영을 전환할 수 있습니다. 단축키가 앱에 전달되지 않으면 Tab 메뉴에서 **한영 전환**을 선택하세요. macOS 키보드 설정에 한국어와 영어 입력 소스가 모두 있어야 합니다.
 - macOS에서 마이크 또는 `/voice`로 녹음을 시작합니다. 다시 누르면 입력창에 글로 옮기며 Esc로 취소합니다. 최대 55초이며 자동 전송하지 않습니다. Xcode Command Line Tools와 마이크 및 음성 인식 권한이 필요합니다. 선택한 화면 언어의 기기 내 음성 인식이 지원되어야 합니다.
 
-**채팅 탭마다 터미널을 따로 관리합니다.** 상단 `>_`를 누르면 대화 바로 아래에 터미널이 열리거나 숨겨집니다. 탭 제목을 누르거나 Ctrl+PageUp 또는 Ctrl+PageDown으로 탭을 옮겨도 각 탭의 초안, 실행 중인 셸, 선택한 셸과 패널 열림 상태가 유지됩니다.
+**채팅 탭마다 터미널을 따로 관리합니다.** 상단 **… → 터미널**로 대화 아래에 셸을 열거나 숨깁니다. 같은 탭의 에이전트는 해당 탭의 터미널을 공유합니다. 탭 제목을 누르거나 Ctrl+PageUp 또는 Ctrl+PageDown으로 탭을 옮겨도 각 탭의 초안, 실행 중인 셸, 선택한 셸과 패널 열림 상태가 유지됩니다.
 
-- 채팅 입력창과 셸 중 입력할 곳을 클릭하세요. 상단 **… > 터미널**, 터미널 이름 옆의 **+** 또는 Ctrl+Shift+\`로 셸을 추가합니다. 번호가 붙은 이름을 누르거나 이름 위에서 마우스 휠을 굴리거나 **▾** 목록에서 셸을 전환하세요. 셸에 입력 중일 때는 Ctrl+Tab과 Ctrl+Shift+Tab으로 현재 탭의 셸을 오갈 수 있습니다.
+- 채팅 입력창과 셸 중 입력할 곳을 클릭하세요. 상단 **… → 새 터미널 만들기**, 터미널 이름 옆의 **+** 또는 Ctrl+Shift+\`로 셸을 추가합니다. 번호가 붙은 이름을 누르거나 이름 위에서 마우스 휠을 굴리거나 **▾** 목록에서 셸을 전환하세요. 셸에 입력 중일 때는 Ctrl+Tab과 Ctrl+Shift+Tab으로 현재 탭의 셸을 오갈 수 있습니다.
 - 상단에는 채팅 탭이, 대화 아래에는 셸 탭이 표시됩니다. **✎**로 선택한 셸의 이름을 바꿉니다. 각 셸의 **×**를 누르면 종료 여부를 묻고 좁은 창에서는 **⊗**로 선택한 셸을 종료합니다. **−**로 패널을 한 줄로 접고 셸 이름이나 **▴**를 눌러 다시 펼칩니다. 채팅 탭을 닫을 때는 해당 탭의 셸을 모두 종료할지 묻습니다. 프로젝트를 떠나거나 앱을 종료하면 실행 중인 셸도 종료됩니다.
 
-상단 분할 버튼의 **분할 창 추가**를 누르면 창을 자동으로 배치합니다. 탭을 다른 탭 제목으로 끌면 순서가 바뀝니다. 창 가장자리에 놓으면 그 방향으로 분할되고 가운데에 놓으면 두 창의 위치가 바뀝니다. 채팅 옆에 셸을 열려면 **터미널**을 먼저 고르세요. 실행 중인 터미널에서 방향을 선택하면 기존 셸을 유지하면서 새 셸을 엽니다. 가로 또는 세로 경계선을 드래그하면 양쪽 창 크기가 바뀝니다. **분할 창 추가**, **분할 비율**, **단일 보기**로 최대 8개 영역을 배치할 수 있습니다. 창이 작아지면 일부 영역을 잠시 숨깁니다.
+**… → 창 분할 → 분할 창 추가**를 누르면 같은 탭 안에 창을 자동으로 배치합니다. 탭을 다른 탭 제목으로 끌면 순서가 바뀝니다. 창 가장자리에 놓으면 그 방향으로 분할되고 가운데에 놓으면 두 창의 위치가 바뀝니다. 채팅 옆에 셸을 열려면 **터미널**을 먼저 고르세요. 실행 중인 터미널에서 방향을 선택하면 기존 셸을 유지하면서 새 셸을 엽니다. 가로 또는 세로 경계선을 드래그하면 양쪽 창 크기가 바뀝니다. **분할 창 추가**, **분할 비율**, **단일 보기**로 최대 8개 영역을 배치할 수 있습니다. 창이 작아지면 일부 영역을 잠시 숨깁니다.
 
-**설정 > 레이아웃**에서 배치에 이름을 붙여 저장하고 불러오거나 교체하고 삭제할 수 있습니다. 로컬 프로젝트를 다시 열면 마지막 탭 순서와 분할 방향, 비율, 선택한 탭, 상세 사이드바 상태를 복원합니다. 터미널 칸을 누르거나 Enter를 누르면 새 셸을 시작합니다.
+**설정 > 레이아웃**에서 배치에 이름을 붙여 저장하고 불러오거나 교체하고 삭제할 수 있습니다. 같은 로컬 폴더나 같은 SSH 호스트의 폴더를 다시 열면 마지막 탭 순서와 분할 방향, 비율, 선택한 탭, 상세 사이드바 상태를 복원합니다. 터미널 칸을 누르거나 Enter를 누르면 새 셸을 시작합니다.
 
 상단 **프로젝트 이름**을 누르거나 Tab 메뉴에서 **프로젝트**를 선택하세요. 이름 옆 버튼이나 Ctrl+B로 프로젝트별 대화를 엽니다. **설정 > 프로젝트별 대화 묶기**를 끄면 두 목록을 따로 볼 수 있습니다. 프로젝트 이름을 바꾸거나 아이콘 32종과 색상 12종을 조합할 수 있습니다. 원하는 기호나 색상 코드도 직접 입력할 수 있습니다. 설정 옆 `projects.json`에 저장합니다.
 
@@ -166,7 +160,9 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 프로젝트 옆 화살표를 누르면 빈 채팅과 터미널을 포함한 탭이 저장된 순서대로 펼쳐집니다. 다른 프로젝트에서 마지막으로 보던 탭에는 체크 표시가 붙습니다. 탭을 누르면 바로 열리고 프로젝트 이름 옆 **✎**를 누르면 해당 프로젝트에 채팅이 추가됩니다. 사이드바에서 좌우 방향키로 접고 펼치거나 **+**로 폴더 선택 창을 열 수도 있습니다.
 
-로컬 프로젝트별로 대화와 초안을 최대 32개까지 `history/`의 사용자 전용 JSON 파일에 저장합니다. 앱이나 컴퓨터를 다시 시작해도 복원됩니다. 프로젝트당 1 MiB 안에서 첫 질문과 최근 답변을 유지하며 오래된 내용은 줄어들 수 있습니다. 대화는 평문으로 저장되므로 민감한 정보에 유의하세요. 직접 닫은 대화는 목록에서 제거합니다. 배치를 저장하는 `layouts/`에는 대화 내용을 넣지 않습니다. 도구 로그, 터미널 출력, 이미지 원본은 대화 기록에 저장하지 않습니다. 프로젝트를 다시 열면 에이전트 CLI는 새 세션으로 시작합니다.
+앱이나 컴퓨터를 다시 시작한 뒤 같은 폴더를 열면 에이전트마다 대화와 초안, 공급자, 모델, 강도, 속도를 복원합니다. 로컬 대화는 계정 식별자도 기억합니다. SSH 대화 기록은 내 컴퓨터에 호스트와 폴더별로 구분해 저장합니다. 에이전트 CLI는 새 세션으로 시작합니다. 승인 설정, 대기 중인 요청, 도구 로그, 터미널 출력, 이미지 원본은 대화 기록에 저장하지 않습니다.
+
+`history/`의 사용자 전용 JSON 파일에 프로젝트별로 대화를 최대 32개까지 저장합니다. 평문이므로 민감한 정보에 유의하세요. 프로젝트당 1 MiB 안에서 첫 질문과 최근 답변을 유지하며 오래된 내용은 줄어들 수 있습니다. 직접 닫은 대화는 기록에서 제거합니다. 배치를 저장하는 `layouts/`에는 대화 내용을 넣지 않습니다.
 
 사이드바 하단의 **머신**에는 내 컴퓨터, 현재 SSH 연결, SSH 설정과 최근 원격 폴더에서 찾은 호스트가 표시됩니다. 호스트를 클릭하면 열 폴더를 고르고, 연결이 끊긴 호스트를 클릭하면 다시 연결합니다. **내 컴퓨터**를 누르면 로컬로 돌아옵니다. **머신** 제목을 누르면 전체 목록을 검색하고 **+**를 누르면 새 호스트를 입력할 수 있습니다. 목록을 열 때는 로컬 기록만 읽으며 네트워크 접속을 시도하지 않습니다. **설정 > 머신 표시**에서 켜고 끄거나 `workbench.chatAppearance.showMachines`를 false로 설정하세요.
 
@@ -174,7 +170,14 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 
 Tab 메뉴에서 **공급자 계정**을 선택하거나 오른쪽 아래 **사용**을 누르세요. 퍼센트를 누르면 해당 공급자의 기간별 사용량, 남은 비율과 확인 가능한 초기화 시각이 표시됩니다. Esc를 눌러 닫으세요. 왼쪽 아래 브랜치 이름을 누르면 Git이 열립니다. 공급자나 계정 이름으로 검색할 수 있습니다. Codex 또는 Claude에서 **계정 추가**를 선택하고 표시 이름을 입력하세요. **로그인**을 선택하면 통합 터미널에서 공급자의 로그인 절차가 열립니다. 로그인 후 **새 채팅에 사용**을 선택하세요. 시스템 기본값으로 돌아갈 수 있으며, 기존 대화의 계정은 그대로 유지됩니다. 목록에서 계정을 제거해도 로컬 프로필 파일은 남습니다.
 
-`accounts.json`에는 표시 이름과 공급자, 계정 식별자와 선택 정보가 들어갑니다. 로그인은 각 CLI가 `CODEX_HOME` 또는 `CLAUDE_CONFIG_DIR`로 지정된 `accounts/<id>`에서 관리합니다. 이 폴더는 공유하지 마세요. 새로 고침을 누르면 선택한 Codex와 Claude 계정의 사용량을 조회합니다. Claude Code가 대화 중에 보내는 사용량도 반영합니다. CLI에서 현재 비율을 제공하지 않으면 가로줄이 표시됩니다. Antigravity는 계정 목록에서 선택한 뒤 로그인이나 새로 고침을 누르면 시스템의 `agy` CLI로 연결합니다. 다른 공급자의 사용량은 사용자 설정 옆 `usage.json`에서 읽습니다.
+`accounts.json`에는 표시 이름과 공급자, 계정 식별자와 선택 정보가 들어갑니다. 로그인은 각 CLI가 `CODEX_HOME` 또는 `CLAUDE_CONFIG_DIR`로 지정된 `accounts/<id>`에서 관리합니다. 이 폴더는 공유하지 마세요. 새로 고침을 누르면 선택한 Codex와 Claude 계정의 사용량을 조회합니다. Claude Code가 대화 중에 보내는 사용량도 반영합니다. CLI에서 현재 비율을 제공하지 않으면 가로줄이 표시됩니다.
+
+- **Antigravity**는 시스템의 `agy` CLI를 사용합니다. **공급자 계정**에서 **Antigravity**를 선택한 뒤 **로그인**을 누르세요. 브라우저가 자동으로 열리지 않으면 **로그인 · --no-browser**를 선택하고 터미널의 [CLI 안내](https://antigravity.google/docs/install/?tab=cli)를 따르세요. 로그인이 끝나면 사용량을 자동으로 조회합니다. **새 채팅에 사용**을 눌러 대화를 시작하세요.
+- **OpenCode**는 시스템의 `opencode` CLI를 사용합니다. 프로젝트 폴더에서 OpenCode를 실행하고 [`/connect`](https://opencode.ai/docs/providers/)로 공급자에 연결하세요. VSTUI에서 Ctrl+U를 누르고 **OpenCode**를 선택하세요. OpenCode의 [기본 권한](https://opencode.ai/docs/permissions/#defaults)으로 파일을 변경하고 명령을 실행할 수 있어 VSTUI에서 요청마다 승인을 받습니다.
+
+기본 설치 위치가 다르면 사용자 설정의 `agents.antigravity.path` 또는 `agents.opencode.path`에 실행 파일의 절대 경로를 지정하세요. Remote-SSH에서는 원격 호스트에 CLI를 설치하고 로그인하세요.
+
+다른 공급자의 사용량은 사용자 설정 옆 `usage.json`에서 읽습니다.
 
 ```json
 {"providers":[
@@ -227,13 +230,11 @@ Orca가 설치되고 손쉬운 사용 권한이 허용된 로컬 Mac에서 Tab �
 }
 ```
 
-사이드바와 Dock 버튼의 순서를 바꾸려면 `iconOrder` 배열에 `new`, `chats`, `chat`, `git`, `host`, `menu`를 원하는 순서로 한 번씩 넣으세요. 기존 버튼 5개의 순서를 지정한 경우 마지막 고정 버튼 바로 앞에 호스트가 추가됩니다.
+사이드바와 Dock 버튼의 순서를 바꾸려면 `iconOrder` 배열에 `new`, `chats`, `chat`, `git`, `host`, `menu`를 원하는 순서로 한 번씩 넣으세요. 기존 버튼 5개의 순서를 지정한 경우 마지막 고정 버튼 바로 앞에 호스트가 추가됩니다. Dock에서는 마지막 고정 버튼 앞에 탐색기와 설정이 자동으로 표시됩니다.
 
 아이콘 모양은 `line`, `solid`, `duo`, `puppy`, `cat`, `folded`, `penguin`, `crab`, `monkey` 중에서 선택하세요. 크기는 2줄에서 4줄, 위치는 `top`, `center`, `bottom`, `dock`으로 지정할 수 있습니다. 대화 폭은 40칸에서 160칸까지 설정할 수 있습니다. 강조색에는 `coral`, `blue`, `green`, `violet`, `gold` 또는 여섯 자리 색상 코드를 쓸 수 있습니다. 고대비 테마는 테마 자체의 강조색을 유지합니다.
 
 ### 단축키
-
-편집기에서는 Ctrl+Shift+P로 명령 팔레트를 엽니다. 현재 사용할 수 있는 명령 중 최근 사용한 명령이 먼저 나옵니다. Clear Command History로 목록을 지울 수 있습니다.
 
 | 할 일 | 키 | 팔레트의 명령 |
 | --- | --- | --- |
@@ -244,68 +245,20 @@ Orca가 설치되고 손쉬운 사용 권한이 허용된 로컬 Mac에서 Tab �
 | 변경 내용 | Ctrl+G | Git: Changes |
 | 이름으로 파일 열기 | Ctrl+P | Go to File |
 | 아무 명령이나 실행 | Ctrl+Shift+P, F1 | Show All Commands |
-| 저장 | Ctrl+S | File: Save |
-| 편집기 닫기 | Ctrl+W | View: Close Editor |
-| 다음 또는 이전 편집기 | Ctrl+PageDown, Ctrl+PageUp | View: Next Editor, View: Previous Editor |
-| 파일에서 찾기, 바꾸기 | Ctrl+F, Ctrl+H | Find, Replace |
 | 모든 파일에서 검색 | Ctrl+Shift+F | Search: Find in Files |
 | 탐색기 | Ctrl+Shift+E | View: Show Explorer |
-| 소스 제어 | Ctrl+Shift+G | View: Show Source Control |
 | 사이드바 표시 또는 숨기기 | Ctrl+B | View: Toggle Sidebar |
-| 사이드바와 편집기 사이 이동 | Ctrl+E | View: Focus into Primary Side Bar |
 | 터미널 | Ctrl+\` | View: Toggle Terminal |
 | 새 터미널 | Ctrl+Shift+\` | Terminal: Create New Terminal |
-| 문제 | Ctrl+Shift+M | View: Toggle Problems |
-| 정의로 이동, 참조 | F12, Shift+F12 | Go to Definition, Go to References |
-| 기호 이름 바꾸기 | F2 | Rename Symbol |
-| 자동 완성 표시 | Ctrl+Space | Trigger Suggest |
-| 파일 서식 지정 | Shift+Alt+F | Format Document |
-| 빠른 수정 | Ctrl+. | Quick Fix... |
-| 자동 수정 | Shift+Alt+. | Auto Fix... |
-| 리팩터링 | Ctrl+Shift+R | Refactor... |
-| 소스 작업 |  | Source Action... |
-| 가져오기 구성 | Shift+Alt+O | Organize Imports |
-| 모두 수정 |  | Fix All |
-| 매개 변수 힌트 트리거 | Ctrl+Shift+Space | Trigger Parameter Hints |
-| 강조 표시된 다음 기호로 이동 | F7 | Go to Next Symbol Highlight |
-| 강조 표시된 이전 기호로 이동 | Shift+F7 | Go to Previous Symbol Highlight |
-| 작업 영역에서 기호로 이동 | Ctrl+T | Go to Symbol in Workspace... |
-| 선택 영역 확장 | Shift+Alt+Right | Expand Selection |
-| 선택 영역 축소 | Shift+Alt+Left | Shrink Selection |
-| 선택 영역 서식 | Ctrl+K Ctrl+F | Format Selection |
-| 활성 파일을 다른 파일과 비교... |  | File: Compare Active File With... |
-| 활성 파일을 저장본과 비교 | Ctrl+K D | File: Compare Active File with Saved |
-| 비교 대상으로 선택 |  | File: Select for Compare |
-| 선택한 파일과 비교 |  | File: Compare with Selected |
 | 다음 변경 내용으로 이동 | N | Go to Next Change |
 | 이전 변경 내용으로 이동 | P | Go to Previous Change |
 | 인라인 보기 전환 | Tab | Diff Editor: Toggle Inline View |
-| 파일 열기 | Enter | Git: Open File |
-| 위 또는 아래에 커서 추가 | Ctrl+Alt+Up, Ctrl+Alt+Down | Edit: Add Cursor Above, Edit: Add Cursor Below |
-| 블록 접기, 펼치기 | Ctrl+Shift+[, Ctrl+Shift+] | Fold, Unfold |
-| 모두 접기, 모두 펼치기 | Ctrl+K Ctrl+0, Ctrl+K Ctrl+J | Fold All, Unfold All |
-| 이동 경로에서 파일이나 기호로 이동 | Ctrl+Shift+. | Focus and Select Breadcrumbs |
-| 디버깅 시작, 계속 | F5 | Debug: Start Debugging, Debug: Continue |
-| 중단점 설정/해제 | F9 | Debug: Toggle Breakpoint |
-| 단계 실행: 건너뛰기, 들어가기, 나가기 | F10, F11, Shift+F11 | Debug: Step Over, Debug: Step Into, Debug: Step Out |
-| 디버깅 중지 | Shift+F5 | Debug: Stop |
-| 빌드 작업 실행, 아무 작업이나 실행 | Ctrl+Shift+B | Tasks: Run Build Task, Tasks: Run Task |
 | 설정 | Ctrl+, | Preferences: Open Settings |
-| 바로 가기 키 | Ctrl+K Ctrl+S | Preferences: Open Keyboard Shortcuts |
 | 색 테마 | Ctrl+K Ctrl+T | Preferences: Color Theme |
-| Markdown 미리 보기, 측면에 미리 보기 | Ctrl+Shift+V, Ctrl+K V | Markdown: Open Preview, Markdown: Open Preview to the Side |
 | 표시 언어 변경 | | Configure Display Language |
-| 확장 | Ctrl+Shift+X | View: Show Extensions |
-| 에이전트 | Ctrl+Alt+I | Agents: Open Chat |
 | 종료 | Ctrl+Q | Quit |
 
-Go to File에서 `>`를 입력하면 명령이, `@`를 입력하면 파일의 기호가 나옵니다.
-
-Go to File에서 `#`을 입력하면 작업 영역 전체의 기호를 검색합니다. 줄 옆의 전구를 클릭하면 빠른 수정 메뉴가 열립니다. 다른 파일의 텍스트 변경은 저장하지 않은 탭에 표시됩니다. 파일 생성, 이름 변경, 삭제는 디스크에 바로 반영됩니다.
-
-`editor.codeActionsOnSave`는 서식 지정과 저장 전에 실행됩니다. 편집기는 작업 목록을 최대 2초 동안 기다리고 이미 시작한 편집은 끝까지 처리합니다. `"explicit"`과 `"always"`는 수동으로 저장할 때마다 실행하며 `"never"`는 해당 작업을 건너뜁니다.
-
-소스 제어에서 변경 내용을 열면 인덱스와 작업 트리를, 스테이징된 변경 내용을 열면 마지막 커밋과 인덱스를 비교합니다. 작업 트리 쪽에는 저장하지 않은 편집도 반영됩니다. 비교 화면은 읽기 전용입니다. Enter를 누르면 선택한 줄을 편집기에서 엽니다. 각 파일은 최대 2 MiB, 100,000줄의 UTF-8 텍스트까지 지원합니다. `∅`는 마지막 줄바꿈이 없다는 표시입니다.
+파일 미리보기에서 Ctrl+L로 채팅을 함께 표시합니다. Markdown은 Ctrl+P로 원문과 미리보기를 전환하고 Ctrl+S로 저장합니다. Git 비교 화면에서 Enter를 누르면 선택한 줄을 미리 봅니다.
 
 ## 구성
 
@@ -366,31 +319,7 @@ vstui는 VS Code의 파일 형식(주석을 쓸 수 있는 JSON)을 읽습니다
 
 ## 스크린샷
 
-![탐색기, 편집기에 열린 Rust 파일, 상태 표시줄이 보이는 vstui](../images/editor.svg)
-
-명령 팔레트(Ctrl+Shift+P):
-
-!["toggle"과 일치하는 명령과 그 키가 보이는 명령 팔레트](../images/command-palette.svg)
-
-여러 파일에서 검색(Ctrl+Shift+F):
-
-![다섯 파일에서 "counts"와 일치하는 항목을 보여 주는 검색 보기](../images/search.svg)
-
-소스 제어(Ctrl+Shift+G)와 여백의 변경 표시:
-
-![스테이징된 파일 하나, 변경 두 개, 커밋 메시지가 있는 소스 제어 보기](../images/source-control.svg)
-
-통합 터미널(Ctrl+\`):
-
-![편집기 아래에서 git log와 ls를 보여 주는 터미널](../images/terminal.svg)
-
-측면에 연 Markdown 미리 보기(Ctrl+K V):
-
-![편집기의 README와 측면의 미리 보기. 코드 블록, 표, 할 일 목록이 보입니다](../images/markdown-preview.svg)
-
-Light Modern 테마의 설정(Ctrl+,):
-
-![편집기 설정만 걸러서 보여 주는 설정 보기, Light Modern 테마](../images/settings-light.svg)
+![채팅, 터미널과 Git 변경 사항 검토](../images/tour/review-ko.gif)
 
 ## 개발
 

@@ -7,15 +7,45 @@ pub(super) fn valid_id(id: &str) -> bool {
         && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || b".-_:".contains(&ch))
 }
 
+fn valid_model(provider: &str, model: &str) -> bool {
+    if model.len() > 128 {
+        return false;
+    }
+    match provider {
+        // agy accepts display names as well as model slugs.
+        "antigravity" => model.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && !model.ends_with(' ')
+            && model.bytes().all(|ch| ch.is_ascii_alphanumeric() || b".-_: ()".contains(&ch)),
+        "opencode" => {
+            let Some((provider, name)) = model.split_once('/') else { return false };
+            let (name, variant) = name.split_once('#').map_or((name, None), |(name, variant)| (name, Some(variant)));
+            valid_id(provider) && name.split('/').all(valid_id) && variant.is_none_or(valid_id)
+        }
+        _ => valid_id(model),
+    }
+}
+
 pub(super) fn validate(provider: &str, options: &AgentOptions) -> Result<(), String> {
+    // OpenCode can edit files and execute commands even without --auto.
+    if provider == "opencode" && options.confirmed != Some(true) {
+        return Err("Confirm this OpenCode turn before sending.".into());
+    }
     if options == &AgentOptions::default() {
         return Ok(());
     }
-    if !matches!(provider, "claude" | "codex") {
-        return Err("Model options require Claude Code or Codex.".into());
+    if provider == "custom" {
+        return Err("The custom provider does not support model options.".into());
     }
-    if options.model.as_deref().is_some_and(|model| !valid_id(model)) {
+    if options.model.as_deref().is_some_and(|model| !valid_model(provider, model)) {
         return Err("Invalid model ID.".into());
+    }
+    if matches!(provider, "antigravity" | "opencode") {
+        if options.approval.is_some() || (provider == "antigravity" && options.confirmed.is_some())
+            || options.effort.is_some() || options.speed.is_some() || options.worker == Some(true)
+        {
+            return Err("Antigravity and OpenCode support model selection only.".into());
+        }
+        return Ok(());
     }
     let confirm = matches!(options.approval, Some(AgentApproval::Ask | AgentApproval::Full));
     if confirm != options.confirmed.unwrap_or(false) {

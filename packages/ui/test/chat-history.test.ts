@@ -92,16 +92,140 @@ test("question times survive reopening without assigning dates to older history"
 test("a queue edit never replaces a different draft on disk and pending turns never auto-restore", () => {
   const { sessions, save, file, reopen } = fixture()
   const chat = sessions.active
+  chat.options = { model: "sonnet", effort: "high" }
   chat.queue.submit(chat, { prompt: "queued text", files: chat.files.copy(), images: chat.images.copy(),
-    provider: chat.providerId, bufferId: null, options: { approval: "full", confirmed: true } }, 1)
+    provider: chat.providerId, bufferId: null, options: { model: "queued-model", approval: "full", confirmed: true } }, 1)
   chat.input.set("unrelated draft")
   chat.queue.beginEdit(chat, chat.queue.items[0]!)
   chat.input.insert("edit")
   save()
-  expect(readFileSync(file(), "utf8")).not.toContain("queued text")
+  expect(readFileSync(file(), "utf8")).not.toContain("queued")
   const restored = reopen().active
   expect(restored.input.text).toBe("unrelated draft")
+  expect(restored.options).toEqual({ model: "sonnet", effort: "high" })
   expect(restored.queue.count).toBe(0)
+})
+
+test("a blank chat only writes history when the user departs from the configured provider", () => {
+  const { sessions, directory, save, settings, root } = fixture()
+  sessions.configure("codex", [])
+  save()
+  expect(existsSync(directory)).toBe(false)
+  sessions.switchProvider("claude")
+  save()
+  const restored = new Conversations()
+  restored.configure("codex", [])
+  expect(new ChatHistory(settings, root).restore(restored)).toBe(true)
+  expect(restored.active.providerId).toBe("claude")
+  expect(restored.active.layoutId).toBe(sessions.active.layoutId)
+})
+
+test("empty agents retain their own model and profile without persisting approvals or profile names", () => {
+  const { sessions, history, settings, root, save, reopen, file } = fixture()
+  expect(history.restore(sessions)).toBe(false)
+  const first = sessions.active
+  first.options = { model: "opus", effort: "max", speed: "standard", approval: "full", confirmed: true, worker: true }
+  save()
+  expect(reopen().active.options).toEqual({ model: "opus", effort: "max", speed: "standard" })
+  const previous = statSync(file()).ino
+  first.options.approval = "ask"
+  save()
+  expect(statSync(file()).ino).toBe(previous)
+  first.options.speed = "fast"
+  save()
+  expect(reopen().active.options.speed).toBe("fast")
+  const id = randomUUID()
+  sessions.addAgent("codex", { id, label: "private account" })
+  const second = sessions.active
+  save()
+  expect(reopen().active.accountId).toBe(id)
+  second.options = { model: "gpt-test", effort: "ultra", speed: "fast", approval: "auto" }
+  sessions.addAgent("claude")
+  sessions.active = second
+  save()
+  const raw = readFileSync(file(), "utf8")
+  expect(raw).not.toMatch(/private account|approval|confirmed|worker|sessionId/)
+  const restored = new Conversations()
+  expect(new ChatHistory(settings, root).restore(restored)).toBe(true)
+  expect(restored.chats.map(chat => chat.layoutId)).toEqual(sessions.chats.map(chat => chat.layoutId))
+  expect(restored.active.layoutId).toBe(second.layoutId)
+  expect(restored.active.accountId).toBe(id)
+  expect(restored.active.accountLabel).toBeUndefined()
+  expect(restored.active.options).toEqual({ model: "gpt-test", effort: "ultra", speed: "fast" })
+  expect(restored.chats[0]!.options).toEqual({ model: "opus", effort: "max", speed: "fast" })
+  expect(restored.chats[2]!.options).toEqual({})
+})
+
+test("Antigravity and OpenCode retain their own models and drafts without inheriting a local account", () => {
+  const { sessions, save, reopen, file } = fixture()
+  sessions.switchProvider("antigravity")
+  sessions.active.options = { model: "Gemini 3.1 Pro (High)" }
+  sessions.active.input.set("gemini draft")
+  sessions.addAgent("opencode")
+  sessions.active.options = { model: "provider/org/model#high" }
+  sessions.active.input.set("open draft")
+  save()
+  const restored = reopen()
+  expect(restored.chats.map(chat => [chat.provider, chat.options.model, chat.input.text])).toEqual([
+    ["Antigravity", "Gemini 3.1 Pro (High)", "gemini draft"],
+    ["OpenCode", "provider/org/model#high", "open draft"],
+  ])
+  const history = JSON.parse(readFileSync(file(), "utf8"))
+  history.chats[0].accountId = randomUUID()
+  writeFileSync(file(), JSON.stringify(history))
+  expect(() => reopen()).toThrow("Invalid or unsafe project storage")
+})
+
+test("untrusted model options cannot override permissions or invalidate an otherwise usable draft", () => {
+  const { sessions, save, reopen, file } = fixture()
+  sessions.active.input.set("retain this")
+  save()
+  const stored = JSON.parse(readFileSync(file(), "utf8"))
+  const options = { approval: "full", confirmed: true, worker: true, speed: "fast", effort: "ultra" }
+  const restore = (provider: string, patch: object) => {
+    Object.assign(stored.chats[0], { provider, options: { ...options, ...patch } })
+    writeFileSync(file(), JSON.stringify(stored))
+    const { active } = reopen()
+    expect(active.input.text).toBe("retain this")
+    return active.options
+  }
+  expect(restore("codex", { model: "--unsafe" })).toEqual({})
+  expect(restore("codex", { model: "a".repeat(129) })).toEqual({})
+  expect(restore("codex", { model: "custom:v2", speed: "standard" })).toEqual({ model: "custom:v2", effort: "ultra" })
+  expect(restore("claude", { model: "sonnet" })).toEqual({ model: "sonnet" })
+  expect(restore("claude", { model: "claude-opus-4-6", effort: "xhigh" })).toEqual({ model: "claude-opus-4-6" })
+  expect(restore("custom", { model: "opus" })).toEqual({})
+})
+
+test("SSH chat history is private to a host and folder and never inherits a local profile", () => {
+  const { sessions, root, settings, history, file, save } = fixture()
+  const remote = { host: "one.example", path: root }
+  const ssh = new ChatHistory(settings, remote)
+  const chats = new Conversations()
+  const account = { id: randomUUID(), label: "private profile" }
+  chats.start("codex", account)
+  chats.active.options = { model: "remote-model", effort: "high", approval: "full" }
+  chats.active.input.set("remote draft")
+  chats.active.entries.push({ kind: "agent", text: "remote response" })
+  ssh.track(chats)
+  ssh.flush()
+  const path = file()
+  const raw = readFileSync(path, "utf8")
+  for (const value of [root, remote.host, account.id, account.label, "approval"]) expect(raw).not.toContain(value)
+  const tampered = JSON.parse(raw)
+  tampered.chats[0].accountId = account.id
+  writeFileSync(path, JSON.stringify(tampered))
+  expect(history.restore(sessions)).toBe(false)
+  sessions.active.input.set("local draft")
+  save()
+  const restored = new Conversations()
+  expect(new ChatHistory(settings, { ...remote, host: "two.example" }).restore(restored)).toBe(false)
+  expect(new ChatHistory(settings, { ...remote, path: "/another-remote-folder" }).restore(restored)).toBe(false)
+  expect(new ChatHistory(settings, remote).restore(restored)).toBe(true)
+  expect(restored.active.input.text).toBe("remote draft")
+  expect(restored.active.entries).toEqual([{ kind: "agent", text: "remote response" }])
+  expect(restored.active.options).toEqual({ model: "remote-model", effort: "high" })
+  expect(restored.active.accountId).toBeUndefined()
 })
 
 test("saved sidebar entries include provider and title without drafts or account details", () => {

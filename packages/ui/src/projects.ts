@@ -1,3 +1,5 @@
+import type { RemoteFolder } from "@vstui/protocol"
+import { createHash } from "node:crypto"
 import { realpathSync, statSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { t } from "./l10n"
@@ -29,6 +31,12 @@ function projectIcon(icon: unknown): string {
 function projectIconColor(value: unknown): string {
   if (typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error(t("expected {0}", "#RRGGBB"))
   return value
+}
+
+/** Never resolve an SSH path on the client or share it with a local project. */
+export function workspaceKey(root: string | RemoteFolder): string {
+  const key = typeof root === "string" ? projectPath(root) : JSON.stringify(["ssh", root.host, root.path])
+  return createHash("sha256").update(key).digest("hex")
 }
 
 /** Resolve a requested local folder only when explicitly visited or opened. */

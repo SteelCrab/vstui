@@ -1,21 +1,25 @@
-import { createHash } from "node:crypto"
 import { lstatSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
+import type { RemoteFolder } from "@vstui/protocol"
 import type { Chat, Conversations } from "./agent-workspace"
 import { restoreChatContext } from "./chat-context"
 import { isChatTitle } from "./chat-title"
 import { browserStatus, clean, type AgentEntry } from "./agents-view"
+import { isAgentProvider, supportsAgentOptions } from "./agent-providers"
 import { t } from "./l10n"
+import { savedAgentOptions, type SavedAgentOptions } from "./model-options"
 import { isPrivate, readPrivateJson, writePrivateJson } from "./private-config"
-import { projectPath } from "./projects"
+import { workspaceKey } from "./projects"
 import { accountIdPattern } from "./provider-accounts"
 import { ChatWorker, WorkerGroup } from "./worker-group"
 
 type SavedWorker = { title: string; state: Exclude<ChatWorker["state"], "running"> }
 type Message = { kind: "user" | "agent"; text: string; summary?: true; sentAt?: number; workers?: SavedWorker[] }
-type SavedChat = { id: string; provider: string; accountId?: string; title?: string; draft: string; messages: Message[] }
+type SavedChat = {
+  id: string; provider: string; accountId?: string; title?: string; options?: SavedAgentOptions; draft: string; messages: Message[]
+}
 type History = { version: 1; active: string | null; chats: SavedChat[] }
-type Observed = {
+type Observed = SavedAgentOptions & {
   group?: WorkerGroup; running: boolean
   chat: Chat; last?: Message; text?: string; revision: number; provider: string; accountId?: string; title?: string
 }
@@ -40,8 +44,8 @@ function parseHistory(value: unknown, file: string): History {
     if (!record(row)) invalid(file)
     const { id, provider, accountId, title, quote, draft } = row
     if (typeof id !== "string" || !accountIdPattern.test(id) || seen.has(id) ||
-        (provider !== "claude" && provider !== "codex" && provider !== "custom") ||
-        (accountId !== undefined && (typeof accountId !== "string" || !accountIdPattern.test(accountId) || provider === "custom")) ||
+        !isAgentProvider(provider) ||
+        (accountId !== undefined && (typeof accountId !== "string" || !accountIdPattern.test(accountId) || !supportsAgentOptions(provider))) ||
         (title !== undefined && !isChatTitle(title)) || (quote !== undefined && !validText(quote)) ||
         !validText(draft) || !Array.isArray(row.messages)) invalid(file)
     const messages: Message[] = []
@@ -66,7 +70,7 @@ function parseHistory(value: unknown, file: string): History {
     // A previous version kept an unsent quote outside the composer. Restore
     // it as visible, editable Markdown. New saves only contain the draft.
     const prefix = quote?.trim() ? "> " + quote.replaceAll("\n", "\n> ") + "\n\n" : ""
-    chats.push({ id, provider, accountId, title, draft: prefix + draft, messages })
+    chats.push({ id, provider, accountId, title, options: savedAgentOptions(provider, row.options), draft: prefix + draft, messages })
   }
   const active = value.active
   if (active !== null && typeof active !== "string") invalid(file)
@@ -128,15 +132,16 @@ function transcript(entries: AgentEntry[], budget: number): { messages: Message[
 
 export class ChatHistory {
   private readonly file: string
+  private readonly remote: boolean
   private readonly observed: Observed[] = []
   private active: string | null = null
   private timer?: ReturnType<typeof setTimeout>
   private dirtySince?: number
 
-  constructor(settingsPath: string, root: string, private readonly onError?: (error: Error) => void) {
+  constructor(settingsPath: string, root: string | RemoteFolder, private readonly onError?: (error: Error) => void) {
     if (!isAbsolute(settingsPath)) invalid(settingsPath)
-    const key = createHash("sha256").update(projectPath(root)).digest("hex")
-    this.file = join(dirname(settingsPath), "history", key + ".json")
+    this.remote = typeof root !== "string"
+    this.file = join(dirname(settingsPath), "history", workspaceKey(root) + ".json")
   }
 
   private read(): History | undefined {
@@ -158,16 +163,17 @@ export class ChatHistory {
     }) ?? []
   }
 
-  restore(sessions: Conversations): void {
+  restore(sessions: Conversations): boolean {
     const history = this.read()
-    if (!history?.active) return
+    if (!history?.active) return false
     sessions.restore(history.chats, history.active, () => undefined)
     for (const row of history.chats) {
       const chat = sessions.chats.find(chat => chat.layoutId === row.id)!
       // Keep even a removed profile's ID so sending cannot fall back to the system login.
       chat.providerId = row.provider
-      chat.accountId = row.accountId
+      chat.accountId = this.remote ? undefined : row.accountId
       chat.accountLabel = undefined
+      chat.options = row.options ?? {}
       chat.customTitle = row.title
       chat.provider = sessions.name(row.provider)
       chat.input.set(row.draft)
@@ -187,6 +193,7 @@ export class ChatHistory {
       restoreChatContext(chat)
     }
     this.observe(sessions)
+    return true
   }
 
   /** Agents append entries and stream text into the last reply. Cursor
@@ -198,16 +205,21 @@ export class ChatHistory {
     for (const chat of sessions.chats) {
       if (chat.terminal) continue
       const last = chat.entries.findLast(isMessage)
-      if (!last && !(chat.queue.savedDraft ?? chat.input.text) && !chat.customTitle) continue
+      const accountId = this.remote ? undefined : chat.accountId
+      const { model, effort, speed } = chat.queue.savedOptions ?? chat.options
+      if (sessions.chats.length === 1 && chat.providerId === sessions.defaultProvider &&
+          !accountId && !model && !effort && !speed && !last && !chat.customTitle &&
+          !(chat.queue.savedDraft ?? chat.input.text)) continue
       if (chat === sessions.active) active = chat.layoutId
       const old = this.observed[count]
       const revision = chat.input.revision
       if (!old || old.chat !== chat || old.last !== last || old.text !== last?.text ||
-          old.revision !== revision || old.provider !== chat.providerId || old.accountId !== chat.accountId ||
+          old.revision !== revision || old.provider !== chat.providerId || old.accountId !== accountId ||
+          old.model !== model || old.effort !== effort || old.speed !== speed ||
           old.title !== chat.customTitle || old.group !== chat.latestGroup || old.running !== !!chat.running) {
         this.observed[count] = { chat, last, text: last?.text, revision, provider: chat.providerId,
           group: chat.latestGroup, running: !!chat.running,
-          accountId: chat.accountId, title: chat.customTitle }
+          accountId, model, effort, speed, title: chat.customTitle }
         changed = true
       }
       count++
@@ -247,8 +259,13 @@ export class ChatHistory {
     let budget = 1024 * 1024 - 512
     for (const { chat } of this.observed) {
       const draft = clean(chat.queue.savedDraft ?? chat.input.text)
+      const accountId = this.remote ? undefined : chat.accountId
+      const options = savedAgentOptions(chat.providerId, chat.queue.savedOptions ?? chat.options)
       budget -= bytes(draft) + (chat.customTitle ? bytes(chat.customTitle) : 0) + 512
-      chats.push({ id: chat.layoutId, provider: chat.providerId, accountId: chat.accountId, title: chat.customTitle, draft, messages: [] })
+      chats.push({
+        id: chat.layoutId, provider: chat.providerId, accountId, title: chat.customTitle, draft, messages: [],
+        ...(Object.keys(options).length && { options }),
+      })
     }
     // Never silently truncate a draft that may later be sent as a prompt.
     if (budget < chats.length * 1024) throw new Error(t("Could not write {0}", this.file))
