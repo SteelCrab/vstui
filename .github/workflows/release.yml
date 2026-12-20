@@ -1,0 +1,145 @@
+name: Release
+run-name: Release ${{ inputs.tag || github.ref_name }}
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable version to release from main (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the source and version
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+          fi
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          if git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
+          fi
+          python3 - <<'PY'
+          import json, os, tomllib
+          from pathlib import Path
+          versions = {
+              "Cargo.toml": tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"],
+              "scripts/launcher/Cargo.toml": tomllib.loads(Path("scripts/launcher/Cargo.toml").read_text())["package"]["version"],
+          }
+          for name in ("packages/ui/package.json", "packages/protocol/package.json"):
+              versions[name] = json.loads(Path(name).read_text())["version"]
+          if set(versions.values()) != {os.environ["TAG"][1:]}:
+              raise SystemExit(f"Release version mismatch: {versions}")
+          PY
+
+  tests:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: version
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, platform: x86_64-linux-glibc }
+          - { target: aarch64-unknown-linux-gnu, platform: aarch64-linux-glibc }
+          - { target: x86_64-unknown-linux-musl, platform: x86_64-linux-musl }
+          - { target: aarch64-unknown-linux-musl, platform: aarch64-linux-musl }
+          - { target: x86_64-pc-windows-gnullvm, platform: x86_64-windows.exe }
+          - { target: aarch64-pc-windows-gnullvm, platform: aarch64-windows.exe }
+          - { target: aarch64-apple-darwin, platform: aarch64-macos, runner: macos-15 }
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Build standalone executable
+        shell: bash
+        env:
+          ASSET: vstui-${{ matrix.platform }}
+        run: |
+          scripts/build-release-target.sh "${{ matrix.target }}"
+          cd target/dist
+          shasum -a 256 "$ASSET" > "$ASSET.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vstui-${{ matrix.platform }}
+          path: target/dist/vstui-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  verify:
+    needs: build
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      staged: true
+
+  publish:
+    needs: [tests, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: vstui-*
+          merge-multiple: true
+          path: dist
+      - name: Check assets and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          assets=(vstui-{x86_64,aarch64}-{linux-glibc,linux-musl,windows.exe} vstui-aarch64-macos)
+          for asset in "${assets[@]}"; do
+            sha256sum -c "$asset.sha256"
+          done
+          cp ../docs/themes/orange-cat-light.json .
+          sha256sum "${assets[@]}" orange-cat-light.json > SHA256SUMS
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest" == "$TAG" || "$(printf '%s\n' "$latest" "$TAG" | sort -V | tail -1)" != "$TAG" ]]; then
+            echo "Refusing to replace $latest with $TAG" >&2
+            exit 1
+          fi
+          notes=(--generate-notes)
+          if [[ -f "../docs/releases/$TAG.md" ]]; then
+            notes=(--notes-file "../docs/releases/$TAG.md")
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "vstui ${TAG#v}" \
+            --latest "${notes[@]}" "${assets[@]}" orange-cat-light.json SHA256SUMS

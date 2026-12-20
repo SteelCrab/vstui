@@ -1,6 +1,14 @@
 name: Verify release binaries
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      staged:
+        required: true
+        type: boolean
   workflow_dispatch:
     inputs:
       tag:
@@ -31,7 +39,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Download and verify the binary
+      - uses: actions/download-artifact@v8
+        if: inputs.staged
+        with:
+          name: vstui-${{ matrix.platform }}
+      - name: Download published binary
+        if: ${{ !inputs.staged }}
         env:
           TAG: ${{ inputs.tag }}
           ASSET: vstui-${{ matrix.platform }}
@@ -39,6 +52,14 @@ jobs:
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$ASSET" -p SHA256SUMS
+      - name: Verify the binary
+        env:
+          ASSET: vstui-${{ matrix.platform }}
+          STAGED: ${{ inputs.staged }}
+        run: |
+          if [[ "$STAGED" == true ]]; then
+            mv "$ASSET.sha256" SHA256SUMS
+          fi
           awk -v file="$ASSET" '$2 == file {print; found++} END {exit found != 1}' SHA256SUMS > check
           if command -v sha256sum >/dev/null; then
             sha256sum -c check
