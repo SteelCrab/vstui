@@ -780,11 +780,6 @@ export class Workbench {
         if (action === "language") return this.configureLocale()
         if (action === "font") return this.fontMenu()
         if (action === "dock") return this.dockMenu()
-        if (action === "context") {
-          const tab = this.activeTab()
-          return chatContext(this.agentsModel).menu(this.menuHost, tab ? basename(tab.path) : undefined,
-            this.settingsModel.state?.effective["agents.includeActiveFile"] !== false)
-        }
         if (action === "advanced") return this.settingsView.open()
         await this.workspaceAction(action)
       })
@@ -4008,11 +4003,8 @@ export class Workbench {
       case "compactChat": {
         const chat = this.agentsModel
         if (this.sessions.running || chat.voiceLabel) return this.flash(t("Wait for the agent to finish."), false)
-        const context = chatContext(chat)
-        const prompt = context.compactPrompt(chat.entries)
-        if (!prompt) return this.flash(context.summary().count
-          ? t("Enable Restored Messages in {0} first.", t("Settings") + " → " + t("Context"))
-          : t("No messages to summarize."), false)
+        const prompt = chatContext(chat).compactPrompt(chat.entries)
+        if (!prompt) return this.flash(t("No messages to summarize."), false)
         return this.agentsSend(prompt, "compact")
       }
       case "welcome":
@@ -4340,7 +4332,7 @@ export class Workbench {
       const request: ChatRequest = {
         prompt, options, provider: chat.providerId, accountId: chat.accountId,
         images: answer ? new ChatImages() : chat.images.copy(), files: answer ? new ChatFiles() : chat.files.copy(),
-        bufferId: slot || answer || !chatContext(chat).includeFile || this.settingsModel.state?.effective["agents.includeActiveFile"] === false
+        bufferId: slot || answer || this.settingsModel.state?.effective["agents.includeActiveFile"] === false
           ? null : chat.queue.editing ? chat.queue.editing.bufferId : this.activeTab()?.bufferId ?? null,
       }
       const busy = this.sessions.busy(chat) || !!this.team || (!!plan && !!this.sessions.running)
@@ -4386,7 +4378,7 @@ export class Workbench {
       ...slot ? { prompt: slot === "theme" ? themePrompt(prompt, currentTheme().type === "light" ? "light" : "dark")
         : slot === "compact" ? prompt : iconPrompt(slot, prompt) }
         : context.request(await files.prompt(input), planning, this.options.agentResume),
-      bufferId: context.includeFile && this.settingsModel.state?.effective["agents.includeActiveFile"] !== false ? request.bufferId : null,
+      bufferId: this.settingsModel.state?.effective["agents.includeActiveFile"] !== false ? request.bufferId : null,
       chatId: chat.sessionId, provider,
     })
     if (slot === "compact") {
@@ -4888,7 +4880,7 @@ export class Workbench {
         if (this.reusedChats && !chat.terminal) {
           chat.options = savedAgentOptions(chat.providerId, chat.options)
           chat.contextUsage = undefined
-          restoreChatContext(chat, "reopen")
+          restoreChatContext(chat)
         }
         const last = chat.entries.at(-1)
         if (last && last.kind !== "note") chat.entries.push({ kind: "note", text: t("Reopened project.") })
@@ -6176,7 +6168,6 @@ export class Workbench {
       this.workspaceSettings.themeName = this.themeName || DEFAULT_THEME
       this.workspaceSettings.provider = this.agentsModel.provider
       this.workspaceSettings.projectsEnabled = !this.remote
-      this.workspaceSettings.contextEnabled = !this.agentsModel.terminal
       this.workspaceSettings.manualUpdateAvailable = !!this.options.updates
       this.workspaceSettings.place(this.renderer.width, this.renderer.height)
     } else this.settingsView.place(this.renderer.width, this.renderer.height)

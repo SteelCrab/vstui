@@ -76,7 +76,7 @@ test("Kitty draws distinct line icons in the theme colors and reuses an unchange
   const shapes = new Set<string>()
   // The card uses two physical pixels per drawing unit. Read only the
   // pictogram area, not labels that depend on the system font.
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 19; i++) {
     const y = (4 + 2 * i) * 36
     const [r, g, b] = color(i === 0 ? "#59cdf3" : "#98a8b8").toInts()
     const pixels: number[] = []
@@ -96,7 +96,7 @@ test("Kitty draws distinct line icons in the theme colors and reuses an unchange
     expect(pixels.length).toBeGreaterThan(250)
     shapes.add(pixels.join(","))
   }
-  expect(shapes.size).toBe(20)
+  expect(shapes.size).toBe(19)
   await render()
   expect(card(popup)).toBe(first)
   popup.key(key("down"))
@@ -118,7 +118,7 @@ test("clicks on the card's icons, chevrons and close control reach their own act
   expect(card(popup)).not.toBe(before)
   const items: SettingsAction[] = [
     "themeColors", "theme", "themePresets", "agentIcon", "accounts", "provider", "language", "projects", "welcome", "themeJson", "layouts", "font",
-    "agentTheme", "dock", "groupChats", "showMachines", "automaticUpdates", "updateNow", "context", "advanced",
+    "agentTheme", "dock", "groupChats", "showMachines", "automaticUpdates", "updateNow", "advanced",
   ]
   for (let i = 0; i < items.length; i++) await t.mockMouse.click(box.left + 4, box.top + 4 + i * 2)
   await t.mockMouse.click(box.left + box.width - 5, box.top + 5)
@@ -147,7 +147,7 @@ test("the graphic card fits 80 by 24 and scrolls to the last action", async () =
   await t.mockMouse.click(box.left + 4, 18)
   await t.mockMouse.click(box.left + 4, 20)
   await t.mockMouse.click(box.left + 4, 22)
-  expect(actions).toEqual(["close", "close", "close", "close", "themeColors", "language", "welcome", "themeJson", "layouts", "automaticUpdates", "updateNow", "context", "advanced"])
+  expect(actions).toEqual(["close", "close", "close", "close", "themeColors", "language", "welcome", "themeJson", "layouts", "showMachines", "automaticUpdates", "updateNow", "advanced"])
 })
 
 test("switching graphics off or shrinking the popup restores clickable terminal symbols", async () => {
@@ -173,7 +173,7 @@ test("settings are centered and show the current theme, provider and accent with
   const { t, popup, render } = await setup()
   popup.appearance = { ...popup.appearance, accent: "#56d4ff" }
   const { box, lines } = await render()
-  expect(box).toEqual({ left: 20, top: 0, width: 60, height: 44 })
+  expect(box).toEqual({ left: 20, top: 1, width: 60, height: 42 })
   expect([popup.x, popup.y, popup.width, popup.height]).toEqual([box.left, box.top, box.width, box.height])
   expect(lines.join("")).not.toMatch(/[╭╮─│╰╯]/)
   expect(position(lines, "Settings").y).toBe(box.top + 1)
@@ -197,6 +197,7 @@ test("settings are centered and show the current theme, provider and accent with
   expect(swatch.y).toBe(selected.y)
   expect(cell(t, swatch.x + 6, swatch.y).fg.toInts()).toEqual(color("#56d4ff").toInts())
   expect(lines.join("")).not.toContain("Customize Chat")
+  expect(lines.join("")).not.toContain("Context")
 })
 
 test("all local rows and the close button dispatch their own action", async () => {
@@ -209,7 +210,7 @@ test("all local rows and the close button dispatch their own action", async () =
     ["Projects", "projects"], ["Getting Started", "welcome"], ["Theme JSON", "themeJson"], ["Layouts", "layouts"],
     ["Font", "font"], ["Create Theme with Agent", "agentTheme"], ["Dock", "dock"],
     ["Group Chats by Project", "groupChats"], ["Show Machines", "showMachines"], ["Automatic Updates", "automaticUpdates"],
-    ["Update Now", "updateNow"], ["Context", "context"], ["Advanced Settings", "advanced"], ["×", "close"],
+    ["Update Now", "updateNow"], ["Advanced Settings", "advanced"], ["×", "close"],
   ]
   for (const [label] of buttons) {
     const { x, y } = position(lines, label)
@@ -270,15 +271,15 @@ test("keyboard navigation wraps and opening again resets selection and scroll", 
 test("remote mode hides local actions and skips them in mouse and keyboard navigation", async () => {
   const { t, popup, actions, render } = await setup(90, 36, false)
   const { box, lines } = await render()
-  expect(box.height).toBe(16)
+  expect(box.height).toBe(14)
   expect(lines.join("")).not.toMatch(/Theme Colors|Theme Presets|Create Icon|Provider Accounts|Projects|Getting Started|Theme JSON|Layouts|Dock|Automatic Updates|Update Now/)
   const provider = position(lines, "Agents")
   await t.mockMouse.click(provider.x, provider.y)
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 5; i++) {
     popup.key(key("enter"))
     popup.key(key("tab"))
   }
-  expect(actions).toEqual(["provider", "theme", "provider", "language", "showMachines", "context", "advanced"])
+  expect(actions).toEqual(["provider", "theme", "provider", "language", "showMachines", "advanced"])
 })
 
 test("mouse wheel, page keys and resizes keep actions attached to their visible rows", async () => {
