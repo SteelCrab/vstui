@@ -17,14 +17,11 @@ const line = (value: string) => clean(value).replace(/\s+/gu, " ").trim()
 
 function iconFor(label: string): string {
   switch (label) {
-    case t("Choose File"):
-    case t("Include Active File"): return "▤"
+    case t("Choose File"): return "▤"
     case t("Choose Image"): return "▧"
     case t("Image Path"):
     case t("File Path"): return "↗"
     case t("Paste Image"): return "▣"
-    case t("Restored Messages"): return "◷"
-    case t("Preview Context"): return "⌕"
     case t("Default"): return "☷"
     case t("Ask for Approval"): return "?"
     case t("Approve for Me"): return "✓"
@@ -38,7 +35,6 @@ function iconFor(label: string): string {
 
 function drawIcon(ctx: SKRSContext2D, icon: string, x: number, y: number, ink: string): void {
   if (icon === "✓") return workspaceSymbol(ctx, "approval", x, y, ink)
-  if (icon === "◷") return workspaceSymbol(ctx, "chats", x, y, ink)
   ctx.save()
   ctx.translate(x, y)
   ctx.lineCap = ctx.lineJoin = "round"
@@ -77,11 +73,6 @@ function drawIcon(ctx: SKRSContext2D, icon: string, x: number, y: number, ink: s
       ctx.lineTo(3, 2)
       ctx.moveTo(0, -1)
       ctx.lineTo(0, 5)
-      break
-    case "⌕":
-      ctx.arc(-2, -2, 7, 0, Math.PI * 2)
-      ctx.moveTo(3, 3)
-      ctx.lineTo(9, 9)
       break
     case "☷":
       for (const dy of [-7, 0, 7]) {

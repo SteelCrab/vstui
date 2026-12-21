@@ -182,7 +182,7 @@ test("the wheel and keyboard reach later items, even after a narrow resize", asy
 
 test("Kitty paints a compact cached card, updates hover, and falls back to cells in a small terminal", async () => {
   const { open, events, render, image, screen } = await setup(true)
-  open([item("Include Active File", "Enabled · " + "project".repeat(12)), item("Restored Messages"), item("Preview Context")], "Context")
+  open([item("Choose File", "Enabled · " + "project".repeat(12)), item("Choose Image"), item("Paste Image")], "Attachments")
   const box = await render()
   expect(box.width).toBe(46)
   expect(box.height).toBe(8)

@@ -95,8 +95,6 @@ export class Chat extends AgentsModel {
 
   sessionId: number
   nativeSession?: AgentSession
-  /** Entries before this index require explicit sharing after a profile change. */
-  contextStart = 0
 
   constructor(readonly id: number, public providerId: string, readonly layoutId: string = crypto.randomUUID()) {
     super()
@@ -149,7 +147,6 @@ export class Chat extends AgentsModel {
   override clear(): void {
     super.clear()
     this.nativeSession = undefined
-    this.contextStart = 0
     this.question = undefined
     this.queue.clear(this)
     this.planning = false
@@ -299,8 +296,8 @@ export class Conversations {
     this.insert(previous.providerId, owner, { id, owner })
   }
 
-  /** Keep the visible conversation, but a different CLI or account gets
-   * neither the previous session nor permission to send its messages. */
+  /** Keep the visible conversation. A different CLI or account starts a new
+   * session, and its first request carries the recent messages. */
   switchProvider(provider: string, account?: { id: string; label: string }): void {
     const chat = this.active
     if (chat.providerId === provider && chat.accountId === account?.id) return
@@ -310,7 +307,6 @@ export class Conversations {
     chat.sessionId = this.nextId++
     chat.contextUsage = undefined
     chat.nativeSession = undefined
-    chat.contextStart = chat.entries.length
     restoreChatContext(chat)
     this.assignProvider(provider, account)
   }
@@ -331,7 +327,6 @@ export class Conversations {
     chat.selection.clear()
     chat.contextUsage = undefined
     chat.nativeSession = undefined
-    chat.contextStart = chat.entries.length - 1
     chatContext(chat).useSummary(summary)
   }
 
@@ -1581,7 +1576,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     const dim = currentTheme().workspace["composer.provider"] ?? theme.dim
     const hover = this.button(x, top, contextWidth, "chatContext", panel ? 2 : 1)
     const ink = ratio !== undefined && ratio >= 1 ? theme.error
-      : hover || ratio !== undefined || chatContext(chat).summary().enabled ? this.accent : dim
+      : hover || ratio !== undefined || chatContext(chat).pending ? this.accent : dim
     const voiceHover = voice && this.button(x + contextWidth, top, 5, "voice", panel ? 2 : 1)
     const mic = chat.voiceLabel ? "recording" : "voice"
     const micInk = chat.voiceLabel ? theme.error : voiceHover ? this.accent : dim
@@ -1785,7 +1780,7 @@ export class ChatWorkspace extends WorkspaceSurface {
       badge.draw(buf, start, base, providerInk, surface, !this.unobstructed(start, base, 2, 1))
     }
     if (!painted) text(buf, start + lead, base, label, providerRoom, color(providerInk), bg)
-    if (this.context && a.showContext && chatContext(chat).includeFile && start - left > 4) {
+    if (this.context && a.showContext && start - left > 4) {
       text(buf, left + 1, base, "@ " + this.context, start - left - 2, color(palette["composer.context"] ?? theme.dim), bg)
     }
     if (help) {

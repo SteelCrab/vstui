@@ -48,11 +48,6 @@ export function settingsIcon(ctx: SKRSContext2D, action: SettingsAction | "next"
       line(8, 10, 6, 12)
       line(11, 12, 15, 12)
       break
-    case "context":
-      circle(12, 12, 9)
-      line(12, 3, 12, 12)
-      line(12, 12, 21, 12)
-      break
     case "groupChats":
       ctx.roundRect(2, 2.5, 11, 5, 1.5)
       line(5, 7.5, 5, 19)

@@ -11,7 +11,7 @@ import { settingsIcon } from "./workspace-settings-icons"
 
 export type SettingsAction =
   | "close" | "language" | "theme" | "themePresets" | "themeColors" | "themeJson" | "agentTheme" | "agentIcon"
-  | "accounts" | "provider" | "projects" | "layouts" | "font" | "dock" | "groupChats" | "showMachines" | "context" | "advanced"
+  | "accounts" | "provider" | "projects" | "layouts" | "font" | "dock" | "groupChats" | "showMachines" | "advanced"
   | "automaticUpdates" | "updateNow" | "welcome"
 
 type Row = { action: Exclude<SettingsAction, "close">; icon: string; label: string; value?: string; swatch?: ThemeSwatch }
@@ -32,7 +32,6 @@ export class WorkspaceSettings extends Renderable {
   themeName = ""
   provider = ""
   projectsEnabled = true
-  contextEnabled = true
   automaticUpdates?: boolean
   manualUpdateAvailable = false
   private readonly graphic: WorkspaceGraphic
@@ -99,7 +98,6 @@ export class WorkspaceSettings extends Renderable {
       rows.push({ action: "automaticUpdates", icon: "↻", label: t("Automatic Updates"), value: this.automaticUpdates ? t("Enabled") : t("Disabled") })
       if (this.manualUpdateAvailable) rows.push({ action: "updateNow", icon: "↓", label: t("Update Now") })
     }
-    if (this.contextEnabled) rows.push({ action: "context", icon: "◔", label: t("Context") })
     rows.push({ action: "advanced", icon: "⚙", label: t("Advanced Settings") })
     return rows
   }

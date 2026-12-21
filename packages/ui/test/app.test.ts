@@ -602,7 +602,7 @@ echo "{\\"type\\":\\"assistant\\",\\"message\\":{\\"content\\":[{\\"type\\":\\"t
     expect(reopened.active.entries.filter(e => e.kind === "user" && e.text === "next")).toHaveLength(1)
   })
 
-  test("a stateless agent gets restored messages once unless the user opts out", async () => {
+  test("a stateless agent gets the restored messages once after every reopen", async () => {
     const trace = join(tempDir("vstui-prompt-"), "input")
     const { t, app, local } = await setup({ kind: "local" }, {}, false, {
       "agents.provider": "custom",
@@ -634,19 +634,10 @@ echo "{\\"type\\":\\"assistant\\",\\"message\\":{\\"content\\":[{\\"type\\":\\"t
     expect(usage).not.toMatch(/Restored Messages|Include Active File|Preview Context/)
     input.pressEscape()
     await until(t, f => !f.includes("Not reported by CLI"), "the conversation")
-    await chatMenu(t, "Settings")
-    await shows(t, "Theme Colors")
-    input.pressArrow("up")
-    input.pressArrow("up")
-    await shows(t, "Context")
-    input.pressEnter()
-    await shows(t, "Restored Messages")
-    input.pressArrow("down")
-    input.pressEnter()
-    await until(t, f => f.split("\n").some(line => /Restored Messages.*Disabled/.test(line)), "the disabled history option")
-    input.pressEscape()
-    await until(t, f => !f.includes("Restored Messages"), "the conversation")
-    expect(await send("continue please")).not.toMatch(/earlier prompt|second request|local reply|third request/)
+    const continued = await send("continue please")
+    expect(continued).toContain("third request")
+    expect(continued.endsWith("\n\ncontinue please")).toBe(true)
+    expect(await send("last request")).toBe("last request")
   })
 
   test("the SSH model picker reads the remote catalog and runs its CLI in the remote project", async () => {

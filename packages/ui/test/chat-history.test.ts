@@ -69,27 +69,23 @@ test("native sessions are per chat and project, with transcript fallback for inv
   }
 })
 
-test("switching accounts excludes earlier messages from automatic recovery, including after history truncation", () => {
+test("switching accounts shares the recent messages but never the previous account's session, also after a reopen", () => {
   const { sessions, save, reopen } = fixture()
   sessions.switchProvider("codex", { id: randomUUID(), label: "work" })
   const chat = sessions.active
-  chat.entries.push({ kind: "user", text: "private title", context: null }, { kind: "agent", text: "private".repeat(200_000) })
-  chat.nativeSession = { id: "private", provider: "codex", accountId: chat.accountId, policy: "sandbox-read-only" }
+  chat.entries.push({ kind: "user", text: "earlier title", context: null }, { kind: "agent", text: "earlier answer" })
+  chat.nativeSession = { id: "work-thread", provider: "codex", accountId: chat.accountId, policy: "sandbox-read-only" }
   sessions.switchProvider("codex", { id: randomUUID(), label: "personal" })
+  expect(chat.nativeSession).toBeUndefined()
+  expect(chatContext(chat).request("new", false, true).prompt).toContain("earlier answer")
   save()
   const switched = reopen().active
   expect(switched.nativeSession).toBeUndefined()
-  expect(chatContext(switched).request("new", false, true)).toEqual({ prompt: "new" })
-  chat.begin(1, "personal request", null, 0)
-  chatContext(chat).sent()
-  chat.addGroup(new WorkerGroup())
-  chat.apply(1, { type: "text", text: "personal reply" })
-  chat.apply(1, { type: "done", ok: true, stopped: false })
-  save()
-  const request = chatContext(reopen().active).request("continue", false, true)
-  expect(request.prompt).toContain("personal request")
-  expect(request.prompt).toContain("personal reply")
-  expect(request.prompt).not.toContain("private")
+  const request = chatContext(switched).request("new", false, true)
+  expect(request.resume).toBeUndefined()
+  expect(request.prompt).toContain("earlier title")
+  expect(request.prompt).toContain("earlier answer")
+  expect(request.prompt.endsWith("\n\nnew")).toBe(true)
 })
 
 test("tool screenshots stay in the live chat and are not saved with the transcript", () => {

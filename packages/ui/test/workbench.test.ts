@@ -1516,7 +1516,9 @@ describe("agents", () => {
     expect(chat.input.text).toBe("visible draft")
     expect(chat.entries[1]).toMatchObject({ text: "private response" })
     await shows(t, "Claude → gpt-first")
-    expect(await send()).toBe("visible draft")
+    const shared = await send()
+    expect(shared).toContain('[{"role":"user","text":"private question"},{"role":"assistant","text":"private response"}]')
+    expect(shared.endsWith("\n\nvisible draft")).toBe(true)
     await menu(t, "Context")
     const limit = await shows(t, "272,000 tokens")
     expect(limit).toContain("Model limit")
@@ -1546,7 +1548,9 @@ describe("agents", () => {
     expect(chat.sessionId).not.toBe(original)
     await shows(t, "gpt-second → Claude")
     expect(chat.entries).toHaveLength(9)
-    expect(await send()).toBe("back again")
+    const back = await send()
+    expect(back).toContain('{"role":"user","text":"second request"}')
+    expect(back.endsWith("\n\nback again")).toBe(true)
     expect(readFileSync(join(root, "last-options"), "utf8")).not.toContain("--resume")
   })
 
@@ -2740,7 +2744,7 @@ esac
     expect(existsSync(cli + ".unexpected")).toBe(false)
   })
 
-  test("Antigravity and OpenCode custom models reach their own CLI without forwarding another provider's conversation", async () => {
+  test("Antigravity and OpenCode custom models reach their own CLI and get the earlier conversation once", async () => {
     const bin = tempDir("vstui-cli-providers-")
     const cli = (name: string, event: unknown) => {
       const path = join(bin, name)
@@ -2795,7 +2799,8 @@ esac
       expect(args).not.toMatch(/--session|--conversation|--approval|--effort/)
       const message = readFileSync(join(root, "cli-message"), "utf8")
       expect(message).toContain("test " + name)
-      expect(message).not.toContain("gemini-response")
+      if (name === "OpenCode") expect(message).toContain('{"role":"assistant","text":"gemini-response"}')
+      else expect(message).not.toContain("Restored conversation")
     }
   })
 
