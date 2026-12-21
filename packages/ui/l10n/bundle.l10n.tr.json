@@ -1089,5 +1089,7 @@
 	"Game over": "Oyun bitti",
 	"Paused": "Duraklatıldı",
 	"Remember the arrows": "Okları aklında tut",
-	"Your turn": "Sıra sende"
+	"Your turn": "Sıra sende",
+	"Tab {0}": "Sekme {0}",
+	"Rename Tab": "Sekmeyi yeniden adlandır"
 }

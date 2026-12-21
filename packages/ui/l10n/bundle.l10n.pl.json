@@ -1089,5 +1089,7 @@
 	"Game over": "Koniec gry",
 	"Paused": "Pauza",
 	"Remember the arrows": "Zapamiętaj strzałki",
-	"Your turn": "Twój ruch"
+	"Your turn": "Twój ruch",
+	"Tab {0}": "Karta {0}",
+	"Rename Tab": "Zmień nazwę karty"
 }

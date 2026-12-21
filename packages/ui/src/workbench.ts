@@ -68,7 +68,7 @@ import { ChatLayout } from "./chat-layout"
 import { ChatPanes } from "./chat-panes"
 import type { SavedLayout } from "./saved-layouts"
 import { dropTab, parentSplit, resizeSplit, type SplitDirection } from "./split-tree"
-import { Chat, Conversations, ProjectHeader, UsageBar, WorkspaceNav, type WorkspaceAction } from "./agent-workspace"
+import { Chat, Conversations, ProjectHeader, UsageBar, WorkspaceNav, tabTitle, type WorkspaceAction } from "./agent-workspace"
 import { isChatNewline } from "./line-input"
 import {
   userTheme,
@@ -3231,6 +3231,22 @@ export class Workbench {
     }, { header: true, selected: terminal && space ? 1 : 0 })
   }
 
+  private renameTab(chat: Chat): void {
+    const tab = chat.workspaceTab
+    this.closePicker()
+    const prompt = t("Rename Tab")
+    const value = tab.customTitle ?? ""
+    this.picker.showInput({ title: null, prompt, placeholder: tabTitle(this.sessions.chats, chat), value, password: false, message: null })
+    this.picker.input.selectFrom(0)
+    this.pickDone = answer => {
+      if (typeof answer !== "string" || !this.sessions.chats.some(other => other.workspaceTab === tab)) return
+      const title = answer.trim()
+      if (title === value) return
+      if (title && !isChatTitle(title)) return this.flash(t("Enter a single line of up to 256 characters."), true)
+      tab.customTitle = title || undefined
+    }
+  }
+
   private closeChat(scope: "tab" | "agent" | "pane" = "tab"): void {
     const chat = this.agentsModel
     const members = this.sessions.members(chat)
@@ -3308,9 +3324,10 @@ export class Workbench {
     add(t("Previous Tab"), () => this.workspaceAction("previousChat"), "Ctrl+PageUp")
     add(t("Chats"), () => this.workspaceAction("chats"), "Ctrl+R")
     add(current.terminal ? t("Rename the terminal") : t("Rename Chat"), () => this.workspaceAction("renameChat"))
+    if (this.sessions.grouped(current)) add(t("Rename Tab"), () => this.renameTab(current))
     add(t("Close tab"), () => this.closeChat())
     const rows = items.map(({ label, detail }, i) => choice(String(i), label, detail))
-    const title = t("Tabs") + (count ? " · " + count : "")
+    const title = (this.sessions.grouped(current) ? tabTitle(this.sessions.chats, current) : t("Tabs")) + (count ? " · " + count : "")
     this.showPick(title, rows, async i => {
       if (current === this.agentsModel) await items[i]?.run()
     }, { header: true })
@@ -3720,6 +3737,7 @@ export class Workbench {
         return
       }
       if ("renameChat" in action) return this.renameChat(action.renameChat)
+      if ("openTab" in action) return this.activateChat(action.openTab)
       if ("projectPath" in action) {
         if (!action.toggle) return this.switchProject(action.projectPath, action.chatId, action.newChat ? "new" : "active")
         this.detailsFocused = true

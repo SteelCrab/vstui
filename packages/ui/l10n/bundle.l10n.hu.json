@@ -1089,5 +1089,7 @@
 	"Game over": "Vége a játéknak",
 	"Paused": "Szünet",
 	"Remember the arrows": "Jegyezd meg a nyilakat",
-	"Your turn": "Te jössz"
+	"Your turn": "Te jössz",
+	"Tab {0}": "{0}. lap",
+	"Rename Tab": "Lap átnevezése"
 }

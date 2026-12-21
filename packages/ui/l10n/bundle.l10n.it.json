@@ -1089,5 +1089,7 @@
 	"Game over": "Partita finita",
 	"Paused": "In pausa",
 	"Remember the arrows": "Memorizza le frecce",
-	"Your turn": "Tocca a te"
+	"Your turn": "Tocca a te",
+	"Tab {0}": "Scheda {0}",
+	"Rename Tab": "Rinomina scheda"
 }

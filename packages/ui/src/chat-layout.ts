@@ -203,6 +203,7 @@ export class ChatLayout {
         provider: chat.providerId,
         ...shellState(chat),
         ...(chat.tab.selectedId !== chat.layoutId && { selectedAgent: chat.tab.selectedId }),
+        ...(!chat.terminal && chat.tab.selectedId === chat.layoutId && chat.tab.customTitle && { tabTitle: chat.tab.customTitle }),
         ...(chat.terminal && {
           terminal: true as const, terminalTitle: chat.customTitle, terminalOwner: chat.terminal.owner?.selectedId,
         }),
@@ -222,6 +223,7 @@ export class ChatLayout {
           const chat = this.sessions.chats[i]!
           return tab.id === chat.layoutId && tab.provider === chat.providerId &&
             (tab.selectedAgent ?? tab.id) === chat.tab.selectedId && !!tab.terminal === !!chat.terminal &&
+            tab.tabTitle === (!chat.terminal && chat.tab.selectedId === chat.layoutId ? chat.tab.customTitle : undefined) &&
             sameShells(chat, tab) &&
             (!chat.terminal || (tab.terminalTitle === chat.customTitle && tab.terminalOwner === chat.terminal.owner?.selectedId))
         })) return

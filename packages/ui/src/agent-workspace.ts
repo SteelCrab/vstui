@@ -56,6 +56,8 @@ class WorkspaceTab {
   restoredShells: string[] = []
   restoredIndex = 0
   shellsVisible = false
+  /** The name of a tab that holds several agents or terminal panes. */
+  customTitle?: string
 
   constructor(public selectedId: string) {}
 
@@ -164,6 +166,17 @@ export class Chat extends AgentsModel {
   }
 }
 
+/** A single agent names its tab. A group of agents and terminal panes is a
+ * tab of its own: it has its own name, or its position in the tab bar. */
+export function tabTitle(chats: readonly Chat[], chat: Chat): string {
+  const tab = chat.workspaceTab
+  const members = chats.filter(other => other.workspaceTab === tab)
+  if (members.length < 2) return chat.sidebarTitle()
+  if (tab.customTitle) return tab.customTitle
+  const tabs = chats.filter(other => !other.terminal && other.tab.selectedId === other.layoutId)
+  return t("Tab {0}", Math.max(0, tabs.findIndex(other => other.tab === tab)) + 1)
+}
+
 export class Conversations {
   onboarding?: Onboarding
   readonly catMotion = motionPicker(catMotions)
@@ -188,6 +201,18 @@ export class Conversations {
 
   members(chat: Chat): Chat[] {
     return this.chats.filter(other => other.tab === chat.workspaceTab)
+  }
+
+  /** Several agents or terminal panes make the tab the unit, not one agent. */
+  grouped(chat: Chat): boolean {
+    const tab = chat.workspaceTab
+    let count = 0
+    for (const other of this.chats) if (other.workspaceTab === tab && ++count > 1) return true
+    return false
+  }
+
+  tabTitle(chat: Chat): string {
+    return tabTitle(this.chats, chat)
   }
 
   terminalPanes(chat: Chat): Chat[] {
@@ -342,6 +367,7 @@ export class Conversations {
       let group = groups.get(id)
       if (!group) {
         group = new WorkspaceTab(id)
+        group.customTitle = tabs.find(tab => tab.id === id)?.tabTitle
         groups.set(id, group)
       }
       chat.tab = group
@@ -408,6 +434,7 @@ export type WorkspaceAction =
   | "welcome" | "guideNext" | "guideBack" | "guideUse" | "guideClose"
   | "machines" | "newMachine" | { machine: string | null }
   | "markdown" | "images" | "send" | "stop" | "tools" | Chat | { usageProvider: string }
+  | { openTab: Chat }
 type Hit = { x: number; y: number; cells: number; action: WorkspaceAction }
 type SelectionDrag = (x: number, y: number, finish: boolean) => void
 

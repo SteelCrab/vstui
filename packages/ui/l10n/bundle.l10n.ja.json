@@ -1089,5 +1089,7 @@
 	"Game over": "ゲームオーバー",
 	"Paused": "一時停止中",
 	"Remember the arrows": "矢印を覚えよう",
-	"Your turn": "あなたの番"
+	"Your turn": "あなたの番",
+	"Tab {0}": "タブ {0}",
+	"Rename Tab": "タブの名前を変更"
 }

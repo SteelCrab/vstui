@@ -2493,7 +2493,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     const drag = async (x: number, y: number) => {
       const f = await shows(t, "second draft")
       const row = headerRow(f)
-      const from = f.split("\n")[row]!.indexOf("New Chat")
+      const from = f.split("\n")[row]!.indexOf("Tab 1")
       expect(from).toBeGreaterThan(0)
       await t.mockMouse.drag(from + 2, row, x, y)
     }
@@ -6005,9 +6005,9 @@ describe("terminal", () => {
       input.pressEnter()
       const badge = locate(await shows(t, "Agents 2"), "Agents 2")
       await t.mockMouse.click(badge.x, badge.y)
-      await shows(t, "Tabs · 3")
+      await shows(t, "Tab 1 · 3")
       input.pressEscape()
-      const plus = locate(await until(t, f => !f.includes("Tabs · 3") && f.includes("Agents 2"), "header"), "Agents 2")
+      const plus = locate(await until(t, f => !f.includes("Tab 1 · 3") && f.includes("Agents 2"), "header"), "Agents 2")
       const header = t.captureCharFrame().split("\n")[plus.y]!
       await t.mockMouse.click(width(header.slice(0, header.lastIndexOf("+"))), plus.y)
       await until(t, f => f.includes("What would you like") && !f.includes("1: sh"), "new tab")

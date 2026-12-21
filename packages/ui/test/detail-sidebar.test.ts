@@ -71,19 +71,39 @@ async function setup(cols = 31, rows = 18, images = false, grouped = false) {
   return { t, sessions, actions, panel, render, add, reads }
 }
 
-test("a second agent is nested under its tab and still opens its own chat", async () => {
+test("a tab with two agents gets its own row, with both agents side by side under it", async () => {
   const { add, render, sessions, actions, t } = await setup(34, 22, false, true)
   const first = add("Website")
   sessions.addAgent("codex")
   const second = sessions.active
   second.customTitle = "Tests"
   const rows = await render()
-  const y = rows.findIndex(row => row.includes("Tests"))
-  const x = rows[y]!.indexOf("Tests")
-  expect(x).toBeGreaterThan(rows.find(row => row.includes("Website"))!.indexOf("Website"))
-  await t.mockMouse.click(x, y)
+  const tab = rows.findIndex(row => row.includes("Tab 1"))
+  const website = rows.findIndex(row => row.includes("Website"))
+  const tests = rows.findIndex(row => row.includes("Tests"))
+  expect(tab).toBeGreaterThan(0)
+  expect(website).toBe(tab + 1)
+  expect(tests).toBe(tab + 2)
+  const x = rows[tests]!.indexOf("Tests")
+  expect(rows[website]!.indexOf("Website")).toBe(x)
+  expect(x).toBeGreaterThan(rows[tab]!.indexOf("Tab 1"))
+  await t.mockMouse.click(x, tests)
   expect(actions).toEqual([second])
+  await t.mockMouse.click(rows[tab]!.indexOf("Tab 1"), tab)
+  expect(actions.pop()).toEqual({ openTab: second })
   expect(first.tab).toBe(second.tab)
+  first.workspaceTab.customTitle = "Release"
+  expect((await render()).join("\n")).toContain("Release")
+})
+
+test("a single agent is its own tab, without a tab row", async () => {
+  const { add, render, actions, t } = await setup(34, 22, false, true)
+  const chat = add("Website")
+  const rows = await render()
+  expect(rows.join("\n")).not.toContain("Tab 1")
+  const y = rows.findIndex(row => row.includes("Website"))
+  await t.mockMouse.click(rows[y]!.indexOf("Website"), y)
+  expect(actions.pop()).toBe(chat)
 })
 
 test("subagents fold under a single chat and can be reached by mouse or keyboard", async () => {
