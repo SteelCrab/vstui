@@ -192,6 +192,18 @@ describe("lists", () => {
     expect(rows(render("1. [ ] c\n2. [x] d"))).toEqual(["1. [ ] c", "2. [x] d"])
   })
 
+  test("each task records its state, source line and the cell of its box", () => {
+    const doc = render("Intro\n\n- [ ] open\n- [x] done\n  - [X] nested\n\n1. [x] first\n\n> - [ ] quoted\n", 40)
+    expect(doc.tasks).toEqual([
+      { done: false, line: 2, row: 2, col: 0 },
+      { done: true, line: 3, row: 3, col: 0 },
+      { done: true, line: 4, row: 4, col: 4 },
+      { done: true, line: 6, row: 6, col: 3 },
+      { done: false, line: 8, row: 8, col: 2 },
+    ])
+    expect(doc.tasks.map(task => rows(doc)[task.row]!.slice(task.col, task.col + 3))).toEqual(["[ ]", "[x]", "[x]", "[x]", "[ ]"])
+  })
+
   test("a list in a quote and a quote in a list", () => {
     expect(rows(render("> - a\n> - b\n\n- item\n\n  > quoted\n"))).toEqual(["▎ • a", "▎ • b", "", "• item", "", "  ▎ quoted"])
   })
@@ -230,8 +242,8 @@ describe("code blocks", () => {
     expect(seg(doc, "plain").syntax).toBeUndefined()
     expect(rows(doc)).toContain(" indented")
     expect(doc.fences).toEqual([
-      { language: "rust", code: "fn main() {}\nlet x;\n" },
-      { language: "text", code: "plain\n" },
+      { language: "rust", code: "fn main() {}\nlet x;\n", row: 0 },
+      { language: "text", code: "plain\n", row: 3 },
     ])
   })
 })

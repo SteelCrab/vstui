@@ -1,27 +1,33 @@
 // A Markdown reader and draft in the agent workspace. Neither switching views
 // nor starting a new document changes files on disk.
-import { BoxRenderable, TextareaRenderable, type KeyEvent, type OptimizedBuffer, type RenderContext } from "@opentui/core"
+import { BoxRenderable, SyntaxStyle, TextareaRenderable, type KeyEvent, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import { isArtworkPath, type InlinePicture } from "./chat-artwork"
-import { paintChatMarkdown } from "./chat-markdown"
 import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
 import { printable } from "./markdown-html"
 import { isMarkdownPath } from "./markdown-links"
 import { type MarkdownPreview, PreviewView } from "./markdown-preview"
-import { lineForRow } from "./markdown-render"
+import { lineForRow, type TaskInfo } from "./markdown-render"
+import { markdownSourceSpans } from "./markdown-source-style"
 import { MarkdownUi, PREVIEW_DELAY_MS } from "./markdown-ui"
 import { pickMenu, type MenuHost } from "./menu-host"
 import type { RpcClient } from "./rpc"
-import { color, currentTheme, theme } from "./theme"
+import { color, currentTheme, styleColor, theme } from "./theme"
 import { filePreview, previewText, WorkspaceFilePreview } from "./workspace-file-preview"
 import { font, WorkspaceGraphic } from "./workspace-graphic"
+import { currentHeading, drawPanelHeader, drawReaderPanel, drawTaskBox, paintLanguage, paintReaderLine, paintTaskBox, progress,
+  progressLabel, readerColors, sectionProgress, type PanelRow } from "./workspace-markdown-reader"
 import { DocumentToolbar, type DocumentAction as Action } from "./workspace-markdown-toolbar"
 
 const MAX_BYTES = 2 * 1024 * 1024
 const GLOB = "**/*.{[mM][dD],[mM][aA][rR][kK][dD][oO][wW][nN],mdown,mkd,mkdn,mdwn,mdtxt,mdtext,markdn}"
 const READING_WIDTH = 96
+/** The side panel: at most this wide, and shown only with this much room. */
+const PANEL_WIDTH = 32
+const PANEL_MIN = 20
+const TASK_BOX = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\[([ xX])\]/
 
 // The workbench routes keyboard and paste events to the active modal.
 // Native focus supplies the caret and mouse selection only.
@@ -56,8 +62,23 @@ export class WorkspaceMarkdown extends BoxRenderable {
   private status = ""
   private readonly toolbar: DocumentToolbar
   private readonly titles: WorkspaceGraphic[] = []
+  private readonly boxes: WorkspaceGraphic[] = []
+  private readonly panelHead: WorkspaceGraphic
   private outline?: { top: number; selected: number }
   private columns = 76
+  private rightSpace = 0
+  /** The checklist and outline beside a wide document. */
+  private panelOpen = true
+  private panel?: { x: number; y: number; w: number; rows: (PanelRow | null)[] }
+  private panelTop = 0
+  private pointer?: { x: number; y: number }
+  private pointed = ""
+  /** Markdown colors of the draft, and the text they were found in. */
+  private sourceStyle?: { key: string; style: SyntaxStyle }
+  private styledText?: string
+  private styleTimer?: ReturnType<typeof setTimeout>
+  /** The chat accent; the theme's when unset. */
+  accent?: string
   besideChat = false
   private chatFocused = false
 
@@ -93,6 +114,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     super(ctx, { position: "absolute", left: 0, top: 0, width: 80, height: 24, zIndex: 19, visible: false,
       flexDirection: "column", paddingTop: 3, paddingLeft: 1, paddingRight: 1, backgroundColor: color(theme.bg) })
     this.toolbar = new DocumentToolbar(ctx, this, images)
+    this.panelHead = new WorkspaceGraphic(ctx, this, images)
     this.reader = new PreviewView(ctx, {
       drawDocument: (buf, p, cols) => this.drawDocument(buf, p, cols),
       resize: (w, h) => {
@@ -106,13 +128,15 @@ export class WorkspaceMarkdown extends BoxRenderable {
       },
       scroll: lines => {
         const p = this.reader.preview
-        if (this.outline) return this.selectHeading(this.outline.selected + lines)
+        if (this.outline && this.overlay) return this.selectHeading(this.outline.selected + lines)
         if (p?.scrollTo(p.scroll + lines)) this.reader.requestRender()
       },
       click: (row, col) => {
         const p = this.reader.preview
         if (!p || this.confirmation) return
-        if (this.outline) return this.jump(this.outline.top + row)
+        if (this.outline && this.overlay) return this.jump(this.outline.top + row)
+        const task = p.doc.tasks.find(task => task.row === p.scroll + row && col >= task.col && col < task.col + 3)
+        if (task) return this.toggleTask(task)
         this.follow(p, p.linkAt(row, col))
       },
       doubleClick: row => {
@@ -142,17 +166,27 @@ export class WorkspaceMarkdown extends BoxRenderable {
       if (e.button !== 0) return
       const action = this.toolbar.hit(e.x, e.y)
       if (action !== "chat") this.focusSide(false)
-      if (action) void this.act(action)
+      if (action) return void this.act(action)
+      const heading = this.panelAt(e.x, e.y)
+      if (heading !== undefined && !this.confirmation) this.jump(heading)
     }
-    this.onMouseMove = e => this.toolbar.highlight(this.toolbar.hit(e.x, e.y))
-    this.onMouseOut = () => this.toolbar.highlight()
+    this.onMouseMove = e => {
+      this.toolbar.highlight(this.toolbar.hit(e.x, e.y))
+      this.point(e.x, e.y)
+    }
+    this.onMouseOut = () => {
+      this.toolbar.highlight()
+      this.point()
+    }
   }
 
   protected override destroySelf(): void {
     clearTimeout(this.previewTimer)
+    clearTimeout(this.styleTimer)
+    this.sourceStyle?.style.destroy()
     this.markdown.dispose()
     this.toolbar.dispose()
-    for (const title of this.titles) title.dispose()
+    for (const graphic of [...this.titles, ...this.boxes, this.panelHead]) graphic.dispose()
     super.destroySelf()
   }
 
@@ -167,6 +201,10 @@ export class WorkspaceMarkdown extends BoxRenderable {
   private edited(): void {
     this.modified = undefined
     this.status = ""
+    clearTimeout(this.styleTimer)
+    this.styleTimer = setTimeout(() => {
+      if (!this.isDestroyed) this.styleSource()
+    }, 40)
     if (this.splitOrigin && !this.previewTimer) {
       this.previewTimer = setTimeout(() => {
         this.previewTimer = undefined
@@ -196,7 +234,7 @@ export class WorkspaceMarkdown extends BoxRenderable {
     const limit = this.file ? width : wide ? 2 * READING_WIDTH + 3 : READING_WIDTH
     const padding = Math.max(1, Math.floor((width - limit - 2) / 2))
     this.paddingLeft = padding
-    this.paddingRight = Math.max(padding, width - limit - 2 - padding)
+    this.paddingRight = this.rightSpace = Math.max(padding, width - limit - 2 - padding)
     const columns = Math.min(limit, width - 4)
     this.columns = Math.max(1, wide ? Math.floor((columns - 3) / 2) : columns)
     this.paddingTop = height >= 16 ? 4 : 3
@@ -334,9 +372,11 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.ending = raw.includes("\r\n") ? "\r\n" : "\n"
     this.baseline = raw.slice(this.bom.length).replace(/\r\n?/g, "\n")
     this.editor.setText(this.baseline)
+    this.editor.clearAllHighlights()
+    this.styledText = undefined
     this.editor.setCursor(Number.isSafeInteger(line) ? Math.max(0, Math.min(this.editor.lineCount - 1, line - 1)) : 0, 0)
     this.clearPreview()
-    if (!themeSaved) this.reader.preview = this.markdown.create(path, true, false)
+    if (!themeSaved) this.reader.preview = this.markdown.create(path, true)
     this.backgroundColor = color(currentTheme().workspace["chat.background"] ?? theme.bg)
     this.outline = undefined
     this.previewScroll = 0
@@ -390,13 +430,49 @@ export class WorkspaceMarkdown extends BoxRenderable {
     this.reader.visible = false
     this.editor.visible = true
     this.editor.selectionBg = color(theme.selection)
-    this.editor.cursorColor = color(palette.accent ?? theme.bright)
+    this.editor.cursorColor = readerColors(this.accent).accent
     this.editor.focusedTextColor = this.editor.textColor = color(palette["chat.foreground"] ?? theme.fg)
     this.editor.focusedBackgroundColor = this.editor.backgroundColor = color(palette["chat.background"] ?? theme.bg)
     const p = this.reader.preview
     if (line !== undefined) this.editor.setCursor(line, 0)
     else if (!wasEditing && p && p.scroll !== this.previewScroll) this.editor.setCursor(p.topLine(), 0)
     this.editor.focus()
+    this.styleSource()
+    this.requestRender()
+  }
+
+  private sourceKey(): string {
+    const c = readerColors(this.accent)
+    const code = styleColor("string")
+    return JSON.stringify([c.hex, code.r, code.g, code.b])
+  }
+
+  /** Color the Markdown source in the draft: headings, markers, code and links. */
+  private styleSource(): void {
+    if (!this.editor.visible || this.themeSaved) return
+    const key = this.sourceKey()
+    if (this.sourceStyle?.key !== key) {
+      const c = readerColors(this.accent)
+      this.sourceStyle?.style.destroy()
+      const style = SyntaxStyle.fromStyles({
+        heading: { fg: c.fg, bold: true }, marker: { fg: c.accent }, code: { fg: styleColor("string") }, fence: { fg: c.dim },
+        link: { fg: c.accent, underline: true }, url: { fg: c.dim }, strong: { bold: true }, emphasis: { italic: true },
+        rule: { fg: c.dim }, done: { fg: c.dim },
+      }, this._ctx.nativeScene)
+      this.sourceStyle = { key, style }
+      this.editor.syntaxStyle = style
+      this.styledText = undefined
+    }
+    const text = this.editor.plainText
+    if (text === this.styledText) return
+    this.styledText = text
+    this.editor.clearAllHighlights()
+    const style = this.sourceStyle.style
+    for (const span of markdownSourceSpans(text, this.editor.editBuffer.getTabWidth())) {
+      const styleId = style.getStyleId(span.style)
+      const priority = span.style === "heading" || span.style === "done" ? 0 : 1
+      if (styleId !== null) this.editor.addHighlight(span.line, { start: span.start, end: span.end, styleId, priority })
+    }
     this.requestRender()
   }
 
@@ -508,7 +584,9 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (this.confirmation) return ["save", "discard", "cancel"]
     if (this.themeSaved) return ["save", "close"]
     if (this.editor.visible) return ["chat", "split", "preview", "save", "close"]
-    return this.reader.preview?.doc.headings.length ? ["outline", "chat", "split", "edit", "save", "close"] : ["chat", "split", "edit", "save", "close"]
+    const doc = this.reader.preview?.doc
+    const outline = !!doc?.headings.length || (!!doc?.tasks.length && !!this.panelArea(true))
+    return [...outline ? ["outline" as const] : [], "chat", "split", "edit", ...this.dirty ? ["save" as const] : [], "close"]
   }
 
   private async act(action: Action): Promise<void> {
@@ -522,7 +600,11 @@ export class WorkspaceMarkdown extends BoxRenderable {
     }
     if (this.file) return action === "close" ? this.close() : this.file.toggle()
     switch (action) {
-      case "outline": return this.toggleOutline()
+      case "outline":
+        if (!this.panelArea(true)) return this.toggleOutline()
+        this.panelOpen = !this.panelOpen
+        this.outline = undefined
+        return this.requestRender()
       case "split": return this.toggleSplit()
       case "edit": return this.edit()
       case "preview": return this.preview()
@@ -594,11 +676,61 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (!p?.doc.headings.length) return
     this.reader.forgetPress()
     if (this.outline) this.outline = undefined
-    else {
-      const index = p.doc.headings.findLastIndex(heading => heading.row <= p.scroll)
-      this.outline = { selected: Math.max(0, index), top: 0 }
-    }
+    else this.outline = { selected: currentHeading(p.doc, p.scroll), top: 0 }
     this.requestRender()
+  }
+
+  /** The keyboard outline replaces the document when no side panel shows it. */
+  private get overlay(): boolean {
+    return !!this.outline && !this.panelArea()
+  }
+
+  /** The side panel fits right of a centered document, unless the user closed it. */
+  private panelArea(evenClosed = false): { x: number; y: number; w: number; h: number } | undefined {
+    const p = this.reader.preview
+    if ((!this.panelOpen && !evenClosed) || this.file || this.splitOrigin || !this.reader.visible || !p || this.reader.zoomed) return
+    if (!p.doc.headings.length && !p.doc.tasks.length) return
+    const w = Math.min(PANEL_WIDTH, this.rightSpace - 5)
+    if (w < PANEL_MIN) return
+    return { x: this.x + this.width - this.rightSpace + 3, y: this.reader.y, w, h: this.reader.height }
+  }
+
+  private panelAt(x: number, y: number): number | undefined {
+    const panel = this.panel
+    if (!panel || x < panel.x || x >= panel.x + panel.w) return
+    return panel.rows[y - panel.y]?.heading
+  }
+
+  /** The task box under the pointer, by its row in the document. */
+  private taskAt(x: number, y: number): TaskInfo | undefined {
+    const p = this.reader.preview
+    if (!p || !this.reader.visible || this.overlay) return
+    const row = p.scroll + y - this.reader.y
+    const col = x - this.reader.x - 1
+    if (y < this.reader.y || y >= this.reader.y + this.reader.height) return
+    return p.doc.tasks.find(task => task.row === row && col >= task.col && col < task.col + 3)
+  }
+
+  private point(x?: number, y?: number): void {
+    this.pointer = x === undefined || y === undefined ? undefined : { x, y }
+    const key = this.pointer ? `${this.panelAt(this.pointer.x, this.pointer.y)}/${this.taskAt(this.pointer.x, this.pointer.y)?.row}` : ""
+    if (key === this.pointed) return
+    this.pointed = key
+    this.requestRender()
+  }
+
+  /** Check or uncheck a task in the draft. Saving writes it, as any edit. */
+  private toggleTask(task: TaskInfo): void {
+    if (this.saving || this.themeSaved) return
+    const lines = this.editor.plainText.split("\n")
+    const source = lines[task.line]
+    const box = source === undefined ? null : TASK_BOX.exec(source)
+    if (!source || !box) return
+    lines[task.line] = box[1] + (box[2] === " " ? "[x]" : "[ ]") + source.slice(box[0].length)
+    this.editor.replaceText(lines.join("\n"))
+    this.editor.setCursor(task.line, 0)
+    this.edited()
+    this.refreshPreview()
   }
 
   private selectHeading(index: number): void {
@@ -614,73 +746,103 @@ export class WorkspaceMarkdown extends BoxRenderable {
     if (!p || !heading) return
     p.focusedLink = -1
     p.scrollTo(heading.row)
-    this.toggleOutline()
+    this.outline = undefined
+    this.reader.forgetPress()
+    this.requestRender()
   }
 
   private drawDocument(buf: OptimizedBuffer, p: MarkdownPreview, cols: number): boolean {
     const { x, y, width: cells, height } = this.reader
-    const palette = currentTheme().workspace
-    const background = palette["chat.background"] ?? theme.bg
-    const foreground = palette["chat.foreground"] ?? theme.fg
-    const accent = palette.accent ?? theme.accent
-    const fg = color(foreground)
-    const bg = color(background)
-    fill(buf, x, y, cells, height, bg)
+    const c = readerColors(this.accent)
+    fill(buf, x, y, cells, height, c.bg)
     let used = 0
-    if (this.outline) {
+    let boxes = 0
+    const overlay = this.overlay
+    if (this.outline && overlay) {
       const { selected, top } = this.outline
       const first = this.outline.top = Math.max(0, selected - height + 1, Math.min(top, selected, p.doc.headings.length - height))
       for (let i = first; i < Math.min(first + height, p.doc.headings.length); i++) {
         const h = p.doc.headings[i]!
         const row = y + i - first
         const active = i === selected
-        const surface = active ? color(palette["composer.background"] ?? theme.treeSelected) : bg
+        const surface = active ? c.code : c.bg
         const indent = Math.min(cols >> 2, 2 * (h.level - 1))
+        const tasks = sectionProgress(p.doc, i)
+        const badge = !tasks.total ? "" : tasks.done === tasks.total ? "✓" : progressLabel(tasks)
         if (active) fill(buf, x, row, cells, 1, surface)
-        text(buf, x + 1 + indent, row, (active ? "› " : "  ") + h.text, cols - indent, active ? color(accent) : fg, surface, active || h.level === 1)
+        text(buf, x + 1 + indent, row, (active ? "› " : "  ") + h.text, cols - indent - (badge ? width(badge) + 2 : 0), active ? c.accent : c.fg, surface, active || h.level === 1)
+        if (badge) text(buf, x + 1 + cols - width(badge), row, badge, cols, tasks.done === tasks.total ? c.accent : c.dim, surface)
       }
     } else if (!this.reader.zoomed) {
+      const graphic = this.images && this.reader.imagesEnabled()
+      const tasks = new Map(p.doc.tasks.map(task => [task.row, task]))
+      const languages = new Map(p.doc.fences.flatMap(f => f.row === undefined || f.diagram ? [] : [[f.row, f.language] as const]))
+      const hovered = this.pointer && this.taskAt(this.pointer.x, this.pointer.y)
+      const levelAt = (row: number) => p.doc.headings.findLast(h => h.row <= row)?.level ?? 0
       for (let r = 0; r < height; r++) {
         const row = p.scroll + r
         const line = p.doc.lines[row]
         if (!line) break
         const parts = line.segments
+        const heading = parts.some(part => part.role === "heading") ? levelAt(row) : 0
         // Headings already reserve a rule row. Use those same two rows for
         // larger text, leaving rich headings and link hit targets in cells.
-        if (parts.length === 1 && parts[0]!.role === "heading" && parts[0]!.link === undefined
-            && p.doc.lines[row + 1]?.segments[0]?.role === "separator" && r + 1 < height
-            && this.images && this.reader.imagesEnabled()) {
-          const heading = p.doc.headings.find(h => h.row === row)
+        if (graphic && heading && heading <= 2 && parts.length === 1 && parts[0]!.link === undefined
+            && p.doc.lines[row + 1]?.segments[0]?.role === "separator" && r + 1 < height) {
           const label = parts[0]!.text
-          if (heading && heading.level <= 2 && width(label) <= cols * 0.72) {
+          if (p.doc.headings.some(h => h.row === row) && width(label) <= cols * 0.72) {
             const title = this.titles[used] ??= new WorkspaceGraphic(this._ctx, this.reader, true)
-            const ink = heading.level === 1 ? foreground : accent
-            if (title.draw(x + 1, y + r, cols, 2, [ink, heading.level, label].join("/"), (ctx, w, h) => {
-              ctx.fillStyle = ink
-              ctx.font = font(heading.level === 1 ? 24 : 20, 700)
-              ctx.fillText(label, 0, h / 2, w)
-            }, background)) {
+            if (title.draw(x + 1, y + r, cols, 2, [c.hex.fg, c.hex.dim, heading, label].join("/"), (ctx, w, h) => {
+              ctx.fillStyle = c.hex.fg
+              ctx.font = font(heading === 1 ? 26 : 20, 700)
+              ctx.fillText(label, 0, h / 2 - 2, w)
+              ctx.globalAlpha = heading === 1 ? 0.45 : 0.25
+              ctx.fillStyle = c.hex.dim
+              ctx.fillRect(0, h - 2, w, 1)
+            }, c.hex.bg)) {
               used++
               r++
               continue
             }
           }
         }
-        paintChatMarkdown(buf, x + 1, y + r, cols, line, fg, bg)
+        const rule = parts[0]?.role === "separator" && p.doc.lines[row - 1]?.segments.some(part => part.role === "heading") ? levelAt(row) : 0
+        paintReaderLine(buf, x + 1, y + r, cols, line, c, heading, rule)
+        const task = tasks.get(row)
+        if (task && task.col + 3 <= cols) {
+          const fillRole = line.fills.findLast(f => task.col >= f.from && task.col < f.to)?.role
+          const surface = fillRole === "quote" ? c.hex.quote : fillRole === "codeBlock" ? c.hex.code : c.hex.bg
+          const look = { done: task.done, hover: task === hovered }
+          const box = graphic ? this.boxes[boxes] ??= new WorkspaceGraphic(this._ctx, this.reader, true) : undefined
+          if (box?.draw(x + 1 + task.col, y + r, 3, 1, [c.hex.accent, c.hex.dim, look.done, look.hover].join("/"),
+            ctx => drawTaskBox(ctx, look.done, c, look.hover), surface)) boxes++
+          else paintTaskBox(buf, x + 1 + task.col, y + r, task.done, c, color(surface), look.hover)
+        }
+        const language = languages.get(row)
+        if (language) paintLanguage(buf, x + 1, y + r, line, language, c)
         if (p.focusedLink < 0) continue
         let start = 0
         for (const part of parts) {
-          if (part.link === p.focusedLink) text(buf, x + 1 + start, y + r, part.text, cols - start, fg, color(theme.selection), true)
+          if (part.link === p.focusedLink) text(buf, x + 1 + start, y + r, part.text, cols - start, c.fg, color(theme.selection), true)
           start += width(part.text)
         }
       }
+      // Where the view is in a document longer than it.
+      const total = p.doc.lines.length
+      if (total > height && cells > 2) {
+        const size = Math.max(1, Math.round(height * height / total))
+        const at = Math.round((height - size) * p.scroll / Math.max(1, total - height))
+        for (let r = 0; r < size; r++) buf.drawText("▕", x + cells - 1, y + at + r, c.dim, c.bg)
+      }
     }
     for (let i = used; i < this.titles.length; i++) this.titles[i]!.hide()
-    return !this.outline
+    for (let i = boxes; i < this.boxes.length; i++) this.boxes[i]!.hide()
+    return !overlay
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     super.renderSelf(buf)
+    if (this.editor.visible && this.sourceStyle && this.sourceStyle.key !== this.sourceKey()) this.styleSource()
     const enabled = this.images && this.reader.imagesEnabled()
     if (this.reader.visible && this.reader.preview && this.imageSupport !== enabled) {
       this.imageSupport = enabled
@@ -693,8 +855,31 @@ export class WorkspaceMarkdown extends BoxRenderable {
       if (this.width >= 68) fill(buf, x - 1, y, 1, height, divider)
       else fill(buf, x, y - 1, width, 1, divider)
     }
+    const p = this.reader.preview
+    const area = this.panelArea()
+    this.panel = undefined
+    let head = false
+    if (area && p) {
+      const c = readerColors(this.accent)
+      const opts = { selected: this.outline?.selected, hover: this.pointer && this.panelAt(this.pointer.x, this.pointer.y), top: this.panelTop }
+      const draw = (graphic: boolean) => drawReaderPanel(buf, area.x + 1, area.y, area.w - 1, area.h, p.doc, currentHeading(p.doc, p.scroll), c,
+        { ...opts, graphic })
+      let drawn = draw(this.images && this.reader.imagesEnabled())
+      const { header } = drawn
+      if (header.rows) {
+        head = this.panelHead.draw(area.x + 1, area.y, area.w - 1, header.rows, JSON.stringify([header, c.hex]),
+          (ctx, w) => drawPanelHeader(ctx, w, header, c), c.hex.bg)
+        if (!head) drawn = draw(false)
+      }
+      this.panelTop = drawn.top
+      this.panel = { x: area.x, y: area.y, w: area.w, rows: drawn.rows }
+    }
+    if (!head) this.panelHead.hide()
     const actions = this.actions()
-    const selected = this.confirmation?.selected ?? (this.outline ? actions.indexOf("outline") : this.splitOrigin ? actions.indexOf("split") : this.besideChat ? actions.indexOf("chat") : -1)
-    this.toolbar.draw(buf, actions, this.fileName, this.dirty, selected, printable(note))
+    const outline = !!this.outline || !!area
+    const selected = this.confirmation?.selected ?? (outline ? actions.indexOf("outline") : this.splitOrigin ? actions.indexOf("split") : this.besideChat ? actions.indexOf("chat") : -1)
+    const tasks = p && !this.file && !this.themeSaved && p.doc.tasks.length ? progress(p.doc.tasks) : undefined
+    const detail = tasks ? `${t("Tasks")} ${progressLabel(tasks)}` : ""
+    this.toolbar.draw(buf, actions, this.fileName, this.dirty, selected, printable(note), detail)
   }
 }

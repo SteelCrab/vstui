@@ -6279,7 +6279,7 @@ export class Workbench {
     this.projectHeader.project = project
     this.projectHeader.projectIcon = this.project?.icon ?? ""
     this.projectHeader.iconColor = this.project ? projectColor(this.root, this.project.iconColor) : undefined
-    this.git.accent = this.explorer.accent = appearance.accent
+    this.git.accent = this.explorer.accent = this.workspaceMarkdown.accent = appearance.accent
     this.usageDetails.accent = appearance.accent
     this.usageBar.appearance = this.details.appearance = this.chatTabs.appearance = appearance
     this.projectHeader.appearance = this.workspaceNav.appearance = appearance

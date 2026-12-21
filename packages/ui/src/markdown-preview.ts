@@ -43,7 +43,7 @@ export type PreviewSources = {
 /** What a key in the preview asks for. */
 export type PreviewIntent = { kind: "scrolled" } | { kind: "follow"; link: number; ctrl: boolean }
 
-const EMPTY: PreviewDoc = { width: 1, lines: [], links: [], images: [], imageRefs: [], imageRefRows: [], blocks: [], headings: [], fences: [] }
+const EMPTY: PreviewDoc = { width: 1, lines: [], links: [], images: [], imageRefs: [], imageRefRows: [], blocks: [], headings: [], tasks: [], fences: [] }
 
 let nextId = 1
 
