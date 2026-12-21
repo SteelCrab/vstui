@@ -19,7 +19,7 @@
 	"Combining worker results…": "結果を統合中…",
 	"Run parallel workers": "エージェントを並列実行",
 	"Run workers and combine results": "エージェントを実行して結果を統合",
-	"Workers require Claude Code or Codex.": "エージェントには Claude Code または Codex が必要です。",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "エージェントには Claude Code、Codex、Antigravity または OpenCode が必要です。",
 	"Remove attachments before starting workers.": "エージェントを開始する前に添付ファイルを削除してください。",
 	"a custom command": "カスタム コマンド",
 	"Stopped.": "停止しました。",

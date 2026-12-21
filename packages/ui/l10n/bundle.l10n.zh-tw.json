@@ -19,7 +19,7 @@
 	"Combining worker results…": "正在彙整結果…",
 	"Run parallel workers": "平行執行代理程式",
 	"Run workers and combine results": "執行代理程式並彙整結果",
-	"Workers require Claude Code or Codex.": "代理程式需要 Claude Code 或 Codex。",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "代理程式需要 Claude Code、Codex、Antigravity 或 OpenCode。",
 	"Remove attachments before starting workers.": "啟動代理程式前請先移除附件。",
 	"a custom command": "自訂命令",
 	"Stopped.": "已停止。",

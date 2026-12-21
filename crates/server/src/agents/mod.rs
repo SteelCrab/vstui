@@ -9,6 +9,7 @@ use vstui_core::document::Document;
 use vstui_protocol::{AgentApproval, AgentEvent, AgentOptions, AgentResume, AgentSession, AgentsEventParams, AgentsSendParams, AgentsSendResult};
 
 use crate::Event;
+use crate::files::FileIndex;
 use crate::settings::AgentSettings;
 use process::{Format, Handle, Launch};
 
@@ -136,6 +137,8 @@ impl Default for Agents {
 impl Agents {
     /// Starts a turn: runs the agent with `prompt`, the active file's
     /// context before it. Worker groups run apart from regular chats.
+    /// `index` lists the workspace for an Antigravity worker.
+    #[allow(clippy::too_many_arguments)]
     pub fn send(
         &mut self,
         root: &Path,
@@ -143,6 +146,7 @@ impl Agents {
         config_dir: Option<&Path>,
         params: AgentsSendParams,
         file: Option<&ActiveFile>,
+        index: &mut FileIndex,
         tx: Sender<Event>,
     ) -> Result<AgentsSendResult, String> {
         let options = params.options.unwrap_or_default();
@@ -163,10 +167,12 @@ impl Agents {
             if self.workers.len() >= 4 {
                 return Err("Up to four workers can run at once.".into());
             }
-            if !matches!(params.provider.as_deref(), Some("codex" | "claude"))
+            // Each provider has its own read-only launch; see `launch`. A custom command has none.
+            if !matches!(params.provider.as_deref(), Some("codex" | "claude" | "antigravity" | "opencode"))
                 || options.approval.is_some() || params.images.is_some() || params.chat_id.is_some() || params.buffer_id.is_some() || params.resume.is_some()
             {
-                return Err("Workers require an isolated Codex or Claude session without attachments or approval overrides.".into());
+                return Err("Workers require an isolated Claude Code, Codex, Antigravity or OpenCode session \
+                            without attachments or approval overrides.".into());
             }
             settings.codex_sandbox = "read-only".into();
             settings.permission_mode = "plan".into();
@@ -213,7 +219,10 @@ impl Agents {
                 } else {
                     None
                 };
-                let text = turn_prompt(file, planning, context, params.prompt);
+                let mut text = turn_prompt(file, planning, context, params.prompt);
+                if worker && settings.provider == "antigravity" {
+                    text.push_str(&workspace_files(index.files()));
+                }
                 let (text, files) = images::attach(&mut command, text, images)?;
                 if let Some(handle) = process::start(command, root, text, turn, tx, self.launcher.as_deref(), profile.home.as_deref()) {
                     if worker {
@@ -412,6 +421,77 @@ fn turn_prompt(file: Option<&ActiveFile>, planning: bool, context: &str, prompt:
     text
 }
 
+/// Session settings for an Antigravity worker. Deny rules hold in every mode,
+/// and headless mode refuses anything else that needs approval. A denied tool
+/// lets the agent go on; a refused one ends the turn without a reply, so the
+/// `.env` and `.git` reads that agy would ask about are denied as well.
+/// Commands stay denied, even in agy's terminal sandbox: there the agent can
+/// ask to bypass the sandbox, and any `command` allow rule of the user lets
+/// that run.
+const ANTIGRAVITY_WORKER: &str = concat!(
+    r#"{"agentMode":"","permissions":{"deny":["#,
+    r#""write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)","read_file(.env)","read_file(.git)"]}}"#,
+);
+
+/// The most paths an Antigravity worker gets.
+const WORKER_FILES: usize = 1000;
+
+/// The prompt's end for an Antigravity worker. agy finds files with commands,
+/// which a worker cannot run, so without this list it guesses paths.
+/// `.env` files are left out; `.env.example` stays.
+fn workspace_files(files: &[String]) -> String {
+    let secret = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        name == ".env" || (name.starts_with(".env.") && name != ".env.example")
+    };
+    let readable: Vec<&str> = files.iter().map(String::as_str).filter(|path| !secret(path)).collect();
+    if readable.is_empty() {
+        return "\n\nYou cannot list or search files, and the workspace has no files to read.".into();
+    }
+    let mut text = String::from("\n\nYou cannot list or search files. These are the workspace files; read them by path:\n");
+    for path in readable.iter().take(WORKER_FILES) {
+        text.push_str(path);
+        text.push('\n');
+    }
+    if readable.len() > WORKER_FILES {
+        text.push_str(&format!("...and {} more files.\n", readable.len() - WORKER_FILES));
+    }
+    text
+}
+
+/// The OpenCode agent that workers run as.
+const OPENCODE_WORKER: &str = "vstui-worker";
+
+/// `OPENCODE_CONFIG_CONTENT` with a worker agent that may only read and search
+/// the workspace. OpenCode applies the last matching rule, and an agent's rules
+/// come after the user's global ones, so `"*": "deny"` overrides them.
+fn opencode_worker_config(current: Option<&str>) -> Result<String, String> {
+    let invalid = || "OPENCODE_CONFIG_CONTENT must be a JSON object with an \"agent\" object.".to_owned();
+    let mut config = match current {
+        None => serde_json::Map::new(),
+        Some(text) => match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(serde_json::Value::Object(config)) => config,
+            _ => return Err(invalid()),
+        },
+    };
+    let agents = config.entry("agent").or_insert_with(|| serde_json::json!({}));
+    let Some(agents) = agents.as_object_mut() else {
+        return Err(invalid());
+    };
+    agents.insert(OPENCODE_WORKER.into(), serde_json::json!({
+        "description": "VSTUI read-only worker",
+        "mode": "primary",
+        "permission": {
+            "*": "deny",
+            "read": { "*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow" },
+            "grep": "allow",
+            "glob": "allow",
+            "list": "allow",
+        },
+    }));
+    Ok(serde_json::Value::Object(config).to_string())
+}
+
 /// The program for the provider in the settings, or why there is none.
 fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOptions) -> Result<Launch, String> {
     let owned = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
@@ -424,18 +504,27 @@ fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOption
                 args.splice(stdin..stdin, ["-c".into(), "approval_policy=\"never\"".into()]);
             }
             let missing = format!("{path} was not found. Install Codex, or change agents.codex.path or agents.provider.");
-            Ok(Launch { program: path, args, format: Format::Codex, missing })
+            Ok(Launch { program: path, args, env: Vec::new(), format: Format::Codex, missing })
         }
         "antigravity" | "opencode" => {
+            let worker = choices.worker == Some(true);
+            let mut env = Vec::new();
             let (name, path, format, mut args, resume) = if settings.provider == "antigravity" {
                 // An omitted agentMode can enable automatic approval in headless mode.
+                let session = if worker { ANTIGRAVITY_WORKER } else { r#"{"agentMode":""}"# };
                 let args = owned(&[
                     "--input-format", "stream-json", "--output-format", "stream-json",
-                    "--disable-slash-commands", "--no-server", "--settings", r#"{"agentMode":""}"#,
+                    "--disable-slash-commands", "--no-server", "--settings", session,
                 ]);
                 ("Antigravity CLI", &settings.antigravity_path, Format::Antigravity, args, "--conversation")
             } else {
-                let args = owned(&["run", "--format", "json", "--standalone"]);
+                let mut args = owned(&["run", "--format", "json", "--standalone"]);
+                if worker {
+                    // --standalone makes the private server read this variable.
+                    let config = opencode_worker_config(std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref())?;
+                    env.push(("OPENCODE_CONFIG_CONTENT".to_owned(), config));
+                    args.extend(["--agent".into(), OPENCODE_WORKER.into()]);
+                }
                 ("OpenCode", &settings.opencode_path, Format::OpenCode, args, "--session")
             };
             let key = format!("agents.{}.path", settings.provider);
@@ -447,13 +536,13 @@ fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOption
                 args.extend([resume.to_owned(), id.to_owned()]);
             }
             let missing = format!("{program} was not found. Install {name}, or change {key} or agents.provider.");
-            Ok(Launch { program, args, format, missing })
+            Ok(Launch { program, args, env, format, missing })
         }
         "custom" => {
             let (program, args) =
                 settings.custom_command.split_first().ok_or("agents.customCommand is empty. Set it to a program and its arguments.")?;
             let missing = format!("{program} was not found. Change agents.customCommand.");
-            Ok(Launch { program: program.clone(), args: args.to_vec(), format: Format::Plain, missing })
+            Ok(Launch { program: program.clone(), args: args.to_vec(), env: Vec::new(), format: Format::Plain, missing })
         }
         "claude" => {
             let mut args = owned(&["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
@@ -466,7 +555,7 @@ fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOption
             }
             let path = program_path(&settings.claude_path, "agents.claude.path", "Claude Code")?;
             let missing = format!("{path} was not found. Install Claude Code, or change agents.claude.path or agents.provider.");
-            Ok(Launch { program: path, args, format: Format::Claude, missing })
+            Ok(Launch { program: path, args, env: Vec::new(), format: Format::Claude, missing })
         }
         _ => Err("Unknown agent provider.".into()),
     }

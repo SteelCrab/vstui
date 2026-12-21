@@ -19,7 +19,7 @@
 	"Combining worker results…": "Sonuçlar birleştiriliyor…",
 	"Run parallel workers": "Aracıları paralel çalıştır",
 	"Run workers and combine results": "Aracıları çalıştır ve sonuçları birleştir",
-	"Workers require Claude Code or Codex.": "Aracılar için Claude Code veya Codex gerekir.",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "Aracılar için Claude Code, Codex, Antigravity veya OpenCode gerekir.",
 	"Remove attachments before starting workers.": "Aracıları başlatmadan önce ekleri kaldırın.",
 	"a custom command": "özel bir komut",
 	"Stopped.": "Durduruldu.",

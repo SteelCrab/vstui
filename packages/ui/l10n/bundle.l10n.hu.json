@@ -19,7 +19,7 @@
 	"Combining worker results…": "Eredmények összesítése…",
 	"Run parallel workers": "Ügynökök párhuzamos futtatása",
 	"Run workers and combine results": "Ügynökök futtatása és az eredmények összesítése",
-	"Workers require Claude Code or Codex.": "Az ügynökökhöz Claude Code vagy Codex szükséges.",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "Az ügynökökhöz Claude Code, Codex, Antigravity vagy OpenCode szükséges.",
 	"Remove attachments before starting workers.": "Az ügynökök indítása előtt távolítsa el a mellékleteket.",
 	"a custom command": "egyéni parancs",
 	"Stopped.": "Leállítva.",

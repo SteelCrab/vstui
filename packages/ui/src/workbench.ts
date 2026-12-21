@@ -29,7 +29,7 @@ import { iconPrompt, iconResponse, iconSlots, iconText, type IconSlot } from "./
 import { runComputerUse } from "./computer-use"
 import { ModelUsageReader, type ModelUsage } from "./model-usage"
 import { ClaudeUsage, readClaudeUsage } from "./claude-usage"
-import { supportsAgentOptions } from "./agent-providers"
+import { supportsAgentOptions, supportsWorkers } from "./agent-providers"
 import { antigravityProgram, readAntigravityUsage } from "./antigravity-usage"
 import { DetailSidebar } from "./detail-sidebar"
 import { UsageDetails } from "./usage-details"
@@ -54,7 +54,7 @@ import { ChatFiles } from "./chat-files"
 import { finishQuestion, type ChatQuestion } from "./chat-question"
 import { slashItems } from "./slash-commands"
 import type { AgentOptions } from "@vstui/protocol"
-import { AgentTeam, teamPlan } from "./agent-team"
+import { AgentTeam, readOnlyTeam, teamPlan } from "./agent-team"
 import { chatContext, restoreChatContext } from "./chat-context"
 import { ChatVoice } from "./chat-voice"
 import { committedKey, inputSourceKey, switchInputSource } from "./input-source"
@@ -4286,7 +4286,7 @@ export class Workbench {
           first.options = options
           queue.paused = false
           await this.sendNextQueued()
-        })
+        }, readOnlyTeam(first.prompt))
       } else queue.paused = true
     }, { header: true, holdQueue: chat })
   }
@@ -4305,7 +4305,7 @@ export class Workbench {
       const message = chat?.queue.next
       if (!chat || !message || this.sessions.busy(chat)) return
       const { approval, confirmed } = message.options
-      if ((message.provider === "opencode" || approval === "full" || approval === "ask") && !confirmed) {
+      if ((message.provider === "opencode" || approval === "full" || approval === "ask") && !confirmed && !readOnlyTeam(message.prompt)) {
         chat.queue.paused = true
         this.flash(t("Queue paused") + " · " + t("Approval"), false)
         continue
@@ -4351,7 +4351,7 @@ export class Workbench {
     if (slot && chat.queue.count) return this.flash(t("Finish or remove queued messages first."), false)
     const plan = slot ? undefined : teamPlan(prompt)
     if (plan) {
-      if (!supportsAgentOptions(chat.providerId)) return this.flash(t("Workers require Claude Code or Codex."), true)
+      if (!supportsWorkers(chat.providerId)) return this.flash(t("Workers require Claude Code, Codex, Antigravity or OpenCode."), true)
       if (chat.images.count || chat.files.count) return this.flash(t("Remove attachments before starting workers."), true)
     }
     if (!slot && !answer && chat.images.count && !supportsAgentOptions(chat.providerId)) return this.flash(t("Images require Claude Code or Codex."), true)
@@ -4388,7 +4388,7 @@ export class Workbench {
         chat.images.clear()
         chat.files.clear()
       }
-    })
+    }, !!plan && !plan.synthesize)
   }
 
   private async startRequest(chat: Chat, request: ChatRequest, slot?: IconSlot | "theme" | "compact"): Promise<void> {

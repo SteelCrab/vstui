@@ -19,7 +19,7 @@
 	"Combining worker results…": "正在汇总结果…",
 	"Run parallel workers": "并行运行智能体",
 	"Run workers and combine results": "运行智能体并汇总结果",
-	"Workers require Claude Code or Codex.": "智能体需要 Claude Code 或 Codex。",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "智能体需要 Claude Code、Codex、Antigravity 或 OpenCode。",
 	"Remove attachments before starting workers.": "请先移除附件，再启动智能体。",
 	"a custom command": "自定义命令",
 	"Stopped.": "已停止。",

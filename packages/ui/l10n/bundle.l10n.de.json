@@ -19,7 +19,7 @@
 	"Combining worker results…": "Ergebnisse werden zusammengeführt…",
 	"Run parallel workers": "Agenten parallel ausführen",
 	"Run workers and combine results": "Agenten starten und Ergebnisse zusammenführen",
-	"Workers require Claude Code or Codex.": "Für parallele Agenten ist Claude Code oder Codex erforderlich.",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "Für parallele Agenten ist Claude Code, Codex, Antigravity oder OpenCode erforderlich.",
 	"Remove attachments before starting workers.": "Entfernen Sie Anhänge vor dem Start der Agenten.",
 	"a custom command": "ein benutzerdefinierter Befehl",
 	"Stopped.": "Beendet.",

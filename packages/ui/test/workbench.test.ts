@@ -2419,6 +2419,68 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"result-%
     expect(readFileSync(join(root, "coordinator.args"), "utf8")).not.toContain("isolated-worker")
   })
 
+  test("OpenCode workers run as the read-only agent: /parallel needs no confirmation, /orchestrate confirms its final turn", async () => {
+    const cli = join(tempDir("vstui-team-oc-"), "opencode")
+    writeFileSync(cli, `#!/bin/sh
+prompt=$(cat)
+case "$prompt" in
+  *"independent read-only worker"*)
+    case "$*" in *"--agent vstui-worker"*) ;; *) exit 1;; esac
+    case "$OPENCODE_CONFIG_CONTENT" in *'"*":"deny"'*) ;; *) exit 1;; esac
+    case "$prompt" in *"first task"*) who=one;; *) who=two;; esac
+    ;;
+  *)
+    printf '%s' "$*" > coordinator.args
+    who=combined
+    ;;
+esac
+printf '{"type":"text","sessionID":"ses_%s","part":{"type":"text","text":"oc-%s"}}\\n' "$who" "$who"
+`, { mode: 0o755 })
+    const userSettings = JSON.stringify({ "agents.provider": "opencode", "agents.opencode.path": cli })
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("/parallel first task | other task")
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "oc-two")
+    expect(frame).toContain("oc-one")
+    expect(frame).not.toContain("Allow unrestricted actions")
+    await t.mockInput.typeText("/orchestrate first task | other task")
+    t.mockInput.pressEnter()
+    await shows(t, "Allow unrestricted actions for this turn?")
+    expect(existsSync(join(root, "coordinator.args"))).toBe(false)
+    t.mockInput.pressArrow("down")
+    t.mockInput.pressEnter()
+    await shows(t, "oc-combined")
+    expect(readFileSync(join(root, "coordinator.args"), "utf8")).not.toContain("--agent")
+  })
+
+  test("Antigravity workers run with deny rules", async () => {
+    const cli = join(tempDir("vstui-team-agy-"), "agy")
+    writeFileSync(cli, `#!/bin/sh
+prompt=$(cat)
+case "$*" in *'"deny":["write_file(*)","command(*)'*) ;; *) exit 1;; esac
+case "$prompt" in *"first task"*) who=one;; *) who=two;; esac
+printf '{"event":"result","result":{"status":"SUCCESS","conversation_id":"c-%s","response":"agy-%s"}}\\n' "$who" "$who"
+`, { mode: 0o755 })
+    const userSettings = JSON.stringify({ "agents.provider": "antigravity", "agents.antigravity.path": cli })
+    const { t } = await setup(undefined, { home: true, size: wide, userSettings })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("/parallel first task | other task")
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "agy-two")
+    expect(frame).toContain("agy-one")
+  })
+
+  test("a custom command cannot start workers", async () => {
+    const userSettings = JSON.stringify({ "agents.provider": "custom", "agents.customCommand": ["sh", "-c", "touch changed"] })
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("/parallel first task | other task")
+    t.mockInput.pressEnter()
+    await shows(t, "Workers require Claude Code, Codex, Antigravity or OpenCode.")
+    expect(existsSync(join(root, "changed"))).toBe(false)
+  })
+
   test("workspace image paste sends the selected bytes to Codex and saves only a file name in history", async () => {
     const cli = join(tempDir("vstui-image-"), "codex")
     const answer = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "image confirmed" } })

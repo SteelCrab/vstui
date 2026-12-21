@@ -23,6 +23,17 @@ export function teamPlan(prompt: string): Plan | undefined {
   return { goal, tasks, synthesize: command[1]!.toLowerCase() === "orchestrate" }
 }
 
+/** True for /parallel: it runs only read-only workers, so the turn needs no
+ * approval. /orchestrate ends with a normal turn of the chat. */
+export function readOnlyTeam(prompt: string): boolean {
+  try {
+    const plan = teamPlan(prompt)
+    return !!plan && !plan.synthesize
+  } catch {
+    return false
+  }
+}
+
 /** Workbench serializes event handlers, so every turn is registered before
  * output is consumed. Worker IDs never become resumable chat sessions. */
 export class AgentTeam {

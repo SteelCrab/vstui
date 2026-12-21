@@ -20,7 +20,7 @@
 	"Combining worker results…": "결과 종합 중…",
 	"Run parallel workers": "에이전트 병렬 실행",
 	"Run workers and combine results": "오케스트레이션 · 병렬 실행 후 결과 종합",
-	"Workers require Claude Code or Codex.": "병렬 실행은 Claude Code 또는 Codex에서 지원합니다.",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "병렬 실행은 Claude Code, Codex, Antigravity 또는 OpenCode에서 지원합니다.",
 	"Remove attachments before starting workers.": "병렬 실행 전에 첨부 파일을 제거하세요.",
 	"Stopped.": "중지되었습니다.",
 	"Working… {0}s": "작업 중… {0}초",

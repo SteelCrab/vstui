@@ -970,7 +970,7 @@ impl Server {
         let settings = self.settings.effective().agents;
         let doc = params.buffer_id.filter(|_| settings.include_active_file).and_then(|id| self.docs.get(&id));
         let file = doc.map(|doc| agents::ActiveFile::of(&real_path(&self.root), doc));
-        self.agents.send(&self.root, settings, self.config_dir.as_deref(), params, file.as_ref(), events).map_err(bad)
+        self.agents.send(&self.root, settings, self.config_dir.as_deref(), params, file.as_ref(), &mut self.files, events).map_err(bad)
     }
 
     /// Whether the explorer shows `rel`, a path in the workspace:
