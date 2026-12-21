@@ -89,6 +89,8 @@ vstui --folder-uri vscode-remote://ssh-remote+devbox/home/dev/app
 - If GitHub is unavailable, vstui can use a matching installed server or a local build. For cross-platform Linux installs, you can prepare a trusted executable on **your local machine** at `~/.vstui/servers/linux-arm64/vstui-server` or `~/.vstui/servers/linux-x64/vstui-server`. Use a file you own, with no symbolic links below your home folder. The ELF header and version must match the target CPU and local version.
 - To manage the server yourself, turn off `remote.SSH.installServer` and put the executable at `remote.SSH.serverPath` on the host. This skips release checks and uploads.
 - In the app, use **Remote-SSH: Connect to Host...** in the Command Palette, or click the remote icon at the left of the status bar.
+- If the network drops, vstui reconnects to the same session by itself. Agents and terminals keep running on the host. Replies written while you were offline appear once the connection is back. The status bar shows **SSH: devbox (reconnecting)**. Choose **Remote-SSH: Reconnect** to try at once.
+- The host keeps a session without a connection for 3 hours, then stops it and its agents. **Close Remote Connection** and **Quit** stop the session at once while connected. With an older `vstui-server` on the host, a drop ends the session as before.
 
 ## Usage
 

@@ -49,6 +49,27 @@ describe("RpcClient", () => {
     expect(await call.catch((e) => e.message)).toBe("server exited")
   })
 
+  test("while suspended, pending and later calls fail; after resume, calls go out again", async () => {
+    const sent: string[] = []
+    const client = new RpcClient((line) => sent.push(line))
+    let closed = false
+    client.onClose(() => (closed = true))
+    const pending = client.call("settings/get", {})
+    client.receive('{"jsonrpc":"2.0",')
+    client.suspend(new Error("Reconnecting to box…"))
+    expect(await pending.catch((e) => e.message)).toBe("Reconnecting to box…")
+    expect(await client.call("settings/get", {}).catch((e) => e.message)).toBe("Reconnecting to box…")
+    expect(sent).toHaveLength(1)
+    expect(closed).toBe(false)
+    client.resume()
+    // The half line from before the drop is gone; the next one is whole.
+    // A call refused while suspended took no id.
+    const next = client.call("fs/list", { path: "/x" })
+    client.receive('{"jsonrpc":"2.0","id":2,"result":{"entries":[]}}\n')
+    expect((await next).entries).toEqual([])
+    expect(sent).toHaveLength(2)
+  })
+
   test("after close, pending and later calls fail at once", async () => {
     const sent: string[] = []
     const client = new RpcClient((line) => sent.push(line))

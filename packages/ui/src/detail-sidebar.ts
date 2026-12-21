@@ -659,9 +659,9 @@ export class DetailSidebar extends WorkspaceSurface {
         if (over) fill(buf, x, y, w, machineStep, bg)
         const host = machine.host ? label(machine.host) : t("Local Machine")
         const active = machine.state === "connected"
-        const glyph = active ? "●" : machine.state === "idle" ? "○" : "×"
-        const tint = active ? palette["sidebar.badge"] ?? theme.ok : machine.state === "idle" ? muted : theme.error
-        const status = machine.state === "disconnected" && over ? t("Reconnect") : machineStatus(machine)
+        const glyph = active ? "●" : machine.state === "idle" ? "○" : machine.state === "reconnecting" ? "◌" : "×"
+        const tint = active ? palette["sidebar.badge"] ?? theme.ok : machine.state === "disconnected" ? theme.error : muted
+        const status = (machine.state === "disconnected" || machine.state === "reconnecting") && over ? t("Reconnect") : machineStatus(machine)
         const tail = w - width(status) >= 12 ? width(status) + 1 : 0
         const room = w - tail - inset * 2 - 3
         const ink = over ? strong : foreground

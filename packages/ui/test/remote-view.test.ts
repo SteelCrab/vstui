@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import type { KeyInput } from "../src/keymap"
-import { RemoteModel, RemoteView, type RemoteRow } from "../src/remote-view"
+import { machineStatus, RemoteModel, RemoteView, type RemoteRow } from "../src/remote-view"
 
 function key(name: string): KeyInput {
   return { name, sequence: "", ctrl: false, shift: false, meta: false, option: false }
@@ -56,6 +56,16 @@ describe("RemoteModel", () => {
     expect(labels(m.rows()).slice(0, 4)).toEqual(["# SSH: alpha", "note /srv/app", "closeRemote", "# SSH"])
     m.disconnected = true
     expect(labels(m.rows()).slice(0, 5)).toEqual(["# SSH: alpha (disconnected)", "note /srv/app", "reconnect", "closeRemote", "# SSH"])
+  })
+
+  test("while the connection is being restored, the host says so and offers to try now", () => {
+    const m = model()
+    m.current = { host: "alpha", path: "/srv/app" }
+    m.reconnecting = true
+    expect(m.offline).toBe(true)
+    expect(labels(m.rows()).slice(0, 4)).toEqual(["# SSH: alpha (reconnecting)", "note /srv/app", "reconnect", "closeRemote"])
+    expect(m.machines()[0]).toEqual({ host: "alpha", state: "reconnecting" })
+    expect(machineStatus(m.machines()[0]!)).toBe("Reconnecting…")
   })
 
   test("arrows skip headers and notes; Enter says what to do", () => {

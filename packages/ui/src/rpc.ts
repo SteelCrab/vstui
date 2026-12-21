@@ -21,12 +21,16 @@ export class RpcClient {
   private partial = ""
   /** Set once the server is gone: every call fails with it. */
   private closed: Error | null = null
+  /** Set while the connection is down but may come back: calls fail with
+   * it, and nothing is closed. */
+  private suspended: Error | null = null
   private readonly closeListeners: (() => void)[] = []
 
   constructor(private readonly send: (line: string) => void) {}
 
   call<M extends keyof Methods>(method: M, params: Methods[M]["params"]): Promise<Methods[M]["result"]> {
-    if (this.closed) return Promise.reject(this.closed)
+    const failed = this.closed ?? this.suspended
+    if (failed) return Promise.reject(failed)
     const id = this.nextId++
     const result = new Promise<Methods[M]["result"]>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
@@ -54,6 +58,20 @@ export class RpcClient {
   failAll(error: Error): void {
     for (const p of this.pending.values()) p.reject(error)
     this.pending.clear()
+  }
+
+  /** The connection dropped and is being restored: fails the calls under
+   * way, whose answers may never come, and every call until `resume`. */
+  suspend(error: Error): void {
+    if (this.closed) return
+    this.suspended = error
+    this.partial = ""
+    this.failAll(error)
+  }
+
+  /** The connection is back. */
+  resume(): void {
+    this.suspended = null
   }
 
   /** Fails every pending call and every later one: the server is gone. */
@@ -95,8 +113,8 @@ export type ServerProcess = {
   stop: () => Promise<void>
   /** Resolves with the exit code when the process ends. */
   exited: Promise<number>
-  /** Ends the process at once. */
-  kill: () => void
+  /** Ends the process at once, with SIGTERM unless told otherwise. */
+  kill: (signal?: NodeJS.Signals) => void
   pid: number
 }
 
@@ -162,7 +180,7 @@ export function spawnRpc(argv: string[], options: SpawnOptions): ServerProcess {
     await exited
     clearTimeout(timer)
   }
-  return { client, stop, exited, kill: () => killGroup(proc.pid, "SIGTERM"), pid: proc.pid }
+  return { client, stop, exited, kill: (signal = "SIGTERM") => killGroup(proc.pid, signal), pid: proc.pid }
 }
 
 /** Signals a process started with `detached` and everything it started:

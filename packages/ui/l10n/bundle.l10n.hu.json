@@ -1100,5 +1100,9 @@
 	"Move Pane Up": "Ablaktábla mozgatása felfelé",
 	"Move Pane Down": "Ablaktábla mozgatása lefelé",
 	"Close Pane": "Ablaktábla bezárása",
-	"This folder is empty.": "Ez a mappa üres."
+	"This folder is empty.": "Ez a mappa üres.",
+	"Reconnecting to {0}…": "Újracsatlakozás ehhez: {0}…",
+	"Reconnected to {0}.": "Újracsatlakozva ehhez: {0}.",
+	"Reconnecting…": "Újracsatlakozás…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (újracsatlakozás)"
 }

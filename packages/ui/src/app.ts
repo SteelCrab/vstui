@@ -15,8 +15,8 @@ import { t } from "./l10n"
 import { configDir, useLocale } from "./locale"
 import { Onboarding } from "./onboarding"
 import type { Icons } from "./panels"
-import { killGroup, spawnServer, type ServerProcess } from "./rpc"
-import { connectRemote, RemoteError } from "./ssh"
+import { spawnServer, type ServerProcess } from "./rpc"
+import { connectRemote, RemoteError, type RemoteSession } from "./ssh"
 import { Workbench, type Clipboard, type OpenEditors } from "./workbench"
 
 export type AppOptions = {
@@ -56,6 +56,8 @@ export type Session = {
   agentResume?: boolean
   /** Set while the app stops the server: its exit is no dropped connection. */
   closing: boolean
+  /** A remote connection that comes back after a drop. */
+  link?: Pick<RemoteSession, "onState" | "retryNow">
 }
 
 /** The workspace folder and the file to open, for a local path. */
@@ -187,7 +189,7 @@ export class App {
    * runs then is killed. Does not call `onQuit`: the caller exits. */
   async terminate(graceMs: number): Promise<void> {
     await Promise.race([this.stopAll(), Bun.sleep(graceMs)])
-    for (const server of this.running) killGroup(server.pid, "SIGKILL")
+    for (const server of this.running) server.kill("SIGKILL")
     for (const window of this.windows) window.kill()
   }
 
@@ -247,7 +249,10 @@ export class App {
     const root = server.init.root
     // A full settings folder is no reason to fail the connection.
     await helper.call("remote/addRecent", { host, path: root }).catch(() => {})
-    return { target: { kind: "remote", host, path: root }, server, root, maxConcurrentChats: server.init.maxConcurrentChats, agentResume: server.init.agentResume, closing: false }
+    return {
+      target: { kind: "remote", host, path: root }, server, root, maxConcurrentChats: server.init.maxConcurrentChats,
+      agentResume: server.init.agentResume, closing: false, link: server,
+    }
   }
 
   /** Takes down the window, then stops its extension host and its server. */
@@ -286,6 +291,7 @@ export class App {
       initialChatId: project?.chatId,
       projectTab: project?.projectTab,
       onSwitch: (to) => void this.switchTo(to),
+      onReconnectNow: () => session.link?.retryNow(),
       onRestart: (locale, editors) => void this.restart(locale, editors),
       argvFile: this.options.argvFile,
       remote,
@@ -299,6 +305,11 @@ export class App {
     if (remote) {
       void session.server.exited.then(() => {
         if (!session.closing && this.session === session) workbench.disconnected()
+      })
+      session.link?.onState((state) => {
+        if (session.closing || this.session !== session) return
+        if (state.kind === "reconnecting") workbench.reconnecting()
+        else if (state.kind === "connected") workbench.reconnected()
       })
     }
     try {

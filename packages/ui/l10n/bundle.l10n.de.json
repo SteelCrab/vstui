@@ -1100,5 +1100,9 @@
 	"Move Pane Up": "Bereich nach oben verschieben",
 	"Move Pane Down": "Bereich nach unten verschieben",
 	"Close Pane": "Bereich schließen",
-	"This folder is empty.": "Dieser Ordner ist leer."
+	"This folder is empty.": "Dieser Ordner ist leer.",
+	"Reconnecting to {0}…": "Verbindung mit {0} wird wiederhergestellt…",
+	"Reconnected to {0}.": "Verbindung mit {0} wiederhergestellt.",
+	"Reconnecting…": "Verbindung wird wiederhergestellt…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (Verbindung wird wiederhergestellt)"
 }

@@ -1100,5 +1100,9 @@
 	"Move Pane Up": "Bölmeyi yukarı taşı",
 	"Move Pane Down": "Bölmeyi aşağı taşı",
 	"Close Pane": "Bölmeyi kapat",
-	"This folder is empty.": "Bu klasör boş."
+	"This folder is empty.": "Bu klasör boş.",
+	"Reconnecting to {0}…": "{0} bağlantısı yeniden kuruluyor…",
+	"Reconnected to {0}.": "{0} bağlantısı yeniden kuruldu.",
+	"Reconnecting…": "Yeniden bağlanılıyor…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (yeniden bağlanılıyor)"
 }

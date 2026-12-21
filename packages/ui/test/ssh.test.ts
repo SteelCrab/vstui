@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { createHash } from "node:crypto"
 import type { RemoteSshSettings } from "@vstui/protocol"
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import {
@@ -16,6 +16,8 @@ import {
   sshArgs,
   type RemoteSession,
 } from "../src/ssh"
+import type { From, LinkState } from "../src/remote-link"
+import { killGroup } from "../src/rpc"
 import { latestServer, serverTarget } from "../src/server-release"
 import type { ReleaseRequest } from "../src/update"
 import { fakeSsh, removeFakes, type FakeSsh } from "./fake-ssh"
@@ -225,7 +227,8 @@ describe("quoting", () => {
 
   test("the remote command is one line, so a csh login shell takes it", () => {
     const s = { path: "ssh", configFile: "", serverPath: DEFAULT_PATH, installServer: true }
-    for (const script of [probeScript("~/my tools/it's"), installScript("~/a b"), serverScript("~/my tools/it's")]) {
+    const attach = { token: "0123456789abcdef0123456789abcdef", from: "new" as const }
+    for (const script of [probeScript("~/my tools/it's"), installScript("~/a b"), serverScript("~/my tools/it's"), serverScript("~/my tools/it's", attach)]) {
       expect(script).not.toContain("\n")
       expect(sshArgs(s, "box", script).at(-1)).not.toContain("\n")
     }
@@ -373,7 +376,7 @@ describe("connectRemote", () => {
     expect(message).toStartWith("Cannot open /no/such/folder on me@box:")
   })
 
-  test("a dropped connection ends the session and fails later calls", async () => {
+  test("kill ends the connection and fails later calls", async () => {
     const ssh = fakeSsh()
     const { session } = await connect(ssh, "")
     session.kill()
@@ -389,6 +392,130 @@ describe("connectRemote", () => {
     const ssh = fakeSsh({ before: "echo 'Warning: added host key' >&2" })
     const { session } = await connect(ssh, "")
     expect(readFileSync(session.logPath, "utf8")).toContain("Warning: added host key")
+  })
+})
+
+/** Waits until `done` holds; fails after 20 s. */
+async function waitFor(what: string, done: () => boolean): Promise<void> {
+  const deadline = Date.now() + 20_000
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for " + what)
+    await Bun.sleep(20)
+  }
+}
+
+function track(session: RemoteSession): LinkState["kind"][] {
+  const states: LinkState["kind"][] = []
+  session.onState((state) => states.push(state.kind))
+  return states
+}
+
+describe("a session that outlives the connection", () => {
+  const TOKEN = "0123456789abcdef0123456789abcdef"
+
+  test("the script asks the server first: an older one runs as before, and a lost session is gone", () => {
+    const home = tempDir("vstui-attach-")
+    const server = join(home, "server")
+    const run = (from: From) =>
+      Bun.spawnSync(["sh", "-c", serverScript("~/server", { token: TOKEN, from })], {
+        env: { HOME: home, PATH: "/usr/bin:/bin" }, stdin: "ignore",
+      }).stdout.toString()
+    // An older server knows no --capabilities: it would serve its stdin.
+    writeFileSync(server, `#!/bin/sh\necho "old $*"\n`, { mode: 0o755 })
+    expect(run("new")).toBe('{"attach":"none"}\nold \n')
+    expect(run(7)).toBe('{"attach":"gone"}\n')
+    writeFileSync(server, `#!/bin/sh\n[ "$1" = --capabilities ] && { echo attach; exit 0; }\necho "new $*"\n`, { mode: 0o755 })
+    expect(run("new")).toBe(`new --attach ${TOKEN} new\n`)
+    expect(run(7)).toBe(`new --attach ${TOKEN} 7\n`)
+    expect(run("plain")).toBe('{"attach":"none"}\nnew \n')
+    expect(() => serverScript("~/server", { token: "../../x", from: "new" })).toThrow()
+    expect(() => serverScript("~/server", { token: TOKEN, from: 1.5 })).toThrow()
+  })
+
+  test("a dropped connection comes back to the same session, with what the agent wrote meanwhile", async () => {
+    const ssh = fakeSsh()
+    const dir = remoteFolder(ssh, "proj")
+    const config = join(ssh.home, ".config/vstui")
+    mkdirSync(config, { recursive: true })
+    const agent = ["sh", "-c", "echo started; sleep 2; echo finished"]
+    writeFileSync(join(config, "settings.json"), JSON.stringify({ "agents.provider": "custom", "agents.customCommand": agent }))
+    const { session } = await connect(ssh, dir)
+    const states = track(session)
+    let text = ""
+    let done = false
+    session.client.on("agents/event", ({ event }) => {
+      if (event.type === "text") text += event.text
+      if (event.type === "done") done = true
+    })
+    await session.client.call("agents/send", { prompt: "hi", bufferId: null })
+    // The network drops: ssh ends without a shutdown.
+    killGroup(session.pid, "SIGKILL")
+    await waitFor("the connection back", () => states.includes("connected"))
+    expect(states[0]).toBe("reconnecting")
+    await waitFor("the end of the turn", () => done)
+    // Every line once, also those written while no one was connected.
+    expect(text).toBe("started\nfinished\n")
+    const list = await session.client.call("fs/list", { path: dir })
+    expect(list.entries.map((e) => e.name)).toEqual(["hello.txt"])
+    const attaches = ssh.calls().filter((call) => call.includes("--attach"))
+    expect(attaches).toHaveLength(2)
+    expect(attaches[1]).not.toContain(" new ")
+  })
+
+  test("while the host cannot be reached it tries again, and Reconnect tries at once", async () => {
+    const down = join(tempDir("vstui-network-"), "down")
+    const ssh = fakeSsh({ before: `[ -e '${down}' ] && { echo 'ssh: connect to host box port 22: Network is unreachable' >&2; exit 255; }` })
+    const { session } = await connect(ssh, "")
+    const states = track(session)
+    const tries: number[] = []
+    session.onState((state) => {
+      if (state.kind === "reconnecting" && state.retryAt === null) tries.push(state.attempt)
+    })
+    writeFileSync(down, "")
+    killGroup(session.pid, "SIGKILL")
+    await waitFor("a second try", () => tries.length >= 2)
+    const failed = await session.client.call("settings/get", {}).then(() => null, (e: Error) => e)
+    expect(failed?.message).toBe("Reconnecting to me@box…")
+    rmSync(down)
+    session.retryNow()
+    await waitFor("the connection back", () => states.at(-1) === "connected")
+    expect(tries).toEqual(tries.map((_, i) => i + 1))
+    expect((await session.client.call("settings/get", {})).user).toBeDefined()
+  })
+
+  test("a host that cannot keep a session still opens the folder, without coming back after a drop", async () => {
+    // No folder for the sockets can be made there, even by root.
+    const ssh = fakeSsh({ before: "export XDG_RUNTIME_DIR=/dev/null" })
+    const { session } = await connect(ssh, "")
+    expect(session.init.root).toBe(ssh.home)
+    expect(readFileSync(session.logPath, "utf8")).toContain("vstui-server --attach: ")
+    const states = track(session)
+    killGroup(session.pid, "SIGKILL")
+    await session.exited
+    expect(states).toEqual(["closed"])
+  })
+
+  test("a session that ended on the host is not restored", async () => {
+    const ssh = fakeSsh()
+    const { session } = await connect(ssh, "")
+    const states = track(session)
+    // As the grace time running out would: the server ends, and ssh with it.
+    await session.client.call("shutdown", {})
+    await session.exited
+    expect(states.at(-1)).toBe("closed")
+    const err = await session.client.call("settings/get", {}).then(() => null, (e: Error) => e)
+    expect(err?.message).toContain("exited")
+  })
+
+  test("an older server opens the folder as before, and a drop ends it", async () => {
+    const ssh = fakeSsh()
+    writeFileSync(join(ssh.home, "old-server"), `#!/bin/sh\n[ "$1" = --capabilities ] && exit 0\nexec '${SERVER}' "$@"\n`, { mode: 0o755 })
+    const { session } = await connect(ssh, "", { serverPath: "~/old-server", installServer: false })
+    expect(session.init.root).toBe(ssh.home)
+    const states = track(session)
+    killGroup(session.pid, "SIGKILL")
+    await session.exited
+    expect(states).toEqual(["closed"])
   })
 })
 

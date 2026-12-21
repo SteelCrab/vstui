@@ -1100,5 +1100,9 @@
 	"Move Pane Up": "Přesunout podokno nahoru",
 	"Move Pane Down": "Přesunout podokno dolů",
 	"Close Pane": "Zavřít podokno",
-	"This folder is empty.": "Tato složka je prázdná."
+	"This folder is empty.": "Tato složka je prázdná.",
+	"Reconnecting to {0}…": "Opětovné připojování k {0}…",
+	"Reconnected to {0}.": "Znovu připojeno k {0}.",
+	"Reconnecting…": "Opětovné připojování…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (opětovné připojování)"
 }
