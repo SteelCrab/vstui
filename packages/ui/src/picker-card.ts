@@ -14,7 +14,7 @@ import { drawThemeSwatch } from "./theme-swatch"
 import { settingsIcon } from "./workspace-settings-icons"
 
 export const agentGlyphs = {
-  claude: usageGlyphs.claude[0]!, codex: usageGlyphs.openai[0]!, custom: " ⚇", accounts: "👥",
+  claude: usageGlyphs.claude[0]!, codex: usageGlyphs.openai[0]!, custom: " ⚇", accounts: "👥", terminal: ">_",
   antigravity: usageGlyphs.antigravity[0]!, opencode: usageGlyphs.opencode[0]!,
 }
 
@@ -65,6 +65,27 @@ function queryHeader(
   roundedBox(ctx, caret - 1, cy - 12, 2, 24, 1, colors.accent)
   ctx.restore()
   return Math.floor(caret / 9)
+}
+
+/** A prompt in a window: the mark of a terminal pane next to agent logos. */
+export function terminalMark(ctx: SKRSContext2D, x: number, y: number, ink: string, size = 26): void {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.scale(size / 26, size / 26)
+  ctx.translate(-x, -y)
+  ctx.strokeStyle = ink
+  ctx.lineWidth = 2.2
+  ctx.lineCap = "round"
+  ctx.lineJoin = "round"
+  ctx.beginPath()
+  ctx.roundRect(x - 13, y - 10, 26, 20, 4)
+  ctx.moveTo(x - 7, y - 4)
+  ctx.lineTo(x - 2, y)
+  ctx.lineTo(x - 7, y + 4)
+  ctx.moveTo(x + 1, y + 5)
+  ctx.lineTo(x + 7, y + 5)
+  ctx.stroke()
+  ctx.restore()
 }
 
 export function drawPickerCard(graphic: WorkspaceGraphic, view: Renderable, model: PickerModel, layout: CardLayout): boolean {
@@ -185,6 +206,7 @@ export function drawPickerCard(graphic: WorkspaceGraphic, view: Renderable, mode
           break
         case "codex": usageLogo(ctx, "openai", 36, y, ink); break
         case "custom": settingsIcon(ctx, "provider", 36, y, ink); break
+        case "terminal": terminalMark(ctx, 36, y, ink); break
         case "accounts":
           settingsIcon(ctx, "accounts", 36, y, ink)
           settingsIcon(ctx, "next", w - 32, y, focused ? ink : colors.muted)

@@ -1,6 +1,5 @@
 {
 	"Add Agent": "新增代理程式",
-	"Close Agent": "關閉代理程式",
 	"Close this tab and all its agents and terminals?": "要關閉此索引標籤及其所有代理程式和終端機嗎？",
 	"Enter a goal or separate tasks with |.": "請輸入目標或使用 | 分隔工作。",
 	"Use two to four tasks separated by |.": "請使用 | 分隔二到四項工作。",
@@ -1062,12 +1061,8 @@
 	"Split Chat": "分割聊天",
 	"Single View": "單一檢視",
 	"Close this chat and discard its draft?": "要關閉此聊天並捨棄草稿嗎？",
-	"Next Tab": "下一個索引標籤",
-	"Previous Tab": "上一個索引標籤",
 	"Left": "左側",
 	"Right": "右側",
-	"Up": "上方",
-	"Down": "下方",
 	"Show Sidebar": "顯示側邊欄",
 	"Hide Sidebar": "隱藏側邊欄",
 	"Resets {0}": "{0} 重設",
@@ -1102,5 +1097,13 @@
 	"Remember the arrows": "記住箭頭順序",
 	"Your turn": "輪到你了",
 	"Tab {0}": "索引標籤 {0}",
-	"Rename Tab": "重新命名索引標籤"
+	"Rename Tab": "重新命名索引標籤",
+	"No room for another pane.": "沒有空間再新增窗格。",
+	"Add Pane to the Right": "在右側新增窗格",
+	"Add Pane Below": "在下方新增窗格",
+	"Move Pane Left": "將窗格向左移動",
+	"Move Pane Right": "將窗格向右移動",
+	"Move Pane Up": "將窗格向上移動",
+	"Move Pane Down": "將窗格向下移動",
+	"Close Pane": "關閉窗格"
 }

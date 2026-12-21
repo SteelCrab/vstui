@@ -286,7 +286,7 @@ describe("app", () => {
     const header = (await shows(t, "…")).split("\n")
     const y = header.findIndex(row => row.trimEnd().endsWith("…") && row.includes("+"))
     await t.mockMouse.click(header[y]!.lastIndexOf("…"), y)
-    await click(">_  Terminal")
+    await click("Ctrl+`")
     await shows(t, "1: sh")
     await t.mockInput.typeText("V=72")
     t.mockInput.pressEnter()
@@ -494,6 +494,11 @@ describe("app", () => {
       expect(y).toBeGreaterThanOrEqual(0)
       const line = lines[y]!
       await t.mockMouse.click(Bun.stringWidth(line.slice(0, line.indexOf(text))), y, text === "✎" ? 0 : 2)
+      if (text === "✎") return
+      // A right click opens the tab's menu; renaming is one of its rows.
+      await shows(t, "Close tab")
+      await input.typeText("Rename Chat")
+      input.pressEnter()
     }
 
     await shows(t, "sh  ▾")

@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Přidat agenta",
-	"Close Agent": "Zavřít agenta",
 	"Close this tab and all its agents and terminals?": "Zavřít tuto kartu včetně všech agentů a terminálů?",
 	"Enter a goal or separate tasks with |.": "Zadejte cíl nebo oddělte úlohy znakem |.",
 	"Use two to four tasks separated by |.": "Oddělte dvě až čtyři úlohy znakem |.",
@@ -1062,12 +1061,8 @@
 	"Split Chat": "Rozdělit chat",
 	"Single View": "Jednoduché zobrazení",
 	"Close this chat and discard its draft?": "Zavřít tento chat a zahodit koncept?",
-	"Next Tab": "Další karta",
-	"Previous Tab": "Předchozí karta",
 	"Left": "Vlevo",
 	"Right": "Vpravo",
-	"Up": "Nahoru",
-	"Down": "Dolů",
 	"Show Sidebar": "Zobrazit boční panel",
 	"Hide Sidebar": "Skrýt boční panel",
 	"Resets {0}": "Obnovení {0}",
@@ -1102,5 +1097,13 @@
 	"Remember the arrows": "Zapamatujte si šipky",
 	"Your turn": "Jste na řadě",
 	"Tab {0}": "Karta {0}",
-	"Rename Tab": "Přejmenovat kartu"
+	"Rename Tab": "Přejmenovat kartu",
+	"No room for another pane.": "Pro další podokno není místo.",
+	"Add Pane to the Right": "Přidat podokno vpravo",
+	"Add Pane Below": "Přidat podokno dole",
+	"Move Pane Left": "Přesunout podokno vlevo",
+	"Move Pane Right": "Přesunout podokno vpravo",
+	"Move Pane Up": "Přesunout podokno nahoru",
+	"Move Pane Down": "Přesunout podokno dolů",
+	"Close Pane": "Zavřít podokno"
 }

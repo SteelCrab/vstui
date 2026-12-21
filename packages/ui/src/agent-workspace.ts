@@ -435,7 +435,8 @@ export type WorkspaceAction =
   | "welcome" | GuideAction
   | "machines" | "newMachine" | { machine: string | null }
   | "markdown" | "images" | "send" | "stop" | "tools" | Chat | { usageProvider: string }
-  | { openTab: Chat }
+  | { contextMenu: "tab" | "pane"; chat: Chat; x: number; y: number }
+  | { openTab: Chat } | { closePane: Chat }
 type Hit = { x: number; y: number; cells: number; action: WorkspaceAction }
 type SelectionDrag = (x: number, y: number, finish: boolean) => void
 
@@ -466,6 +467,8 @@ export class WorkspaceSurface extends Renderable {
 
   protected hits: Hit[] = []
   protected startSelection?: (x: number, y: number) => SelectionDrag
+  /** The menu a right click opens over a target, if this surface has one. */
+  protected secondary?: (target: WorkspaceAction | undefined, x: number, y: number) => WorkspaceAction | undefined
   protected hover: { x: number; y: number } | null = null
 
   constructor(ctx: RenderContext, options: { flexGrow?: number; flexShrink?: number; height?: number; width?: number }, action: (a: WorkspaceAction) => void) {
@@ -502,6 +505,12 @@ export class WorkspaceSurface extends Renderable {
       }
       if (e.button === 0 && (!target || target.action === "chat")) dragSelection = this.startSelection?.(e.x, e.y)
       if (target && e.button === 0) action(target.action)
+      const menu = e.button === 2 ? this.secondary?.(target?.action, e.x, e.y) : undefined
+      if (menu) {
+        e.stopPropagation()
+        action(menu)
+        return
+      }
       if (e.button === 2 && (target?.action instanceof Chat || target?.action === "terminal")) {
         e.stopPropagation()
         action(target.action === "terminal" ? "renameShell" : { renameChat: target.action })
@@ -1024,6 +1033,11 @@ export class ChatWorkspace extends WorkspaceSurface {
         }
         this.requestRender()
       }
+    }
+    this.secondary = (target, x, y) => {
+      if (target === "terminal" || target instanceof Chat) return
+      const chat = this.view ?? sessions.active
+      return { contextMenu: "pane", chat, x, y }
     }
     this.onMouseScroll = (e) => {
       if (e.scroll?.direction !== "up" && e.scroll?.direction !== "down") return

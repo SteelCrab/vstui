@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Agregar agente",
-	"Close Agent": "Cerrar agente",
 	"Close this tab and all its agents and terminals?": "¿Cerrar esta pestaña y todos sus agentes y terminales?",
 	"Enter a goal or separate tasks with |.": "Escribe un objetivo o separa las tareas con |.",
 	"Use two to four tasks separated by |.": "Separa de dos a cuatro tareas con |.",
@@ -1062,12 +1061,8 @@
 	"Split Chat": "Dividir chat",
 	"Single View": "Vista única",
 	"Close this chat and discard its draft?": "¿Cerrar este chat y descartar el borrador?",
-	"Next Tab": "Pestaña siguiente",
-	"Previous Tab": "Pestaña anterior",
 	"Left": "Izquierda",
 	"Right": "Derecha",
-	"Up": "Arriba",
-	"Down": "Abajo",
 	"Show Sidebar": "Mostrar barra lateral",
 	"Hide Sidebar": "Ocultar barra lateral",
 	"Resets {0}": "Se restablece el {0}",
@@ -1102,5 +1097,13 @@
 	"Remember the arrows": "Memoriza las flechas",
 	"Your turn": "Tu turno",
 	"Tab {0}": "Pestaña {0}",
-	"Rename Tab": "Cambiar nombre de la pestaña"
+	"Rename Tab": "Cambiar nombre de la pestaña",
+	"No room for another pane.": "No hay espacio para otro panel.",
+	"Add Pane to the Right": "Agregar panel a la derecha",
+	"Add Pane Below": "Agregar panel abajo",
+	"Move Pane Left": "Mover panel a la izquierda",
+	"Move Pane Right": "Mover panel a la derecha",
+	"Move Pane Up": "Mover panel arriba",
+	"Move Pane Down": "Mover panel abajo",
+	"Close Pane": "Cerrar panel"
 }

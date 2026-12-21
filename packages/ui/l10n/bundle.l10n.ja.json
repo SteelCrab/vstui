@@ -1,6 +1,5 @@
 {
 	"Add Agent": "エージェントを追加",
-	"Close Agent": "エージェントを閉じる",
 	"Close this tab and all its agents and terminals?": "このタブとすべてのエージェントおよびターミナルを閉じますか？",
 	"Enter a goal or separate tasks with |.": "目標を入力するか、タスクを | で区切ってください。",
 	"Use two to four tasks separated by |.": "2～4 件のタスクを | で区切ってください。",
@@ -1062,12 +1061,8 @@
 	"Split Chat": "チャットを分割",
 	"Single View": "単一表示",
 	"Close this chat and discard its draft?": "このチャットを閉じて下書きを破棄しますか？",
-	"Next Tab": "次のタブ",
-	"Previous Tab": "前のタブ",
 	"Left": "左",
 	"Right": "右",
-	"Up": "上",
-	"Down": "下",
 	"Show Sidebar": "サイドバーを表示",
 	"Hide Sidebar": "サイドバーを非表示",
 	"Resets {0}": "{0} にリセット",
@@ -1102,5 +1097,13 @@
 	"Remember the arrows": "矢印を覚えよう",
 	"Your turn": "あなたの番",
 	"Tab {0}": "タブ {0}",
-	"Rename Tab": "タブの名前を変更"
+	"Rename Tab": "タブの名前を変更",
+	"No room for another pane.": "これ以上ペインを追加する場所がありません。",
+	"Add Pane to the Right": "右にペインを追加",
+	"Add Pane Below": "下にペインを追加",
+	"Move Pane Left": "ペインを左へ移動",
+	"Move Pane Right": "ペインを右へ移動",
+	"Move Pane Up": "ペインを上へ移動",
+	"Move Pane Down": "ペインを下へ移動",
+	"Close Pane": "ペインを閉じる"
 }

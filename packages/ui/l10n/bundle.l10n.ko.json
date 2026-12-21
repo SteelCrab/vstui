@@ -1,6 +1,5 @@
 {
 	"Add Agent": "에이전트 추가",
-	"Close Agent": "에이전트 닫기",
 	"Close this tab and all its agents and terminals?": "이 탭의 모든 에이전트와 터미널을 닫을까요?",
 	"a custom command": "사용자 지정 명령",
 	"Enter a goal or separate tasks with |.": "목표를 입력하거나 작업을 | 기호로 구분하세요.",
@@ -1054,7 +1053,7 @@
 	"Remove Layout": "레이아웃 삭제",
 	"Replace layout {0}?": "‘{0}’ 레이아웃을 덮어쓸까요?",
 	"Remove layout {0}?": "‘{0}’ 레이아웃을 삭제할까요?",
-	"Add Pane": "분할 창 추가",
+	"Add Pane": "패널 추가",
 	"Split Ratio": "분할 비율",
 	"Invalid layout name.": "올바르지 않은 레이아웃 이름입니다.",
 	"Invalid or unsafe layout storage: {0}": "레이아웃 저장소가 올바르지 않거나 안전하지 않습니다: {0}",
@@ -1062,12 +1061,8 @@
 	"Split Chat": "창 분할",
 	"Single View": "단일 보기",
 	"Close this chat and discard its draft?": "채팅을 닫고 작성 중인 초안을 버릴까요?",
-	"Next Tab": "다음 탭",
-	"Previous Tab": "이전 탭",
 	"Left": "왼쪽",
 	"Right": "오른쪽",
-	"Up": "위쪽",
-	"Down": "아래쪽",
 	"Show Sidebar": "사이드바 표시",
 	"Hide Sidebar": "사이드바 숨기기",
 	"Resets {0}": "{0} 초기화",
@@ -1102,5 +1097,13 @@
 	"Remember the arrows": "순서를 기억하세요",
 	"Your turn": "입력할 차례",
 	"Tab {0}": "탭 {0}",
-	"Rename Tab": "탭 이름 바꾸기"
+	"Rename Tab": "탭 이름 바꾸기",
+	"No room for another pane.": "패널을 더 추가할 공간이 없습니다.",
+	"Add Pane to the Right": "오른쪽에 패널 추가",
+	"Add Pane Below": "아래에 패널 추가",
+	"Move Pane Left": "패널을 왼쪽으로 이동",
+	"Move Pane Right": "패널을 오른쪽으로 이동",
+	"Move Pane Up": "패널을 위로 이동",
+	"Move Pane Down": "패널을 아래로 이동",
+	"Close Pane": "패널 닫기"
 }

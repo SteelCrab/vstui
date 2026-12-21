@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Dodaj agenta",
-	"Close Agent": "Zamknij agenta",
 	"Close this tab and all its agents and terminals?": "Zamknąć tę kartę wraz ze wszystkimi jej agentami i terminalami?",
 	"Enter a goal or separate tasks with |.": "Wpisz cel lub oddziel zadania znakiem |.",
 	"Use two to four tasks separated by |.": "Oddziel od dwóch do czterech zadań znakiem |.",
@@ -1062,12 +1061,8 @@
 	"Split Chat": "Podziel czat",
 	"Single View": "Widok pojedynczy",
 	"Close this chat and discard its draft?": "Zamknąć ten czat i odrzucić wersję roboczą?",
-	"Next Tab": "Następna karta",
-	"Previous Tab": "Poprzednia karta",
 	"Left": "Lewa",
 	"Right": "Prawa",
-	"Up": "Góra",
-	"Down": "Dół",
 	"Show Sidebar": "Pokaż pasek boczny",
 	"Hide Sidebar": "Ukryj pasek boczny",
 	"Resets {0}": "Resetowanie {0}",
@@ -1102,5 +1097,13 @@
 	"Remember the arrows": "Zapamiętaj strzałki",
 	"Your turn": "Twój ruch",
 	"Tab {0}": "Karta {0}",
-	"Rename Tab": "Zmień nazwę karty"
+	"Rename Tab": "Zmień nazwę karty",
+	"No room for another pane.": "Brak miejsca na kolejne okienko.",
+	"Add Pane to the Right": "Dodaj okienko po prawej",
+	"Add Pane Below": "Dodaj okienko poniżej",
+	"Move Pane Left": "Przenieś okienko w lewo",
+	"Move Pane Right": "Przenieś okienko w prawo",
+	"Move Pane Up": "Przenieś okienko w górę",
+	"Move Pane Down": "Przenieś okienko w dół",
+	"Close Pane": "Zamknij okienko"
 }
