@@ -307,6 +307,8 @@
 	"files to exclude": "hariç tutulacak dosyalar",
 	"User": "Kullanıcı",
 	"Workspace": "Çalışma Alanı",
+	"Appearance": "Görünüm",
+	"General": "Genel",
 	".vstui/settings.json wins over .vscode/settings.json, which gets changes only when there is no .vstui one.": ".vstui/settings.json, .vscode/settings.json dosyasına üstün gelir; .vscode/settings.json yalnızca .vstui dosyası yoksa değişiklik alır.",
 	"{0} glob": "{0} glob",
 	"{0} globs": "{0} glob",

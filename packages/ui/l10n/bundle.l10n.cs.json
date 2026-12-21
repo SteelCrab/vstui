@@ -307,6 +307,8 @@
 	"files to exclude": "vyloučené soubory",
 	"User": "Uživatel",
 	"Workspace": "Pracovní prostor",
+	"Appearance": "Vzhled",
+	"General": "Obecné",
 	".vstui/settings.json wins over .vscode/settings.json, which gets changes only when there is no .vstui one.": ".vstui/settings.json má přednost před .vscode/settings.json, do kterého se změny zapisují jen tehdy, když soubor .vstui neexistuje.",
 	"{0} glob": "{0} vzor glob",
 	"{0} globs": "Vzory glob: {0}",

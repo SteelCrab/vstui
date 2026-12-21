@@ -190,6 +190,7 @@ test("the local guide appears without taking focus and reopens with /welcome and
     await screen.mockInput.typeText("Current draft")
     expect(await frame("Current draft")).not.toContain("Close guide")
     await click("⚙", "⚙")
+    await click("General", "General")
     await click("Getting Started", "Getting Started")
     // Enter sends the draft, so the replayed guide does not offer it.
     const replay = await frame("Close guide ×")

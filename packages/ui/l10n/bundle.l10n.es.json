@@ -307,6 +307,8 @@
 	"files to exclude": "archivos que se excluyen",
 	"User": "Usuario",
 	"Workspace": "Área de trabajo",
+	"Appearance": "Apariencia",
+	"General": "General",
 	".vstui/settings.json wins over .vscode/settings.json, which gets changes only when there is no .vstui one.": ".vstui/settings.json tiene prioridad sobre .vscode/settings.json, que solo recibe cambios cuando no hay ningún .vstui.",
 	"{0} glob": "{0} patrón glob",
 	"{0} globs": "{0} patrones glob",

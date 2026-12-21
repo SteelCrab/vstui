@@ -203,7 +203,7 @@ Select **Settings > Update Now** or run `vstui --update` to update manually. To 
 
 ### Themes, fonts and Dock
 
-Click the sidebar gear, press Ctrl+, or choose **Tab > Settings**. **Advanced Settings** lets you search, change and reset user or project settings in a popup. Esc returns to your work.
+Click the sidebar gear, press Ctrl+, or choose **Tab > Settings**. In a wide window, a sidebar lists the sections **Appearance**, **Agents**, **Workspace** and **General**, and the selected section's items appear beside it. Use ← and → or Tab to move between the sidebar and the items. A narrow window lists all items under section titles. Type to search all items. Switches turn options such as **Show Machines** on and off in place. **General > Advanced Settings** lets you search, change and reset user or project settings in a popup. Esc returns to your work.
 
 In **Font**, select an installed family and a size from 85% to 120% for chat messages, the composer, graphical controls, the palette and settings. The Korean interface and lines containing Hangul use the workspace font by default. Markdown code, selected rows, the character under the cursor and plain text mode use the terminal font. Set `showQuickActions` to `false` to hide welcome shortcuts.
 
