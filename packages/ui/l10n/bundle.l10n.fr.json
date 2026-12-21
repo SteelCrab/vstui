@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Ajouter un agent",
-	"Close Agent": "Fermer l’agent",
 	"Close this tab and all its agents and terminals?": "Fermer cet onglet et tous ses agents et terminaux ?",
 	"Enter a goal or separate tasks with |.": "Indiquez un objectif ou séparez les tâches par |.",
 	"Use two to four tasks separated by |.": "Séparez deux à quatre tâches par |.",
@@ -1051,12 +1050,8 @@
 	"Split Chat": "Diviser la discussion",
 	"Single View": "Vue simple",
 	"Close this chat and discard its draft?": "Fermer cette discussion et supprimer son brouillon ?",
-	"Next Tab": "Onglet suivant",
-	"Previous Tab": "Onglet précédent",
 	"Left": "Gauche",
 	"Right": "Droite",
-	"Up": "Haut",
-	"Down": "Bas",
 	"Show Sidebar": "Afficher la barre latérale",
 	"Hide Sidebar": "Masquer la barre latérale",
 	"Resets {0}": "Réinitialisation le {0}",
@@ -1091,5 +1086,13 @@
 	"Remember the arrows": "Mémorisez les flèches",
 	"Your turn": "À vous",
 	"Tab {0}": "Onglet {0}",
-	"Rename Tab": "Renommer l'onglet"
+	"Rename Tab": "Renommer l'onglet",
+	"No room for another pane.": "Pas de place pour un autre volet.",
+	"Add Pane to the Right": "Ajouter un volet à droite",
+	"Add Pane Below": "Ajouter un volet en dessous",
+	"Move Pane Left": "Déplacer le volet à gauche",
+	"Move Pane Right": "Déplacer le volet à droite",
+	"Move Pane Up": "Déplacer le volet vers le haut",
+	"Move Pane Down": "Déplacer le volet vers le bas",
+	"Close Pane": "Fermer le volet"
 }

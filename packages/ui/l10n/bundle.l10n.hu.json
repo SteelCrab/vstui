@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Ügynök hozzáadása",
-	"Close Agent": "Ügynök bezárása",
 	"Close this tab and all its agents and terminals?": "Bezárja ezt a lapot az összes ügynökével és termináljával együtt?",
 	"Enter a goal or separate tasks with |.": "Adjon meg egy célt, vagy válassza el a feladatokat a | jellel.",
 	"Use two to four tasks separated by |.": "Adjon meg 2–4 feladatot a | jellel elválasztva.",
@@ -1051,12 +1050,8 @@
 	"Split Chat": "Csevegés felosztása",
 	"Single View": "Egyetlen nézet",
 	"Close this chat and discard its draft?": "Bezárja ezt a csevegést, és elveti a piszkozatot?",
-	"Next Tab": "Következő lap",
-	"Previous Tab": "Előző lap",
 	"Left": "Bal",
 	"Right": "Jobb",
-	"Up": "Fel",
-	"Down": "Le",
 	"Show Sidebar": "Oldalsáv megjelenítése",
 	"Hide Sidebar": "Oldalsáv elrejtése",
 	"Resets {0}": "Visszaállítás: {0}",
@@ -1091,5 +1086,13 @@
 	"Remember the arrows": "Jegyezd meg a nyilakat",
 	"Your turn": "Te jössz",
 	"Tab {0}": "{0}. lap",
-	"Rename Tab": "Lap átnevezése"
+	"Rename Tab": "Lap átnevezése",
+	"No room for another pane.": "Nincs hely újabb ablaktáblának.",
+	"Add Pane to the Right": "Ablaktábla hozzáadása jobbra",
+	"Add Pane Below": "Ablaktábla hozzáadása alulra",
+	"Move Pane Left": "Ablaktábla mozgatása balra",
+	"Move Pane Right": "Ablaktábla mozgatása jobbra",
+	"Move Pane Up": "Ablaktábla mozgatása felfelé",
+	"Move Pane Down": "Ablaktábla mozgatása lefelé",
+	"Close Pane": "Ablaktábla bezárása"
 }

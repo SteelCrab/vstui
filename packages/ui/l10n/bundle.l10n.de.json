@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Agent hinzufügen",
-	"Close Agent": "Agent schließen",
 	"Close this tab and all its agents and terminals?": "Diesen Tab und alle zugehörigen Agents und Terminals schließen?",
 	"Enter a goal or separate tasks with |.": "Geben Sie ein Ziel ein oder trennen Sie Aufgaben mit |.",
 	"Use two to four tasks separated by |.": "Trennen Sie zwei bis vier Aufgaben mit |.",
@@ -1051,12 +1050,8 @@
 	"Split Chat": "Chat teilen",
 	"Single View": "Einzelansicht",
 	"Close this chat and discard its draft?": "Diesen Chat schließen und den Entwurf verwerfen?",
-	"Next Tab": "Nächste Registerkarte",
-	"Previous Tab": "Vorherige Registerkarte",
 	"Left": "Links",
 	"Right": "Rechts",
-	"Up": "Oben",
-	"Down": "Unten",
 	"Show Sidebar": "Seitenleiste anzeigen",
 	"Hide Sidebar": "Seitenleiste ausblenden",
 	"Resets {0}": "Zurücksetzung am {0}",
@@ -1091,5 +1086,13 @@
 	"Remember the arrows": "Merke dir die Pfeile",
 	"Your turn": "Du bist dran",
 	"Tab {0}": "Registerkarte {0}",
-	"Rename Tab": "Registerkarte umbenennen"
+	"Rename Tab": "Registerkarte umbenennen",
+	"No room for another pane.": "Kein Platz für einen weiteren Bereich.",
+	"Add Pane to the Right": "Bereich rechts hinzufügen",
+	"Add Pane Below": "Bereich unten hinzufügen",
+	"Move Pane Left": "Bereich nach links verschieben",
+	"Move Pane Right": "Bereich nach rechts verschieben",
+	"Move Pane Up": "Bereich nach oben verschieben",
+	"Move Pane Down": "Bereich nach unten verschieben",
+	"Close Pane": "Bereich schließen"
 }

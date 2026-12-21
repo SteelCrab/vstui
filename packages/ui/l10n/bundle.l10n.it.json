@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Aggiungi agente",
-	"Close Agent": "Chiudi agente",
 	"Close this tab and all its agents and terminals?": "Chiudere questa scheda e tutti i suoi agenti e terminali?",
 	"Enter a goal or separate tasks with |.": "Inserisci un obiettivo o separa le attività con |.",
 	"Use two to four tasks separated by |.": "Separa da due a quattro attività con |.",
@@ -1051,12 +1050,8 @@
 	"Split Chat": "Dividi chat",
 	"Single View": "Vista singola",
 	"Close this chat and discard its draft?": "Chiudere questa chat ed eliminare la bozza?",
-	"Next Tab": "Scheda successiva",
-	"Previous Tab": "Scheda precedente",
 	"Left": "Sinistra",
 	"Right": "Destra",
-	"Up": "Alto",
-	"Down": "Basso",
 	"Show Sidebar": "Mostra barra laterale",
 	"Hide Sidebar": "Nascondi barra laterale",
 	"Resets {0}": "Ripristino il {0}",
@@ -1091,5 +1086,13 @@
 	"Remember the arrows": "Memorizza le frecce",
 	"Your turn": "Tocca a te",
 	"Tab {0}": "Scheda {0}",
-	"Rename Tab": "Rinomina scheda"
+	"Rename Tab": "Rinomina scheda",
+	"No room for another pane.": "Non c'è spazio per un altro riquadro.",
+	"Add Pane to the Right": "Aggiungi riquadro a destra",
+	"Add Pane Below": "Aggiungi riquadro sotto",
+	"Move Pane Left": "Sposta riquadro a sinistra",
+	"Move Pane Right": "Sposta riquadro a destra",
+	"Move Pane Up": "Sposta riquadro in alto",
+	"Move Pane Down": "Sposta riquadro in basso",
+	"Close Pane": "Chiudi riquadro"
 }

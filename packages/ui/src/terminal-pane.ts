@@ -10,11 +10,16 @@ export class TerminalPane extends Renderable {
   private entry?: TerminalEntry
   hasFocus = false
 
-  constructor(ctx: RenderContext, private readonly terminal: TerminalUi, focus: (id?: number) => void) {
+  constructor(ctx: RenderContext, private readonly terminal: TerminalUi, focus: (id?: number) => void,
+    menu?: (x: number, y: number) => void) {
     super(ctx, { position: "absolute" })
     bindTerminalSelection(this, () => this.view?.screen)
     this.onMouseDown = event => {
       if (event.button === 0) focus(this.view?.id)
+      if (event.button === 2 && menu) {
+        event.stopPropagation()
+        menu(event.x, event.y)
+      }
     }
     this.onMouseScroll = event => {
       const direction = event.scroll?.direction

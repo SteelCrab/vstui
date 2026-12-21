@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Добавить агента",
-	"Close Agent": "Закрыть агента",
 	"Close this tab and all its agents and terminals?": "Закрыть эту вкладку и все её агенты и терминалы?",
 	"Enter a goal or separate tasks with |.": "Введите цель или разделите задачи символом |.",
 	"Use two to four tasks separated by |.": "Разделите от двух до четырёх задач символом |.",
@@ -1051,12 +1050,8 @@
 	"Split Chat": "Разделить чат",
 	"Single View": "Один чат",
 	"Close this chat and discard its draft?": "Закрыть этот чат и удалить черновик?",
-	"Next Tab": "Следующая вкладка",
-	"Previous Tab": "Предыдущая вкладка",
 	"Left": "Слева",
 	"Right": "Справа",
-	"Up": "Сверху",
-	"Down": "Снизу",
 	"Show Sidebar": "Показать боковую панель",
 	"Hide Sidebar": "Скрыть боковую панель",
 	"Resets {0}": "Сброс {0}",
@@ -1091,5 +1086,13 @@
 	"Remember the arrows": "Запомните стрелки",
 	"Your turn": "Ваш ход",
 	"Tab {0}": "Вкладка {0}",
-	"Rename Tab": "Переименовать вкладку"
+	"Rename Tab": "Переименовать вкладку",
+	"No room for another pane.": "Нет места для ещё одной области.",
+	"Add Pane to the Right": "Добавить область справа",
+	"Add Pane Below": "Добавить область снизу",
+	"Move Pane Left": "Переместить область влево",
+	"Move Pane Right": "Переместить область вправо",
+	"Move Pane Up": "Переместить область вверх",
+	"Move Pane Down": "Переместить область вниз",
+	"Close Pane": "Закрыть область"
 }

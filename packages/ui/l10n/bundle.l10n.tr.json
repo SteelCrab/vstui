@@ -1,6 +1,5 @@
 {
 	"Add Agent": "Ajan ekle",
-	"Close Agent": "Ajanı kapat",
 	"Close this tab and all its agents and terminals?": "Bu sekme ve tüm ajanları ve terminalleri kapatılsın mı?",
 	"Enter a goal or separate tasks with |.": "Bir hedef girin veya görevleri | ile ayırın.",
 	"Use two to four tasks separated by |.": "İki ila dört görevi | ile ayırın.",
@@ -1051,12 +1050,8 @@
 	"Split Chat": "Sohbeti Böl",
 	"Single View": "Tek Görünüm",
 	"Close this chat and discard its draft?": "Bu sohbet kapatılıp taslağı silinsin mi?",
-	"Next Tab": "Sonraki Sekme",
-	"Previous Tab": "Önceki Sekme",
 	"Left": "Sol",
 	"Right": "Sağ",
-	"Up": "Yukarı",
-	"Down": "Aşağı",
 	"Show Sidebar": "Kenar Çubuğunu Göster",
 	"Hide Sidebar": "Kenar Çubuğunu Gizle",
 	"Resets {0}": "Sıfırlama: {0}",
@@ -1091,5 +1086,13 @@
 	"Remember the arrows": "Okları aklında tut",
 	"Your turn": "Sıra sende",
 	"Tab {0}": "Sekme {0}",
-	"Rename Tab": "Sekmeyi yeniden adlandır"
+	"Rename Tab": "Sekmeyi yeniden adlandır",
+	"No room for another pane.": "Başka bir bölme için yer yok.",
+	"Add Pane to the Right": "Sağa bölme ekle",
+	"Add Pane Below": "Alta bölme ekle",
+	"Move Pane Left": "Bölmeyi sola taşı",
+	"Move Pane Right": "Bölmeyi sağa taşı",
+	"Move Pane Up": "Bölmeyi yukarı taşı",
+	"Move Pane Down": "Bölmeyi aşağı taşı",
+	"Close Pane": "Bölmeyi kapat"
 }

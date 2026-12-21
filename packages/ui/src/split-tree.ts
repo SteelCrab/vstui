@@ -231,3 +231,25 @@ export function placeSplits(tree: SplitTree, active: string, width: number, heig
   place(tree, { x: 0, y: 0, width: Math.max(0, width), height: Math.max(0, height) })
   return { panes, dividers }
 }
+
+/** The visible pane that shares the edge on one side of `tab`, the one
+ * overlapping it most, so "Move Pane Left" swaps with what the user sees. */
+export function paneNeighbor(panes: Pane[], tab: string, direction: SplitDirection): string | undefined {
+  const p = panes.find(pane => pane.tab === tab)
+  if (!p) return
+  let best: { tab: string; overlap: number } | undefined
+  for (const other of panes) {
+    if (other === p) continue
+    const across = direction === "left" ? other.x + other.width + 1 === p.x
+      : direction === "right" ? p.x + p.width + 1 === other.x
+      : direction === "up" ? other.y + other.height + 1 === p.y
+      : p.y + p.height + 1 === other.y
+    if (!across) continue
+    const horizontal = direction === "left" || direction === "right"
+    const overlap = horizontal
+      ? Math.min(p.y + p.height, other.y + other.height) - Math.max(p.y, other.y)
+      : Math.min(p.x + p.width, other.x + other.width) - Math.max(p.x, other.x)
+    if (overlap > 0 && (!best || overlap > best.overlap)) best = { tab: other.tab, overlap }
+  }
+  return best?.tab
+}

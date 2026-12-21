@@ -255,13 +255,6 @@ type Asking =
 /** A picker item that is a fixed choice. */
 const choice = (id: string, label: string, detail?: string): PickerItem => ({ id, label, labelMatches: [], detail })
 
-function splitDirections() {
-  return [
-    ["left", "←  " + t("Left")], ["right", "→  " + t("Right")],
-    ["up", "↑  " + t("Up")], ["down", "↓  " + t("Down")],
-  ] as const
-}
-
 type Focus = "editor" | "chat" | "git" | "sidebar" | "find" | "panel" | "breadcrumbs"
 
 /** A command for `Workbench.runInTerminal`, as tasks run them. */
@@ -444,6 +437,8 @@ export class Workbench {
   private readonly pickerView: PickerView
   /** What accepting an item of a list in the picker does. */
   private pickList: ((index: number) => Promise<void>) | null = null
+  /** Where a context menu opens: the cell the user right clicked. */
+  private pickAt?: { x: number; y: number }
   private workspaceResults: WorkspaceSymbolSet | null = null
   private workspaceTimer: ReturnType<typeof setTimeout> | null = null
   private workspaceSeq = 0
@@ -1499,6 +1494,7 @@ export class Workbench {
     this.releaseQueueReview()
     this.picker.open = false
     this.picker.custom = null
+    this.pickAt = undefined
     this.dropAsking()
     const done = this.pickDone
     this.pickDone = null
@@ -3149,16 +3145,6 @@ export class Workbench {
     }, newProvider !== undefined)
   }
 
-  private chooseAgentSplit(provider: string): void {
-    const target = this.agentsModel
-    const directions = splitDirections()
-    const items = directions.map(([, label], index) => choice(String(index), label))
-    this.showPick(t("Split Chat"), items, async index => {
-      const direction = directions[index]?.[0]
-      if (direction && target === this.agentsModel) this.splitChat(direction, provider)
-    }, { header: true, selected: 1 })
-  }
-
   /** Move the shell opened from + into the tree without restarting its process. */
   private dockTerminal(): void {
     if (!this.terminalFromChat || !this.terminalFocused()) return
@@ -3193,42 +3179,93 @@ export class Workbench {
     }
   }
 
-  private splitMenu(terminalOnly = false): void {
-    const shell = this.terminalFromChat || !!this.agentsModel.terminal
-    const moving = this.layout.split && !terminalOnly && !this.terminalFromChat
-    const terminal = terminalOnly || (!moving && shell)
-    const space = this.layout.canDivide
-    const items: [string, () => void | Promise<void>][] = []
-    if (terminal && space) {
-      for (const [direction, title] of splitDirections()) items.push([title, () => this.splitTerminal(direction)])
+  /** A menu that opens at the pointer, or under the tab bar's "…". Its rows
+   * act on the pane that had focus when it opened. */
+  private menuAt(title: string, items: MenuItem[], at?: { x: number; y: number }): void {
+    const target = this.agentsModel
+    const rows = items.map(({ run, ...item }, i) => ({ ...choice(String(i), item.label), ...item }))
+    this.showPick(title, rows, async i => {
+      if (target === this.agentsModel) await items[i]?.run()
+    }, { header: true, at })
+  }
+
+  /** What a new pane holds: an agent of any provider, or a terminal. */
+  private addPaneMenu(direction: SplitDirection | "auto", at?: { x: number; y: number }): void {
+    if (!this.layout.canDivide) return this.flash(t("No room for another pane."), true)
+    const current = this.agentsModel
+    const ids = this.sessions.providers()
+    const items: PickerItem[] = ids.map((id, i) => ({ ...choice(String(i), this.sessions.name(id)), agentIcon: id }))
+    items.push({ ...choice(String(ids.length), t("Terminal")), agentIcon: "terminal" })
+    const selected = current.terminal ? ids.length : Math.max(0, ids.findIndex(id => id === current.providerId))
+    this.showPick(t("Add Pane"), items, async index => {
+      if (current !== this.agentsModel) return
+      const id = ids[index]
+      if (id === undefined) return this.splitTerminal(direction)
+      this.dockTerminal()
+      this.splitChat(direction, id)
+    }, { header: true, selected, at })
+  }
+
+  /** Swap the focused pane with the one beside it, as the panes look now. */
+  private movePane(direction: SplitDirection): void {
+    const chat = this.agentsModel
+    const other = this.panes.neighbor(chat.layoutId, direction)
+    if (!other) return
+    this.layout.tree = dropTab(this.layout.tree, chat.layoutId, other)
+    this.focus = "chat"
+  }
+
+  private splitRatio(at?: { x: number; y: number }): void {
+    const branch = parentSplit(this.layout.tree, this.agentsModel.layoutId)
+    if (!branch) return
+    const ratios = [20, 30, 40, 50, 60, 70, 80]
+    if (!ratios.includes(branch.ratio)) {
+      ratios.push(branch.ratio)
+      ratios.sort((a, b) => a - b)
     }
-    if (!terminalOnly && space) {
-      items.push([terminal ? t("New Chat") : t("Add Pane"), () => {
-        this.dockTerminal()
-        this.splitChat()
-      }])
-      if (!terminal) items.push([">_  " + t("Terminal"), () => this.splitMenu(true)])
+    this.showPick(t("Split Ratio"), ratios.map((r, index) => choice(String(index), r + "% / " + (100 - r) + "%")), async i => {
+      this.layout.tree = resizeSplit(this.layout.tree, branch, ratios[i]!)
+    }, { header: true, selected: ratios.indexOf(branch.ratio), at })
+  }
+
+  /** The menu of one pane: add a pane beside it, move it, resize, rename or close it. */
+  private paneMenu(at?: { x: number; y: number }): void {
+    const chat = this.agentsModel
+    const items: MenuItem[] = []
+    const add = (label: string, run: MenuItem["run"], keys?: string) => { items.push({ label, keys, run }) }
+    if (this.layout.canDivide) {
+      add(t("Add Pane to the Right") + "…", () => this.addPaneMenu("right", at))
+      add(t("Add Pane Below") + "…", () => this.addPaneMenu("down", at))
     }
-    if (moving) {
-      items.push(["▣  " + t("Single View"), () => this.workspaceAction("unsplit")])
-      items.push([t("Split Ratio"), () => {
-        const branch = parentSplit(this.layout.tree, this.agentsModel.layoutId)
-        if (!branch) return
-        const ratios = [20, 30, 40, 50, 60, 70, 80]
-        if (!ratios.includes(branch.ratio)) {
-          ratios.push(branch.ratio)
-          ratios.sort((a, b) => a - b)
-        }
-        this.showPick(t("Split Ratio"), ratios.map((r, index) => choice(String(index), r + "% / " + (100 - r) + "%")), async i => {
-          this.layout.tree = resizeSplit(this.layout.tree, branch, ratios[i]!)
-        }, { header: true, selected: ratios.indexOf(branch.ratio) })
-      }])
+    if (this.layout.split) {
+      const moves = [
+        ["left", t("Move Pane Left")], ["right", t("Move Pane Right")],
+        ["up", t("Move Pane Up")], ["down", t("Move Pane Down")],
+      ] as const
+      for (const [direction, label] of moves) {
+        if (this.panes.neighbor(chat.layoutId, direction)) add(label, () => this.movePane(direction))
+      }
+      if (parentSplit(this.layout.tree, chat.layoutId)) add(t("Split Ratio") + "…", () => this.splitRatio(at))
+      add(t("Single View"), () => this.workspaceAction("unsplit"))
     }
-    if (!terminalOnly && !this.remote) items.push([t("Layouts"), () => this.workspaceAction("layouts")])
-    if (!items.length) return
-    this.showPick(terminal ? t("Terminal") : t("Split Chat"), items.map(([title], i) => choice(String(i), title)), async index => {
-      await items[index]?.[1]()
-    }, { header: true, selected: terminal && space ? 1 : 0 })
+    add(chat.terminal ? t("Rename the terminal") : t("Rename Chat"), () => this.renameChat(chat))
+    add(this.sessions.grouped(chat) ? t("Close Pane") : t("Close tab"), () => this.closePane(chat))
+    const name = chat.terminal ? this.paneTitle(chat) : chat.provider + " · " + chat.sidebarTitle()
+    this.menuAt(name, items, at)
+  }
+
+  private paneTitle(chat: Chat): string {
+    const id = chat.terminal?.id
+    return (id === undefined ? undefined : this.term.model.find(id)?.name) ?? chat.title()
+  }
+
+  /** A pane closes alone while its tab keeps other agents; the last agent closes the tab. */
+  private closePane(chat: Chat): void {
+    if (!this.sessions.chats.includes(chat)) return
+    if (chat !== this.agentsModel) this.activateChat(chat)
+    const agents = this.sessions.members(chat).filter(member => !member.terminal)
+    const alone = !this.sessions.grouped(chat) || (!chat.terminal && agents.length < 2)
+    this.closeChat(alone ? "tab" : "pane")
   }
 
   private renameTab(chat: Chat): void {
@@ -3285,52 +3322,45 @@ export class Workbench {
     }, { holdQueue: chat })
   }
 
-  private tabMenu(): void {
+  /** The tab's panes to switch to, then what to do with the tab. Shortcuts
+   * and states sit at the right edge of every row. */
+  private tabMenu(at?: { x: number; y: number }): void {
     const current = this.agentsModel
     const agents = this.sessions.members(current).filter(chat => !chat.terminal)
+    const grouped = this.sessions.grouped(current)
     const items: MenuItem[] = []
-    const add = (label: string, run: MenuItem["run"], detail?: string) => {
-      items.push({ label, detail, run })
-    }
-    add(t("New Chat"), () => this.workspaceAction("new"), "Ctrl+N")
-    add(">_  " + t("Terminal"), () => this.toggleTerminal(), "Ctrl+`")
-    if (agents.length && this.layout.canDivide) add("+ " + t("Add Agent"), () => this.workspaceAction("addAgent"))
-    add("◫  " + t("Split Chat") + "…", () => this.splitMenu())
-    add(t("Markdown"), () => this.workspaceAction("markdown"))
-    const start = items.length
-    for (const agent of agents) {
-      const status = agent.question ? "? " : agent.running ? "● " : agent === current ? "✓ " : ""
-      add(status + agent.provider + " · " + agent.sidebarTitle(), () => this.activateChat(agent))
-      const group = agent.latestGroup
-      if (group) for (const worker of group.jobs) {
-        add("    " + worker.symbol + " " + worker.title, () => this.workspaceAction({ chat: agent, group, worker }))
+    const add = (label: string, run: MenuItem["run"], keys?: string) => { items.push({ label, keys, run }) }
+    const state = (chat: Chat) => chat.question ? "?" : chat.running ? "●" : chat === current ? t("Active") : ""
+    const shells = this.shellActions()
+    const panes = this.sessions.terminalPanes(current)
+    const list = grouped || shells.length > 0 || agents.some(agent => agent.latestGroup)
+    if (list) {
+      for (const agent of agents) {
+        add(agent.provider + " · " + agent.sidebarTitle(), () => this.activateChat(agent), state(agent))
+        const group = agent.latestGroup
+        if (group) for (const worker of group.jobs) {
+          add("    " + worker.symbol + " " + worker.title, () => this.workspaceAction({ chat: agent, group, worker }))
+        }
+      }
+      for (const pane of panes) {
+        add(t("Terminal") + " · " + this.paneTitle(pane), () => {
+          if (this.sessions.chats.includes(pane)) this.activateChat(pane)
+        }, state(pane))
+      }
+      for (const shell of shells) {
+        add(t("Terminal") + " · " + shell.label, () => this.shellAction(shell.id), shell.active && this.terminalFromChat ? t("Active") : "")
       }
     }
-    const shells = this.shellActions()
-    for (const shell of shells) {
-      add(">_ " + shell.label, () => this.shellAction(shell.id), shell.active && this.terminalFromChat ? t("Active") : "")
-    }
-    for (const [i, pane] of this.sessions.terminalPanes(current).entries()) {
-      const id = pane.terminal?.id
-      const name = id === undefined ? pane.title() : this.term.model.find(id)?.name ?? pane.title()
-      add(">_ " + (shells.length + i + 1) + ": " + name, () => {
-        if (this.sessions.chats.includes(pane)) this.activateChat(pane)
-      }, pane === current ? t("Active") : "◫")
-    }
-    const count = items.length - start
-    if (agents.length > 1 && !current.terminal) add(t("Close Agent"), () => this.closeChat("agent"), current.provider)
-    if (current.shells.current()) add(t("Create New Terminal"), () => this.newTerminal())
-    add(t("Next Tab"), () => this.workspaceAction("nextChat"), "Ctrl+PageDown")
-    add(t("Previous Tab"), () => this.workspaceAction("previousChat"), "Ctrl+PageUp")
-    add(t("Chats"), () => this.workspaceAction("chats"), "Ctrl+R")
-    add(current.terminal ? t("Rename the terminal") : t("Rename Chat"), () => this.workspaceAction("renameChat"))
-    if (this.sessions.grouped(current)) add(t("Rename Tab"), () => this.renameTab(current))
+    const count = items.length
+    if (this.layout.canDivide) add(t("Add Pane") + "…", () => this.addPaneMenu("auto", at))
+    add(t("Terminal"), () => this.toggleTerminal(), "Ctrl+`")
+    if (this.layout.split) add(t("Single View"), () => this.workspaceAction("unsplit"))
+    if (!this.remote) add(t("Layouts") + "…", () => this.workspaceAction("layouts"))
+    if (grouped) add(t("Rename Tab"), () => this.renameTab(current))
+    else add(current.terminal ? t("Rename the terminal") : t("Rename Chat"), () => this.renameChat(current))
     add(t("Close tab"), () => this.closeChat())
-    const rows = items.map(({ label, detail }, i) => choice(String(i), label, detail))
-    const title = (this.sessions.grouped(current) ? tabTitle(this.sessions.chats, current) : t("Tabs")) + (count ? " · " + count : "")
-    this.showPick(title, rows, async i => {
-      if (current === this.agentsModel) await items[i]?.run()
-    }, { header: true })
+    const title = (grouped ? tabTitle(this.sessions.chats, current) : t("Tabs")) + (count ? " · " + count : "")
+    this.menuAt(title, items, at)
   }
 
   private startChat(provider = this.agentsModel.providerId, force = false, dividing = false): void {
@@ -3737,7 +3767,17 @@ export class Workbench {
         return
       }
       if ("renameChat" in action) return this.renameChat(action.renameChat)
+      if ("contextMenu" in action) {
+        const { chat, x } = action
+        if (!this.sessions.chats.includes(chat)) return
+        if (chat !== this.agentsModel) this.activateChat(chat)
+        if (action.contextMenu === "pane") return this.paneMenu({ x, y: action.y })
+        // A tab's menu opens under the tab bar so its pictures never cover it.
+        const bar = this.chatTabs.visible && action.y >= this.chatTabs.y && action.y < this.chatTabs.y + this.chatTabs.height
+        return this.tabMenu({ x, y: bar ? this.chatTabs.y + this.chatTabs.height - 1 : action.y })
+      }
       if ("openTab" in action) return this.activateChat(action.openTab)
+      if ("closePane" in action) return this.closePane(action.closePane)
       if ("projectPath" in action) {
         if (!action.toggle) return this.switchProject(action.projectPath, action.chatId, action.newChat ? "new" : "active")
         this.detailsFocused = true
@@ -3767,7 +3807,7 @@ export class Workbench {
       case "layouts":
         return this.layout.menu(this.menuHost, this.detailsOpen, layout => this.restoreLayout(layout))
       case "splitMenu":
-        return this.splitMenu()
+        return this.paneMenu()
       case "split":
         return this.terminalFromChat || this.agentsModel.terminal ? this.splitTerminal() : this.splitChat()
       case "unsplit":
@@ -3988,20 +4028,18 @@ export class Workbench {
         this.focus = "chat"
         return
       case "addAgent":
+        return this.addPaneMenu("auto")
       case "provider": {
-        const adding = action === "addAgent"
         const current = this.agentsModel
-        const detail = adding ? t("Split Chat") : current.terminal ? t("New Chat") : undefined
         const ids = this.sessions.providers()
         const items: PickerItem[] = ids.map((id, i) => ({
-          ...choice(String(i), this.sessions.name(id), detail ?? (id === current.providerId ? t("Active") : "")),
+          ...choice(String(i), this.sessions.name(id), current.terminal ? t("New Chat") : id === current.providerId ? t("Active") : ""),
           agentIcon: id,
         }))
-        if (this.accounts && !adding) items.push({ ...choice(String(ids.length), t("Provider Accounts")), agentIcon: "accounts" })
-        return this.showPick(adding ? t("Add Agent") : t("Agents"), items, async (i) => {
+        if (this.accounts) items.push({ ...choice(String(ids.length), t("Provider Accounts")), agentIcon: "accounts" })
+        return this.showPick(t("Agents"), items, async (i) => {
           if (current !== this.agentsModel) return
           const id = ids[i]
-          if (id && adding) return this.chooseAgentSplit(id)
           if (id) this.selectChatProvider(id)
           if (!id && this.accounts) return this.openAccounts()
           this.focus = "chat"
@@ -5495,8 +5533,9 @@ export class Workbench {
 
   /** Shows a list in the picker; `accept` gets the index of the chosen item. */
   private showPick(placeholder: string, items: PickerItem[], accept: (index: number) => Promise<void>,
-    options: { header?: boolean; selected?: number; holdQueue?: Chat } = {}): void {
+    options: { header?: boolean; selected?: number; holdQueue?: Chat; at?: { x: number; y: number } } = {}): void {
     this.closePicker()
+    this.pickAt = options.at
     if (options.holdQueue?.queue.count) this.reviewingQueue = options.holdQueue
     this.lang.closeAll()
     this.picker.showList(placeholder, items, options.header)
@@ -6314,26 +6353,32 @@ export class Workbench {
     const detailWidth = this.detailWidth
     const dropdown = this.picker.open && this.atHome && this.picker.headerMenu
     const history = this.picker.open && this.atHome && this.picker.historyMenu ? this.panes.anchor("chatHistory") : undefined
-    const preferred = history ? Math.max(34, Math.min(56, history.width - 5)) : dropdown ? 30 : this.picker.agentMenu ? 52 : PICKER_WIDTH
+    const at = this.picker.open && this.picker.mode === "list" ? this.pickAt : undefined
+    const preferred = at ? (this.picker.agentMenu ? 40 : 34) : history ? Math.max(34, Math.min(56, history.width - 5)) : dropdown ? 30 : this.picker.agentMenu ? 52 : PICKER_WIDTH
     const pickerWidth = Math.max(1, Math.min(preferred, this.renderer.width - rail - 4))
     const margin = this.renderer.width >= rail + detailWidth + pickerWidth + 2 ? rail + detailWidth : rail
-    const pickerLeft = history ? Math.max(rail, Math.min(this.renderer.width - pickerWidth - 1, history.x + history.width - pickerWidth - 4))
+    const pickerLeft = at ? Math.max(0, Math.min(this.renderer.width - pickerWidth - 1, at.x))
+      : history ? Math.max(rail, Math.min(this.renderer.width - pickerWidth - 1, history.x + history.width - pickerWidth - 4))
       : dropdown ? Math.max(rail, this.renderer.width - pickerWidth - 2)
       : margin + Math.max(0, Math.floor((this.renderer.width - margin - pickerWidth) / 2))
     this.pickerView.width = pickerWidth
     this.pickerView.left = pickerLeft
     // Keep the command palette and quick open as compact as they are in the editor.
     const menu = this.atHome && (this.picker.mode === "list" || this.picker.mode === "prompt" || this.picker.mode === "commands")
-    const minTop = menu && this.renderer.height >= 22 ? 1 + this.projectHeader.appearance.headerHeight : 1
+    const minTop = at ? 1 : menu && this.renderer.height >= 22 ? 1 + this.projectHeader.appearance.headerHeight : 1
     this.pickerView.layoutFor(menu, this.renderer.height, minTop, pickerWidth)
     const pickerRows = this.pickerView.rows()
-    const pickerTop = history ? Math.max(minTop, Math.min(this.renderer.height - pickerRows - 1,
+    // A context menu opens below the pointer, or above it when there is no room.
+    const pickerTop = at ? Math.max(1, at.y + 1 + pickerRows < this.renderer.height ? at.y + 1
+        : Math.min(at.y - pickerRows, this.renderer.height - pickerRows - 1))
+      : history ? Math.max(minTop, Math.min(this.renderer.height - pickerRows - 1,
       history.y - Math.floor(pickerRows / 2))) : minTop
     this.pickerView.top = pickerTop
     this.pickerView.height = pickerRows
     this.usageBar.pickerBottom = this.picker.open ? pickerTop + pickerRows : 0
     this.workspaceNav.pickerBottom = this.workspaceNav.dockRows ? this.usageBar.pickerBottom : 0
-    this.chatTabs.pickerBottom = this.picker.open && pickerTop === 1 ? this.usageBar.pickerBottom : 0
+    this.chatTabs.pickerBottom = this.picker.open && (pickerTop === 1 || (!!at && pickerTop < this.chatTabs.y + this.chatTabs.height))
+      ? pickerTop + pickerRows : 0
     this.findWidget.status = editorTab?.find ?? null
     this.findWidget.height = this.findWidget.rows()
     this.findWidget.width = Math.max(24, Math.min(FIND_WIDTH, this.editor.width - 2))
