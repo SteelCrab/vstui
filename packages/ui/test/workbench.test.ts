@@ -199,6 +199,15 @@ async function until(t: TestRendererSetup, pred: (frame: string) => boolean, wha
 const shows = (t: TestRendererSetup, text: string) => until(t, (f) => f.includes(text), JSON.stringify(text))
 
 /** Screen position of the first occurrence of `text`. */
+/** Selects Advanced Settings, the last row of the last section, on a
+ * settings card with or without its sidebar. */
+function selectAdvanced(t: TestRendererSetup): void {
+  t.mockInput.pressArrow("left")
+  t.mockInput.pressKey("END")
+  t.mockInput.pressArrow("right")
+  t.mockInput.pressKey("END")
+}
+
 function locate(frame: string, text: string): { x: number; y: number } {
   const rows = frame.split("\n")
   const y = rows.findIndex((r) => r.includes(text))
@@ -1006,7 +1015,7 @@ describe("settings", () => {
   async function openSettings(t: TestRendererSetup): Promise<void> {
     await t.mockMouse.click(GEAR.x, GEAR.y)
     await shows(t, "Theme Colors")
-    t.mockInput.pressKey("END")
+    selectAdvanced(t)
     await shows(t, "Advanced Settings")
     t.mockInput.pressEnter()
     await shows(t, "Search settings")
@@ -2904,7 +2913,7 @@ esac
       }
       t.mockInput.pressKey(",", { ctrl: true })
       await checkBackdrop("Theme Colors")
-      t.mockInput.pressKey("END")
+      selectAdvanced(t)
       t.mockInput.pressEnter()
       await checkBackdrop("Search settings")
       t.mockInput.pressEscape()
@@ -2927,17 +2936,22 @@ esac
     t.mockInput.pressKey(",", { ctrl: true })
     const full = await shows(t, "Theme Colors")
     expect(full).toContain("Color Theme")
-    expect(full).toContain("Automatic Updates")
-    expect(full).not.toContain("Update Now")
-    expect(full).toContain("Advanced Settings")
+    expect(full).toContain("General")
+    t.resize(52, 8)
+    const small = await until(t, f => f.includes("Theme Colors") && !f.includes("General"), "compact settings")
+    expect(locate(small, "Theme Colors").x).toBeLessThan(locate(full, "Theme Colors").x)
+    t.resize(size.width, size.height)
+    await shows(t, "General")
+    t.mockInput.pressArrow("left")
+    t.mockInput.pressKey("END")
+    const general = await shows(t, "Automatic Updates")
+    expect(general).not.toContain("Update Now")
+    expect(general).toContain("Advanced Settings")
+    // Typing searches the card. A paste and other shortcuts do nothing.
     await t.mockInput.typeText("unwanted")
     await t.mockInput.pasteBracketedText("pasted")
     t.mockInput.pressKey("n", { ctrl: true })
-    t.resize(52, 8)
-    const small = await until(t, f => f.includes("Theme Colors") && !f.includes("Advanced Settings"), "compact settings")
-    expect(locate(small, "Theme Colors").x).toBeLessThan(locate(full, "Theme Colors").x)
-    t.resize(size.width, size.height)
-    await shows(t, "Advanced Settings")
+    expect(await shows(t, "No results")).toContain("⌕ unwanted")
     t.mockInput.pressEscape()
     const closed = await until(t, f => !f.includes("Theme Colors") && f.includes("keep this draft"), "settings dismissed")
     expect(closed).not.toContain("unwanted")
@@ -2964,7 +2978,7 @@ esac
     await until(t, f => !f.includes("Select Color Theme") && f.includes("unfinished"), "theme picker dismissed")
     await t.mockMouse.click(gear.x, gear.y)
     await shows(t, "Theme Colors")
-    t.mockInput.pressKey("END")
+    selectAdvanced(t)
     const settings = locate(await shows(t, "Advanced Settings"), "Advanced Settings")
     await t.mockMouse.click(settings.x, settings.y)
     const advanced = await shows(t, "Search settings")
@@ -4070,6 +4084,7 @@ esac
       row.includes("Automatic Updates") && row.includes(value)), "automatic updates " + value)
     const saved = () => JSON.parse(readFileSync(join(config, "settings.json"), "utf8"))["update.auto"]
     await click("⚙")
+    await click("General")
     await status("Enabled")
     expect(automatic).toEqual([true])
     await click("Automatic Updates")
@@ -4082,12 +4097,14 @@ esac
     e.wb = new Workbench(t.renderer, e.server.client, root, { onQuit: () => {}, extensions: false, updates })
     await e.wb.start()
     await click("⚙")
+    await click("General")
     await status("Disabled")
     await click("Update Now")
     await until(t, frame => manual === 1 && !frame.includes("Update Now"), "manual update while disabled")
     expect(saved()).toBe(false)
     expect(automatic).toEqual([true, false, false])
     await click("⚙")
+    await click("General")
     await click("Automatic Updates")
     await status("Enabled")
     expect(saved()).toBe(true)
@@ -4100,6 +4117,8 @@ esac
     const { t } = await setup(undefined, { home: true, size: wide, updates, remote: { host: "box", path: "" } })
     const gear = locate(await shows(t, "⚙"), "⚙")
     await t.mockMouse.click(gear.x, gear.y)
+    const general = locate(await shows(t, "General"), "General")
+    await t.mockMouse.click(general.x, general.y)
     const frame = await shows(t, "Advanced Settings")
     expect(frame).not.toContain("Automatic Updates")
     expect(frame).not.toContain("Update Now")
@@ -4124,6 +4143,7 @@ esac
     await shows(t, "Projects")
     for (const enabled of [false, true]) {
       await click("⚙")
+      await click("Workspace")
       await click("Group Chats by Project")
       await until(t, f => f.split("\n").some(line => line.includes("Group Chats by Project") &&
         line.includes(enabled ? "Enabled" : "Disabled")), "updated grouping preference")
@@ -5187,6 +5207,7 @@ describe("remote", () => {
     expect(reads).toBe(0)
     for (const enabled of [true, false]) {
       await click("⚙")
+      await click("Workspace")
       await click("Show Machines")
       await until(t, f => f.split("\n").some(row => row.includes("Show Machines") &&
         row.includes(enabled ? "Enabled" : "Disabled")), "machine setting updated")

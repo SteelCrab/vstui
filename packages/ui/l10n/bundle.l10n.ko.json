@@ -307,6 +307,8 @@
 	"files to exclude": "제외할 파일",
 	"User": "사용자",
 	"Workspace": "작업 영역",
+	"Appearance": "모양",
+	"General": "일반",
 	".vstui/settings.json wins over .vscode/settings.json, which gets changes only when there is no .vstui one.": ".vstui/settings.json이 .vscode/settings.json보다 우선하며, .vscode/settings.json은 .vstui 파일이 없을 때만 변경됩니다.",
 	"{0} glob": "glob {0}개",
 	"{0} globs": "glob {0}개",

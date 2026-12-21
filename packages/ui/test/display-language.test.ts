@@ -164,6 +164,10 @@ describe("display language", () => {
     await type(t, "Preferences: Open Settings")
     t.mockInput.pressEnter()
     await until(t, (f) => closed(f, "Preferences: Open Settings") && f.includes(message("ko", "Theme Colors")), "the Korean settings popup")
+    // Advanced Settings is the last row of the last section.
+    t.mockInput.pressArrow("left")
+    t.mockInput.pressKey("END")
+    t.mockInput.pressArrow("right")
     t.mockInput.pressKey("END")
     t.mockInput.pressEnter()
     frame = await until(t, (f) => f.includes(message("ko", "Search settings")), "the Korean settings search")
@@ -348,6 +352,10 @@ describe("display language", () => {
     t.mockInput.pressKey("F1")
     await type(t, "Preferences: Open Settings")
     t.mockInput.pressEnter()
+    // The language row is in the last section.
+    await until(t, f => f.includes(label("Theme Colors")), "the settings card")
+    t.mockInput.pressArrow("left")
+    t.mockInput.pressKey("END")
     const title = label("Configure Display Language")
     const settings = await until(t, f => f.includes(title), "the language row")
     const rows = settings.split("\n")

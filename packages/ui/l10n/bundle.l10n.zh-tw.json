@@ -307,6 +307,8 @@
 	"files to exclude": "要排除的檔案",
 	"User": "使用者",
 	"Workspace": "工作區",
+	"Appearance": "外觀",
+	"General": "一般",
 	".vstui/settings.json wins over .vscode/settings.json, which gets changes only when there is no .vstui one.": ".vstui/settings.json 優先於 .vscode/settings.json; 只有在沒有 .vstui 時，.vscode/settings.json 才會被變更。",
 	"{0} glob": "{0} 個 glob",
 	"{0} globs": "{0} 個 glob",

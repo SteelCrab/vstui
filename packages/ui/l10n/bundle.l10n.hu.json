@@ -307,6 +307,8 @@
 	"files to exclude": "kizárandó fájlok",
 	"User": "Felhasználó",
 	"Workspace": "Munkaterület",
+	"Appearance": "Megjelenés",
+	"General": "Általános",
 	".vstui/settings.json wins over .vscode/settings.json, which gets changes only when there is no .vstui one.": "A .vstui/settings.json elsőbbséget élvez a .vscode/settings.json fájllal szemben, amely csak akkor kap módosítást, ha nincs .vstui fájl.",
 	"{0} glob": "{0} glob",
 	"{0} globs": "{0} glob",
