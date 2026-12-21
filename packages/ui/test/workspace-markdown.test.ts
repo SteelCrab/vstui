@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { ImageRenderable, type Renderable } from "@opentui/core"
+import { ImageRenderable, TextAttributes, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -10,6 +10,7 @@ import { filePreview } from "../src/workspace-file-preview"
 import type { InlinePicture } from "../src/chat-artwork"
 import { PreviewView } from "../src/markdown-preview"
 import { WorkspaceMarkdown } from "../src/workspace-markdown"
+import { readerColors } from "../src/workspace-markdown-reader"
 import { tempDir } from "./temp"
 
 let server: ServerProcess | undefined
@@ -298,7 +299,8 @@ test("workspace code, quotes, headings and links use workspace colors and keep f
     await render()
     const spans = screen.captureSpans().lines.flatMap(line => line.spans)
     const span = (name: string) => spans.find(s => s.text.includes(name))!
-    expect(span("Intro").fg.equals(color(workspace.accent))).toBe(true)
+    expect(span("Intro").fg.equals(color(workspace["chat.foreground"]))).toBe(true)
+    expect(span("Jump").fg.equals(color(workspace.accent))).toBe(true)
     expect(span("Jump").bg.equals(color(workspace["chat.background"]))).toBe(true)
     expect(span("inline").bg.equals(color(workspace["composer.background"]))).toBe(true)
     expect(span("let code").bg.equals(color(workspace["composer.background"]))).toBe(true)
@@ -309,6 +311,97 @@ test("workspace code, quotes, headings and links use workspace colors and keep f
   } finally {
     applyTheme(original)
   }
+})
+
+/** Image layers that show a picture now. */
+const pictures = (node: Renderable): ImageRenderable[] => node.getChildren().flatMap(child =>
+  !child.visible ? [] : child instanceof ImageRenderable ? child.source ? [child] : [] : pictures(child as Renderable))
+
+test("the reader counts checklist progress, checks a task into the draft and saves it", async () => {
+  const { modal, file, render, click, screen } = await setup()
+  screen.resize(120, 18)
+  modal.place(0, 0, 120, 18)
+  writeFileSync(file, "# Plan\n\n- [x] First\n- [ ] Second\n- [ ] Third\n")
+  await modal.open(file)
+  let rows = (await render()).split("\n")
+  expect(rows[modal.y + 1]).toContain(`${t("Tasks")} 1/3`)
+  expect(rows[modal.y + 1]).not.toContain(t("Save"))
+  expect(rows.find(row => row.includes("First"))).toContain("[✓] First")
+  const second = rows.findIndex(row => row.includes("Second"))
+  expect(rows[second]).toContain("[ ] Second")
+  await screen.mockMouse.click(rows[second]!.indexOf("[ ]") + 1, second)
+  rows = (await render()).split("\n")
+  expect(modal.dirty).toBe(true)
+  expect(rows[modal.y + 1]).toContain(`${t("Tasks")} 2/3`)
+  expect(rows[second]).toContain("[✓] Second")
+  await click(t("Save"))
+  for (let i = 0; i < 50 && modal.dirty; i++) await Bun.sleep(10)
+  expect(readFileSync(file, "utf8")).toBe("# Plan\n\n- [x] First\n- [x] Second\n- [ ] Third\n")
+})
+
+test("a wide reader keeps task progress and the outline beside the document", async () => {
+  const { modal, file, key, render, click, screen } = await setup()
+  screen.resize(181, 30)
+  modal.place(0, 0, 181, 30)
+  const filler = "Filler line\n\n".repeat(12)
+  writeFileSync(file, "# Plan\n\n" + filler + "## Build\n\n- [x] Parse\n- [ ] Print\n\n" + filler + "## Ship\n\n- [x] Tag\n\nShip body\n\n" + filler)
+  await modal.open(file)
+  const panel = (row: string | undefined) => row?.slice(140) ?? ""
+  let rows = (await render()).split("\n")
+  expect(rows.some(row => panel(row).includes(t("Tasks")) && panel(row).includes("2/3"))).toBe(true)
+  expect(panel(rows.find(row => panel(row).includes("Plan")))).toContain("▎")
+  const build = rows.findIndex(row => panel(row).includes("Build"))
+  expect(panel(rows[build])).toContain("1/2")
+  expect(panel(rows.find(row => panel(row).includes("Ship")))).toContain("✓")
+  expect(rows.slice(4).every(row => !row.slice(41, 138).includes(t("Outline")))).toBe(true)
+  await screen.mockMouse.click(rows[build]!.indexOf("Build"), build)
+  rows = (await render()).split("\n")
+  expect(rows[4]).toContain("Build")
+  expect(panel(rows.find(row => panel(row).includes("Build")))).toContain("▎")
+  // The keyboard moves through the panel while the document stays in view.
+  await key("o", true)
+  await key("down")
+  expect(await render()).toContain("Filler line")
+  await key("return")
+  rows = (await render()).split("\n")
+  expect(rows[4]).toContain("Ship")
+  await click(t("Outline"))
+  rows = (await render()).split("\n")
+  expect(rows.some(row => panel(row).includes(t("Tasks")))).toBe(false)
+  expect(rows[4]).toContain("Ship")
+})
+
+test("Kitty draws checkboxes and the progress header as pictures; their cells stay click targets", async () => {
+  const { modal, file, render, screen } = await setup()
+  screen.resize(181, 30)
+  modal.place(0, 0, 181, 30)
+  setRendererCapabilities(screen.renderer, { kitty_graphics: true })
+  writeFileSync(file, "# Plan\n\n- [x] Parse\n- [ ] Print\n")
+  await modal.open(file)
+  await render()
+  await render()
+  const boxes = pictures(modal).filter(image => image.width === 3 && image.height === 1)
+  expect(boxes).toHaveLength(2)
+  expect(pictures(modal).find(image => image.x > 140)?.height).toBe(4)
+  await screen.mockMouse.click(boxes[1]!.x + 1, boxes[1]!.y)
+  await render()
+  expect(modal.dirty).toBe(true)
+})
+
+test("the draft colors Markdown headings, markers, finished tasks and code", async () => {
+  const { modal, file, render, key, screen } = await setup()
+  writeFileSync(file, "# Title\n\n- [x] Finished\n- [ ] Open `code`\n")
+  await modal.open(file)
+  await key("e")
+  await render()
+  const spans = screen.captureSpans().lines.flatMap(line => line.spans)
+  const span = (name: string) => spans.find(s => s.text.trim() === name)!
+  const c = readerColors()
+  expect(span("#").fg.equals(c.accent)).toBe(true)
+  expect(span("Title").attributes & TextAttributes.BOLD).toBeTruthy()
+  expect(span("Finished").fg.equals(c.dim)).toBe(true)
+  expect(span("Open").fg.equals(c.fg)).toBe(true)
+  expect(span("`code`").fg.equals(c.fg)).toBe(false)
 })
 
 test("Kitty displays a cached toolbar and heading layers and clicking icons switches to a live text editor", async () => {
@@ -330,7 +423,8 @@ test("Kitty displays a cached toolbar and heading layers and clicking icons swit
   await render()
   expect(toolbar!.source).toBe(source)
   expect(title!.source).toBe(heading)
-  await screen.mockMouse.click(modal.x + modal.width - 20, modal.y + 1)
+  // Without unsaved changes the reader has no Save button: Edit is left of close.
+  await screen.mockMouse.click(modal.x + modal.width - 10, modal.y + 1)
   expect(await render()).toContain("# Main title")
   expect(layers(modal)).toHaveLength(1)
   setRendererCapabilities(screen.renderer, { kitty_graphics: false })

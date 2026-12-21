@@ -86,6 +86,9 @@ export type ScrollBlock = { start: number; end: number; row: number; rows: numbe
 
 export type HeadingInfo = { text: string; slug: string; level: number; line: number; row: number }
 
+/** A task list item: its box shows at `row`, `col`, from source line `line`. */
+export type TaskInfo = { done: boolean; line: number; row: number; col: number }
+
 export type PreviewDoc = {
   width: number
   lines: PreviewLine[]
@@ -98,9 +101,10 @@ export type PreviewDoc = {
   imageRefRows: number[]
   blocks: ScrollBlock[]
   headings: HeadingInfo[]
+  tasks: TaskInfo[]
   /** Fenced code with a language that is highlighted (the first
-   * `MAX_HIGHLIGHTED_FENCES`). */
-  fences: { language: string; code: string; diagram?: { row: number; rows: number } }[]
+   * `MAX_HIGHLIGHTED_FENCES`), from its first row. */
+  fences: { language: string; code: string; row?: number; diagram?: { row: number; rows: number } }[]
 }
 
 export type LayoutOptions = {
@@ -474,7 +478,7 @@ class Layout {
   ) {
     this.width = Math.max(1, Math.floor(options.width))
     this.aspect = options.cellAspect ?? 2
-    this.doc = { width: this.width, lines: [], links: [], images: [], imageRefs: [], imageRefRows: [], blocks: [], headings: [], fences: [] }
+    this.doc = { width: this.width, lines: [], links: [], images: [], imageRefs: [], imageRefRows: [], blocks: [], headings: [], tasks: [], fences: [] }
   }
 
   run(): PreviewDoc {
@@ -656,6 +660,10 @@ class Layout {
           const number = list?.next !== undefined ? `${list.next}${t.markup || "."}` : null
           const box = task === undefined ? null : task ? "[x]" : "[ ]"
           const marker = plain(number && box ? `${number} ${box}` : (box ?? number ?? BULLETS[(list?.depth ?? 0) % BULLETS.length]!), "bullet")
+          if (task !== undefined && !this.full) {
+            const col = this.indent() + (number ? cells(number) + 1 : 0)
+            this.doc.tasks.push({ done: task, line: t.map?.[0] ?? 0, row: this.doc.lines.length, col })
+          }
           if (list?.next !== undefined) list.next++
           const width = cells(marker.text) + 1
           this.push({ kind: "item", first: [marker, plain(" ")], rest: [plain(" ".repeat(width))], width, usedFirst: false })
@@ -725,7 +733,7 @@ class Layout {
       if (map) this.block([map[0] + skip + n, map[0] + skip + n + 1], row)
     })
     if (highlighted) {
-      const fence = { language, code: content }
+      const fence = { language, code: content, row }
       this.doc.fences.push(diagram ? { ...fence, diagram: { row, rows: this.doc.lines.length - row } } : fence)
     }
     this.needBlank = true

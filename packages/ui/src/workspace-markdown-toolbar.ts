@@ -116,7 +116,8 @@ export class DocumentToolbar {
     this.view.requestRender()
   }
 
-  draw(buf: OptimizedBuffer, actions: DocumentAction[], file: string, dirty: boolean, selected: number, note: string): void {
+  /** `detail` follows the file name, dimmer: the checklist progress. */
+  draw(buf: OptimizedBuffer, actions: DocumentAction[], file: string, dirty: boolean, selected: number, note: string, detail = ""): void {
     const labels = {
       source: t("Show Source"), edit: t("Edit"), preview: t("Open Preview"), chat: t("Chat"), split: t("Side by Side"), outline: t("Outline"), save: t("Save"),
       copyImage: t("Copy Image"), close: "", cancel: t("Cancel"), discard: t("Don't Save"),
@@ -125,6 +126,7 @@ export class DocumentToolbar {
     const rows = Math.min(3, height)
     const p = currentTheme().workspace
     const fg = p["header.foreground"] ?? theme.fg
+    const dim = p["chat.context"] ?? theme.dim
     const bg = p["header.background"] ?? theme.panel
     const accent = p.accent ?? theme.accent
     const base = p["composer.background"] ?? theme.input
@@ -149,12 +151,19 @@ export class DocumentToolbar {
       return { ink: this.hover === b.action ? accent : fg, surface: this.hover === b.action ? hover : base }
     }
     fill(buf, x, y, cols, rows, color(bg))
-    const key = JSON.stringify([title, this.buttons, this.hover, fg, accent, base, hover, p.glass, activeInk, active])
+    const key = JSON.stringify([title, detail, this.buttons, this.hover, fg, dim, accent, base, hover, p.glass, activeInk, active])
     if (rows < 3 || cols < 20 || !this.graphic.draw(x, y, cols, note ? 2 : 3, key, (ctx, _, h) => {
       if (edge >= 5) {
         ctx.font = popupFont("label", true)
         ctx.fillStyle = fg
-        ctx.fillText(fitGraphicText(ctx, title, edge * 9 - 24), 16, h / 2)
+        const shown = fitGraphicText(ctx, title, edge * 9 - 24)
+        ctx.fillText(shown, 16, h / 2)
+        const after = 16 + ctx.measureText(shown).width + 18
+        if (detail && shown === title && after + 40 < edge * 9 - 8) {
+          ctx.font = popupFont("label", false)
+          ctx.fillStyle = dim
+          ctx.fillText(fitGraphicText(ctx, detail, edge * 9 - 8 - after), after, h / 2)
+        }
       }
       for (const b of this.buttons) {
         const { ink, surface } = colors(b)
@@ -174,7 +183,8 @@ export class DocumentToolbar {
     }, bg)) {
       this.graphic.hide()
       const row = y + Math.min(1, rows - 1)
-      text(buf, x + 2, row, title, edge - 3, color(fg), color(bg), true)
+      const used = text(buf, x + 2, row, title, edge - 3, color(fg), color(bg), true)
+      if (detail && used === width(title) && width(title) + 3 + width(detail) <= edge - 3) text(buf, x + 4 + used, row, detail, edge, color(dim), color(bg))
       for (const b of this.buttons) {
         const { ink, surface } = colors(b)
         const n = b.to - b.from
