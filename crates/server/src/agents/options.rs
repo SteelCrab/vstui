@@ -27,7 +27,8 @@ fn valid_model(provider: &str, model: &str) -> bool {
 
 pub(super) fn validate(provider: &str, options: &AgentOptions) -> Result<(), String> {
     // OpenCode can edit files and execute commands even without --auto.
-    if provider == "opencode" && options.confirmed != Some(true) {
+    // A worker runs as a read-only agent instead.
+    if provider == "opencode" && options.confirmed != Some(true) && options.worker != Some(true) {
         return Err("Confirm this OpenCode turn before sending.".into());
     }
     if options == &AgentOptions::default() {
@@ -41,7 +42,7 @@ pub(super) fn validate(provider: &str, options: &AgentOptions) -> Result<(), Str
     }
     if matches!(provider, "antigravity" | "opencode") {
         if options.approval.is_some() || (provider == "antigravity" && options.confirmed.is_some())
-            || options.effort.is_some() || options.speed.is_some() || options.worker == Some(true)
+            || options.effort.is_some() || options.speed.is_some()
         {
             return Err("Antigravity and OpenCode support model selection only.".into());
         }

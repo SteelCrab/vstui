@@ -175,13 +175,14 @@ export function approvalMenu(host: MenuHost, provider: string, current: AgentOpt
 
 /** Confirmation belongs to one send, never to a saved preference or a restored chat. */
 export async function confirmAgentOptions(host: MenuHost, provider: string, current: AgentOptions,
-  send: (options: AgentOptions) => Promise<void>): Promise<void> {
+  send: (options: AgentOptions) => Promise<void>, readOnly = false): Promise<void> {
   // OpenCode can edit files and run commands under its own default permissions.
   const openCode = provider === "opencode"
   const options: AgentOptions = supportsAgentOptions(provider) ? { ...current }
     : (openCode || provider === "antigravity") && current.model ? { model: current.model } : {}
   delete options.confirmed
-  if (!openCode && options.approval !== "ask" && options.approval !== "full") return send(options)
+  // The server runs read-only workers in a mode that cannot change anything.
+  if (readOnly || (!openCode && options.approval !== "ask" && options.approval !== "full")) return send(options)
   const full = openCode || options.approval === "full"
   const name = openCode ? "OpenCode" : provider === "codex" ? "Codex" : "Claude Code"
   const title = full ? t("Allow unrestricted actions for this turn?") : t("Approve this turn? Tool prompts are blocked.")

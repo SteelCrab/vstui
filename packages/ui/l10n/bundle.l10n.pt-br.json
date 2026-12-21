@@ -19,7 +19,7 @@
 	"Combining worker results…": "Combinando resultados…",
 	"Run parallel workers": "Executar agentes em paralelo",
 	"Run workers and combine results": "Executar agentes e combinar resultados",
-	"Workers require Claude Code or Codex.": "Os agentes exigem Claude Code ou Codex.",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "Os agentes exigem Claude Code, Codex, Antigravity ou OpenCode.",
 	"Remove attachments before starting workers.": "Remova os anexos antes de iniciar os agentes.",
 	"a custom command": "um comando personalizado",
 	"Stopped.": "Interrompido.",

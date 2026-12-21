@@ -19,7 +19,7 @@
 	"Combining worker results…": "Slučuji výsledky…",
 	"Run parallel workers": "Spustit agenty paralelně",
 	"Run workers and combine results": "Spustit agenty a sloučit výsledky",
-	"Workers require Claude Code or Codex.": "Agenti vyžadují Claude Code nebo Codex.",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "Agenti vyžadují Claude Code, Codex, Antigravity nebo OpenCode.",
 	"Remove attachments before starting workers.": "Před spuštěním agentů odeberte přílohy.",
 	"a custom command": "vlastní příkaz",
 	"Stopped.": "Zastaveno.",

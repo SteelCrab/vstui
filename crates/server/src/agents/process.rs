@@ -49,6 +49,8 @@ pub enum Format {
 pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
+    /// Variables for this process only, on top of the server's environment.
+    pub env: Vec<(String, String)>,
     pub format: Format,
     /// What to say when the program is not found.
     pub missing: String,
@@ -279,6 +281,7 @@ pub fn start(
     if let Some(home) = account_home {
         select_account(&mut command, &launch.format, home);
     }
+    command.envs(launch.env.iter().map(|(key, value)| (key, value)));
     command.args(&launch.args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let log = if matches!(launch.format, Format::Codex) { SessionLog::new(account_home) } else { None };
     #[cfg(windows)]
@@ -377,7 +380,10 @@ fn read_turn(mut child: Child, group: &Group, launch: Launch, root: &Path, log: 
     }
     let ok = match status {
         Ok(status) if status.success() && missing_response && !failed.get() => {
-            forward(Parsed::Event(AgentEvent::Error { message: format!("{name} did not return a complete response.") }));
+            // Antigravity explains on stderr when headless mode refused a tool.
+            let message = std::iter::once(format!("{name} did not return a complete response."))
+                .chain(tail.iter().cloned()).collect::<Vec<_>>().join("\n");
+            forward(Parsed::Event(AgentEvent::Error { message }));
             false
         }
         Ok(status) if status.success() => !failed.get(),

@@ -19,7 +19,7 @@
 	"Combining worker results…": "Объединение результатов…",
 	"Run parallel workers": "Запустить агентов параллельно",
 	"Run workers and combine results": "Запустить агентов и объединить результаты",
-	"Workers require Claude Code or Codex.": "Для работы агентов нужен Claude Code или Codex.",
+	"Workers require Claude Code, Codex, Antigravity or OpenCode.": "Для работы агентов нужен Claude Code, Codex, Antigravity или OpenCode.",
 	"Remove attachments before starting workers.": "Перед запуском агентов удалите вложения.",
 	"a custom command": "пользовательская команда",
 	"Stopped.": "Остановлено.",

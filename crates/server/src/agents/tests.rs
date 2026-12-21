@@ -303,6 +303,15 @@ fn headless_errors_and_malformed_output_cannot_report_success() {
         ok(&mut f.server, Request::AgentsSend(headless_params(provider)));
         assert_eq!(turn(&mut f, turn_id), [AgentEvent::Error { message: message.into() }, done(false, false)]);
     }
+    // An empty reply says why when the CLI does, as agy does after refusing a tool.
+    let notice = "jetski: no output produced — a tool required the \"read_file\" permission that headless mode cannot prompt for";
+    script(f.bin.path(), "agy", &format!(
+        "cat >/dev/null\necho '{}'\necho '{notice}' >&2\n",
+        r#"{"event":"result","result":{"status":"SUCCESS","conversation_id":"c1","response":""}}"#,
+    ));
+    ok(&mut f.server, Request::AgentsSend(headless_params("antigravity")));
+    let message = format!("agy did not return a complete response.\n{notice}");
+    assert_eq!(turn(&mut f, 5), [AgentEvent::Error { message }, done(false, false)]);
 }
 
 #[test]
@@ -330,7 +339,8 @@ fn unsupported_headless_options_never_launch_a_program() -> Result<(), Box<dyn s
             serde_json::json!({"approval":"full"}),
             serde_json::json!({"approval":"auto"}),
             serde_json::json!({"approval":"plan"}),
-            serde_json::json!({"worker":true}),
+            // Workers are supported, but not with options these CLIs lack.
+            serde_json::json!({"worker":true,"effort":"high"}),
             serde_json::json!({"effort":"high"}),
             serde_json::json!({"speed":"fast"}),
             serde_json::json!({"model":"--auto"}),
@@ -798,6 +808,104 @@ fn workers_are_read_only_and_do_not_replace_the_live_session() {
     }
     let error = f.server.handle(request).0.expect_err("workers cannot request unrestricted access");
     assert!(error.message.contains("isolated"));
+}
+
+#[test]
+fn antigravity_and_opencode_workers_run_read_only_without_confirmation() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.opencode.path":"{bin}/oc","agents.antigravity.path":"{bin}/agy"}"#);
+    for file in ["src/cart.ts", ".env", "config/.env.local", ".env.example", "ignored.log"] {
+        write(&f.root.path().join(file), "");
+    }
+    write(&f.root.path().join(".gitignore"), "*.log\n");
+    script(f.bin.path(), "oc", r#"
+{ printf '%s\n' "$@"; echo ==; } >> "$(dirname "$0")/args.txt"
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$(dirname "$0")/config.json"
+cat > "$(dirname "$0")/oc-prompt.txt"
+echo '{"type":"text","sessionID":"ses_w","part":{"type":"text","text":"OpenCode report"}}'
+"#);
+    script(f.bin.path(), "agy", r#"
+{ printf '%s\n' "$@"; echo ==; } >> "$(dirname "$0")/args.txt"
+cat > "$(dirname "$0")/agy-prompt.txt"
+echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"c-w","response":"Antigravity report"}}'
+"#);
+    // Unlike a normal OpenCode turn, a worker needs no confirmation.
+    ok(&mut f.server, worker_request("opencode"));
+    assert_eq!(text(&turn(&mut f, 1)), "OpenCode report");
+    ok(&mut f.server, worker_request("antigravity"));
+    assert_eq!(text(&turn(&mut f, 2)), "Antigravity report");
+
+    let args = recorded_args(&f);
+    assert_eq!(args[0], ["run", "--format", "json", "--standalone", "--agent", "vstui-worker"]);
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(f.bin.path().join("config.json"))?)?;
+    let permission = &config["agent"]["vstui-worker"]["permission"];
+    assert_eq!(permission["*"], "deny");
+    assert_eq!(permission["read"]["*"], "allow");
+    assert_eq!(permission["read"]["*.env"], "deny");
+    for tool in ["edit", "shell", "bash", "webfetch", "subagent"] {
+        assert!(permission.get(tool).is_none(), "{tool} falls under the deny rule");
+    }
+
+    let at = args[1].iter().position(|arg| arg == "--settings").ok_or("missing --settings")?;
+    let settings: Value = serde_json::from_str(&args[1][at + 1])?;
+    assert_eq!(settings["agentMode"], "");
+    let deny = settings["permissions"]["deny"].as_array().ok_or("missing deny rules")?;
+    for rule in ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)", "read_file(.env)", "read_file(.git)"] {
+        assert!(deny.iter().any(|r| r == rule), "{rule} is denied");
+    }
+    assert!(settings["permissions"].get("allow").is_none());
+
+    // agy finds files with commands, so its worker gets the list instead.
+    let line: Value = serde_json::from_str(&std::fs::read_to_string(f.bin.path().join("agy-prompt.txt"))?)?;
+    let prompt = line["message"]["content"].as_str().ok_or("missing prompt")?;
+    let (task, list) = prompt.split_once("read them by path:\n").ok_or("missing file list")?;
+    assert!(task.starts_with("inspect"), "the task comes first: {task}");
+    let listed: Vec<&str> = list.lines().collect();
+    assert!(listed.contains(&"src/cart.ts") && listed.contains(&".env.example"), "{listed:?}");
+    for hidden in [".env", "config/.env.local", "ignored.log"] {
+        assert!(!listed.contains(&hidden), "{hidden} is not listed: {listed:?}");
+    }
+    let opencode = std::fs::read_to_string(f.bin.path().join("oc-prompt.txt"))?;
+    assert!(!opencode.contains("src/cart.ts"), "OpenCode lists files itself: {opencode}");
+
+    // A normal turn of either provider keeps its usual launch.
+    let normal = super::launch(&agent_settings("antigravity"), None, &AgentOptions::default())?;
+    assert!(normal.args.iter().any(|arg| arg == r#"{"agentMode":""}"#));
+    let normal = super::launch(&agent_settings("opencode"), None, &AgentOptions::default())?;
+    assert!(normal.env.is_empty() && !normal.args.iter().any(|arg| arg == "--agent"));
+    Ok(())
+}
+
+#[test]
+fn an_antigravity_worker_gets_at_most_a_thousand_paths() {
+    let files: Vec<String> = (0..1002).map(|i| format!("f{i:04}.rs")).collect();
+    let text = super::workspace_files(&files);
+    assert_eq!(text.lines().filter(|line| line.starts_with('f')).count(), 1000);
+    assert!(text.ends_with("...and 2 more files.\n"), "{text}");
+    assert!(super::workspace_files(&[".env".into()]).contains("no files to read"));
+}
+
+#[test]
+fn a_custom_command_cannot_run_workers() {
+    let mut f = fixture(&custom(&["sh", "-c", "touch changed"]));
+    let error = f.server.handle(worker_request("custom")).0.expect_err("a custom command has no read-only mode");
+    assert!(error.message.contains("Antigravity or OpenCode"));
+    assert!(!f.root.path().join("changed").exists());
+}
+
+#[test]
+fn the_opencode_worker_agent_joins_existing_inline_config() -> Result<(), Box<dyn std::error::Error>> {
+    let merged: Value = serde_json::from_str(&super::opencode_worker_config(Some(
+        r#"{"model":"a/b","agent":{"mine":{"mode":"primary"},"vstui-worker":{"permission":{"edit":"allow"}}}}"#,
+    ))?)?;
+    assert_eq!(merged["model"], "a/b");
+    assert_eq!(merged["agent"]["mine"]["mode"], "primary");
+    // A definition with the same name is replaced, never merged.
+    assert!(merged["agent"]["vstui-worker"]["permission"].get("edit").is_none());
+    assert_eq!(merged["agent"]["vstui-worker"]["permission"]["*"], "deny");
+    for bad in ["[]", "not json", r#"{"agent":"x"}"#] {
+        assert!(super::opencode_worker_config(Some(bad)).is_err(), "{bad} is rejected");
+    }
+    Ok(())
 }
 
 #[test]
