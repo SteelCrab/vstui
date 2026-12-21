@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "패널을 오른쪽으로 이동",
 	"Move Pane Up": "패널을 위로 이동",
 	"Move Pane Down": "패널을 아래로 이동",
-	"Close Pane": "패널 닫기"
+	"Close Pane": "패널 닫기",
+	"This folder is empty.": "이 폴더는 비어 있습니다."
 }

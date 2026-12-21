@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "Bölmeyi sağa taşı",
 	"Move Pane Up": "Bölmeyi yukarı taşı",
 	"Move Pane Down": "Bölmeyi aşağı taşı",
-	"Close Pane": "Bölmeyi kapat"
+	"Close Pane": "Bölmeyi kapat",
+	"This folder is empty.": "Bu klasör boş."
 }

@@ -384,7 +384,7 @@ describe("display language", () => {
     frame = await until(t, f => f.includes(message("ja", "What would you like to work on?")), "the Japanese chat")
     inside(frame, "chat")
     for (const [command, title] of [
-      ["View: Show Explorer", "Explorer"],
+      ["View: Show Explorer", "Files"],
       ["View: Show Search", "Search"],
       ["View: Show Source Control", "Changes"],
     ] as const) {

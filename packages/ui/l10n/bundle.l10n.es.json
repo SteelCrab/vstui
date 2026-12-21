@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "Mover panel a la derecha",
 	"Move Pane Up": "Mover panel arriba",
 	"Move Pane Down": "Mover panel abajo",
-	"Close Pane": "Cerrar panel"
+	"Close Pane": "Cerrar panel",
+	"This folder is empty.": "Esta carpeta está vacía."
 }

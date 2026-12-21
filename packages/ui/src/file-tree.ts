@@ -5,10 +5,16 @@ import { dirname } from "node:path"
 
 export type TreeRow = { entry: DirEntry; depth: number; expanded: boolean }
 
+/** Keys typed within this time add to one name; after it, a new name starts. */
+export const TYPE_AHEAD_MS = 1000
+
 export class FileTree {
   selected = 0
+  /** Whether the root folder was listed: before that the tree is not empty, only unknown. */
+  loaded = false
   private readonly children = new Map<string, DirEntry[]>()
   private readonly expanded = new Set<string>()
+  private typed = { text: "", at: -Infinity }
 
   constructor(
     readonly root: string,
@@ -17,6 +23,7 @@ export class FileTree {
 
   async load(): Promise<void> {
     this.children.set(this.root, await this.list(this.root))
+    this.loaded = true
   }
 
   /** Visible rows, depth first. */
@@ -40,10 +47,12 @@ export class FileTree {
   select(index: number): void {
     const last = this.rows().length - 1
     this.selected = Math.max(0, Math.min(last, index))
+    this.stopTyping()
   }
 
   /** Opens or closes the selected folder. Returns the selected file, if it is one. */
   async activate(): Promise<DirEntry | null> {
+    this.stopTyping()
     const row = this.rows()[this.selected]
     if (!row) return null
     if (!row.entry.isDir) return row.entry
@@ -79,8 +88,54 @@ export class FileTree {
     this.select(index >= 0 ? index : this.selected)
   }
 
+  /** Whether a shown folder is open, so Collapse All has something to do. */
+  canCollapse(): boolean {
+    return this.rows().some((r) => r.expanded)
+  }
+
+  /** Closes every folder. The top-level row that held the selection is selected. */
+  collapseAll(): void {
+    const rows = this.rows()
+    let top = Math.min(this.selected, rows.length - 1)
+    while (top > 0 && rows[top]!.depth > 0) top--
+    const path = rows[top]?.entry.path
+    this.expanded.clear()
+    this.select(Math.max(0, this.rows().findIndex((r) => r.entry.path === path)))
+  }
+
+  /**
+   * Type-ahead: selects the next shown row whose name starts with the keys
+   * typed in the last second, ignoring case. The same key again goes on to
+   * the next row starting with it. Returns whether a row matched.
+   */
+  type(key: string, now = Date.now()): boolean {
+    const text = now - this.typed.at > TYPE_AHEAD_MS ? key : this.typed.text + key
+    this.typed = { text, at: now }
+    const repeat = [...text].every((c) => c === key)
+    return this.seek(repeat ? key : text, repeat)
+  }
+
+  /** Any other key ends a typed name: the next key starts a new one. */
+  private stopTyping(): void {
+    this.typed = { text: "", at: -Infinity }
+  }
+
+  private seek(prefix: string, skipSelected: boolean): boolean {
+    const rows = this.rows()
+    const want = prefix.toLocaleLowerCase()
+    const from = this.selected + (skipSelected ? 1 : 0)
+    for (let i = 0; i < rows.length; i++) {
+      const index = (from + i) % rows.length
+      if (!rows[index]!.entry.name.toLocaleLowerCase().startsWith(want)) continue
+      this.selected = index
+      return true
+    }
+    return false
+  }
+
   /** Closes the selected folder, or selects the parent of the selected row. */
   collapse(): void {
+    this.stopTyping()
     const rows = this.rows()
     const row = rows[this.selected]
     if (!row) return

@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "Mover painel para a direita",
 	"Move Pane Up": "Mover painel para cima",
 	"Move Pane Down": "Mover painel para baixo",
-	"Close Pane": "Fechar painel"
+	"Close Pane": "Fechar painel",
+	"This folder is empty.": "Esta pasta está vazia."
 }

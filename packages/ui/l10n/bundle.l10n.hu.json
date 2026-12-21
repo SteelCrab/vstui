@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "Ablaktábla mozgatása jobbra",
 	"Move Pane Up": "Ablaktábla mozgatása felfelé",
 	"Move Pane Down": "Ablaktábla mozgatása lefelé",
-	"Close Pane": "Ablaktábla bezárása"
+	"Close Pane": "Ablaktábla bezárása",
+	"This folder is empty.": "Ez a mappa üres."
 }

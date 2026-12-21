@@ -138,6 +138,8 @@ export type ExplorerAction =
   | { kind: "activate" }
   | { kind: "collapse" }
   | { kind: "toggleFocus" }
+  /** A typed char: go to the next file or folder whose name starts with it. */
+  | { kind: "type"; text: string }
 
 const PAGE = 10
 
@@ -164,6 +166,10 @@ export function explorerAction(k: KeyInput): ExplorerAction | null {
       return { kind: "move", delta: PAGE }
     case "pageup":
       return { kind: "move", delta: -PAGE }
+    case "home":
+      return { kind: "move", delta: -Infinity }
+    case "end":
+      return { kind: "move", delta: Infinity }
     case "return":
     case "enter":
     case "right":
@@ -174,7 +180,8 @@ export function explorerAction(k: KeyInput): ExplorerAction | null {
     case "escape":
       return { kind: "toggleFocus" }
   }
-  return null
+  if (k.ctrl || k.meta || k.option || k.super) return null
+  return isPrintable(k.sequence) && [...k.sequence].length === 1 ? { kind: "type", text: k.sequence } : null
 }
 
 export function isPrintable(text: string): boolean {

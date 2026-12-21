@@ -284,7 +284,7 @@ export type ScmEvents = {
 }
 
 /** A low-contrast hover fill derived from the surface and its own text. */
-function hoverFill(bg: RGBA, fg: RGBA): RGBA {
+export function hoverFill(bg: RGBA, fg: RGBA): RGBA {
   return RGBA.fromValues(bg.r * 0.92 + fg.r * 0.08, bg.g * 0.92 + fg.g * 0.08, bg.b * 0.92 + fg.b * 0.08)
 }
 
