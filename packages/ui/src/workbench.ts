@@ -1769,6 +1769,8 @@ export class Workbench {
         this.agentsModel.input.insert("/")
         return this.completeSlash(this.agentsModel)
       }
+      const guide = this.guideKey(k)
+      if (guide) return this.workspaceAction(guide)
       const intent = this.agentsModel.key(k)
       if (intent) await this.onAgents(intent)
       return
@@ -1795,6 +1797,24 @@ export class Workbench {
     if (this.group().diff()) return this.diffView.key(k)
     const action = editorAction(k)
     if (action) await this.onEditor(action)
+  }
+
+  /** The first-run guide's keys, while it shows under an empty message box:
+   * Enter tries the step, the arrows go back and skip, Escape closes it. */
+  private guideKey(k: KeyInput): WorkspaceAction | undefined {
+    const guide = this.panes.guide()
+    if (!guide || !this.agentsModel.input.empty || k.ctrl || k.meta || k.super || k.option || k.shift) return
+    switch (k.name) {
+      case "return":
+      case "enter":
+        return "guideUse"
+      case "escape":
+        return "guideClose"
+      case "left":
+        return guide.first ? undefined : "guideBack"
+      case "right":
+        return guide.last ? undefined : "guideNext"
+    }
   }
 
   /** A key for the open picker: the theme picker previews its selection. */
@@ -3707,6 +3727,7 @@ export class Workbench {
         return
       }
       if ("machine" in action) return this.chooseMachine(action.machine)
+      if ("guideStep" in action) return this.sessions.onboarding?.show(action.guideStep)
       if ("answer" in action) return this.answerQuestion(this.agentsModel, action.question, action.answer)
       if (this.workspaceMarkdown.dirty && ("openFile" in action && !action.openFile.external || "openPicture" in action || "openSvg" in action)) {
         return this.workspaceMarkdown.close(() => this.input(() => this.workspaceAction(action)))
@@ -3959,7 +3980,8 @@ export class Workbench {
       case "guideBack":
         return this.sessions.onboarding?.previous()
       case "guideClose":
-        return this.sessions.onboarding?.close()
+        this.sessions.onboarding?.close()
+        return this.flash(t("Guide closed. Type /welcome to open it again."), false)
       case "guideNext":
         this.sessions.onboarding?.next()
         return

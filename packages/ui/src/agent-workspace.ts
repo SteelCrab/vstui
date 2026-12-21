@@ -23,7 +23,8 @@ import { ChatFiles } from "./chat-files"
 import type { ChatQuestion } from "./chat-question"
 import { ChatQueue } from "./chat-queue"
 import type { ChatWorker, WorkerGroup } from "./worker-group"
-import type { Onboarding } from "./onboarding"
+import type { GuideItem, Onboarding } from "./onboarding"
+import { GUIDE_ROWS, guideLayout, paintGuide, type GuideAction, type GuideColors } from "./guide-card"
 import { effortLabel } from "./model-options"
 import { ChatImages } from "./chat-images"
 import type { KeyInput } from "./keymap"
@@ -431,7 +432,7 @@ export type WorkspaceAction =
   | "deleteChatLine" | "clearChat" | "compactChat" | "copyReply" | "renameChat" | "renameShell" | { renameChat: Chat }
   | "modelOptions" | "approval" | "chatContext" | "host" | "voice" | "inputSource"
   | "messageQueue" | "chatHistory" | "answerQuestion"
-  | "welcome" | "guideNext" | "guideBack" | "guideUse" | "guideClose"
+  | "welcome" | GuideAction
   | "machines" | "newMachine" | { machine: string | null }
   | "markdown" | "images" | "send" | "stop" | "tools" | Chat | { usageProvider: string }
   | { openTab: Chat }
@@ -517,7 +518,7 @@ export class WorkspaceSurface extends Renderable {
       this.hover = { x: e.x, y: e.y }
       const target = hit(e.x, e.y)?.action
       point(onRelease(target) || target === "games" || target === "answerQuestion" || target === "chatHistory" || target === "messageQueue" ||
-        (typeof target === "string" && target.startsWith("guide")))
+        (typeof target === "string" && target.startsWith("guide")) || (typeof target === "object" && "guideStep" in target))
       this.requestRender()
     }
     this.onMouseOut = () => {
@@ -978,6 +979,8 @@ export class ChatWorkspace extends WorkspaceSurface {
   private readonly speakerLabels: WorkspaceGraphic[] = []
   private readonly actions: WorkspaceGraphic
   private guideCard?: WorkspaceGraphic
+  /** The guide step this pane showed last, while its keys work: the message box has focus and is empty. */
+  guide?: Pick<GuideItem, "first" | "last">
   private readonly mark: WorkspaceIcon
   private readonly providerIcons = new Map<UsageIcon, WorkspaceIcon>()
   private readonly send: WorkspaceIcon
@@ -1062,6 +1065,7 @@ export class ChatWorkspace extends WorkspaceSurface {
 
   protected override renderSelf(buf: OptimizedBuffer): void {
     this.hits = []
+    this.guide = undefined
     if (this.width < 4 || this.height < 1) {
       this.animationFps = undefined
       this.animatedMascot = undefined
@@ -1112,13 +1116,13 @@ export class ChatWorkspace extends WorkspaceSurface {
     const empty = !chat.entries.length && !queueRows
     const idle = empty && !chat.hasDraft && !chat.question && !chat.running
     let rows = available - queueRows - questionRows
-    const guide = chat === this.sessions.active && w >= 26 && rows >= 3
+    const guide = chat === this.sessions.active && w >= 26 && rows > GUIDE_ROWS
       ? this.sessions.onboarding?.item(chat.provider, idle) : undefined
-    if (guide && !empty) rows -= 2
+    if (guide && !empty) rows -= GUIDE_ROWS
     let top = this.y + available
     const welcome = empty && a.showMascot && rows >= 10 && w >= 18
     if (empty && rows >= 6 && a.welcomePosition === "center") top = this.y + Math.floor(rows / 2) + (welcome ? 2 : 0)
-    if (guide && idle && this.height >= 11) top = Math.min(top, this.y + this.height - 8)
+    if (guide && idle && this.height >= 9 + GUIDE_ROWS) top = Math.min(top, this.y + this.height - 6 - GUIDE_ROWS)
     const title = t("What would you like to work on?")
     const titleInk = palette["chat.foreground"] ?? theme.bright
     const style = a.iconStyles?.mark ?? a.iconStyle
@@ -1128,7 +1132,7 @@ export class ChatWorkspace extends WorkspaceSurface {
       ? style : undefined
     const pixelMark = pet && !palette["chat.mark"] ? petMarks[pet] : undefined
     const motionEnabled = pet && a.showMascot && a.animateMascot && !games && w >= 20
-    const guideAbove = guide && (!idle || top + 7 >= this.y + this.height)
+    const guideAbove = guide && (!idle || top + 5 + GUIDE_ROWS >= this.y + this.height)
     const mascot = motionEnabled && !questionRows && !queueRows && !guideAbove
       && (!empty || welcome) ? mascotLayout(this.welcomeArt, !empty, top - this.y) : undefined
     // Keep the transcript stationary when a menu temporarily covers the mascot.
@@ -1421,66 +1425,55 @@ export class ChatWorkspace extends WorkspaceSurface {
     }
     this.composer(buf, x, top, w, inputRows, panel, showTitle && this.headline.supported)
     this.typography.finish()
-    const shortcuts = empty && !chat.hasDraft && a.showQuickActions && top + (guide ? 10 : 7) < this.y + this.height
+    const shortcuts = empty && !chat.hasDraft && a.showQuickActions && top + (guide ? 8 + GUIDE_ROWS : 7) < this.y + this.height
     if (shortcuts) this.shortcuts(buf, x, top + 6, w)
     else this.actions.hide()
     if (guide) {
-      const y = guideAbove ? top - queueRows - questionRows - 2 : top + (shortcuts ? 9 : 6)
-      this.drawGuide(buf, x, y, w, guide)
+      const y = guideAbove ? top - queueRows - questionRows - GUIDE_ROWS : top + (shortcuts ? 9 : 6)
+      const keys = this.hasFocus && chat.input.empty && !chat.images.count && !chat.files.count && !chat.question && !chat.running
+      this.drawGuide(buf, x, y, w, guide, keys)
     } else this.guideCard?.hide()
     this.edges.finish()
     if (!this.hasFocus) this.button(this.x, this.y, this.width, "chat", this.height)
   }
 
-  private drawGuide(buf: OptimizedBuffer, x: number, y: number, w: number, item: NonNullable<ReturnType<Onboarding["item"]>>): void {
+  /** The first-run guide: every choice in words, the main one filled. */
+  private drawGuide(buf: OptimizedBuffer, x: number, y: number, w: number, item: GuideItem, keys: boolean): void {
     const palette = currentTheme().workspace
-    const background = palette["chat.background"] ?? theme.bg
-    const surface = palette["composer.background"] ?? theme.panel
-    const ink = palette["chat.foreground"] ?? theme.fg
-    const muted = palette["chat.note"] ?? theme.dim
+    const colors: GuideColors = {
+      background: palette["chat.background"] ?? theme.bg,
+      surface: palette["composer.background"] ?? theme.panel,
+      ink: palette["chat.foreground"] ?? theme.fg,
+      muted: palette["chat.note"] ?? theme.dim,
+      accent: this.accent,
+      hover: palette["sidebar.hoverBackground"] ?? theme.treeSelected,
+      border: palette.border ?? theme.border,
+      glass: palette.glass,
+    }
     const cells = Math.min(w, 68)
     const left = x + Math.floor((w - cells) / 2)
-    const controls = [
-      ...(!item.first ? [{ action: "guideBack", icon: "‹" } as const] : []),
-      { action: "guideNext", icon: item.last ? "✓" : "›" } as const,
-      { action: "guideClose", icon: "×" } as const,
-    ]
-    const body = cells - controls.length * 4
-    const over = this.button(left, y, body, "guideUse", 2)
-    const hover = controls.map(({ action }, i) => this.button(left + body + i * 4, y, 4, action, 2))
-    const key = width(item.title) + width(item.key) + 8 <= body ? item.key : ""
-    const label = fit(item.title, body - width(key) - 8)
+    const card = guideLayout(item, cells, keys)
+    const hover = card.parts.map(part => this.button(left + part.x, y + part.row, part.cells, part.action))
+    if (keys) this.guide = { first: item.first, last: item.last }
     const graphic = this.guideCard ??= new WorkspaceGraphic(this._ctx, this, this.icons.images)
-    if (this.unobstructed(left, y, cells, 2) && graphic.draw(left, y, cells, 2,
-      JSON.stringify([item, surface, ink, muted, this.accent, over, hover, palette.glass]), (ctx, width, height) => {
-        surfaceBox(ctx, 0, 0, width, height, 14, surface, palette.glass)
-        ctx.fillStyle = this.accent
-        ctx.font = popupFont("detail")
-        ctx.fillText(item.progress, 12, height / 2)
-        ctx.fillStyle = over ? this.accent : ink
-        ctx.font = popupFont("label")
-        const end = body * 9 - 10
-        const hint = key ? key.length * 9 + 12 : 0
-        ctx.fillText(fitGraphicText(ctx, item.title, end - hint - 48), 48, height / 2)
-        ctx.textAlign = "right"
-        ctx.font = popupFont("detail")
-        ctx.fillStyle = muted
-        if (key) ctx.fillText(key, end, height / 2, hint)
-        ctx.font = font(22, 600)
-        ctx.textAlign = "center"
-        controls.forEach((button, i) => {
-          ctx.fillStyle = hover[i] || button.action === "guideNext" ? this.accent : muted
-          ctx.fillText(button.icon, body * 9 + i * 36 + 18, height / 2)
-        })
-      }, background)) return
+    if (this.unobstructed(left, y, cells, GUIDE_ROWS) && graphic.draw(left, y, cells, GUIDE_ROWS,
+      JSON.stringify([card, colors, hover]), (ctx, width, height) => paintGuide(ctx, width, height, card, colors, hover),
+      colors.background)) return
     graphic.hide()
-    const bg = color(surface)
-    fill(buf, left, y, cells, 1, bg)
-    text(buf, left + 1, y, item.progress, 3, color(this.accent), bg, true)
-    text(buf, left + 5, y, label, body - width(key) - 7, color(over ? this.accent : ink), bg)
-    text(buf, left + body - width(key) - 1, y, key, width(key), color(muted), bg)
-    controls.forEach((button, i) => text(buf, left + body + i * 4 + 1, y, button.icon, 2,
-      color(hover[i] || button.action === "guideNext" ? this.accent : muted), bg, true))
+    const bg = color(colors.surface)
+    fill(buf, left, y, cells, GUIDE_ROWS, bg)
+    text(buf, left + 2, y, card.title, width(card.title), color(colors.ink), bg, true)
+    if (card.hint) text(buf, left + card.hint.x, y, card.hint.label, width(card.hint.label), color(colors.muted), bg)
+    text(buf, left + 2, y + 1, card.detail, cells - 4, color(colors.muted), bg)
+    if (card.progress) text(buf, left + card.progress.x, y + 2, card.progress.label, width(card.progress.label), color(this.accent), bg, true)
+    card.parts.forEach((part, i) => {
+      const over = hover[i]
+      const filled = part.kind === "primary" || part.current
+      const surface = filled ? this.accent : part.kind === "button" ? (over ? colors.hover : theme.input) : over ? colors.hover : colors.surface
+      const ink = filled ? colors.background : over ? this.accent : part.kind === "button" ? theme.bright : colors.muted
+      fill(buf, left + part.x, y + part.row, part.cells, 1, color(surface))
+      text(buf, left + part.x + 1, y + part.row, part.label, part.cells - 2, color(ink), color(surface), filled)
+    })
   }
 
   private shortcuts(buf: OptimizedBuffer, x: number, y: number, w: number): void {
