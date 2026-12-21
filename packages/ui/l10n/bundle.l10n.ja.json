@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "ペインを右へ移動",
 	"Move Pane Up": "ペインを上へ移動",
 	"Move Pane Down": "ペインを下へ移動",
-	"Close Pane": "ペインを閉じる"
+	"Close Pane": "ペインを閉じる",
+	"This folder is empty.": "このフォルダーは空です。"
 }

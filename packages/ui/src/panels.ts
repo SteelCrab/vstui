@@ -1,14 +1,16 @@
 // The smaller parts of the screen: activity bar, explorer, tab bar, status bar.
 
-import { ImageRenderable, Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
+import { ImageRenderable, Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
 import type { ChangeKind } from "@vstui/protocol"
 import { bakeIconImages, canvasSize, loadIconMasks, type IconImages, type Mask } from "./activity-icons"
-import type { FileTree } from "./file-tree"
+import { accentColor } from "./chat-appearance"
+import { fileIcon } from "./file-icons"
+import type { FileTree, TreeRow } from "./file-tree"
 import { fill, fit, text, width } from "./draw"
 import { t, upper } from "./l10n"
 import { symbolIcon, symbolIconColor, type OutlineModel } from "./outline"
-import { changeColor, changeLetter } from "./scm-view"
-import { color, theme } from "./theme"
+import { changeColor, changeLetter, hoverFill } from "./scm-view"
+import { color, currentTheme, theme } from "./theme"
 
 /** The accent bar, an icon image four cells wide, and a margin. */
 export const ACTIVITY_WIDTH = 6
@@ -303,16 +305,47 @@ export class PlaceholderView extends Renderable {
 }
 
 /** What the Explorer's parts do with a click: the files' rows and the
- * Outline view's header, menu button and rows. */
+ * Outline view's header, menu button and rows, and Collapse All. */
 export type ExplorerEvents = {
   outlineHeader: () => void
   outlineMenu: () => void
   outlineRow: (index: number) => void
+  collapseAll: () => void
 }
 
-/** The Explorer: its folder's files, and under them the Outline view. */
+/** The colors one row of the Files panel draws with. */
+type RowStyle = { bg: RGBA; fg: string; dim: string; line: string; selection: RGBA; light: boolean }
+
+/**
+ * The indent guide to highlight, as VS Code does: the one beside the
+ * selected row and its siblings, or beside the children of a selected open
+ * folder. `owner`: the index of the folder the guide belongs to; `level`:
+ * that folder's depth. No guide for a top-level row.
+ */
+export function activeGuide(rows: TreeRow[], selected: number): { level: number; owner: number } {
+  const row = rows[selected]
+  if (!row) return { level: -1, owner: -1 }
+  if (row.expanded) return { level: row.depth, owner: selected }
+  for (let i = selected - 1; i >= 0; i--) {
+    if (rows[i]!.depth < row.depth) return { level: row.depth - 1, owner: i }
+  }
+  return { level: -1, owner: -1 }
+}
+
+/** The Collapse All button: a codicon in a Nerd Font, else a plain symbol. */
+const COLLAPSE_ALL = { nerd: "\ueac5", unicode: "⊟" }
+
+/** The Explorer: its folder's files, and under them the Outline view.
+ *
+ * Beside the chat (`workspace`) it is the Files panel instead: the Git
+ * panel's colors and spacing, an icon for each kind of file, indent guides,
+ * and no Outline, as the chat has no editor to outline. */
 export class ExplorerView extends Renderable {
   closeBrowser?: () => void
+  /** Beside the chat, not in the editor's sidebar. */
+  workspace = false
+  /** The chat's accent color name, for the selected row's bar. */
+  accent?: string
   tree: FileTree | null = null
   hasFocus = false
   /** Git changes by absolute NFC path, files and their folders. */
@@ -331,6 +364,8 @@ export class ExplorerView extends Renderable {
   private followed = -1
   private outlineTop = 0
   private outlineFollowed = -1
+  /** The cell under the pointer, view-relative; -1 for none. Beside the chat only. */
+  private hover = { x: -1, y: -1 }
   /** Rows above the tree: title and workspace name. */
   private static readonly HEADER = 2
 
@@ -338,6 +373,7 @@ export class ExplorerView extends Renderable {
     super(ctx, { width: SIDEBAR_WIDTH, height: "100%" })
     this.onMouseDown = (e) => {
       if (e.button !== 0) return
+      if (this.workspace) return this.workspaceClick(e.x - this.x, e.y - this.y, onRow, events)
       const parts = this.parts()
       const y = e.y - this.y
       if (this.closeBrowser && y === 0 && e.x - this.x >= this.width - 4) return this.closeBrowser()
@@ -349,9 +385,19 @@ export class ExplorerView extends Renderable {
       const row = y - ExplorerView.HEADER
       if (row >= 0) onRow(row + this.scrollTop)
     }
+    this.onMouseMove = (e) => {
+      if (!this.workspace) return
+      const x = e.x - this.x
+      const inside = x >= this.inset && x < this.width - this.inset
+      this.pointAt(inside ? x : -1, inside ? e.y - this.y : -1)
+    }
+    this.onMouseOut = () => this.pointAt(-1, -1)
     this.onMouseScroll = (e) => {
       const step = e.scroll?.direction === "up" ? -3 : 3
-      if (e.y - this.y > this.parts().outlineY) {
+      if (this.workspace) {
+        const hidden = (this.tree?.rows().length ?? 0) - this.listRows()
+        this.scrollTop = Math.max(0, Math.min(hidden, this.scrollTop + step))
+      } else if (e.y - this.y > this.parts().outlineY) {
         const rows = this.outline?.rows().length ?? 0
         this.outlineTop = Math.max(0, Math.min(Math.max(0, rows - 1), this.outlineTop + step))
       } else {
@@ -375,7 +421,160 @@ export class ExplorerView extends Renderable {
     return Math.max(0, this.height - this.parts().outlineY - 1)
   }
 
+  // --- Beside the chat: the Files panel ---
+
+  private pointAt(x: number, y: number): void {
+    if (x === this.hover.x && y === this.hover.y) return
+    this.hover = { x, y }
+    this.requestRender()
+  }
+
+  /** The side margins, as the Git panel has them. */
+  private get inset(): number {
+    return this.width < 32 ? 1 : this.width < 60 ? 2 : 4
+  }
+
+  /** Tall enough for a blank row above the title and a line under it. */
+  private get docked(): boolean {
+    return this.height >= 12
+  }
+
+  private get titleRow(): number {
+    return this.docked ? 1 : 0
+  }
+
+  private get listTop(): number {
+    return this.docked ? 4 : 1
+  }
+
+  /** Rows the files' list shows; a blank row stays at the bottom when docked. */
+  private listRows(): number {
+    return Math.max(0, this.height - this.listTop - (this.docked ? 1 : 0))
+  }
+
+  /** Columns of the title's buttons: close at the right margin, Collapse All before it. */
+  private get closeX(): number {
+    return this.width - this.inset - 2
+  }
+
+  private get collapseX(): number {
+    return this.closeX - 3
+  }
+
+  private workspaceClick(x: number, y: number, onRow: (index: number) => void, events?: ExplorerEvents): void {
+    if (x < this.inset || x >= this.width - this.inset) return
+    if (y === this.titleRow) {
+      if (this.closeBrowser && Math.abs(x - this.closeX) <= 1) return this.closeBrowser()
+      if (Math.abs(x - this.collapseX) <= 1) events?.collapseAll()
+      return
+    }
+    const row = y - this.listTop
+    const index = row + this.scrollTop
+    if (row >= 0 && row < this.listRows() && index < (this.tree?.rows().length ?? 0)) onRow(index)
+  }
+
+  private drawWorkspace(buf: OptimizedBuffer): void {
+    const palette = currentTheme().workspace
+    const bg = color(palette["git.background"] ?? theme.panel)
+    fill(buf, this.x, this.y, this.width, this.height, bg)
+    const left = this.inset
+    const span = this.width - left * 2
+    if (span < 8) return
+    const fg = palette["git.foreground"] ?? theme.fg
+    const dim = palette["git.branch"] ?? theme.dim
+    const line = palette["git.border"] ?? palette.border ?? theme.border
+    const tree = this.tree
+    const titleY = this.y + this.titleRow
+    const buttons = this.width - this.collapseX + 1
+    text(buf, this.x + left + 1, titleY, t("Files"), span - buttons - 1, color(palette["git.header"] ?? theme.bright), bg, true)
+    const collapse = this.nerd ? COLLAPSE_ALL.nerd : COLLAPSE_ALL.unicode
+    const canCollapse = !!tree?.canCollapse()
+    this.drawButton(buf, this.collapseX, collapse, canCollapse ? fg : line, bg, canCollapse)
+    if (this.closeBrowser) this.drawButton(buf, this.closeX, "×", fg, bg, true)
+    if (this.docked) text(buf, this.x + left, titleY + 1, "─".repeat(span), span, color(line), bg)
+    if (!tree) return
+    const rows = tree.rows()
+    const visible = this.listRows()
+    if (rows.length === 0) {
+      if (!tree.loaded) return
+      const notice = t("This folder is empty.")
+      const x = Math.max(left, Math.floor((this.width - width(notice)) / 2))
+      text(buf, this.x + x, this.y + this.listTop, notice, span, color(dim), bg)
+      return
+    }
+    if (tree.selected !== this.followed) {
+      this.followed = tree.selected
+      if (tree.selected < this.scrollTop) this.scrollTop = tree.selected
+      if (tree.selected >= this.scrollTop + visible) this.scrollTop = tree.selected - visible + 1
+    }
+    this.scrollTop = Math.max(0, Math.min(this.scrollTop, rows.length - visible))
+    const guide = activeGuide(rows, tree.selected)
+    const selection = color(palette["git.selectionBackground"] ?? (this.hasFocus ? theme.treeSelectedFocused : theme.treeSelected))
+    const style: RowStyle = { bg, fg, dim, line, selection, light: currentTheme().type === "light" }
+    // ancestors[d]: the index of the row's folder at depth d, for its guides.
+    const ancestors: number[] = []
+    for (let index = 0; index < Math.min(rows.length, this.scrollTop + visible); index++) {
+      const row = rows[index]!
+      ancestors.length = row.depth
+      ancestors.push(index)
+      if (index < this.scrollTop) continue
+      const guides = ancestors.slice(0, row.depth).map((owner, level) => level === guide.level && owner === guide.owner)
+      this.drawWorkspaceRow(buf, row, this.listTop + index - this.scrollTop, index === tree.selected, guides, style)
+    }
+    if (rows.length > visible) {
+      const size = Math.max(1, Math.round((visible * visible) / rows.length))
+      const top = Math.round((this.scrollTop * (visible - size)) / (rows.length - visible))
+      for (let i = 0; i < size; i++) buf.drawText("▕", this.x + this.width - 1, this.y + this.listTop + top + i, color(dim), bg)
+    }
+  }
+
+  /** A title button: its cell, and under the pointer a hover fill around it. */
+  private drawButton(buf: OptimizedBuffer, x: number, glyph: string, ink: string, bg: RGBA, active: boolean): void {
+    const hovered = active && this.hover.y === this.titleRow && Math.abs(this.hover.x - x) <= 1
+    const fillBg = hovered ? hoverFill(bg, color(ink)) : bg
+    if (hovered) fill(buf, this.x + x - 1, this.y + this.titleRow, 3, 1, fillBg)
+    buf.drawText(glyph, this.x + x, this.y + this.titleRow, color(ink), fillBg)
+  }
+
+  /** One file or folder: guides, the folder's arrow, the icon, the name and
+   * its Git letter; `row` is view-relative. */
+  private drawWorkspaceRow(buf: OptimizedBuffer, entry: TreeRow, row: number, selected: boolean, guides: boolean[], style: RowStyle): void {
+    const palette = currentTheme().workspace
+    const left = this.inset
+    const y = this.y + row
+    const hovered = this.hover.y === row
+    const bg = selected ? style.selection : hovered ? hoverFill(style.bg, color(style.fg)) : style.bg
+    fill(buf, this.x + left, y, this.width - left * 2, 1, bg)
+    if (selected && this.hasFocus) {
+      buf.drawText("▎", this.x + left, y, color(accentColor(this.accent ?? currentTheme().appearance.accent ?? palette.accent ?? "coral")), bg)
+    }
+    const tailX = this.width - left - 2
+    let x = left + 1
+    for (const active of guides) {
+      if (x >= tailX) return
+      buf.drawText("│", this.x + x, y, color(active ? style.dim : style.line), bg)
+      x += 2
+    }
+    if (x + 2 >= tailX) return
+    if (entry.entry.isDir) buf.drawText(entry.expanded ? "▾" : "▸", this.x + x, y, color(style.dim), bg)
+    x += 2
+    if (this.nerd && x + 2 < tailX) {
+      const icon = fileIcon(entry.entry.name, entry.entry.isDir, entry.expanded, style.light)
+      buf.drawText(icon.glyph, this.x + x, y, color(icon.color), bg)
+      x += 2
+    }
+    const kind = this.decorations.get(entry.entry.path.normalize("NFC"))
+    const selectedInk = selected ? palette["git.selectionForeground"] : undefined
+    const ink = selectedInk ?? (kind ? changeColor(kind) : style.fg)
+    text(buf, this.x + x, y, entry.entry.name, tailX - 1 - x, color(ink), bg)
+    // A changed file: its kind's letter; a folder holding changes: a dot.
+    if (kind) buf.drawText(entry.entry.isDir ? "•" : changeLetter(kind), this.x + tailX, y, color(changeColor(kind)), bg, 1)
+  }
+
+  // --- In the editor's sidebar ---
+
   protected override renderSelf(buf: OptimizedBuffer): void {
+    if (this.workspace) return this.drawWorkspace(buf)
     const bg = color(theme.panel)
     const w = this.width - 1
     fill(buf, this.x, this.y, this.width, this.height, bg)

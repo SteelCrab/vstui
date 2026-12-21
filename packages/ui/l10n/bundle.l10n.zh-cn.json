@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "将窗格向右移动",
 	"Move Pane Up": "将窗格向上移动",
 	"Move Pane Down": "将窗格向下移动",
-	"Close Pane": "关闭窗格"
+	"Close Pane": "关闭窗格",
+	"This folder is empty.": "此文件夹为空。"
 }

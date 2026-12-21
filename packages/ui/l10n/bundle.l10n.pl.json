@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "Przenieś okienko w prawo",
 	"Move Pane Up": "Przenieś okienko w górę",
 	"Move Pane Down": "Przenieś okienko w dół",
-	"Close Pane": "Zamknij okienko"
+	"Close Pane": "Zamknij okienko",
+	"This folder is empty.": "Ten folder jest pusty."
 }

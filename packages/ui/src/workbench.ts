@@ -625,6 +625,7 @@ export class Workbench {
           this.outlineFocus = this.outlineOpen
         }),
       outlineMenu: () => click(async () => this.outlineMenu()),
+      collapseAll: () => click(async () => this.tree.collapseAll()),
       outlineRow: (index) =>
         click(async () => {
           this.focus = "sidebar"
@@ -5451,6 +5452,9 @@ export class Workbench {
       case "toggleFocus":
         this.focus = "editor"
         return
+      case "type":
+        this.tree.type(action.text)
+        return
       case "activate": {
         const file = await this.tree.activate()
         if (file && this.chatBrowser && isArtworkPath(file.path)) return this.previewFile(file.path)
@@ -6199,6 +6203,7 @@ export class Workbench {
       next.closeBrowser = () => this.input(async () => this.focusChat())
     }
     this.chatBrowser = next
+    this.explorer.workspace = next === this.explorer
   }
 
   private syncWorkspace(tab: BufferState | null): void {
@@ -6243,7 +6248,7 @@ export class Workbench {
     this.projectHeader.project = project
     this.projectHeader.projectIcon = this.project?.icon ?? ""
     this.projectHeader.iconColor = this.project ? projectColor(this.root, this.project.iconColor) : undefined
-    this.git.accent = appearance.accent
+    this.git.accent = this.explorer.accent = appearance.accent
     this.usageDetails.accent = appearance.accent
     this.usageBar.appearance = this.details.appearance = this.chatTabs.appearance = appearance
     this.projectHeader.appearance = this.workspaceNav.appearance = appearance
@@ -6463,7 +6468,9 @@ export class Workbench {
       : this.picker.open ? { left: pickerLeft, top: pickerTop, width: pickerWidth, height: pickerRows } : undefined
     this.details.popup = this.projectHeader.popup = popup
     this.panes.overlays(popup)
-    this.status.rightItems = this.chatBrowser
+    this.status.rightItems = this.chatBrowser === this.explorer
+      ? ["Enter  " + t("Open"), "Esc  " + t("Chat")]
+      : this.chatBrowser
       ? ["Ctrl+L  " + t("Chat")]
       : this.focus === "git"
       ? [...(this.scmModel.field === "list" ? ["Space  " + (this.scmModel.current()?.group === "staged" ? t("Unstage") : t("Stage")), "Tab  " + t("Commit")] : []), "Esc  " + t("Chat")]

@@ -1105,5 +1105,6 @@
 	"Move Pane Right": "Déplacer le volet à droite",
 	"Move Pane Up": "Déplacer le volet vers le haut",
 	"Move Pane Down": "Déplacer le volet vers le bas",
-	"Close Pane": "Fermer le volet"
+	"Close Pane": "Fermer le volet",
+	"This folder is empty.": "Ce dossier est vide."
 }

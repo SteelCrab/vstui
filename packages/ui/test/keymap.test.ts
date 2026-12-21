@@ -34,7 +34,15 @@ describe("explorer keys", () => {
     ["right opens", key("right"), { kind: "activate" }],
     ["left collapses", key("left"), { kind: "collapse" }],
     ["escape returns to editor", key("escape"), { kind: "toggleFocus" }],
-    ["letters do nothing", key("a"), null],
+    ["home goes to the first row", key("home"), { kind: "move", delta: -Infinity }],
+    ["end goes to the last row", key("end"), { kind: "move", delta: Infinity }],
+    ["letters find a name", key("a"), { kind: "type", text: "a" }],
+    ["shifted letters too", key("a", { shift: true, sequence: "A" }), { kind: "type", text: "A" }],
+    ["hangul too", key("한", { sequence: "한" }), { kind: "type", text: "한" }],
+    ["space opens", key("space", { sequence: " " }), { kind: "activate" }],
+    ["ctrl letters are not typing", key("a", { ctrl: true }), null],
+    ["alt letters are not typing", key("a", { meta: true }), null],
+    ["function keys are not typing", key("f5", { sequence: "\u001b[15~" }), null],
   ]
   for (const [name, input, want] of cases) {
     test(name, () => expect(explorerAction(input)).toEqual(want as never))
