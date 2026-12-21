@@ -7,12 +7,22 @@ import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { hostError } from "./cli"
 import { t } from "./l10n"
-import { killGroup, spawnRpc, type ServerProcess } from "./rpc"
+import { RemoteLink, type From, type LinkState } from "./remote-link"
+import { killGroup, type ServerProcess } from "./rpc"
 import { latestServer, linuxHeader, serverTarget } from "./server-release"
 import type { ReleaseRequest } from "./update"
 
-/** A server running on a remote host, initialized with its folder. */
-export type RemoteSession = ServerProcess & { host: string; init: InitializeResult; logPath: string }
+/** A server running on a remote host, initialized with its folder. When
+ * the network drops, it reconnects to the same session on the host. */
+export type RemoteSession = ServerProcess & {
+  host: string
+  init: InitializeResult
+  logPath: string
+  /** Calls `listener` when the connection drops, comes back, or ends. */
+  onState: (listener: (state: LinkState) => void) => void
+  /** While reconnecting: tries now. */
+  retryNow: () => void
+}
 
 /** A connection that failed. The message is for the person: what happened and
  * what to do. */
@@ -82,7 +92,7 @@ const hashScript = `digest() { if command -v sha256sum >/dev/null 2>&1; then sha
 /** Non-interactive SSH often omits the directories used by the agent CLI
  * and its runtime. Read only PATH from a login shell, keeping startup output
  * and stdin away from the RPC stream. Never add a workspace-relative entry. */
-export function serverScript(serverPath: string): string {
+export function serverScript(serverPath: string, attach?: { token: string; from: From }): string {
   const readPath = shellQuote(`printf '\\nvstui_path=%s\\n' "$PATH"`)
   return [
     `login_path=`,
@@ -95,8 +105,25 @@ export function serverScript(serverPath: string): string {
       `case ":$dirs:" in *":$dir:"*) continue ;; esac; ` +
       `[ -d "$dir" ] && dirs="$dirs\${dirs:+:}$dir"; done`,
     `unset IFS`, `set +f`, `export PATH="$dirs"`,
-    `exec ${remotePathWord(serverPath)}`,
+    ...(attach ? attachScript(serverPath, attach.token, attach.from) : [`exec ${remotePathWord(serverPath)}`]),
   ].join("; ")
+}
+
+/** Runs the server through `--attach`, so the session outlives the
+ * connection. An older server ignores flags it does not know, so the
+ * script asks first. Then it prints the first line `--attach` would: a new
+ * session runs the server as before; a lost one is gone. "plain" runs the
+ * server as before at once. */
+function attachScript(serverPath: string, token: string, from: From): string[] {
+  if (!/^[0-9a-f]{32}$/.test(token)) throw new Error("bad session token")
+  if (typeof from === "number" && !Number.isSafeInteger(from)) throw new Error("bad line count")
+  const plain = `echo '{"attach":"none"}'; exec "$p"`
+  if (from === "plain") return [`p=${remotePathWord(serverPath)}`, plain]
+  return [
+    `p=${remotePathWord(serverPath)}`,
+    `case "$("$p" --capabilities </dev/null 2>/dev/null)" in attach) exec "$p" --attach ${token} ${from} ;; esac`,
+    from === "new" ? plain : `echo '{"attach":"gone"}'`,
+  ]
 }
 
 /** Match install.sh's platform selection on the SSH host. */
@@ -318,29 +345,55 @@ export async function connectRemote(options: ConnectOptions): Promise<RemoteSess
   const expected = await prepareServer(options, remote)
   cancelled(options)
 
-  const argv = sshArgs(settings, host, serverScript(settings.serverPath))
-  let server: ServerProcess
-  try {
-    server = spawnRpc(argv, { cwd: homedir(), logPath: options.logPath })
-  } catch {
-    throw new RemoteError(t("Cannot run {0}. Set remote.SSH.path to the ssh program.", settings.path))
-  }
+  const link = new RemoteLink({
+    host,
+    argv: (token, from) => sshArgs(settings, host, serverScript(settings.serverPath, { token, from })),
+    logPath: options.logPath,
+  })
   const root = remoteRoot(options.path, home)
-  const abort = () => server.kill()
+  const abort = () => link.kill()
   options.signal?.addEventListener("abort", abort)
   try {
-    const init = await server.client.call("initialize", root === undefined ? {} : { root })
+    let attempt
+    try {
+      attempt = await link.connect()
+    } catch {
+      throw new RemoteError(t("Cannot run {0}. Set remote.SSH.path to the ssh program.", settings.path))
+    }
+    cancelled(options)
+    if ("exit" in attempt) throw sshFailure(host, readFileSync(options.logPath, "utf8"), attempt.exit)
+    const hello = attempt.hello
+    if (hello.attach === "error" || hello.attach === "gone") {
+      const said = hello.attach === "error" ? hello.message : "the session ended"
+      throw new RemoteError(t("Could not connect to {0}: {1}.", host, said.replace(/\.$/, "")))
+    }
+    const init = await link.client.call("initialize", root === undefined ? {} : { root })
     cancelled(options)
     if (expected && init.serverVersion !== expected) {
       throw new RemoteError(t("Could not install vstui-server on {0}: {1}", host, "Expected version " + expected + ", received " + init.serverVersion))
     }
-    return { ...server, host, init, logPath: options.logPath }
+    // From now on a drop reconnects: the folder is open.
+    link.armReconnect()
+    return {
+      client: link.client,
+      exited: link.exited,
+      stop: () => link.stop(),
+      kill: (signal) => link.kill(signal),
+      get pid() {
+        return link.pid
+      },
+      onState: (listener) => link.onState(listener),
+      retryNow: () => link.retryNow(),
+      host,
+      init,
+      logPath: options.logPath,
+    }
   } catch (e) {
-    await server.stop()
+    await link.stop()
     cancelled(options)
     if (e instanceof RemoteError) throw e
     if (e instanceof Error && /exited with code/.test(e.message)) {
-      throw sshFailure(host, readFileSync(options.logPath, "utf8"), await server.exited)
+      throw sshFailure(host, readFileSync(options.logPath, "utf8"), await link.exited)
     }
     const why = e instanceof Error ? e.message : String(e)
     throw new RemoteError(root === undefined ? t("Cannot open the home folder on {0}: {1}", host, why) : t("Cannot open {0} on {1}: {2}", root, host, why))

@@ -1106,5 +1106,9 @@
 	"Move Pane Up": "將窗格向上移動",
 	"Move Pane Down": "將窗格向下移動",
 	"Close Pane": "關閉窗格",
-	"This folder is empty.": "此資料夾是空的。"
+	"This folder is empty.": "此資料夾是空的。",
+	"Reconnecting to {0}…": "正在重新連線到 {0}…",
+	"Reconnected to {0}.": "已重新連線到 {0}。",
+	"Reconnecting…": "正在重新連線…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (正在重新連線)"
 }

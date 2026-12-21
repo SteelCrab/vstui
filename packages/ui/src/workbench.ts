@@ -205,6 +205,8 @@ export type WorkbenchOptions = {
   /** Asks the app to show another folder in this terminal: one on a remote
    * host, or the local folder. Unsaved changes were saved or dropped first. */
   onSwitch?: (target: LaunchTarget) => void
+  /** While the remote connection is being restored: tries now. */
+  onReconnectNow?: () => void
   /** The folder this window shows on a remote host; absent for a local window. */
   remote?: RemoteFolder | null
   /** The server on this machine: SSH hosts, recent remote folders. By
@@ -489,6 +491,9 @@ export class Workbench {
   /** What the open prompt asks; see `ask`. */
   private asking: Asking | null = null
   private readonly remoteModel = new RemoteModel()
+  /** Chats whose queue the dropped connection paused: they go on when it
+   * comes back. */
+  private pausedByDrop: Chat[] = []
   private readonly remoteView: RemoteView
   /** The folder on a remote host this window shows; null when local. */
   private readonly remote: RemoteFolder | null
@@ -1301,12 +1306,40 @@ export class Workbench {
     this.run(async () => this.flash(text, error))
   }
 
+  /** The connection to the remote host dropped, and the app is restoring
+   * it. The session on the host goes on: agents keep working, and what
+   * they write meanwhile arrives once the connection is back. */
+  reconnecting(): void {
+    this.run(async () => {
+      if (!this.remote || this.remoteModel.disconnected || this.remoteModel.reconnecting) return
+      this.remoteModel.reconnecting = true
+      this.pausedByDrop = this.sessions.chats.filter(chat => chat.queue.count && !chat.queue.paused)
+      this.pauseQueues()
+      if (this.details.machines.length) this.details.machines = this.remoteModel.machines()
+      this.flash(t("Reconnecting to {0}…", this.remote.host), true)
+    })
+  }
+
+  /** The connection is back, to the same session. */
+  reconnected(): void {
+    this.run(async () => {
+      if (!this.remote || !this.remoteModel.reconnecting) return
+      this.remoteModel.reconnecting = false
+      if (this.details.machines.length) this.details.machines = this.remoteModel.machines()
+      for (const chat of this.pausedByDrop.splice(0)) chat.queue.paused = false
+      this.flash(t("Reconnected to {0}.", this.remote.host), false)
+      await this.sendNextQueued()
+    })
+  }
+
   /** The connection to the remote host dropped: says so and offers to
    * reconnect. */
   disconnected(): void {
     this.run(async () => {
       if (!this.remote) return
       this.pauseQueues()
+      this.pausedByDrop = []
+      this.remoteModel.reconnecting = false
       this.remoteModel.disconnected = true
       if (this.details.machines.length) this.details.machines = this.remoteModel.machines()
       this.remoteModel.reset()
@@ -1567,8 +1600,11 @@ export class Workbench {
       })
       .catch((e: unknown) => {
         // Every request fails once the connection is gone: say why once.
-        const gone = this.remote && this.remoteModel.disconnected
-        this.flash(gone ? t("Disconnected from {0}.", this.remote!.host) : e instanceof Error ? e.message : String(e), true)
+        const host = this.remote?.host
+        const text = host && this.remoteModel.disconnected ? t("Disconnected from {0}.", host)
+          : host && this.remoteModel.reconnecting ? t("Reconnecting to {0}…", host)
+          : e instanceof Error ? e.message : String(e)
+        this.flash(text, true)
       })
       .finally(() => {
         if (--this.pending === 0) this.stalledQuit = false
@@ -2758,7 +2794,7 @@ export class Workbench {
 
   private async chooseMachine(host: string | null): Promise<void> {
     if (!host) return this.remote ? this.remoteClose() : this.remoteConnect()
-    if (host === this.remote?.host) return this.remoteModel.disconnected ? this.remoteReconnect() : this.remoteMenu()
+    if (host === this.remote?.host) return this.remoteModel.offline ? this.remoteReconnect() : this.remoteMenu()
     return this.askFolder(host)
   }
 
@@ -2918,7 +2954,7 @@ export class Workbench {
     return new Promise((resolve) =>
       this.run(async () => {
         // The server that holds the changes is gone: nothing can be saved.
-        if (this.remoteModel.disconnected) return resolve(true)
+        if (this.remoteModel.offline) return resolve(true)
         const left = this.leftAt
         const changed = (t: BufferState) => t.dirty && (left?.get(t.bufferId) ?? -1) < t.version
         if (changedOnly && left && !this.workspaceMarkdown.dirty && !this.tabs.some(changed)) return resolve(true)
@@ -2941,12 +2977,16 @@ export class Workbench {
   /** Remote: Close Remote Connection: back to the local folder. */
   private async remoteClose(): Promise<void> {
     if (!this.remote) return this.flash(t("This window is not connected to a remote host."), false)
-    return this.leave({ kind: "local" }, this.remoteModel.disconnected)
+    return this.leave({ kind: "local" }, this.remoteModel.offline)
   }
 
   /** Remote-SSH: Reconnect, after the connection dropped. */
   private async remoteReconnect(): Promise<void> {
     if (!this.remote) return this.flash(t("This window is not connected to a remote host."), false)
+    if (this.remoteModel.reconnecting) {
+      this.flash(t("Reconnecting to {0}…", this.remote.host), false)
+      return this.options.onReconnectNow?.()
+    }
     if (!this.remoteModel.disconnected) return this.flash(t("Connected to {0}.", this.remote.host), false)
     this.options.onSwitch?.({ kind: "remote", ...this.remote })
   }
@@ -2956,7 +2996,7 @@ export class Workbench {
   private async remoteMenu(): Promise<void> {
     if (!this.remote) return this.remoteConnect()
     const items = [
-      ...(this.remoteModel.disconnected ? [choice("reconnect", t("Reconnect"))] : []),
+      ...(this.remoteModel.offline ? [choice("reconnect", t("Reconnect"))] : []),
       choice("close", t("Close Remote Connection")),
       choice("connect", t("Connect to Host...")),
     ]
@@ -4267,7 +4307,7 @@ export class Workbench {
   }
 
   private async sendNextQueued(): Promise<void> {
-    if (this.destroyed || this.remoteModel.disconnected) return
+    if (this.destroyed || this.remoteModel.offline) return
     while (!this.team) {
       const chat = nextQueuedChat(this.sessions.chats, this.reviewingQueue)
       const message = chat?.queue.next
@@ -6447,7 +6487,8 @@ export class Workbench {
     this.tabBar.tabs = entries(this.main)
     this.tabBar.activeIndex = this.main.active
     this.status.workspace = basename(this.root)
-    this.status.remote = this.remote ? `SSH: ${this.remote.host}` : this.icons.glyph.remote
+    this.status.remote = !this.remote ? this.icons.glyph.remote
+      : this.remoteModel.reconnecting ? t("SSH: {0} (reconnecting)", this.remote.host) : `SSH: ${this.remote.host}`
     this.status.remoteActive = this.remote !== null
     // With nothing flashed, the problem at the cursor shows (VS Code's
     // status bar does this with `problems.showCurrentInStatus`).

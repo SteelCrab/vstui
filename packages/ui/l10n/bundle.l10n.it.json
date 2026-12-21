@@ -1106,5 +1106,9 @@
 	"Move Pane Up": "Sposta riquadro in alto",
 	"Move Pane Down": "Sposta riquadro in basso",
 	"Close Pane": "Chiudi riquadro",
-	"This folder is empty.": "Questa cartella è vuota."
+	"This folder is empty.": "Questa cartella è vuota.",
+	"Reconnecting to {0}…": "Riconnessione a {0} in corso…",
+	"Reconnected to {0}.": "Riconnesso a {0}.",
+	"Reconnecting…": "Riconnessione in corso…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (riconnessione)"
 }

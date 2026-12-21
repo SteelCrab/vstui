@@ -1106,5 +1106,9 @@
 	"Move Pane Up": "Mover panel arriba",
 	"Move Pane Down": "Mover panel abajo",
 	"Close Pane": "Cerrar panel",
-	"This folder is empty.": "Esta carpeta está vacía."
+	"This folder is empty.": "Esta carpeta está vacía.",
+	"Reconnecting to {0}…": "Volviendo a conectar con {0}…",
+	"Reconnected to {0}.": "Se volvió a conectar con {0}.",
+	"Reconnecting…": "Volviendo a conectar…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (volviendo a conectar)"
 }

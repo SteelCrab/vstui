@@ -1106,5 +1106,9 @@
 	"Move Pane Up": "패널을 위로 이동",
 	"Move Pane Down": "패널을 아래로 이동",
 	"Close Pane": "패널 닫기",
-	"This folder is empty.": "이 폴더는 비어 있습니다."
+	"This folder is empty.": "이 폴더는 비어 있습니다.",
+	"Reconnecting to {0}…": "{0}에 다시 연결하는 중…",
+	"Reconnected to {0}.": "{0}에 다시 연결되었습니다.",
+	"Reconnecting…": "다시 연결하는 중…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (다시 연결 중)"
 }

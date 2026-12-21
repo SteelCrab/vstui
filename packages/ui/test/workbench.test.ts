@@ -42,6 +42,8 @@ type Env = {
   copied: string[]
   /** What the window asked to switch to. */
   switches: LaunchTarget[]
+  /** How often the window asked to reconnect now. */
+  retries: number
 }
 let env: Env | null = null
 
@@ -145,12 +147,13 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   }
   const extensionsDir = tempDir("vstui-extensions-")
   options.installed?.(extensionsDir)
-  const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], wb: undefined as never }
+  const e: Env = { root, config, extensionsDir, t, server, quits: 0, copied: [], switches: [], retries: 0, wb: undefined as never }
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
     updates: options.updates,
     clipboard: { write: (text) => void e.copied.push(text), writeImage: options.writeImage, read: options.readClipboard },
     onSwitch: (target) => void e.switches.push(target),
+    onReconnectNow: () => void e.retries++,
     remote: options.remote ? { ...options.remote, path: root } : null,
     extensions: options.extensions ? { dir: extensionsDir, launcher: inProcess().launcher } : false,
     taskTerminal: options.taskTerminal,
@@ -5386,6 +5389,21 @@ describe("remote", () => {
     t.mockInput.pressEnter()
     await until(t, () => switches.length === 1, "a switch")
     expect(switches).toEqual([{ kind: "remote", host: "box", path: root }])
+  })
+
+  test("a connection being restored keeps the window; Reconnect tries now; the queue goes on once it is back", async () => {
+    const e = await setup(undefined, { size: tall, remote: { host: "box", path: "" } })
+    const { t, wb } = e
+    await shows(t, "SSH: box")
+    wb.reconnecting()
+    await shows(t, "Reconnecting to box…")
+    await shows(t, "SSH: box (reconnecting)")
+    await palette(t, "Remote-SSH: Reconnect")
+    await until(t, () => e.retries === 1, "a retry now")
+    wb.reconnected()
+    await shows(t, "Reconnected to box.")
+    await until(t, (f) => !f.includes("(reconnecting)"), "the indicator back to normal")
+    expect(e.switches).toEqual([])
   })
 
   test("Remote-SSH: Reconnect after a drop, and the REMOTE view offers it", async () => {

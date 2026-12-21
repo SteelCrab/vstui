@@ -27,6 +27,11 @@ process.env.VSTUI_NO_DEFAULT_LANGUAGE_SERVERS = "1"
 // Extensions too: no test reads or writes ~/.vstui/extensions.
 process.env.VSTUI_EXTENSIONS_DIR = tempDir("vstui-test-extensions-")
 
+// A Remote-SSH session waits 3 hours for its window to come back. A test
+// that drops a connection for good leaves its session on the fake host:
+// it ends after 15 s instead.
+process.env.VSTUI_RECONNECT_GRACE_SECS = "15"
+
 // Nor the real home folder: a server reads ~/.ssh/config for Remote-SSH,
 // and HOME also places the default user settings.
 process.env.HOME = tempDir("vstui-test-home-")

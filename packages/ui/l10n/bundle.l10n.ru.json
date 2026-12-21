@@ -1106,5 +1106,9 @@
 	"Move Pane Up": "Переместить область вверх",
 	"Move Pane Down": "Переместить область вниз",
 	"Close Pane": "Закрыть область",
-	"This folder is empty.": "Эта папка пуста."
+	"This folder is empty.": "Эта папка пуста.",
+	"Reconnecting to {0}…": "Повторное подключение к {0}…",
+	"Reconnected to {0}.": "Снова подключено к {0}.",
+	"Reconnecting…": "Повторное подключение…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (повторное подключение)"
 }

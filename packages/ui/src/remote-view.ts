@@ -28,10 +28,11 @@ export type RemoteIntent =
 
 const PAGE = 10
 
-export type Machine = { host: string | null; state: "connected" | "disconnected" | "idle" }
+export type Machine = { host: string | null; state: "connected" | "reconnecting" | "disconnected" | "idle" }
 
 export function machineStatus(machine: Machine): string {
   if (machine.state === "disconnected") return t("Disconnected")
+  if (machine.state === "reconnecting") return t("Reconnecting…")
   if (machine.state === "idle") return machine.host ? t("Connect") : "↩"
   return machine.host ? t("Connected") : t("Active")
 }
@@ -43,13 +44,20 @@ function selectable(row: RemoteRow | undefined): boolean {
 export class RemoteModel {
   /** The folder this window shows on a remote host; null for a local window. */
   current: RemoteFolder | null = null
-  /** The connection to `current` dropped. */
+  /** The connection to `current` dropped for good. */
   disconnected = false
+  /** The connection to `current` dropped, and the app is restoring it. */
+  reconnecting = false
   hosts: string[] = []
   configFile = ""
   recent: RemoteFolder[] = []
   /** Index of the selected row; `fix` keeps it on a selectable one. */
   private selectedRow = 1
+
+  /** The server cannot be reached now. */
+  get offline(): boolean {
+    return this.disconnected || this.reconnecting
+  }
 
   setHosts(hosts: string[], configFile: string): void {
     this.hosts = hosts
@@ -64,7 +72,7 @@ export class RemoteModel {
   machines(): Machine[] {
     const rows: Machine[] = []
     const current = this.current?.host
-    if (current) rows.push({ host: current, state: this.disconnected ? "disconnected" : "connected" })
+    if (current) rows.push({ host: current, state: this.disconnected ? "disconnected" : this.reconnecting ? "reconnecting" : "connected" })
     rows.push({ host: null, state: current ? "idle" : "connected" })
     const hosts = new Set(this.recent.map(folder => folder.host))
     for (const host of this.hosts) hosts.add(host)
@@ -76,9 +84,10 @@ export class RemoteModel {
     const rows: RemoteRow[] = []
     if (this.current) {
       const host = this.current.host
-      rows.push({ kind: "header", text: this.disconnected ? t("SSH: {0} (disconnected)", host) : `SSH: ${host}` })
+      const header = this.disconnected ? t("SSH: {0} (disconnected)", host) : this.reconnecting ? t("SSH: {0} (reconnecting)", host) : `SSH: ${host}`
+      rows.push({ kind: "header", text: header })
       rows.push({ kind: "note", text: this.current.path })
-      if (this.disconnected) rows.push({ kind: "reconnect" })
+      if (this.offline) rows.push({ kind: "reconnect" })
       rows.push({ kind: "closeRemote" })
     }
     rows.push({ kind: "header", text: "SSH" }, { kind: "connect" })

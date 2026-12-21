@@ -12,6 +12,8 @@ use vstui_core::document::{DiskChange, Document};
 use vstui_protocol::*;
 
 mod agents;
+#[cfg(unix)]
+pub mod attach;
 mod calendar;
 mod char_ranges;
 mod command_history;

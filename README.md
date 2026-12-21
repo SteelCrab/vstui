@@ -80,6 +80,8 @@ Type `/host`, select **Remote-SSH**, choose a host and enter its folder. You can
 
 Replace `devbox` and the folder with your SSH alias and remote path. Set up key or agent login first. If the remote OS or CPU differs from yours, [prepare a matching server](https://github.com/SteelCrab/vstui/blob/main/docs/readme/README.en.md#a-folder-on-another-machine-remote-ssh).
 
+If the network drops, vstui reconnects by itself. Agents keep working on the host, and their replies appear once you are back.
+
 ## Keyboard shortcuts
 
 **Enter** sends a message. **Shift+Enter** adds a line. Type `/` for commands, `/tree` to browse files or `/search` to search the project. **Ctrl+Q** quits.

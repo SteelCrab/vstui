@@ -865,6 +865,18 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"remote rep
     expect(app.current!.target).toEqual({ kind: "remote", host: "box", path: remote })
   })
 
+  test("a dropped connection comes back by itself: the window stays", async () => {
+    const { t, app } = await setup({ kind: "remote", host: "box", path: "~/proj" })
+    await shows(t, "SSH: box")
+    const session = app.current!
+    // The network drops: ssh ends, the session on the host goes on.
+    signal(session.server.pid, "SIGKILL")
+    await shows(t, "Reconnected to box.")
+    expect(app.current).toBe(session)
+    expect(t.captureCharFrame()).not.toContain("Disconnected")
+    expect((await session.server.client.call("fs/list", { path: session.root })).entries.map((e) => e.name)).toContain("hello.txt")
+  })
+
   async function editNote(t: TestRendererSetup, dir: string) {
     writeFileSync(join(dir, "note.md"), "on this machine\n")
     t.mockInput.pressKey("p", { ctrl: true })

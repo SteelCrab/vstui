@@ -1106,5 +1106,9 @@
 	"Move Pane Up": "ペインを上へ移動",
 	"Move Pane Down": "ペインを下へ移動",
 	"Close Pane": "ペインを閉じる",
-	"This folder is empty.": "このフォルダーは空です。"
+	"This folder is empty.": "このフォルダーは空です。",
+	"Reconnecting to {0}…": "{0} に再接続しています…",
+	"Reconnected to {0}.": "{0} に再接続しました。",
+	"Reconnecting…": "再接続しています…",
+	"SSH: {0} (reconnecting)": "SSH: {0} (再接続中)"
 }

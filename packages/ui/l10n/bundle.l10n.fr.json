@@ -1106,5 +1106,9 @@
 	"Move Pane Up": "Déplacer le volet vers le haut",
 	"Move Pane Down": "Déplacer le volet vers le bas",
 	"Close Pane": "Fermer le volet",
-	"This folder is empty.": "Ce dossier est vide."
+	"This folder is empty.": "Ce dossier est vide.",
+	"Reconnecting to {0}…": "Reconnexion à {0}…",
+	"Reconnected to {0}.": "Reconnecté à {0}.",
+	"Reconnecting…": "Reconnexion…",
+	"SSH: {0} (reconnecting)": "SSH : {0} (reconnexion)"
 }
