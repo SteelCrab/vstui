@@ -342,6 +342,26 @@ pub struct AgentOptions {
     pub worker: Option<bool>,
 }
 
+/// A CLI conversation, scoped to the profile that created it. Policy is
+/// compared with the current turn, never used to grant permissions.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSession {
+    pub id: String,
+    pub provider: String,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    pub policy: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+pub struct AgentResume {
+    pub session: AgentSession,
+    // Bounded conversation excerpt, only sent to the CLI on a fresh start.
+    pub fallback: String,
+}
+
 /// A prompt for the agent. It starts a turn: the agent's process runs
 /// until it answers, fails or is stopped.
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -367,6 +387,9 @@ pub struct AgentsSendParams {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<AgentOptions>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<AgentResume>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
@@ -448,6 +471,10 @@ pub enum AgentEvent {
 pub struct AgentsEventParams {
     pub turn: u32,
     pub event: AgentEvent,
+    // Only present on successful completion of a resumable chat turn.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<AgentSession>,
 }
 
 /// A settings file changed on disk and the settings that apply changed.
@@ -629,6 +656,9 @@ pub struct InitializeResult {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_chats: Option<u32>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_resume: Option<bool>,
 }
 
 /// The value of a setting.
@@ -1514,7 +1544,7 @@ mod tests {
 
     #[test]
     fn agents_event_notification_on_the_wire() {
-        let n = Notification::AgentsEvent(AgentsEventParams { turn: 2, event: AgentEvent::Tool { name: "Edit".into(), detail: "a.rs".into() } });
+        let n = Notification::AgentsEvent(AgentsEventParams { turn: 2, session: None, event: AgentEvent::Tool { name: "Edit".into(), detail: "a.rs".into() } });
         let json = serde_json::to_value(&n).unwrap();
         assert_eq!(json, serde_json::json!({"method":"agents/event","params":{"turn":2,"event":{"type":"tool","name":"Edit","detail":"a.rs"}}}));
         let done = serde_json::to_value(AgentEvent::Done { ok: false, stopped: true }).unwrap();
@@ -1523,7 +1553,7 @@ mod tests {
         let msg: Incoming = serde_json::from_str(line).unwrap();
         assert!(matches!(
             msg.request,
-            Request::AgentsSend(AgentsSendParams { ref prompt, buffer_id: None, chat_id: None, provider: None, account_id: None, images: None, options: None }) if prompt == "hi"
+            Request::AgentsSend(AgentsSendParams { ref prompt, resume: None, buffer_id: None, chat_id: None, provider: None, account_id: None, images: None, options: None }) if prompt == "hi"
         ));
     }
 

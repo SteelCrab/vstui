@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
-import type { RemoteFolder } from "@vstui/protocol"
+import type { AgentSession, RemoteFolder } from "@vstui/protocol"
 import type { Chat, Conversations } from "./agent-workspace"
 import { restoreChatContext } from "./chat-context"
 import { isChatTitle } from "./chat-title"
@@ -16,11 +16,12 @@ import { ChatWorker, WorkerGroup } from "./worker-group"
 type SavedWorker = { title: string; state: Exclude<ChatWorker["state"], "running"> }
 type Message = { kind: "user" | "agent"; text: string; summary?: true; sentAt?: number; workers?: SavedWorker[] }
 type SavedChat = {
+  session?: AgentSession; contextStart?: number
   id: string; provider: string; accountId?: string; title?: string; options?: SavedAgentOptions; draft: string; messages: Message[]
 }
 type History = { version: 1; active: string | null; chats: SavedChat[] }
 type Observed = SavedAgentOptions & {
-  group?: WorkerGroup; running: boolean
+  group?: WorkerGroup; running: boolean; session?: AgentSession; contextStart: number
   chat: Chat; last?: Message; text?: string; revision: number; provider: string; accountId?: string; title?: string
 }
 
@@ -34,6 +35,14 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function validText(value: unknown): value is string {
   return typeof value === "string" && clean(value) === value
+}
+
+// Discard unusable CLI metadata without losing the transcript or draft.
+export function savedSession(value: unknown, provider: string, accountId?: string): AgentSession | undefined {
+  if (!record(value) || provider === "custom" || value.provider !== provider || value.accountId !== accountId ||
+      typeof value.id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value.id) ||
+      typeof value.policy !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(value.policy)) return
+  return { id: value.id, provider, accountId, policy: value.policy }
 }
 
 function parseHistory(value: unknown, file: string): History {
@@ -66,11 +75,14 @@ function parseHistory(value: unknown, file: string): History {
       }
       messages.push({ kind: entry.kind, text: entry.kind === "agent" ? browserStatus(entry.text) : entry.text, summary: entry.summary, sentAt, workers })
     }
+    const contextStart = row.contextStart ?? 0
+    if (typeof contextStart !== "number" || !Number.isInteger(contextStart) || contextStart < 0 || contextStart > messages.length) invalid(file)
+    const session = savedSession(row.session, provider, accountId)
     seen.add(id)
     // A previous version kept an unsent quote outside the composer. Restore
     // it as visible, editable Markdown. New saves only contain the draft.
     const prefix = quote?.trim() ? "> " + quote.replaceAll("\n", "\n> ") + "\n\n" : ""
-    chats.push({ id, provider, accountId, title, options: savedAgentOptions(provider, row.options), draft: prefix + draft, messages })
+    chats.push({ id, provider, accountId, session, contextStart, title, options: savedAgentOptions(provider, row.options), draft: prefix + draft, messages })
   }
   const active = value.active
   if (active !== null && typeof active !== "string") invalid(file)
@@ -86,16 +98,20 @@ const bytes = (text: string) => Buffer.byteLength(JSON.stringify(text))
 
 /** Keep the first prompt (the tab title) and the newest replies. Bound work
  * on very large streams and never split an emoji's UTF-16 surrogate pair. */
-function transcript(entries: AgentEntry[], budget: number): { messages: Message[]; used: number } {
+function transcript(chat: Chat, budget: number) {
   const available = budget
-  const first = entries.find(isMessage)
-  if (!first) return { messages: [], used: 0 }
+  const entries = chat.entries
+  const firstIndex = entries.findIndex(isMessage)
+  const first = entries[firstIndex]
+  let contextStart = 0
+  if (!first || !isMessage(first)) return { messages: [], used: 0, contextStart }
   const messages: Message[] = []
   const reserved = Math.min(4096, Math.floor(budget / 3))
   // Only keep the labels and final states next to their own retained prompt.
   // Do not save tool details, private worker output, IDs or live sessions.
   let group: WorkerGroup | undefined
-  function append(entry: Message, limit: number) {
+  function append(entry: Message, index: number, limit: number) {
+    if (index < chat.contextStart) contextStart++
     let text = clean(entry.text.slice(0, limit)).toWellFormed()
     let length = bytes(text)
     if (entry.text.length > limit || length > limit) {
@@ -123,11 +139,11 @@ function transcript(entries: AgentEntry[], budget: number): { messages: Message[
     const entry = entries[i]!
     if (entry === first) break
     if (entry.kind === "note" && entry.group) group = entry.group
-    if (isMessage(entry)) append(entry, budget - reserved - 100)
+    if (isMessage(entry)) append(entry, i, budget - reserved - 100)
     if (budget <= reserved + 120 && entries[i - 1] !== first) group = undefined
   }
-  append(first, budget - 100)
-  return { messages: messages.reverse(), used: available - budget }
+  append(first, firstIndex, budget - 100)
+  return { messages: messages.reverse(), used: available - budget, contextStart }
 }
 
 export class ChatHistory {
@@ -173,13 +189,16 @@ export class ChatHistory {
       chat.providerId = row.provider
       chat.accountId = this.remote ? undefined : row.accountId
       chat.accountLabel = undefined
+      chat.nativeSession = savedSession(row.session, row.provider, chat.accountId)
+      chat.contextStart = 0
       chat.options = row.options ?? {}
       chat.customTitle = row.title
       chat.provider = sessions.name(row.provider)
       chat.input.set(row.draft)
       chat.entries = []
       chat.latestGroup = undefined
-      for (const { workers, ...m } of row.messages) {
+      for (const [index, { workers, ...m }] of row.messages.entries()) {
+        if (index === row.contextStart) chat.contextStart = chat.entries.length
         chat.entries.push(m.kind === "user" ? { ...m, kind: "user", context: null } : { ...m, kind: "agent" })
         if (!workers?.length) continue
         const group = new WorkerGroup()
@@ -190,7 +209,8 @@ export class ChatHistory {
         }
         chat.addGroup(group)
       }
-      restoreChatContext(chat)
+      if (row.contextStart === row.messages.length || (this.remote && row.accountId)) chat.contextStart = chat.entries.length
+      restoreChatContext(chat, "reopen")
     }
     this.observe(sessions)
     return true
@@ -215,10 +235,11 @@ export class ChatHistory {
       const revision = chat.input.revision
       if (!old || old.chat !== chat || old.last !== last || old.text !== last?.text ||
           old.revision !== revision || old.provider !== chat.providerId || old.accountId !== accountId ||
+          old.session !== chat.nativeSession || old.contextStart !== chat.contextStart ||
           old.model !== model || old.effort !== effort || old.speed !== speed ||
           old.title !== chat.customTitle || old.group !== chat.latestGroup || old.running !== !!chat.running) {
         this.observed[count] = { chat, last, text: last?.text, revision, provider: chat.providerId,
-          group: chat.latestGroup, running: !!chat.running,
+          session: chat.nativeSession, contextStart: chat.contextStart, group: chat.latestGroup, running: !!chat.running,
           accountId, model, effort, speed, title: chat.customTitle }
         changed = true
       }
@@ -261,9 +282,10 @@ export class ChatHistory {
       const draft = clean(chat.queue.savedDraft ?? chat.input.text)
       const accountId = this.remote ? undefined : chat.accountId
       const options = savedAgentOptions(chat.providerId, chat.queue.savedOptions ?? chat.options)
-      budget -= bytes(draft) + (chat.customTitle ? bytes(chat.customTitle) : 0) + 512
+      const session = savedSession(chat.nativeSession, chat.providerId, accountId)
+      budget -= bytes(draft) + (chat.customTitle ? bytes(chat.customTitle) : 0) + (session ? 512 : 0) + 512
       chats.push({
-        id: chat.layoutId, provider: chat.providerId, accountId, title: chat.customTitle, draft, messages: [],
+        session, id: chat.layoutId, provider: chat.providerId, accountId, title: chat.customTitle, draft, messages: [],
         ...(Object.keys(options).length && { options }),
       })
     }
@@ -274,8 +296,9 @@ export class ChatHistory {
       i, size: chat.entries.reduce((sum, entry) => sum + (isMessage(entry) ? entry.text.length + 100 : 0), 0),
     })).sort((a, b) => a.size - b.size)
     order.forEach(({ i }, position) => {
-      const { messages, used } = transcript(this.observed[i]!.chat.entries, Math.floor(budget / (order.length - position)))
+      const { messages, used, contextStart } = transcript(this.observed[i]!.chat, Math.floor(budget / (order.length - position)))
       chats[i]!.messages = messages
+      if (contextStart) chats[i]!.contextStart = contextStart
       budget -= used
     })
     writePrivateJson(this.file, { version: 1, active: this.active, chats }, invalid)

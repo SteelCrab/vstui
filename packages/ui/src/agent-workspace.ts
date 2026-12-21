@@ -7,7 +7,7 @@ import { TerminalModel } from "./terminal"
 import { Renderable, TextAttributes, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import { accountBadge } from "./account-badge"
 import { AgentsModel, clean, providerName, type AgentEntry, type AgentsIntent } from "./agents-view"
-import type { AgentOptions } from "@vstui/protocol"
+import type { AgentOptions, AgentSession } from "@vstui/protocol"
 import { chatContext, restoreChatContext } from "./chat-context"
 import { contextLabel, contextRatio, drawContextRing } from "./context-gauge"
 import { glassWelcome } from "./glass-welcome"
@@ -94,6 +94,9 @@ export class Chat extends AgentsModel {
   voiceLabel = ""
 
   sessionId: number
+  nativeSession?: AgentSession
+  /** Entries before this index require explicit sharing after a profile change. */
+  contextStart = 0
 
   constructor(readonly id: number, public providerId: string, readonly layoutId: string = crypto.randomUUID()) {
     super()
@@ -145,6 +148,8 @@ export class Chat extends AgentsModel {
 
   override clear(): void {
     super.clear()
+    this.nativeSession = undefined
+    this.contextStart = 0
     this.question = undefined
     this.queue.clear(this)
     this.planning = false
@@ -304,6 +309,8 @@ export class Conversations {
     chat.question = undefined
     chat.sessionId = this.nextId++
     chat.contextUsage = undefined
+    chat.nativeSession = undefined
+    chat.contextStart = chat.entries.length
     restoreChatContext(chat)
     this.assignProvider(provider, account)
   }
@@ -323,6 +330,8 @@ export class Conversations {
     chat.sessionId = this.nextId++
     chat.selection.clear()
     chat.contextUsage = undefined
+    chat.nativeSession = undefined
+    chat.contextStart = chat.entries.length - 1
     chatContext(chat).useSummary(summary)
   }
 

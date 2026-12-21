@@ -61,7 +61,7 @@ import { committedKey, inputSourceKey, switchInputSource } from "./input-source"
 import { approvalMenu, confirmAgentOptions, customModel, modelChoices, savedAgentOptions } from "./model-options"
 import { ComposerMenu } from "./composer-menu"
 import { ModelPicker } from "./model-picker"
-import { ChatHistory } from "./chat-history"
+import { ChatHistory, savedSession } from "./chat-history"
 import { nextQueuedChat, previewMessage, type ChatRequest, type QueuedMessage } from "./chat-queue"
 import { isChatTitle } from "./chat-title"
 import { ChatLayout } from "./chat-layout"
@@ -186,6 +186,7 @@ export type WorkbenchOptions = {
   updates?: { setAutomatic(enabled: boolean): void; runNow(): void }
   projectChats?: Map<string, Conversations>
   maxConcurrentChats?: number
+  agentResume?: boolean
   /** Only the local launcher provides this path. Never take it from the remote server. */
   remoteConfigDir?: string
   onboarding?: Onboarding
@@ -4369,7 +4370,7 @@ export class Workbench {
     this.interrupted.delete(chat)
     const plan = slot ? undefined : teamPlan(prompt)
     if (plan) {
-      const team = new AgentTeam(this.rpc, chat, plan, options)
+      const team = new AgentTeam(this.rpc, chat, plan, options, this.options.agentResume)
       await team.start(prompt)
       this.team = team
       this.startAgentsTimer()
@@ -4381,9 +4382,9 @@ export class Workbench {
     const result = await this.rpc.call("agents/send", {
       accountId, options: Object.keys(options).length ? options : undefined,
       images: slot ? undefined : await images.payload(),
-      prompt: slot === "theme" ? themePrompt(prompt, currentTheme().type === "light" ? "light" : "dark")
-        : slot === "compact" ? prompt
-        : slot ? iconPrompt(slot, prompt) : context.prompt(await files.prompt(input), chat.entries, planning),
+      ...slot ? { prompt: slot === "theme" ? themePrompt(prompt, currentTheme().type === "light" ? "light" : "dark")
+        : slot === "compact" ? prompt : iconPrompt(slot, prompt) }
+        : context.request(await files.prompt(input), planning, this.options.agentResume),
       bufferId: context.includeFile && this.settingsModel.state?.effective["agents.includeActiveFile"] !== false ? request.bufferId : null,
       chatId: chat.sessionId, provider,
     })
@@ -4515,6 +4516,7 @@ export class Workbench {
       const event = params.event
       if (event.type === "done" && event.ok && !event.stopped && !this.interrupted.has(chat)) {
         if (request?.turn !== params.turn && compact?.turn !== params.turn) {
+          chat.nativeSession = savedSession(params.session, chat.providerId, chat.accountId)
           chat.question = finishQuestion(chat.entries)
         }
       } else if (chat.queue.count) chat.queue.paused = true
@@ -4885,10 +4887,10 @@ export class Workbench {
         if (this.reusedChats && !chat.terminal) {
           chat.options = savedAgentOptions(chat.providerId, chat.options)
           chat.contextUsage = undefined
-          restoreChatContext(chat)
+          restoreChatContext(chat, "reopen")
         }
         const last = chat.entries.at(-1)
-        if (last && last.kind !== "note") chat.entries.push({ kind: "note", text: t("Reopened project. The agent starts a new session.") })
+        if (last && last.kind !== "note") chat.entries.push({ kind: "note", text: t("Reopened project.") })
       }
       try {
         if (!restored && !this.agentsModel.terminal && !this.agentsModel.hasContent) this.startChat()

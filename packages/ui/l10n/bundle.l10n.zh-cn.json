@@ -1039,7 +1039,7 @@
 	"Invalid project name.": "项目名称无效。",
 	"Invalid project icon.": "项目图标无效。",
 	"Invalid or unsafe project storage: {0}": "项目存储位置无效或不安全: {0}",
-	"Reopened project. The agent starts a new session.": "已重新打开项目。智能体将开始新会话。",
+	"Reopened project.": "已重新打开项目。",
 	"Remove": "移除",
 	"Custom": "自定义",
 	"Tabs": "选项卡",

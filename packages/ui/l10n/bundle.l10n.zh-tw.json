@@ -1039,7 +1039,7 @@
 	"Invalid project name.": "專案名稱無效。",
 	"Invalid project icon.": "專案圖示無效。",
 	"Invalid or unsafe project storage: {0}": "專案儲存位置無效或不安全: {0}",
-	"Reopened project. The agent starts a new session.": "已重新開啟專案。代理程式將開始新的工作階段。",
+	"Reopened project.": "已重新開啟專案。",
 	"Remove": "移除",
 	"Custom": "自訂",
 	"Tabs": "索引標籤",

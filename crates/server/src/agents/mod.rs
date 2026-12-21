@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use vstui_core::document::Document;
-use vstui_protocol::{AgentApproval, AgentEvent, AgentOptions, AgentsEventParams, AgentsSendParams, AgentsSendResult};
+use vstui_protocol::{AgentApproval, AgentEvent, AgentOptions, AgentResume, AgentSession, AgentsEventParams, AgentsSendParams, AgentsSendResult};
 
 use crate::Event;
 use crate::settings::AgentSettings;
@@ -74,14 +74,57 @@ pub struct Agents {
 struct Profile {
     provider: String,
     home: Option<PathBuf>,
-    approval: Option<AgentApproval>,
+    account_id: Option<String>,
+    policy: String,
+}
+
+impl Profile {
+    fn new(settings: &AgentSettings, account_id: Option<String>, home: Option<PathBuf>, approval: Option<AgentApproval>) -> Self {
+        // Never resume a session created under a different approval policy.
+        let policy = match approval {
+            Some(AgentApproval::Plan) => "plan".into(),
+            Some(AgentApproval::Ask) => "ask".into(),
+            Some(AgentApproval::Auto) => "auto".into(),
+            Some(AgentApproval::Full) => "full".into(),
+            None if settings.provider == "codex" => format!("sandbox-{}", settings.codex_sandbox),
+            None if settings.provider == "claude" => format!("mode-{}", settings.permission_mode),
+            None => "default".into(),
+        };
+        Self { provider: settings.provider.clone(), home, account_id, policy }
+    }
+
+    fn can_resume(&self, resume: &AgentResume) -> Result<bool, String> {
+        let saved = &resume.session;
+        if saved.provider != self.provider || saved.account_id != self.account_id {
+            return Err("The saved session belongs to a different provider or account.".into());
+        }
+        if resume.fallback.chars().count() > 12_000 {
+            return Err("The restored conversation is too long.".into());
+        }
+        Ok(saved.policy == self.policy && options::valid_id(&saved.id) && self.provider != "custom")
+    }
+
+    fn session(&self, id: String) -> AgentSession {
+        AgentSession { id, provider: self.provider.clone(), account_id: self.account_id.clone(), policy: self.policy.clone() }
+    }
+}
+
+/// Retained only until a reopened CLI accepts the turn or rejects the session.
+struct Fallback {
+    launch: Launch,
+    root: PathBuf,
+    tx: Sender<Event>,
+    prompt: String,
+    images: Vec<String>,
+    rejected: bool,
 }
 
 struct Running {
     chat: u32,
     profile: Profile,
     handle: Handle,
-    _images: Vec<tempfile::NamedTempFile>,
+    fallback: Option<Fallback>,
+    images: Vec<tempfile::NamedTempFile>,
 }
 
 impl Default for Agents {
@@ -121,7 +164,7 @@ impl Agents {
                 return Err("Up to four workers can run at once.".into());
             }
             if !matches!(params.provider.as_deref(), Some("codex" | "claude"))
-                || options.approval.is_some() || params.images.is_some() || params.chat_id.is_some() || params.buffer_id.is_some()
+                || options.approval.is_some() || params.images.is_some() || params.chat_id.is_some() || params.buffer_id.is_some() || params.resume.is_some()
             {
                 return Err("Workers require an isolated Codex or Claude session without attachments or approval overrides.".into());
             }
@@ -142,48 +185,50 @@ impl Agents {
         }
         options::validate(&settings.provider, &options)?;
         let home = params.account_id.as_deref().map(|id| account_home(config_dir, &settings.provider, id)).transpose()?;
-        // Never resume a session created under a different approval policy.
-        let profile = Profile { provider: settings.provider.clone(), home, approval: options.approval };
+        let profile = Profile::new(&settings, params.account_id, home, options.approval);
+        let mut session = self.sessions.get(&chat).filter(|(previous, _)| !worker && previous == &profile)
+            .map(|(_, id)| id.as_str());
+        let mut context = "";
+        let mut retry = None;
+        if let Some(resume) = &params.resume {
+            if profile.can_resume(resume)? {
+                session = Some(&resume.session.id);
+                retry = Some(&resume.fallback);
+            } else {
+                session = None;
+                context = &resume.fallback;
+            }
+        }
         let turn = self.next_turn;
         self.next_turn += 1;
-        let text = match file {
-            Some(file) => format!("{}\n\n{}", file.preamble(), params.prompt),
-            None => params.prompt,
-        };
         let planning = options.approval == Some(AgentApproval::Plan);
-        let text = if planning {
-            format!(
-                "Plan mode. Inspect relevant files as needed. Do not implement changes, write files, delegate, or take external actions. \
-                 Respond in the user's language with a concise plan, assumptions and verification steps. \
-                 If a decision is needed, end with one question ending in ? followed immediately by 2 to 8 numbered choices, \
-                 one per line (1. ... then 2. ...). Wait for the user's decision.\n\n{text}"
-            )
-        } else {
-            text
-        };
-        let session = self.sessions.get(&chat).filter(|(previous, _)| !worker && previous == &profile);
-        match launch(&settings, session.map(|(_, id)| id.as_str()), &options) {
-            Ok(mut launch) => {
-                if (worker || planning) && settings.provider == "claude" {
-                    launch.args.extend(["--strict-mcp-config".into(), "--tools".into(), "Read,Glob,Grep".into()]);
-                } else if worker {
-                    let stdin = launch.args.len() - 1;
-                    launch.args.splice(stdin..stdin, ["-c".into(), "approval_policy=\"never\"".into()]);
-                }
-                let (text, files) = images::attach(&mut launch, text, params.images.unwrap_or_default())?;
-                if let Some(handle) = process::start(launch, root, text, turn, tx, self.launcher.as_deref(), profile.home.as_deref()) {
+        match launch(&settings, session, &options) {
+            Ok(mut command) => {
+                let images = params.images.unwrap_or_default();
+                let fallback = if let Some(context) = retry {
+                    Some(Fallback {
+                        launch: launch(&settings, None, &options)?, root: root.to_owned(), tx: tx.clone(),
+                        prompt: turn_prompt(file, planning, context, params.prompt.clone()), images: images.clone(), rejected: false,
+                    })
+                } else {
+                    None
+                };
+                let text = turn_prompt(file, planning, context, params.prompt);
+                let (text, files) = images::attach(&mut command, text, images)?;
+                if let Some(handle) = process::start(command, root, text, turn, tx, self.launcher.as_deref(), profile.home.as_deref()) {
                     if worker {
                         self.workers.insert(turn, handle);
                     } else {
-                        self.running.insert(turn, Running { chat, profile, handle, _images: files });
+                        if session.is_none() {
+                            self.sessions.remove(&chat);
+                        } else if let Some(resume) = params.resume {
+                            self.remember(chat, profile.clone(), resume.session.id);
+                        }
+                        self.running.insert(turn, Running { chat, profile, handle, fallback, images: files });
                     }
                 }
             }
-            Err(message) => {
-                for event in [AgentEvent::Error { message }, AgentEvent::Done { ok: false, stopped: false }] {
-                    let _ = tx.send(Event::Agent(Output { turn, parsed: Parsed::Event(event) }));
-                }
-            }
+            Err(message) => send_failure(&tx, turn, message),
         }
         Ok(AgentsSendResult { turn, context: file.map(ActiveFile::label) })
     }
@@ -213,29 +258,93 @@ impl Agents {
         self.sessions.clear();
     }
 
+    fn remember(&mut self, chat: u32, profile: Profile, id: String) {
+        self.sessions.insert(chat, (profile, id));
+        // The UI numbers chats in creation order and keeps the most recent 32.
+        if self.sessions.len() > 32 {
+            self.sessions.pop_first();
+        }
+    }
+
     /// Keeps a session id; returns an event to send to the UI.
     pub fn output(&mut self, output: Output) -> Option<AgentsEventParams> {
         let Output { turn, parsed } = output;
         match parsed {
             Parsed::Session(id) => {
                 if let Some(run) = self.running.get(&turn).filter(|_| options::valid_id(&id)) {
-                    self.sessions.insert(run.chat, (run.profile.clone(), id));
-                    // The UI numbers chats in creation order and keeps the most recent 32.
-                    if self.sessions.len() > 32 {
-                        self.sessions.pop_first();
-                    }
+                    self.remember(run.chat, run.profile.clone(), id);
                 }
                 None
             }
             Parsed::Event(event) => {
-                if matches!(event, AgentEvent::Done { .. }) {
+                let mut session = None;
+                if let AgentEvent::Done { ok, stopped } = event {
                     self.workers.remove(&turn);
-                    self.running.remove(&turn);
+                    if let Some(mut run) = self.running.remove(&turn) {
+                        if !ok && !stopped && let Some(fallback) = run.fallback.take().filter(|f| f.rejected) {
+                            self.sessions.remove(&run.chat);
+                            self.restart(turn, run, fallback);
+                            return None;
+                        }
+                        if ok && !stopped && let Some((profile, id)) = self.sessions.get(&run.chat) {
+                            session = Some(profile.session(id.clone()));
+                        }
+                    }
+                } else if let Some(run) = self.running.get_mut(&turn) && let Some(fallback) = &mut run.fallback {
+                    match &event {
+                        AgentEvent::Usage { .. } | AgentEvent::Quota { .. } => {}
+                        AgentEvent::Error { message } if rejected_session(message) => {
+                            fallback.rejected = true;
+                            return None;
+                        }
+                        // Never replay work once a reply, tool or other error has appeared.
+                        _ => run.fallback = None,
+                    }
                 }
-                Some(AgentsEventParams { turn, event })
+                Some(AgentsEventParams { turn, event, session })
             }
         }
     }
+
+    /// Keep the same turn for cancellation, the UI transcript and queued requests.
+    fn restart(&mut self, turn: u32, mut run: Running, fallback: Fallback) {
+        let Fallback { mut launch, root, tx, prompt, images, .. } = fallback;
+        let (text, files) = match images::attach(&mut launch, prompt, images) {
+            Ok(result) => result,
+            Err(message) => return send_failure(&tx, turn, message),
+        };
+        if let Some(handle) = process::start(launch, &root, text, turn, tx, self.launcher.as_deref(), run.profile.home.as_deref()) {
+            run.handle = handle;
+            run.images = files;
+            self.running.insert(turn, run);
+        }
+    }
+}
+
+fn send_failure(tx: &Sender<Event>, turn: u32, message: String) {
+    for event in [AgentEvent::Error { message }, AgentEvent::Done { ok: false, stopped: false }] {
+        let _ = tx.send(Event::Agent(Output { turn, parsed: Parsed::Event(event) }));
+    }
+}
+
+fn rejected_session(message: &str) -> bool {
+    let error = message.to_ascii_lowercase();
+    let mentions = |terms: &[&str]| terms.iter().any(|term| error.contains(term));
+    if mentions(&["authenticat", "unauthorized", "login", "sign in", "permission denied", "rate limit", "network", "timed out"]) {
+        return false;
+    }
+    if mentions(&["failed to resume", "cannot resume", "could not resume", "unable to resume", "resume failed", "resume_target_not_found"]) {
+        return true;
+    }
+    if mentions(&["--resume", "--session", "--conversation", "'resume'"])
+        && mentions(&["unexpected argument", "unknown option", "unrecognized", "unknown command"]) {
+        return true;
+    }
+    mentions(&["session", "thread", "conversation", "rollout"]) && mentions(&[
+        "not found", "does not exist", "could not find", "cannot find", "no conversation found", "no session found",
+        "no rollout found", "no thread found", "unknown session", "unknown thread", "invalid session", "invalid thread",
+        "failed to load session", "expired", "deleted",
+    ])
 }
 
 impl Drop for Agents {
@@ -287,13 +396,33 @@ fn private_directory(info: &std::fs::Metadata) -> bool {
     true
 }
 
+fn turn_prompt(file: Option<&ActiveFile>, planning: bool, context: &str, prompt: String) -> String {
+    let mut text = if context.is_empty() { prompt } else { format!("{context}{prompt}") };
+    if let Some(file) = file {
+        text = format!("{}\n\n{text}", file.preamble());
+    }
+    if planning {
+        text = format!(
+            "Plan mode. Inspect relevant files as needed. Do not implement changes, write files, delegate, or take external actions. \
+             Respond in the user's language with a concise plan, assumptions and verification steps. \
+             If a decision is needed, end with one question ending in ? followed immediately by 2 to 8 numbered choices, \
+             one per line (1. ... then 2. ...). Wait for the user's decision.\n\n{text}"
+        );
+    }
+    text
+}
+
 /// The program for the provider in the settings, or why there is none.
 fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOptions) -> Result<Launch, String> {
     let owned = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     match settings.provider.as_str() {
         "codex" => {
             let path = program_path(&settings.codex_path, "agents.codex.path", "Codex")?;
-            let args = options::codex_args(choices, session, &settings.codex_sandbox);
+            let mut args = options::codex_args(choices, session, &settings.codex_sandbox);
+            if choices.worker == Some(true) {
+                let stdin = args.len() - 1;
+                args.splice(stdin..stdin, ["-c".into(), "approval_policy=\"never\"".into()]);
+            }
             let missing = format!("{path} was not found. Install Codex, or change agents.codex.path or agents.provider.");
             Ok(Launch { program: path, args, format: Format::Codex, missing })
         }
@@ -331,6 +460,9 @@ fn launch(settings: &AgentSettings, session: Option<&str>, choices: &AgentOption
             options::claude_args(&mut args, choices, &settings.permission_mode);
             if let Some(id) = session {
                 args.extend(["--resume".to_string(), id.to_string()]);
+            }
+            if choices.worker == Some(true) || choices.approval == Some(AgentApproval::Plan) {
+                args.extend(["--strict-mcp-config".into(), "--tools".into(), "Read,Glob,Grep".into()]);
             }
             let path = program_path(&settings.claude_path, "agents.claude.path", "Claude Code")?;
             let missing = format!("{path} was not found. Install Claude Code, or change agents.claude.path or agents.provider.");
