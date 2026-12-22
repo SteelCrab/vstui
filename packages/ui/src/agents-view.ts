@@ -122,8 +122,11 @@ export class AgentsModel {
   readonly pullRequest = new PullRequestStatus()
   showTools = false
   contextUsage?: { used: number; limit?: number; turnOnly?: boolean }
+  /** Observations are scoped to this chat. Never pass them back as CLI arguments. */
+  claudeVersion?: string
+  reportedModel?: { id: string; requested?: string }
   /** The turn that runs and when it started, in ms. */
-  running: { turn: number; since: number; previousProfile?: { providerId: string; accountId?: string } } | null = null
+  running: { turn: number; since: number; model?: string; previousProfile?: { providerId: string; accountId?: string } } | null = null
   /** The agent's name, for the hint. */
   provider = "Claude Code"
   /** The first transcript line shown; null follows the bottom. */
@@ -178,12 +181,12 @@ export class AgentsModel {
   wraps = 0
 
   /** Starts showing a turn: the person's message and its context. */
-  begin(turn: number, prompt: string, context: string | null, now: number): void {
+  begin(turn: number, prompt: string, context: string | null, now: number, model?: string): void {
     this.returnToChat()
     this.entries.push({ kind: "user", text: prompt, context, sentAt: now > 0 ? now : undefined })
     this.target = undefined
     // Keep the last measurement while the CLI computes the next one.
-    this.running = { turn, since: now }
+    this.running = { turn, since: now, model }
     this.top = null
   }
 
@@ -192,6 +195,12 @@ export class AgentsModel {
     if (this.running?.turn !== turn) return
     const last = this.entries.at(-1)
     switch (event.type) {
+      case "claudeInfo":
+        if (typeof event.version === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(event.version)) this.claudeVersion = event.version
+        if (typeof event.model === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}(?:\[1m\])?$/.test(event.model)) {
+          this.reportedModel = { id: event.model, requested: this.running.model }
+        }
+        return
       case "text": {
         const text = clean(event.text)
         if (last?.kind === "agent") {
@@ -255,6 +264,8 @@ export class AgentsModel {
     this.target = undefined
     this.currentQuestion = 0
     this.contextUsage = undefined
+    this.claudeVersion = undefined
+    this.reportedModel = undefined
     this.running = null
     this.top = null
   }

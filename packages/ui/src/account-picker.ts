@@ -2,6 +2,7 @@ import type { SKRSContext2D } from "@napi-rs/canvas"
 import { accountBadge } from "./account-badge"
 import { fit } from "./draw"
 import type { PickerItem } from "./picker"
+import type { ProviderStatus } from "./provider-updates"
 import { currentTheme } from "./theme"
 import { usageGlyphs, usageInk, usageLogo, type UsageIcon } from "./usage-icons"
 import { font, popupFont, roundedBox } from "./workspace-graphic"
@@ -12,7 +13,15 @@ export type AccountRow = {
   icon?: UsageIcon
   profile?: { id: string; label: string }
   active?: boolean
+  cli?: ProviderStatus
   quota?: { window: string; percent: number | null }
+}
+
+export function accountDetail(item: PickerItem): string | undefined {
+  const update = item.account?.cli?.update
+  if (!update) return item.detail
+  if (item.account?.kind === "action") return update.installed + " → " + update.latest
+  return "↑ " + update.latest + (item.account?.active && item.detail ? " · " + item.detail : "")
 }
 
 export function accountGlyph(row: AccountRow): string {
@@ -66,11 +75,12 @@ export function drawAccountRow(ctx: SKRSContext2D, row: AccountRow, item: Picker
     settingsIcon(ctx, "next", w - 32, y, muted)
     end -= 32
   }
-  if (item.detail && (row.active || end - start >= 240)) {
-    const room = Math.min(130, end - start - 120)
-    ctx.fillStyle = row.active ? accent : muted
-    ctx.fillText(item.detail, end, y, room)
-    end -= Math.min(room, ctx.measureText(item.detail).width) + 18
+  const detail = accountDetail(item)
+  if (detail && (row.cli?.update || row.active || end - start >= 240)) {
+    const room = Math.max(0, Math.min(row.cli?.update ? 170 : 130, end - start - 120))
+    ctx.fillStyle = row.active || row.cli?.update ? accent : muted
+    ctx.fillText(detail, end, y, room)
+    end -= Math.min(room, ctx.measureText(detail).width) + 18
   }
   ctx.textAlign = "left"
   ctx.font = popupFont("label", selected)

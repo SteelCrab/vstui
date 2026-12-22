@@ -4,4 +4,4 @@ import type { SubagentStatus } from "./SubagentStatus";
 /**
  * Something the agent did in a turn.
  */
-export type AgentEvent = { "type": "text", text: string, } | { "type": "tool", name: string, detail: string, } | { "type": "subagent", id: string, label: string, status: SubagentStatus, } | { "type": "image", data: string, mimeType: string, } | { "type": "error", message: string, } | { "type": "usage", used: number, limit: number | null, turnOnly: boolean, } | { "type": "quota", window: string, basisPoints: number, resetsAt: number | null, } | { "type": "done", ok: boolean, stopped: boolean, };
+export type AgentEvent = { "type": "claudeInfo", model: string | null, version: string | null, } | { "type": "text", text: string, } | { "type": "tool", name: string, detail: string, } | { "type": "subagent", id: string, label: string, status: SubagentStatus, } | { "type": "image", data: string, mimeType: string, } | { "type": "error", message: string, } | { "type": "usage", used: number, limit: number | null, turnOnly: boolean, } | { "type": "quota", window: string, basisPoints: number, resetsAt: number | null, } | { "type": "done", ok: boolean, stopped: boolean, };

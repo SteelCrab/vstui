@@ -7,6 +7,7 @@ import { existsSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import type { Conversations } from "./agent-workspace"
 import { AppUpdates } from "./app-updates"
+import { ProviderUpdates } from "./provider-updates"
 import type { ReleaseRequest, Updater } from "./update"
 import type { LaunchTarget } from "./cli"
 import { processLauncher, type HostLauncher } from "./extensions/client"
@@ -93,6 +94,7 @@ export class App {
   private notice: string | null
   private onboarding?: Onboarding
   private readonly updates?: AppUpdates
+  private readonly providerUpdates = new ProviderUpdates()
 
   constructor(
     private readonly renderer: CliRenderer,
@@ -197,6 +199,7 @@ export class App {
   private stopAll(): Promise<void> {
     this.stopping ??= (async () => {
       this.quitting = true
+      this.providerUpdates.stop()
       this.connecting?.abort()
       const helper = this.helper
       this.helper = null
@@ -287,6 +290,7 @@ export class App {
       remoteConfigDir: remote ? configDir({ ...process.env, ...this.options.env }) : undefined,
       onboarding: this.onboarding,
       updates: remote ? undefined : this.updates,
+      providerUpdates: remote ? undefined : this.providerUpdates,
       skillEnv: this.options.env,
       initialChatId: project?.chatId,
       projectTab: project?.projectTab,

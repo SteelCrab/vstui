@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process"
 import { constants } from "node:fs"
-import { access, open } from "node:fs/promises"
-import { homedir } from "node:os"
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path"
+import { open } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
 import { version } from "../package.json"
 import { t } from "./l10n"
+import { providerProgram } from "./provider-cli"
 import { accountIdPattern } from "./provider-accounts"
 
 /** Percent of quota used, or null for unknown or expired. resetsAt is a provider-supplied Unix timestamp in seconds. */
@@ -48,39 +48,12 @@ function quotaWindow(data: unknown, secondary: boolean): Quota | undefined {
   return { percent: usedPercent, expires, window: windowName(windowDurationMins, secondary), resetsAt: resetsAt ?? undefined }
 }
 
-/** Resolve the default only in known installation locations. Never search
- * the project, inherit its PATH or run a shell command from a theme. */
-export async function usageProgram(setting: string, provider: "claude" | "codex") {
-  const home = homedir()
-  const windows = process.platform === "win32"
-  const system = windows && process.env.SystemRoot && isAbsolute(process.env.SystemRoot) ? process.env.SystemRoot : undefined
-  const dirs = windows ? [join(home, ".local", "bin"), ...(system ? [join(system, "System32")] : [])]
-    : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", join(home, ".local", "bin")]
-  const binary = windows ? provider + ".exe" : provider
-  let program = setting
-  if (setting === provider || setting === binary) {
-    for (const dir of dirs) {
-      const path = join(dir, binary)
-      if (await access(path, constants.X_OK).then(() => true, () => false)) {
-        program = path
-        break
-      }
-    }
-  }
-  if (!isAbsolute(program)) return
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: dirs.join(delimiter) }
-  if (windows) env.USERPROFILE = home
-  if (system) env.SystemRoot = system
-  return { program, home, env }
-}
-
 async function codexUsage(setting: string, codexHome?: string): Promise<Quota[] | undefined> {
-  if (codexHome && (!isAbsolute(codexHome) || !accountIdPattern.test(basename(codexHome)))) return
-  const cli = await usageProgram(setting, "codex")
+  const cli = providerProgram("codex", setting, codexHome)
   if (!cli) return
   return new Promise<Quota[] | undefined>((resolve) => {
     const child = spawn(cli.program, ["app-server", "--listen", "stdio://"], {
-      cwd: cli.home, env: { ...cli.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) },
+      cwd: cli.home, env: cli.env,
       stdio: ["pipe", "pipe", "ignore"],
     })
     const timer = setTimeout(() => finish(), 4000)

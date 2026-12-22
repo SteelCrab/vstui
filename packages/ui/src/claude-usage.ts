@@ -1,8 +1,6 @@
-import { spawn } from "node:child_process"
-import { basename, isAbsolute } from "node:path"
 import type { AgentEvent } from "@vstui/protocol"
-import { usageProgram, type ModelUsage, type ModelUsageSnapshot } from "./model-usage"
-import { accountIdPattern } from "./provider-accounts"
+import type { ModelUsage, ModelUsageSnapshot } from "./model-usage"
+import { claudeControl, providerProgram } from "./provider-cli"
 import { usageIcon } from "./usage-icons"
 
 type Window = { window: string; percent: number; resetsAt?: number }
@@ -55,56 +53,10 @@ export function claudeWindows(limits: unknown): Window[] {
 /** Only explicit refresh starts a CLI. Send one control request, never a
  * user prompt. Older or signed-out CLIs can return an empty report. */
 export async function readClaudeUsage(setting: string, directory?: string): Promise<Window[]> {
-  if (directory !== undefined && (!isAbsolute(directory) || !accountIdPattern.test(basename(directory)))) return []
-  const cli = await usageProgram(setting, "claude")
+  const cli = providerProgram("claude", setting, directory)
   if (!cli) return []
-  return new Promise<Window[]>(resolve => {
-    const child = spawn(cli.program, [
-      "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
-    ], {
-      cwd: cli.home, stdio: ["pipe", "pipe", "ignore"],
-      env: { ...cli.env, DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1",
-        ...(directory ? { CLAUDE_CONFIG_DIR: directory } : {}) },
-    })
-    let done = false
-    const timer = setTimeout(() => finish(), 5000)
-    function finish(rows: Window[] = []) {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      child.stdin.destroy()
-      child.stdout.destroy()
-      child.kill("SIGKILL")
-      resolve(rows)
-    }
-    child.once("error", () => finish())
-    child.once("close", () => finish())
-    child.stdin.on("error", () => finish())
-    child.stdout.on("error", () => finish())
-    let buffer = ""
-    let received = 0
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      received += chunk.length
-      if (received > 256 * 1024) return finish()
-      buffer += chunk
-      let end: number
-      while (!done && (end = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, end)
-        buffer = buffer.slice(end + 1)
-        if (!line.trim()) continue
-        let event: unknown
-        try { event = JSON.parse(line) } catch { return finish() }
-        if (!record(event) || event.type !== "control_response" || !record(event.response)) continue
-        const result = event.response
-        if (result.request_id !== "quota") continue
-        if (result.subtype !== "success" || !record(result.response)) return finish()
-        return finish(claudeWindows(result.response.rate_limits))
-      }
-    })
-    const request = { type: "control_request", request_id: "quota", request: { subtype: "get_usage", skip_behaviors: true } }
-    child.stdin.write(JSON.stringify(request) + "\n")
-  })
+  const response = await claudeControl(cli, "get_usage")
+  return claudeWindows(response?.rate_limits)
 }
 
 /** Retain only numbers scoped to the account that actually made the request. */

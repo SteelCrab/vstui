@@ -265,3 +265,24 @@ test("the text picker and the graphical card both open the chosen profile via it
     await t.dispose()
   }
 })
+
+test("provider updates require confirmation and use the selected CLI's own command", async () => {
+  const host = new AccountsMenu()
+  const updates: string[] = []
+  const menu = Object.assign(host, { updateCli: async (provider: string) => { updates.push(provider) } })
+  for (const [provider, command] of [
+    ["Claude", "claude update"], ["Codex", "codex update"], ["Antigravity", "agy update"], ["OpenCode", "opencode upgrade"],
+  ] as const) {
+    menu.open()
+    await menu.choose(provider)
+    expect(menu.row("Update Now").detail).toBe(command)
+    await menu.choose("Update Now")
+    expect(menu.items[0]?.label).toBe("Cancel")
+    await menu.choose("Cancel")
+    expect(updates).toBeEmpty()
+    await menu.choose(provider)
+    await menu.choose("Update Now")
+    await menu.choose("Update Now")
+    expect(updates.pop()).toBe(provider.toLowerCase())
+  }
+})

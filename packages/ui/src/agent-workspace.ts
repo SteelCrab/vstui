@@ -25,7 +25,7 @@ import { ChatQueue } from "./chat-queue"
 import type { ChatWorker, WorkerGroup } from "./worker-group"
 import type { GuideItem, Onboarding } from "./onboarding"
 import { GUIDE_ROWS, guideLayout, paintGuide, type GuideAction, type GuideColors } from "./guide-card"
-import { effortLabel } from "./model-options"
+import { claudeName, effortLabel } from "./model-options"
 import { ChatImages } from "./chat-images"
 import type { KeyInput } from "./keymap"
 import { ChatInput, isChatNewline } from "./line-input"
@@ -34,6 +34,7 @@ import { fill, fit, outline, text, width } from "./draw"
 import { builtinProviders, supportsAgentOptions, type AgentProvider } from "./agent-providers"
 import { t } from "./l10n"
 import type { ModelUsage } from "./model-usage"
+import type { ProviderStatus } from "./provider-updates"
 import type { Icons } from "./panels"
 import { color, currentTheme, theme } from "./theme"
 import { usageGlyphs, usageIcon, usageInk, usageLogo, type UsageIcon } from "./usage-icons"
@@ -105,6 +106,15 @@ export class Chat extends AgentsModel {
 
   get hasDraft(): boolean {
     return this.queue.count > 0 || !!this.voiceLabel || !this.input.empty || this.files.count > 0 || this.images.count > 0
+  }
+
+  get modelLabel(): string | undefined {
+    const selected = this.options.model
+    if (this.providerId !== "claude") return selected
+    // A queued request can have a different model from the current draft.
+    const reported = this.reportedModel
+    const id = reported && reported.requested === selected ? reported.id : selected
+    return id && claudeName(id)
   }
 
   get hasContent(): boolean {
@@ -184,6 +194,7 @@ export function tabTitle(chats: readonly Chat[], chat: Chat): string {
 }
 
 export class Conversations {
+  readonly cliStatus: Partial<Record<string, ProviderStatus>> = {}
   onboarding?: Onboarding
   readonly catMotion = motionPicker(catMotions)
   readonly puppyMotion = motionPicker(puppyMotions)
@@ -322,6 +333,8 @@ export class Conversations {
     if (this.active.providerId !== provider || this.active.accountId !== account?.id) {
       this.active.options = {}
       this.active.fullAccessApproved = false
+      this.active.reportedModel = undefined
+      this.active.claudeVersion = undefined
     }
     this.active.providerId = provider
     this.active.accountId = account?.id
@@ -1761,15 +1774,18 @@ export class ChatWorkspace extends WorkspaceSurface {
     const graphic = captions && a.showProvider && this.providerLabel.supported
     const lead = kind ? (graphic ? (chat.accountId ? 5 : 4) : 3) : 0
     const providerRoom = Math.max(0, right - left - lead)
-    const name = chat.options.model ?? chat.provider
+    const name = chat.modelLabel ?? chat.provider
     const effort = chat.options.effort ? " " + effortLabel(chat.options.effort) : ""
     const speed = chat.options.speed === "fast" ? " ⚡" : ""
-    const label = a.showProvider ? fit(name + effort + speed + "  ▾", providerRoom) : ""
+    const update = this.sessions.cliStatus[chat.providerId]?.update
+    const caption = name + effort + speed + "  ▾"
+    const notice = !update ? "" : width(caption) + 8 <= providerRoom ? "↑ CLI · " : "↑ "
+    const label = a.showProvider ? fit(notice + caption, providerRoom) : ""
     const cells = Math.min(right - left, width(label) + lead)
     const start = right - cells
     const over = !!label && this.button(start, base - (panel ? 1 : 0), cells, "modelOptions", panel ? 2 : 1)
     this.button(x, top, w, "chat", rows)
-    const providerInk = over ? this.accent : palette["composer.provider"] ?? theme.fg
+    const providerInk = over || update ? this.accent : palette["composer.provider"] ?? theme.fg
     const painted = graphic && this.unobstructed(start, base - 1, cells, 2)
       ? this.providerLabel.draw(start, base - 1, cells, 2, [kind, label, providerInk, chat.accountId, chat.accountLabel].join("|"), (ctx, width) => {
           if (kind) {

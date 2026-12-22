@@ -136,7 +136,9 @@ Type `/` in an empty composer to see up to five suggestions directly above it. K
 Click the monitor icon beside Git on the sidebar or Dock, choose **Host** from the Tab menu, or enter `/host` to switch between **Local Machine** and **Remote-SSH**. Choose **Quit** in the menu, type `/quit` or press Ctrl+Q to exit. In a shell, `exit` closes just that terminal.
 
 - Click the model name or enter `/model` to search providers and models. Tab switches providers. Enter a model ID manually if needed. The selected row shows the model's advertised default effort when available. Leave the slider at **Default** to keep the CLI's own settings.
-  - For Antigravity and OpenCode, choose **Default** to let the CLI select a model or **Custom · Model ID** to pin one for this chat. Use [`agy models`](https://antigravity.google/docs/cli/reference/) to find an Antigravity model. In OpenCode, run [`/models`](https://opencode.ai/docs/models/) and copy the full `provider/model` ID. VSTUI remembers this choice when you reopen the chat. Effort, speed and approval controls are available for compatible Claude Code and Codex models.
+  - In trusted local projects, opening a provider in `/model` reads the installed CLI version and models for the selected account. Reopen the picker after an update or sign-in. A failed lookup keeps the offline choices and manual entry available. SSH sessions never query the local CLI. The remote Claude Code version appears after the first reply.
+  - In Claude Code, choose **Default** to leave model selection to the CLI. A numbered model pins that version. A row marked **· CLI** keeps the alias and follows the version Claude Code resolves for the account. The composer shows the model reported by the main conversation.
+  - For Antigravity and OpenCode, choose **Default**, select a model from the CLI list or enter **Custom · Model ID**. OpenCode uses the full `provider/model` ID. VSTUI remembers the selection for this chat.
   - The local Codex profile determines which [effort levels](https://learn.chatgpt.com/docs/config-file/config-reference) appear, including Max and Ultra. Use the mode buttons to select Max, Ultra or Persistent. If the current model lacks that mode, select a compatible model from the filtered list. On supported models, **∞** also selects [Persistent mode](https://learn.chatgpt.com/docs/long-running-work). It can run longer and use substantially more tokens.
   - [Claude effort](https://code.claude.com/docs/en/model-config) goes up to Max. The lightning button enables Fast on supported Codex and [Claude models](https://code.claude.com/docs/en/fast-mode). Fast may cost more.
 - In a trusted local project, the bottom of the chat shows the last GitHub PR linked in a completed reply. Click the status line to open the PR. Sign in to the GitHub CLI (`gh`) to see the PR state, checks and review decision. Open PRs refresh every minute in the active chat.
@@ -175,6 +177,15 @@ The **Machines** section at the bottom of the sidebar shows the local machine, t
 ### Accounts and usage
 
 Choose **Provider Accounts** from Tab or click **Usage** at the bottom right. Clicking a percentage shows its provider's used and remaining quota and reset times when available. Esc closes this view. The branch at the bottom left opens Git. Search by provider or account name. For Codex or Claude, select **Add Account**, enter a label and use **Sign In** in the integrated terminal. After login, choose **Use for New Chats**. You can switch back to the system default. Existing chats keep their account. Removing a profile from the list keeps its CLI files on disk.
+
+In a trusted local project, sending a message or opening `/model` checks the selected provider's CLI version. **Provider Accounts** checks all installed providers. **↑ CLI** beside the model name means an update is available. The account list shows **↑** followed by the available version.
+
+1. Click the model name or open `/model`.
+2. Click **current version → new version** at the top or press Ctrl+U. You can also select **Update Now · CLI** in the account's menu.
+3. Review the command and choose **Update Now · CLI**. The default choice is **Cancel**.
+4. When the integrated terminal finishes, reopen `/model` to see the installed version and available models.
+
+vstui runs `claude update`, `codex update`, `agy update` or `opencode upgrade`. The update applies to all accounts sharing that installation. Version checks use public provider release metadata or the Homebrew package version. vstui reuses release information for up to 15 minutes and shows no update notice if the check fails.
 
 vstui stores account labels and selected IDs in `accounts.json`. The CLIs manage authentication in `accounts/<id>` via `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. Keep those directories private. Refresh checks the selected Codex and Claude accounts. Claude Code also reports usage during chats. A dash means the CLI did not provide a current percentage.
 

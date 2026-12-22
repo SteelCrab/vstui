@@ -1,5 +1,6 @@
 export const builtinProviders = ["claude", "codex", "antigravity", "opencode"] as const
-export type AgentProvider = typeof builtinProviders[number] | "custom"
+export type BuiltinProvider = typeof builtinProviders[number]
+export type AgentProvider = BuiltinProvider | "custom"
 
 export function isAgentProvider(value: unknown): value is AgentProvider {
   return value === "custom" || builtinProviders.some(provider => provider === value)

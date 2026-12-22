@@ -1,6 +1,9 @@
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { SKRSContext2D } from "@napi-rs/canvas"
 import type { AgentEffort, AgentModels, AgentOptions } from "@vstui/protocol"
+import { isAgentProvider, type BuiltinProvider } from "./agent-providers"
+import type { ProviderCatalog } from "./provider-models"
+import type { ProviderUpdate } from "./provider-updates"
 import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
@@ -11,10 +14,24 @@ import { usageGlyphs, usageIcon, usageInk, usageLogo } from "./usage-icons"
 import { fitGraphicText, popupFont, roundedBox, menuSurface, WorkspaceGraphic } from "./workspace-graphic"
 import { settingsIcon } from "./workspace-settings-icons"
 
+type PickerUpdates = {
+  check(provider: BuiltinProvider, version: string): Promise<ProviderUpdate | undefined>
+  confirm(provider: BuiltinProvider, update: ProviderUpdate): void
+}
+
 type Row = ModelChoice & { provider: string; custom?: boolean }
 type Anchor = { x: number; y: number; width: number }
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max))
 const extendedEfforts: AgentEffort[] = ["max", "ultra", "persistent"]
+
+function updateTitle(update: ProviderUpdate, room: number): string {
+  const versions = update.installed + " → " + update.latest
+  const action = t("Update Now") + " Ctrl+U"
+  for (const label of [versions + "  " + action, "CLI " + versions + "  Ctrl+U", update.latest + "  Ctrl+U"]) {
+    if (width(label) <= room) return label
+  }
+  return "Ctrl+U"
+}
 
 function palette() {
   const { workspace: p, type } = currentTheme()
@@ -36,6 +53,10 @@ export class ModelPicker extends Renderable {
   private provider = ""
   private active = ""
   private current: AgentOptions = {}
+  private readCatalog?: (provider: BuiltinProvider) => Promise<ProviderCatalog>
+  private updates?: PickerUpdates
+  private readonly available = new Map<BuiltinProvider, ProviderUpdate>()
+  private readonly catalogs = new Map<string, ProviderCatalog>()
   private all: Row[] = []
   private rows: Row[] = []
   private selected = 0
@@ -88,35 +109,72 @@ export class ModelPicker extends Renderable {
     super.destroySelf()
   }
 
-  open(providers: string[], active: string, current: AgentOptions, home?: string | null | AgentModels): void {
+  open(providers: string[], active: string, current: AgentOptions, home?: string | null | AgentModels,
+    readCatalog?: (provider: BuiltinProvider) => Promise<ProviderCatalog>, updates?: PickerUpdates): void {
     this.providers = [...new Set(providers)]
     this.active = active
     this.current = { ...current }
+    this.catalogs.clear()
+    this.available.clear()
+    this.updates = updates
+    this.readCatalog = readCatalog
     this.provider = this.providers.includes(active) ? active : this.providers[0] ?? ""
-    // Read each CLI's cache at most once, including when a search spans providers.
-    this.all = this.providers.flatMap(provider => {
-      const choices: Row[] = modelChoices(provider, home).map(choice => ({ ...choice, provider }))
-      if (provider === "antigravity" || provider === "opencode") {
-        const name = provider === "antigravity" ? "Antigravity" : "OpenCode"
-        choices.push({ provider, id: "", label: name + " · " + t("Default"), efforts: [], fast: false })
-      }
-      if (provider !== "custom") {
-        if (active === provider && current.model && !choices.some(row => row.id === current.model)) {
-          const model = provider === "claude" ? claudeModel(current.model)
-            : { id: current.model, label: current.model, efforts: [], fast: false }
-          choices.push({ provider, ...model })
-        }
-        choices.push({ provider, id: "", label: t("Custom") + " · " + t("Model ID") + "…", efforts: [], fast: false, custom: true })
-      } else {
-        choices.push({ provider, id: "", label: t("Custom"), efforts: [], fast: false })
-      }
-      return choices
-    })
-    this.codexModes = extendedEfforts.filter(mode => this.all.some(row => row.provider === "codex" && row.efforts.includes(mode)))
+    this.all = this.providers.flatMap(provider => this.providerRows(provider, modelChoices(provider, home)))
+    this.updateModes()
     this.dragging = false
     this.visible = true
     this.query.set("")
     this.filter()
+  }
+
+  private providerRows(provider: string, models: ModelChoice[]): Row[] {
+    const { active, current } = this
+    const choices: Row[] = models.map(choice => ({ ...choice, provider }))
+    if (provider === "antigravity" || provider === "opencode") {
+      const name = provider === "antigravity" ? "Antigravity" : "OpenCode"
+      choices.unshift({ provider, id: "", label: name + " · " + t("Default"), efforts: [], fast: false })
+    }
+    if (provider !== "custom") {
+      if (active === provider && current.model && !choices.some(row => row.id === current.model)) {
+        const model = provider === "claude" ? claudeModel(current.model)
+          : { id: current.model, label: current.model, efforts: [], fast: false }
+        choices.push({ provider, ...model })
+      }
+      choices.push({ provider, id: "", label: t("Custom") + " · " + t("Model ID") + "…", efforts: [], fast: false, custom: true })
+    } else {
+      choices.push({ provider, id: "", label: t("Custom"), efforts: [], fast: false })
+    }
+    return choices
+  }
+
+  private updateModes(): void {
+    this.codexModes = extendedEfforts.filter(mode => this.all.some(row => row.provider === "codex" && row.efforts.includes(mode)))
+  }
+
+  private discover(provider: string): void {
+    if (!this.readCatalog || this.catalogs.has(provider) || !isAgentProvider(provider) || provider === "custom") return
+    const opening = this.current
+    this.catalogs.set(provider, {})
+    void this.readCatalog(provider).then(async catalog => {
+      if (this.isDestroyed || !this.visible || opening !== this.current) return
+      this.catalogs.set(provider, catalog)
+      if (catalog.models?.length) {
+        const first = this.all.findIndex(row => row.provider === provider)
+        const count = this.all.filter(row => row.provider === provider).length
+        this.all.splice(first, count, ...this.providerRows(provider, catalog.models))
+        if (provider === "codex") this.updateModes()
+        if (this.provider === provider || !this.query.empty || this.modeFilter) {
+          const placeholder = this.rows.length === 1 && this.row?.custom && this.query.empty
+          this.filter(this.modeFilter, placeholder ? undefined : this.row)
+        }
+      }
+      this.requestRender()
+      if (!this.updates || !catalog.version) return
+      const update = await this.updates.check(provider, catalog.version)
+      if (!update || this.isDestroyed || !this.visible || opening !== this.current) return
+      this.available.set(provider, update)
+      this.requestRender()
+    }).catch(() => { /* Keep the offline rows if the CLI is unavailable. */ })
   }
 
   place(anchor: Anchor, screenWidth: number, screenHeight: number) {
@@ -162,7 +220,7 @@ export class ModelPicker extends Renderable {
     return !row.custom && row.provider === this.active && row.id === (this.current.model ?? "")
   }
 
-  private filter(mode?: AgentEffort): void {
+  private filter(mode?: AgentEffort, keep?: Row): void {
     this.modeFilter = mode
     const terms = this.query.text.toLowerCase().trim().split(/\s+/).filter(Boolean)
     this.rows = this.all.filter(row => {
@@ -171,8 +229,24 @@ export class ModelPicker extends Renderable {
       const name = (row.provider + " " + row.label + " " + row.id).toLowerCase()
       return terms.every(term => name.includes(term))
     })
+    if (keep) {
+      const index = this.rows.findIndex(row => row.provider === keep.provider && row.id === keep.id && row.custom === keep.custom)
+      const { dirty, effort, fast } = this
+      // A late response must never move Enter to a different (possibly paid) model.
+      this.select(index < 0 ? undefined : index)
+      if (dirty && this.row) {
+        this.effort = effort && this.row.efforts.includes(effort) ? effort : undefined
+        this.fast = this.row.fast && fast
+        this.dirty = true
+      }
+      return
+    }
     this.first = 0
-    const active = this.rows.findIndex(row => this.isActive(row))
+    // The default and a moving alias can display the same version as a pin.
+    // A version search should select the pin unless the query names the alias.
+    const pin = terms.some(term => /\d+\.\d+/.test(term))
+      ? this.rows.findIndex(row => row.provider === "claude" && row.id.startsWith("claude-")) : -1
+    const active = pin >= 0 ? pin : this.rows.findIndex(row => this.isActive(row))
     // Without an explicit model, keep the CLI in charge until the user
     // navigates, searches or clicks. The first advertised model can be costly.
     this.select(mode || (active < 0 && !terms.length && this.rows[0]?.id) ? undefined : active)
@@ -194,6 +268,7 @@ export class ModelPicker extends Renderable {
     this.hover = -1
     this.reveal()
     const row = this.row
+    this.discover(row?.provider ?? this.provider)
     const initial = row && this.isActive(row) ? this.current : {}
     this.effort = row && this.modeFilter ? this.modeFilter
       : initial.effort && row?.efforts.includes(initial.effort) ? initial.effort : undefined
@@ -252,10 +327,27 @@ export class ModelPicker extends Renderable {
     this.cancel()
   }
 
+  private get updateOffer() {
+    const provider = this.row?.provider ?? this.provider
+    const mode = this.row ? this.effort : this.modeFilter
+    if (!this.query.empty || (this.dirty && (mode === "persistent" || mode === "ultra" || this.fast))) return
+    if (!isAgentProvider(provider) || provider === "custom") return
+    const update = this.available.get(provider)
+    if (update) return { provider, update }
+  }
+
+  private confirmUpdate(): void {
+    const offer = this.updateOffer
+    if (!offer || !this.updates) return
+    this.visible = false
+    this.updates.confirm(offer.provider, offer.update)
+  }
+
   private click(x: number, y: number): void {
     this.requestRender()
     if (y < this.header) {
       if (x >= this.width - 4) this.close()
+      else if (this.updateOffer) this.confirmUpdate()
       return
     }
     if (y >= this.height - this.footer) {
@@ -293,6 +385,7 @@ export class ModelPicker extends Renderable {
   key(k: KeyInput): void {
     if (!this.visible) return
     if (k.name === "escape") return this.close()
+    if (k.ctrl && k.name === "u" && !k.meta && !k.option && !k.super) return this.confirmUpdate()
     if (k.ctrl || k.meta || k.option || k.super) return
     const count = this.rows.length
     switch (k.name) {
@@ -340,11 +433,19 @@ export class ModelPicker extends Renderable {
     const provider = this.row?.provider ?? this.provider
     const query = this.query.view(Math.max(1, this.width - 10))
     const mode = this.row ? this.effort : this.modeFilter
-    const title = query.text || (mode === "persistent" ? t("Persistent can use more tokens.")
+    const searchTitle = t("Search models and agents")
+    const version = this.catalogs.get(provider)?.version
+    const placeholder = !version ? searchTitle : width(searchTitle) + version.length + 7 <= this.width - 9
+      ? searchTitle + " · CLI " + version : "CLI " + version
+    const update = this.updateOffer?.update
+    const title = query.text || (update ? updateTitle(update, this.width - 9)
+      : mode === "persistent" ? t("Persistent can use more tokens.")
       : this.fast && this.dirty ? t("Fast mode may cost more.")
-      : mode === "ultra" ? t("Ultra can delegate tasks.") : t("Search models and agents"))
+      : mode === "ultra" ? t("Ultra can delegate tasks.") : placeholder)
     const label = effortLabel(this.effort)
     const hint = this.effort ? label : this.row?.defaultEffort ? t("Default") + " · " + effortLabel(this.row.defaultEffort) : ""
+    const hints = items.map((item, i) => item.minVersion && version && Bun.semver.order(version, item.minVersion) < 0
+      ? "CLI ≥" + item.minVersion : i === selected ? hint : "")
     const modes = this.showModes ? this.codexModes.map(value => ({
       label: effortLabel(value), selected: value === mode, available: !!this.row?.efforts.includes(value),
     })) : []
@@ -356,7 +457,7 @@ export class ModelPicker extends Renderable {
     const extended = this.effort === "persistent"
     const available = !!this.row?.fast
     const key = JSON.stringify([p, items, rail, provider, selected, this.first, this.rows.length, this.hover, query, title, this.active,
-      this.current.model, label, hint, modes, fast, this.fast, this.dirty, this.level, t("No results")])
+      this.current.model, label, hints, modes, fast, this.fast, this.dirty, this.level, t("No results")])
     if (this.step === 2 && this.graphic.draw(this.x, this.y, this.width, this.height, key, (ctx, w, h) => {
       const left = this.rail * 9
       const top = this.header * 18
@@ -367,16 +468,23 @@ export class ModelPicker extends Renderable {
       ctx.fillRect(3, top, w - 6, 1)
       ctx.fillRect(left, top, 1, bottom - top)
       ctx.fillRect(3, bottom, w - 6, 1)
-      ctx.strokeStyle = p.muted
-      ctx.lineWidth = 1.8
-      ctx.lineCap = "round"
-      ctx.beginPath()
-      ctx.arc(19, 16, 6.5, 0, Math.PI * 2)
-      ctx.moveTo(24, 21)
-      ctx.lineTo(29, 26)
-      ctx.stroke()
-      ctx.font = popupFont("label")
-      ctx.fillStyle = search ? p.ink : p.muted
+      if (update) {
+        roundedBox(ctx, 6, 4, w - 48, top - 8, 7, p.selected)
+        ctx.fillStyle = p.accent
+        ctx.font = popupFont("title")
+        ctx.fillText("↑", 14, top / 2)
+      } else {
+        ctx.strokeStyle = p.muted
+        ctx.lineWidth = 1.8
+        ctx.lineCap = "round"
+        ctx.beginPath()
+        ctx.arc(19, 16, 6.5, 0, Math.PI * 2)
+        ctx.moveTo(24, 21)
+        ctx.lineTo(29, 26)
+        ctx.stroke()
+      }
+      ctx.font = popupFont("label", !!update)
+      ctx.fillStyle = update ? p.accent : search ? p.ink : p.muted
       ctx.fillText(fitGraphicText(ctx, title, w - 82), 38, top / 2)
       if (search) {
         let cells = 0
@@ -405,7 +513,8 @@ export class ModelPicker extends Renderable {
         if (many) logo(ctx, item.provider, left + 22, y, p.ink, p.light)
         const x = left + (many ? 43 : 14)
         let room = w - x - 46
-        if (selected === i && hint) {
+        const hint = hints[i]
+        if (hint) {
           ctx.font = popupFont("detail")
           ctx.fillStyle = p.muted
           const detail = fitGraphicText(ctx, hint, room * 0.48)
@@ -498,8 +607,8 @@ export class ModelPicker extends Renderable {
     }
     fill(buf, this.x, this.y, this.width, this.height, bg)
     if (this.header) {
-      put(1, 0, "⌕", 1, dim)
-      put(4, 0, title, this.width - 9, search ? fg : dim)
+      put(1, 0, update ? "↑" : "⌕", 1, update ? accent : dim)
+      put(4, 0, title, this.width - 9, update ? accent : search ? fg : dim)
       if (this.width >= 10) put(this.width - 3, 0, "×", 1, dim)
       if (search && this.width >= 12) this._ctx.setCursorPosition(this.x + 5 + query.cursor, this.y + 1, true)
       else this._ctx.setCursorPosition(0, 0, false)
@@ -525,7 +634,8 @@ export class ModelPicker extends Renderable {
       fill(buf, this.x + this.rail, this.y + y, this.width - this.rail, this.step, back)
       const start = this.rail + (this.width >= 12 ? 1 : 0)
       let room = this.width - start - (this.width >= 12 ? 4 : 0)
-      if (i === selected && hint && width(hint) <= room / 2) {
+      const hint = hints[i]
+      if (hint && width(hint) <= room / 2) {
         put(start + room - width(hint), y, hint, width(hint), dim, back)
         room -= width(hint) + 1
       }

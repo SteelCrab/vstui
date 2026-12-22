@@ -10,6 +10,7 @@ function executable(body: string): string {
 set -eu
 [ "$#" = 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 1
 [ "$PWD" = "$HOME" ] || exit 2
+[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || exit 3
 ${body}
 `, { mode: 0o700 })
   return path
