@@ -920,6 +920,7 @@
 	"Approval": "Approbation",
 	"Full access requires confirmation.": "L’accès complet exige une confirmation.",
 	"Model Options": "Options du modèle",
+	"Allow full access for this chat?": "Autoriser l’accès complet à ce chat ?",
 	"Allow unrestricted actions for this turn?": "Autoriser les actions sans restriction pour cette requête ?",
 	"Approve this turn? Tool prompts are blocked.": "Approuver cette requête ? Les outils demandant une autorisation seront bloqués.",
 	"Search models and agents": "Rechercher des modèles et des agents",

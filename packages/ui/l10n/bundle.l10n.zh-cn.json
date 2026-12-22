@@ -920,6 +920,7 @@
 	"Approval": "批准",
 	"Full access requires confirmation.": "完全访问权限需要确认。",
 	"Model Options": "模型选项",
+	"Allow full access for this chat?": "允许此对话使用完全访问权限吗？",
 	"Allow unrestricted actions for this turn?": "允许本次请求执行不受限制的操作吗？",
 	"Approve this turn? Tool prompts are blocked.": "批准本次请求吗？需要另行批准的工具将被阻止。",
 	"Search models and agents": "搜索模型和智能体",

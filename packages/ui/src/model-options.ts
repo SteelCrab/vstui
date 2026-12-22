@@ -157,7 +157,7 @@ export function customModel(host: MenuHost, update: (id: string) => void, provid
 }
 
 export function approvalMenu(host: MenuHost, provider: string, current: AgentOptions, update: (options: AgentOptions) => void,
-  unsafeDefault = false): void {
+  unsafeDefault = false, fullAccessApproved = false): void {
   if (!supportsAgentOptions(provider)) return
   const choices: (AgentApproval | undefined)[] = [undefined, "ask", "auto", "full"]
   pickMenu(host, unsafeDefault ? t("Full access requires confirmation.") : t("Approval"), choices.map(approval => ({
@@ -168,14 +168,18 @@ export function approvalMenu(host: MenuHost, provider: string, current: AgentOpt
       delete next.confirmed
       if (approval) next.approval = approval
       else delete next.approval
-      update(next)
+      if (approval !== "full" || fullAccessApproved) return update(next)
+      pickMenu(host, t("Allow full access for this chat?"), [
+        { label: t("Cancel"), run() {} },
+        { label: t("Full Access"), detail: provider === "codex" ? "Codex" : "Claude Code", run: () => update(next) },
+      ])
     },
   })))
 }
 
-/** Confirmation belongs to one send, never to a saved preference or a restored chat. */
+/** Only the outgoing request carries the server confirmation flag. */
 export async function confirmAgentOptions(host: MenuHost, provider: string, current: AgentOptions,
-  send: (options: AgentOptions) => Promise<void>, readOnly = false): Promise<void> {
+  send: (options: AgentOptions) => Promise<void>, readOnly = false, fullAccessApproved = false): Promise<void> {
   // OpenCode can edit files and run commands under its own default permissions.
   const openCode = provider === "opencode"
   const options: AgentOptions = supportsAgentOptions(provider) ? { ...current }
@@ -183,6 +187,7 @@ export async function confirmAgentOptions(host: MenuHost, provider: string, curr
   delete options.confirmed
   // The server runs read-only workers in a mode that cannot change anything.
   if (readOnly || (!openCode && options.approval !== "ask" && options.approval !== "full")) return send(options)
+  if (fullAccessApproved && options.approval === "full") return send({ ...options, confirmed: true })
   const full = openCode || options.approval === "full"
   const name = openCode ? "OpenCode" : provider === "codex" ? "Codex" : "Claude Code"
   const title = full ? t("Allow unrestricted actions for this turn?") : t("Approve this turn? Tool prompts are blocked.")

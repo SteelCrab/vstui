@@ -91,6 +91,7 @@ export class Chat extends AgentsModel {
   puppy?: ComposerMascot<PuppyMotion>
   planning = false
   options: AgentOptions = {}
+  fullAccessApproved = false
   voiceLabel = ""
 
   sessionId: number
@@ -149,6 +150,8 @@ export class Chat extends AgentsModel {
     this.nativeSession = undefined
     this.question = undefined
     this.queue.clear(this)
+    this.fullAccessApproved = false
+    if (this.options.approval === "full") delete this.options.approval
     this.planning = false
     this.selection.clear()
     this.customTitle = undefined
@@ -247,6 +250,7 @@ export class Conversations {
     this.custom = custom
     if (this.preferred !== provider && !this.active.accountId && !this.active.hasContent) {
       this.active.options = {}
+      this.active.fullAccessApproved = false
       this.active.providerId = provider
     }
     this.preferred = provider
@@ -312,7 +316,10 @@ export class Conversations {
   }
 
   private assignProvider(provider: string, account?: { id: string; label: string }): void {
-    if (this.active.providerId !== provider || this.active.accountId !== account?.id) this.active.options = {}
+    if (this.active.providerId !== provider || this.active.accountId !== account?.id) {
+      this.active.options = {}
+      this.active.fullAccessApproved = false
+    }
     this.active.providerId = provider
     this.active.accountId = account?.id
     this.active.accountLabel = account?.label
