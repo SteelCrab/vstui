@@ -1662,6 +1662,68 @@ describe("agents", () => {
     expect(left.entries.filter(e => e.kind === "user")).toHaveLength(18)
   })
 
+  test("full access prompts once on selection and covers queued retries until the mode changes", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root, server } = await setup(undefined, { home: true, size: wide, projectChats })
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    const calls: AgentsSendParams[] = []
+    const call = server.client.call.bind(server.client)
+    server.client.call = (async (method: string, params: never) => {
+      if (method !== "agents/send") return call(method as never, params)
+      const turn = calls.push(structuredClone(params))
+      if (turn === 2) throw new Error("agent refused this request")
+      return { turn, context: null }
+    }) as typeof server.client.call
+    const finish = (turn: number) => {
+      for (const event of [{ type: "text", text: "result" }, { type: "done", stopped: false, ok: true }]) {
+        server.client.receive(JSON.stringify({ method: "agents/event", params: { turn, event } }) + "\n")
+      }
+    }
+    await shows(t, "What would you like")
+    const select = async (label: string) => {
+      await input.typeText("/approval")
+      input.pressEnter()
+      await shows(t, "Ask for Approval")
+      const at = locate(await shows(t, label), label)
+      await t.mockMouse.click(at.x, at.y)
+    }
+    await select("Full Access")
+    await shows(t, "Allow full access for this chat?")
+    input.pressEnter()
+    await until(t, f => !f.includes("Allow full access"), "cancel by default")
+    expect(chat.options.approval).toBeUndefined()
+    await select("Full Access")
+    await shows(t, "Allow full access for this chat?")
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, () => chat.fullAccessApproved, "full access enabled")
+    expect(chat.options).toEqual({ approval: "full" })
+    await input.typeText("first")
+    input.pressEnter()
+    await until(t, () => chat.running?.turn === 1, "first confirmed request")
+    await input.typeText("second")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    finish(1)
+    const point = locate(await shows(t, "Queue paused 1"), "Queue paused 1")
+    await t.mockMouse.click(point.x, point.y)
+    await shows(t, "Resume Queue")
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, () => chat.running?.turn === 3, "retry without another prompt")
+    expect(calls.map(c => c.prompt)).toEqual(["first", "second", "second"])
+    for (const call of calls) expect(call.options).toEqual({ approval: "full", confirmed: true })
+    finish(3)
+    await until(t, () => !chat.running, "retry completed")
+    await select("Ask for Approval")
+    await until(t, () => !chat.fullAccessApproved, "full access revoked")
+    await select("Full Access")
+    await shows(t, "Allow full access for this chat?")
+    input.pressEscape()
+    expect(chat.options.approval).toBe("ask")
+  })
+
   test("answer choices hold the queue and send only a clicked label before queued work, preserving the draft", async () => {
     const userSettings = fakeAgent([
       'prompt=$(cat); echo "$prompt" >> sent',

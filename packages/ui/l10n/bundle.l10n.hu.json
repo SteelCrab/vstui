@@ -920,6 +920,7 @@
 	"Approval": "Jóváhagyás",
 	"Full access requires confirmation.": "A teljes hozzáférés megerősítést igényel.",
 	"Model Options": "Modellbeállítások",
+	"Allow full access for this chat?": "Teljes hozzáférést ad a csevegéshez?",
 	"Allow unrestricted actions for this turn?": "Engedélyezi a korlátlan műveleteket ehhez a kéréshez?",
 	"Approve this turn? Tool prompts are blocked.": "Jóváhagyja ezt a kérést? Az engedélyköteles eszközök le lesznek tiltva.",
 	"Search models and agents": "Modellek és ügynökök keresése",

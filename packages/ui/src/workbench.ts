@@ -1249,6 +1249,8 @@ export class Workbench {
     if (this.destroyed) return
     this.pauseQueues()
     for (const chat of this.sessions.chats) {
+      chat.fullAccessApproved = false
+      chat.queue.revokeSavedAccess()
       for (const message of chat.queue.items) {
         // Editor buffer IDs and one-turn permissions belong to this server.
         message.bufferId = null
@@ -4150,7 +4152,10 @@ export class Workbench {
         const unsafe = chat.providerId === "codex" ? settings?.["agents.codex.sandbox"] === "danger-full-access"
           : settings?.["agents.claude.permissionMode"] === "bypassPermissions"
         if (chat.planning) return this.flash(t("Exit plan mode first with /plan off."), false)
-        return approvalMenu(this.inlineMenu("approval"), chat.providerId, chat.options, options => { chat.options = options }, unsafe)
+        return approvalMenu(this.inlineMenu("approval"), chat.providerId, chat.options, options => {
+          chat.options = options
+          chat.fullAccessApproved = options.approval === "full"
+        }, unsafe, chat.fullAccessApproved)
       }
       case "inputSource":
         return this.changeInputSource()
@@ -4286,7 +4291,7 @@ export class Workbench {
           first.options = options
           queue.paused = false
           await this.sendNextQueued()
-        }, readOnlyTeam(first.prompt))
+        }, readOnlyTeam(first.prompt), chat.fullAccessApproved)
       } else queue.paused = true
     }, { header: true, holdQueue: chat })
   }
@@ -4388,7 +4393,7 @@ export class Workbench {
         chat.images.clear()
         chat.files.clear()
       }
-    }, !!plan && !plan.synthesize)
+    }, !!plan && !plan.synthesize, chat.fullAccessApproved)
   }
 
   private async startRequest(chat: Chat, request: ChatRequest, slot?: IconSlot | "theme" | "compact"): Promise<void> {

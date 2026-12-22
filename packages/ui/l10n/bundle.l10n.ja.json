@@ -920,6 +920,7 @@
 	"Approval": "承認",
 	"Full access requires confirmation.": "フルアクセスには確認が必要です。",
 	"Model Options": "モデルのオプション",
+	"Allow full access for this chat?": "このチャットでフルアクセスを許可しますか？",
 	"Allow unrestricted actions for this turn?": "今回のリクエストに限り、制限のない操作を許可しますか？",
 	"Approve this turn? Tool prompts are blocked.": "今回のリクエストを承認しますか？別途承認が必要なツールはブロックされます。",
 	"Search models and agents": "モデルとエージェントを検索",

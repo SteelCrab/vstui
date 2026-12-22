@@ -920,6 +920,7 @@
 	"Approval": "Schválení",
 	"Full access requires confirmation.": "Plný přístup vyžaduje potvrzení.",
 	"Model Options": "Možnosti modelu",
+	"Allow full access for this chat?": "Povolit plný přístup v tomto chatu?",
 	"Allow unrestricted actions for this turn?": "Povolit pro tento požadavek neomezené akce?",
 	"Approve this turn? Tool prompts are blocked.": "Schválit tento požadavek? Nástroje vyžadující schválení se zablokují.",
 	"Search models and agents": "Hledat modely a agenty",

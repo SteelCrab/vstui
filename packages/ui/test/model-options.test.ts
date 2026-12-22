@@ -160,11 +160,18 @@ test("Claude and custom agents advertise only supported controls", () => {
   expect(modelChoices("custom")).toEqual([])
 })
 
-test("a selected approval mode never stores a previous confirmation", async () => {
+test("full access needs explicit chat approval and keeps confirmation out of saved options", async () => {
   const menu = new Menu()
   approvalMenu(menu, "claude", { model: "sonnet", confirmed: true }, menu.change, true)
   expect(menu.title).toBe("Full access requires confirmation.")
   expect(menu.labels).toEqual(["Default", "Ask for Approval", "Approve for Me", "Full Access"])
+  await menu.click("Full Access")
+  expect(menu.title).toBe("Allow full access for this chat?")
+  expect(menu.labels).toEqual(["Cancel", "Full Access"])
+  await menu.accept(0)
+  expect(menu.updates).toHaveLength(0)
+  approvalMenu(menu, "claude", { model: "sonnet" }, menu.change)
+  await menu.click("Full Access")
   await menu.click("Full Access")
   expect(menu.updates.at(-1)).toEqual({ model: "sonnet", approval: "full" })
   expect(menu.sends).toHaveLength(0)
@@ -195,4 +202,20 @@ test("defaults and automatic review never forward the confirmation flag", async 
   await confirmAgentOptions(menu, "claude", { approval: "auto", confirmed: true }, menu.send)
   await confirmAgentOptions(menu, "codex", {}, menu.send)
   expect(menu.sends).toEqual([{}, { approval: "auto" }, {}])
+})
+
+test("chat approval only confirms explicit full access requests for supported providers", async () => {
+  for (const provider of ["codex", "claude"]) {
+    const menu = new Menu()
+    const current = { approval: "full" } as const
+    for (let i = 0; i < 2; i++) await confirmAgentOptions(menu, provider, current, menu.send, false, true)
+    expect(menu.items).toHaveLength(0)
+    expect(menu.sends).toEqual([{ approval: "full", confirmed: true }, { approval: "full", confirmed: true }])
+    expect(current).toEqual({ approval: "full" })
+    await confirmAgentOptions(menu, provider, { approval: "ask" }, menu.send, false, true)
+    expect(menu.labels).toEqual(["Cancel", "Send"])
+    await confirmAgentOptions(menu, "opencode", current, menu.send, false, true)
+    expect(menu.title).toBe("Allow unrestricted actions for this turn?")
+    expect(menu.sends).toHaveLength(2)
+  }
 })

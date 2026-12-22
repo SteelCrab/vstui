@@ -56,3 +56,28 @@ test("a full queue keeps the overflow draft and permits in-place edits and cance
   expect(chat.queue.next).toMatchObject({ prompt: "revised", order: 0 })
   expect(chat.input.text).toBe("overflow")
 })
+
+test("editing queued permissions preserves the draft grant only for the current chat session", () => {
+  const sessions = new Conversations()
+  const chat = sessions.active
+  chat.input.set("later")
+  submit(chat, 1)
+  const queued = chat.queue.items[0]!
+  chat.options = { approval: "full" }
+  chat.fullAccessApproved = true
+  chat.queue.beginEdit(chat, queued)
+  chat.fullAccessApproved = false
+  chat.queue.cancelEdit(chat)
+  expect(chat.fullAccessApproved).toBe(true)
+  chat.queue.beginEdit(chat, queued)
+  chat.queue.revokeSavedAccess()
+  chat.queue.cancelEdit(chat)
+  expect(chat.fullAccessApproved).toBe(false)
+  chat.fullAccessApproved = true
+  chat.clear()
+  expect(chat.fullAccessApproved).toBe(false)
+  expect(chat.options.approval).toBeUndefined()
+  chat.fullAccessApproved = true
+  sessions.switchProvider("codex")
+  expect(chat.fullAccessApproved).toBe(false)
+})

@@ -25,7 +25,7 @@ export function previewMessage(message: QueuedMessage): string {
 /** Only unsent messages. A queued turn does not enter the transcript until the server accepts it. */
 export class ChatQueue {
   private readonly pending: QueuedMessage[] = []
-  private edit?: { item: QueuedMessage; saved: Draft; planning: boolean }
+  private edit?: { item: QueuedMessage; saved: Draft; planning: boolean; fullAccessApproved: boolean }
   paused = false
 
   get items(): readonly QueuedMessage[] { return this.pending }
@@ -60,7 +60,10 @@ export class ChatQueue {
 
   beginEdit(chat: Chat, item: QueuedMessage): void {
     if (this.edit || !this.pending.includes(item)) return
-    this.edit = { item, planning: chat.planning, saved: { prompt: chat.input.text, files: chat.files, images: chat.images, options: chat.options } }
+    this.edit = {
+      item, planning: chat.planning, fullAccessApproved: chat.fullAccessApproved,
+      saved: { prompt: chat.input.text, files: chat.files, images: chat.images, options: chat.options },
+    }
     chat.input.set(item.prompt)
     chat.files = item.files.copy()
     chat.images = item.images.copy()
@@ -74,11 +77,16 @@ export class ChatQueue {
     if (!this.edit) return
     const { saved } = this.edit
     chat.planning = this.edit.planning
+    chat.fullAccessApproved = this.edit.fullAccessApproved
     this.edit = undefined
     chat.input.set(saved.prompt)
     chat.files = saved.files
     chat.images = saved.images
     chat.options = saved.options
+  }
+
+  revokeSavedAccess(): void {
+    if (this.edit) this.edit.fullAccessApproved = false
   }
 
   remove(item: QueuedMessage): void {

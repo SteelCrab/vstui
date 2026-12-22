@@ -920,6 +920,7 @@
 	"Approval": "Onay",
 	"Full access requires confirmation.": "Tam erişim için onay gerekir.",
 	"Model Options": "Model Seçenekleri",
+	"Allow full access for this chat?": "Bu sohbete tam erişim verilsin mi?",
 	"Allow unrestricted actions for this turn?": "Bu istek için sınırsız işlemlere izin verilsin mi?",
 	"Approve this turn? Tool prompts are blocked.": "Bu istek onaylansın mı? İzin isteyen araçlar engellenir.",
 	"Search models and agents": "Modelleri ve ajanları ara",
