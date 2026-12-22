@@ -62,6 +62,7 @@ import { approvalMenu, confirmAgentOptions, customModel, modelChoices, savedAgen
 import { ComposerMenu } from "./composer-menu"
 import { ModelPicker } from "./model-picker"
 import { ChatHistory, savedSession } from "./chat-history"
+import { readPullRequest, reportedPullRequest, type ReadPullRequest } from "./pull-request"
 import { nextQueuedChat, previewMessage, type ChatRequest, type QueuedMessage } from "./chat-queue"
 import { isChatTitle } from "./chat-title"
 import { ChatLayout } from "./chat-layout"
@@ -184,6 +185,7 @@ export type { Clipboard } from "./workspace-clipboard"
 export type WorkbenchOptions = {
   onQuit: () => void
   updates?: { setAutomatic(enabled: boolean): void; runNow(): void }
+  readPullRequest?: ReadPullRequest
   projectChats?: Map<string, Conversations>
   maxConcurrentChats?: number
   agentResume?: boolean
@@ -1266,6 +1268,7 @@ export class Workbench {
       this.flash(errorText(error), true)
     }
     for (const chat of this.sessions.chats) {
+      chat.pullRequest.stop()
       if (chat.terminal) delete chat.terminal.id
       chat.shells.list.length = 0
       chat.shells.active = 0
@@ -4459,6 +4462,15 @@ export class Workbench {
     this.agentsTimer = null
   }
 
+  private trackPullRequest(chat: Chat): void {
+    if (this.remote || !this.trust.trusted) return
+    const pr = reportedPullRequest(chat.entries)
+    if (!pr) return
+    chat.pullRequest.watch(pr, this.root, this.options.readPullRequest ?? readPullRequest,
+      () => this.trust.trusted && this.sessions.active === chat,
+      () => { if (!this.destroyed) this.renderer.requestRender() })
+  }
+
   private async onAgentEvent(params: AgentsEventParams): Promise<void> {
     if (this.remote && params.event.type === "error") {
       params = { ...params, event: { type: "error", message: `[SSH: ${this.remote.host}] ${params.event.message}` } }
@@ -4476,6 +4488,7 @@ export class Workbench {
     if (this.team) {
       const team = this.team
       if (await team.event(params)) {
+        if (team.completedWithoutCoordinator) this.trackPullRequest(team.chat)
         this.team = undefined
         if (!this.sessions.running) {
           this.stopAgentsTimer()
@@ -4556,6 +4569,7 @@ export class Workbench {
         if (request?.turn !== params.turn && compact?.turn !== params.turn) {
           chat.nativeSession = savedSession(params.session, chat.providerId, chat.accountId)
           chat.question = finishQuestion(chat.entries)
+          this.trackPullRequest(chat)
         }
       } else if (chat.queue.count) chat.queue.paused = true
       await this.sendNextQueued()
