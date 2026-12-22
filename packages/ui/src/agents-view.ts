@@ -121,7 +121,7 @@ export class AgentsModel {
   showTools = false
   contextUsage?: { used: number; limit?: number; turnOnly?: boolean }
   /** The turn that runs and when it started, in ms. */
-  running: { turn: number; since: number } | null = null
+  running: { turn: number; since: number; previousProfile?: { providerId: string; accountId?: string } } | null = null
   /** The agent's name, for the hint. */
   provider = "Claude Code"
   /** The first transcript line shown; null follows the bottom. */

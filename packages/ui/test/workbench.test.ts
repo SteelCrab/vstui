@@ -1471,6 +1471,58 @@ describe("agents", () => {
     expect(ordinary.split("/quit")).toHaveLength(2)
   })
 
+  test("switching models across providers while running keeps the queued model and starts a fresh CLI session", async () => {
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, config, root, server } = await setup(undefined, { home: true, size: wide, projectChats })
+    const accounts = new ProviderAccounts(join(config, "settings.json"))
+    const account = accounts.add("codex", "Studio")
+    accounts.select("codex", account.id)
+    const models = [{ slug: "gpt-next", visibility: "list", context_window: 272000 }]
+    writeFileSync(join(accounts.directory(account.id), "models_cache.json"), JSON.stringify({ models }))
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    const calls: AgentsSendParams[] = []
+    const call = server.client.call.bind(server.client)
+    server.client.call = (async (method: string, params: never) => {
+      if (method !== "agents/send") return call(method as never, params)
+      return { turn: calls.push(structuredClone(params)), context: null }
+    }) as typeof server.client.call
+    const emit = (turn: number, event: object) => {
+      server.client.receive(JSON.stringify({ method: "agents/event", params: { turn, event } }) + "\n")
+    }
+    const done = { type: "done", ok: true, stopped: false }
+    await shows(t, "What would you like")
+    await input.typeText("private question")
+    input.pressEnter()
+    await until(t, () => chat.running?.turn === 1, "Claude running")
+    await input.typeText("next request")
+    const point = locate(await shows(t, "Claude Code  ▾"), "Claude Code  ▾")
+    await t.mockMouse.click(point.x, point.y)
+    await shows(t, "Search models and agents")
+    await input.typeText("gpt-next")
+    await shows(t, "gpt-next")
+    input.pressEnter()
+    await shows(t, "gpt-next  ▾")
+    expect(chat.running?.turn).toBe(1)
+    expect(chat.input.text).toBe("next request")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    expect(calls).toHaveLength(1)
+    emit(1, { type: "usage", used: 300 })
+    emit(1, { type: "text", text: "Private reply?\n1. Yes\n2. No" })
+    emit(1, done)
+    await until(t, () => chat.running?.turn === 2, "Codex running")
+    expect(calls[1]).toMatchObject({ provider: "codex", accountId: account.id, options: { model: "gpt-next" } })
+    expect(calls[1]?.prompt).toEndWith("next request")
+    expect(calls[1]?.prompt).toContain("Private reply?")
+    expect(calls[1]?.chatId).not.toBe(calls[0]?.chatId)
+    expect(calls[1]?.resume).toBeUndefined()
+    expect(chat.entries[1]).toMatchObject({ kind: "agent", text: "Private reply?\n1. Yes\n2. No" })
+    expect(chat.contextUsage).toBeUndefined()
+    emit(2, done)
+    await until(t, () => !chat.running, "Codex finished")
+  })
+
   test("changing models keeps one chat and resumes only within the selected provider and account", async () => {
     const bin = tempDir("vstui-model-switch-")
     const fake = (name: string, events: unknown[]) => {

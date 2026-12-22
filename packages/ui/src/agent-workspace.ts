@@ -301,8 +301,10 @@ export class Conversations {
   switchProvider(provider: string, account?: { id: string; label: string }): void {
     const chat = this.active
     if (chat.providerId === provider && chat.accountId === account?.id) return
-    if (chat.running) throw new Error(t("Wait for the agent to finish."))
+    if (chat.running && chat.providerId === provider) throw new Error(t("Wait for the agent to finish."))
     if (chat.queue.count) throw new Error(t("Finish or remove queued messages first."))
+    // Further model selections must keep the original turn's account.
+    if (chat.running) chat.running.previousProfile ??= { providerId: chat.providerId, accountId: chat.accountId }
     chat.question = undefined
     chat.sessionId = this.nextId++
     chat.contextUsage = undefined
