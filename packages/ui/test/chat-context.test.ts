@@ -127,9 +127,14 @@ test("changing profiles keeps drafts and gives every new CLI session the recent 
   chat.begin(1, "next", null, 0)
   chatContext(chat).sent()
   expect(chatContext(chat).prompt("again")).toBe("again")
-  expect(() => sessions.switchProvider("codex", first)).toThrow("Wait for the agent to finish.")
-  expect(chat.providerId).toBe("claude")
-  expect(chat.accountId).toBeUndefined()
+  sessions.switchProvider("codex", first)
+  expect(chat.running?.previousProfile).toEqual({ providerId: "claude", accountId: undefined })
+  expect(chat.providerId).toBe("codex")
+  expect(chat.accountId).toBe(first.id)
+  expect(() => sessions.switchProvider("codex", second)).toThrow("Wait for the agent to finish.")
+  sessions.switchProvider("claude")
+  expect(chat.running?.previousProfile?.providerId).toBe("claude")
+  expect(chat.nativeSession).toBeUndefined()
 })
 
 test("very long restored text remains bounded and preserves its newest Unicode and escaped characters", () => {

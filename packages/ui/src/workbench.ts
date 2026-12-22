@@ -1220,7 +1220,6 @@ export class Workbench {
       this.input(async () => {
         this.closeComposerMenu()
         const apply = (next: AgentOptions) => {
-          if (this.agentsModel.running && provider !== this.agentsModel.providerId) return this.flash(t("Wait for the agent to finish."), false)
           this.selectChatProvider(provider, next)
           this.focus = "chat"
         }
@@ -3444,6 +3443,9 @@ export class Workbench {
     const switched = provider !== chat.providerId
     if (chat.planning && !supportsAgentOptions(provider)) throw new Error(t("Exit plan mode first with /plan off."))
     if (switched) {
+      if (chat.running && (this.team?.chat === chat || this.compacting?.turn === chat.running.turn)) {
+        throw new Error(t("Wait for the agent to finish."))
+      }
       const account = provider === "codex" || provider === "claude" ? this.accounts?.active(provider) : undefined
       this.sessions.switchProvider(provider, account)
     }
@@ -4479,8 +4481,9 @@ export class Workbench {
       const chat = this.team
         ? this.team.chat.latestGroup?.jobs.some(job => job.turn === params.turn && !job.done) ? this.team.chat : undefined
         : this.sessions.chats.find(candidate => candidate.running?.turn === params.turn)
-      if (this.usageReader && !this.remote && chat?.providerId === "claude") {
-        this.claudeUsage.observe(chat.accountId, params.event)
+      const profile = chat?.running?.previousProfile ?? chat
+      if (this.usageReader && !this.remote && profile?.providerId === "claude") {
+        this.claudeUsage.observe(profile.accountId, params.event)
         this.refreshUsage()
       }
       return
@@ -4503,6 +4506,8 @@ export class Workbench {
     }
     const chat = this.sessions.chats.find((candidate) => candidate.running?.turn === params.turn)
     if (!chat) return
+    const switched = !!chat.running?.previousProfile
+    if (switched && params.event.type === "usage") return
     if (params.event.type === "error") this.interrupted.add(chat)
     const compact = this.compacting
     if (compact?.turn === params.turn) {
@@ -4566,7 +4571,8 @@ export class Workbench {
       this.refreshUsage()
       const event = params.event
       if (event.type === "done" && event.ok && !event.stopped && !this.interrupted.has(chat)) {
-        if (request?.turn !== params.turn && compact?.turn !== params.turn) {
+        if (switched) restoreChatContext(chat)
+        else if (request?.turn !== params.turn && compact?.turn !== params.turn) {
           chat.nativeSession = savedSession(params.session, chat.providerId, chat.accountId)
           chat.question = finishQuestion(chat.entries)
           this.trackPullRequest(chat)
