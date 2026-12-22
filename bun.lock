@@ -7,11 +7,11 @@
     },
     "packages/protocol": {
       "name": "@vstui/protocol",
-      "version": "0.1.4",
+      "version": "0.1.5",
     },
     "packages/ui": {
       "name": "@vstui/ui",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "bin": {
         "vstui": "src/main.ts",
       },
