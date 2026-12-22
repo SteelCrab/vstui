@@ -663,7 +663,8 @@ fn validate_chat_option(field: &str, value: &Value) -> Result<(), String> {
         "userAlign" => choice(&["left", "right"]),
         "welcomePosition" => choice(&["center", "bottom"]),
         "showBadge" | "showBranch" | "showProject" | "showMascot" | "animateMascot" | "showGames" | "showQuickActions" | "showAgentName"
-        | "showPlaceholder" | "showProvider" | "showContext" | "showSendButton" | "userBubble" | "groupChatsByProject" | "showMachines" => match value {
+        | "showPlaceholder" | "showProvider" | "showContext" | "showSendButton" | "userBubble" | "groupChatsByProject" | "showMachines"
+        | "showSnow" | "showWinterScene" => match value {
             Value::Bool(_) => Ok(()),
             _ => Err("expected true or false".into()),
         },
@@ -1428,7 +1429,8 @@ mod tests {
             "showProject": false, "groupChatsByProject": false, "showBadge": true, "showBranch": false,
             "showMascot": false, "animateMascot": true, "showGames": true, "showQuickActions": true,
             "showAgentName": true, "showPlaceholder": false, "showProvider": true, "showMachines": false,
-            "showContext": true, "showSendButton": false, "userBubble": false
+            "showContext": true, "showSendButton": false, "userBubble": false,
+            "showSnow": true, "showWinterScene": false
         });
         std::fs::write(&path, serde_json::json!({"workbench.chatAppearance": layout}).to_string())?;
         let user = read_layer(SettingsScope::User, &path);
@@ -1462,6 +1464,8 @@ mod tests {
             ("showProject", "false", "expected true or false"),
             ("animateMascot", "on", "expected true or false"),
             ("showGames", "on", "expected true or false"),
+            ("showSnow", "on", "expected true or false"),
+            ("showWinterScene", "on", "expected true or false"),
             ("groupChatsByProject", "false", "expected true or false"),
             ("showMachines", "on", "expected true or false"),
             ("userBubble", "on", "expected true or false"),

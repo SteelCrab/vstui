@@ -13,13 +13,29 @@ export type ThemeSwatch = {
   border: string
   glass?: string
   games?: boolean
+  winter?: boolean
 }
+
+// A: accent, G: secondary color.
+const tree = [
+  "    A    ",
+  "   AAA   ",
+  "    G    ",
+  "   GGG   ",
+  "  GGAGG  ",
+  "   GGG   ",
+  "  GAGGG  ",
+  " GGGGAGG ",
+  "GGAGGGGGG",
+  "    A    ",
+]
 
 export function themeSwatch(preset: ReturnType<typeof themePresets>[number]): ThemeSwatch {
   const c = preset.colors
   return {
     style: preset.appearance.iconStyle,
     games: preset.appearance.showGames,
+    winter: preset.appearance.showWinterScene,
     colors: [c["vstui.chat.background"], c["vstui.chat.userBackground"], c["vstui.accent"], c["vstui.chat.tool"]],
     border: c["vstui.border"],
     glass: c["vstui.glass"],
@@ -30,6 +46,7 @@ export function activeSwatch({ workspace: p, colors, appearance }: LoadedTheme, 
   return {
     style,
     games: appearance.showGames,
+    winter: appearance.showWinterScene,
     colors: [p["chat.background"] ?? colors.bg, p["chat.userBackground"] ?? colors.treeSelected, accent, p["chat.tool"] ?? colors.dim],
     border: p.border ?? colors.border,
     glass: p.glass,
@@ -61,6 +78,24 @@ function preview({ style, colors: [bg, , ink] }: ThemeSwatch): Canvas | undefine
   return icon
 }
 
+/** Pixel art in the middle of the icon tile, with a dot of room on each side. */
+function paintDots(
+  ctx: SKRSContext2D, art: readonly string[], x: number, cy: number, size: number, ink: (key: string) => string | undefined,
+): void {
+  const columns = art[0]!.length
+  const pixel = size / (Math.max(columns, art.length) + 2)
+  const left = x + (size - columns * pixel) / 2
+  const top = cy - art.length * pixel / 2
+  art.forEach((line, row) => {
+    for (let col = 0; col < line.length; col++) {
+      const paint = ink(line[col]!)
+      if (!paint) continue
+      ctx.fillStyle = paint
+      ctx.fillRect(left + col * pixel, top + row * pixel, pixel, pixel)
+    }
+  })
+}
+
 /** Paint inside the supplied row without consulting the active theme. */
 export function drawThemeSwatch(ctx: SKRSContext2D, swatch: ThemeSwatch, x: number, y: number, width: number, height: number): void {
   if (width < 48 || height < 8) return
@@ -87,17 +122,12 @@ export function drawThemeSwatch(ctx: SKRSContext2D, swatch: ThemeSwatch, x: numb
     ctx.fill()
     surfaceBox(ctx, start + size * 0.2, top + size * 0.2, side, side, 5, swatch.colors[1] + "be", swatch.glass)
   } else if (swatch.games) {
-    const pixel = size / 17
-    const left = x + 1 + pixel
-    const top = cy - controller.length * pixel / 2
-    controller.forEach((line, row) => {
-      for (let col = 0; col < line.length; col++) {
-        const ink = line[col]
-        if (ink === " " || ink === "N") continue
-        ctx.fillStyle = ink === "Y" || ink === "R" ? swatch.colors[3] : swatch.colors[2]
-        ctx.fillRect(left + col * pixel, top + row * pixel, pixel, pixel)
-      }
+    paintDots(ctx, controller, x + 1, cy, size, key => {
+      if (key === " " || key === "N") return
+      return key === "Y" || key === "R" ? swatch.colors[3] : swatch.colors[2]
     })
+  } else if (swatch.winter) {
+    paintDots(ctx, tree, x + 1, cy, size, key => key === "A" ? swatch.colors[2] : key === "G" ? swatch.colors[3] : undefined)
   } else {
     const icon = preview(swatch)
     const edge = size * 0.82
