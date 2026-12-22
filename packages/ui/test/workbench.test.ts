@@ -1848,6 +1848,33 @@ describe("agents", () => {
     expect(readFileSync(join(root, "sent"), "utf8").trim()).toBe("start")
   })
 
+  test("send now stops the current turn and sends the selected message before the rest", async () => {
+    const userSettings = fakeAgent('prompt=$(cat); echo "$prompt" >> sent; if [ "$prompt" = first ]; then while true; do sleep 0.03; done; fi; echo answer')
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    for (const prompt of ["first", "second", "urgent"]) {
+      await input.typeText(prompt)
+      input.pressEnter()
+    }
+    await until(t, () => existsSync(join(root, "sent")) && chat.queue.count === 2, "two queued turns")
+    await input.typeText("draft")
+    const at = locate(await shows(t, "Queue 2"), "Queue 2")
+    await t.mockMouse.click(at.x, at.y)
+    await shows(t, "Message Queue")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Stop and Send Now")
+    input.pressArrow("down")
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, () => !chat.running && !chat.queue.count, "priority turn and remaining queue")
+    expect(readFileSync(join(root, "sent"), "utf8").trim().split("\n")).toEqual(["first", "urgent", "second"])
+    expect(chat.input.text).toBe("draft")
+  })
+
   test("message queue holds a menu selection, edits in place, removes one turn and preserves a separate draft", async () => {
     const userSettings = fakeAgent("cat >> sent; echo >> sent; while [ ! -f release ]; do sleep 0.03; done; echo answer")
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
@@ -2099,6 +2126,19 @@ describe("agents", () => {
     expect(chat.running).toBeNull()
     expect(chat.queue.items.map(item => item.prompt)).toEqual(["later", "another"])
     expect(readFileSync(join(root, "sent"), "utf8").trim()).toBe("fail")
+    const at = locate(await shows(t, "Queue paused 2"), "Queue paused 2")
+    await t.mockMouse.click(at.x, at.y)
+    await shows(t, "Resume Queue")
+    input.pressArrow("down")
+    input.pressEnter()
+    await shows(t, "Send Now")
+    input.pressArrow("down")
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, () => !chat.running && chat.queue.count === 1, "send one message from the paused queue")
+    expect(chat.queue.paused).toBe(true)
+    expect(chat.queue.items[0]?.prompt).toBe("later")
+    expect(readFileSync(join(root, "sent"), "utf8").trim()).toMatch(/^fail\s*another$/)
   })
 
   test("a rejected request retains the full multiline draft and the next accepted turn sends it just once with attachments", async () => {
