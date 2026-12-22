@@ -1566,6 +1566,36 @@ describe("agents", () => {
     expect(readFileSync(join(root, "last-options"), "utf8")).not.toContain("--resume")
   })
 
+  test("composer changes effort during a running turn for the next queued message", async () => {
+    const cli = join(tempDir("vstui-running-effort-"), "claude")
+    writeFileSync(cli, "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\ncat >/dev/null\nwhile [ ! -f release ]; do sleep 0.03; done\n", { mode: 0o755 })
+    const userSettings = JSON.stringify({ "agents.claude.path": cli })
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const chat = projectChats.get(root)!.active
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    await input.typeText("first")
+    input.pressEnter()
+    await shows(t, "Working…")
+    const at = locate(await shows(t, "Claude Code  ▾"), "Claude Code  ▾")
+    await t.mockMouse.click(at.x, at.y)
+    await shows(t, "Claude Opus")
+    input.pressArrow("down")
+    input.pressArrow("right")
+    input.pressEnter()
+    await until(t, () => !!chat.options.effort, "effort selected while running")
+    await input.typeText("next")
+    input.pressEnter()
+    await shows(t, "Queue 1")
+    expect(chat.options.model).toBeTruthy()
+    expect(chat.queue.next?.options.model).toBe(chat.options.model)
+    expect(chat.queue.next?.options.effort).toBe(chat.options.effort)
+    expect(chat.running?.turn).toBe(1)
+    writeFileSync(join(root, "release"), "")
+    await until(t, () => !chat.running && !chat.queue.count, "queued turn finished")
+  })
+
   test("composer model and permission controls change only the accepted turn and preserve a cancelled draft", async () => {
     const cli = join(tempDir("vstui-options-"), "claude")
     const answer = JSON.stringify({ type: "assistant", message: { id: "msg-1", content: [{ type: "text", text: "options-applied" }] } })
