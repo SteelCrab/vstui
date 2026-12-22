@@ -1218,7 +1218,7 @@ export class Workbench {
       this.input(async () => {
         this.closeComposerMenu()
         const apply = (next: AgentOptions) => {
-          if (this.agentsModel.running) return this.flash(t("Wait for the agent to finish."), false)
+          if (this.agentsModel.running && provider !== this.agentsModel.providerId) return this.flash(t("Wait for the agent to finish."), false)
           this.selectChatProvider(provider, next)
           this.focus = "chat"
         }
@@ -3447,7 +3447,7 @@ export class Workbench {
     if (!changed) return
     chat.contextUsage = undefined
     const text = previous + " → " + label()
-    if (chat.entries.length) chat.entries.push({ kind: "note", text })
+    if (chat.entries.length && !chat.running) chat.entries.push({ kind: "note", text })
     else this.flash(text, false)
   }
 
