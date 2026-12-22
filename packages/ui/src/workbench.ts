@@ -390,6 +390,7 @@ export class Workbench {
   private usageReader: ModelUsageReader | null = null
   private team?: AgentTeam
   private reviewingQueue?: Chat
+  private readonly sendAfterStop = new WeakMap<Chat, QueuedMessage>()
   private readonly interrupted = new WeakSet<Chat>()
   private compacting?: { turn: number; text: string; failed: boolean }
   private generating: { turn: number; slot: IconSlot | "theme"; text: string } | null = null
@@ -4214,6 +4215,7 @@ export class Workbench {
   private async stopAgentGroup(): Promise<void> {
     const chat = this.agentsModel
     if (!chat.running) return
+    this.sendAfterStop.delete(chat)
     this.interrupted.add(chat)
     if (chat.queue.count) chat.queue.paused = true
     if (!this.team && this.sessions.maxConcurrentChats > 1) {
@@ -4225,7 +4227,10 @@ export class Workbench {
   }
 
   private pauseQueues(): void {
-    for (const chat of this.sessions.chats) if (chat.queue.count) chat.queue.paused = true
+    for (const chat of this.sessions.chats) {
+      this.sendAfterStop.delete(chat)
+      if (chat.queue.count) chat.queue.paused = true
+    }
   }
 
   private messageHistory(chat: Chat): void {
@@ -4270,7 +4275,7 @@ export class Workbench {
   private async messageQueue(chat: Chat, selected?: QueuedMessage): Promise<void> {
     const queue = chat.queue
     if (!queue.count) return this.flash(t("The message queue is empty."), false)
-    if (chat.voiceLabel) return this.flash(t("Wait for the agent to finish."), false)
+    if (chat.voiceLabel || this.sendAfterStop.has(chat)) return this.flash(t("Wait for the agent to finish."), false)
     if (queue.editing) {
       queue.cancelEdit(chat)
       return this.sendNextQueued()
@@ -4280,14 +4285,21 @@ export class Workbench {
     // Pause must never turn into a Resume between rendering and pressing Enter.
     const resume = queue.paused
     const actions = selected
-      ? [choice("0", t("Edit")), choice("1", t("Remove"))]
+      ? [choice("0", t("Edit")), choice("1", t("Remove")), choice("2", chat.running ? t("Stop and Send Now") : t("Send Now"))]
       : [...messages.map((item, i) => choice(String(i), (i + 1) + ". " + previewMessage(item), item.options.model ?? chat.provider)),
         choice(String(messages.length), resume ? t("Resume Queue") : t("Pause"))]
     const title = selected ? previewMessage(selected) : resume ? t("Queue paused") : t("Message Queue")
     this.showPick(title, actions, async i => {
       if (selected) {
         if (i === 0) queue.beginEdit(chat, selected)
-        else queue.remove(selected)
+        else if (i === 1) queue.remove(selected)
+        else if (i === 2) {
+          if (selected.options.confirmed) return this.sendQueuedNow(chat, selected)
+          return confirmAgentOptions(this.menuHost, selected.provider, selected.options, async options => {
+            selected.options = options
+            await this.sendQueuedNow(chat, selected)
+          }, readOnlyTeam(selected.prompt), chat.fullAccessApproved)
+        }
       } else if (messages[i]) {
         return this.messageQueue(chat, messages[i])
       } else if (resume) {
@@ -4299,6 +4311,34 @@ export class Workbench {
         }, readOnlyTeam(first.prompt), chat.fullAccessApproved)
       } else queue.paused = true
     }, { header: true, holdQueue: chat })
+  }
+
+  private async sendQueuedNow(chat: Chat, message: QueuedMessage): Promise<void> {
+    if (this.destroyed || this.remoteModel.offline || !chat.queue.items.includes(message)) return
+    if (chat.question || this.team || (!chat.running && this.sessions.busy(chat)) ||
+        (teamPlan(message.prompt) && this.sessions.chats.some(other => other !== chat && other.running))) {
+      return this.flash(t("Wait for the agent to finish."), false)
+    }
+    if (!chat.running) return this.dispatchQueued(chat, message)
+    // Wait for the old turn's final event before starting the selected one.
+    this.sendAfterStop.set(chat, message)
+    try {
+      await this.rpc.call("agents/stopTurn", { turn: chat.running.turn })
+    } catch (error) {
+      this.sendAfterStop.delete(chat)
+      throw error
+    }
+  }
+
+  private async dispatchQueued(chat: Chat, message: QueuedMessage): Promise<void> {
+    try {
+      await this.startRequest(chat, message)
+      chat.queue.remove(message)
+    } catch (error) {
+      delete message.options.confirmed
+      chat.queue.paused = true
+      this.flash(t("Queue paused") + " · " + errorText(error), true)
+    }
   }
 
   private releaseQueueReview(): void {
@@ -4320,15 +4360,8 @@ export class Workbench {
         this.flash(t("Queue paused") + " · " + t("Approval"), false)
         continue
       }
-      try {
-        if (this.sessions.running && teamPlan(message.prompt)) return
-        await this.startRequest(chat, message)
-        chat.queue.remove(message)
-      } catch (error) {
-        delete message.options.confirmed
-        chat.queue.paused = true
-        this.flash(t("Queue paused") + " · " + errorText(error), true)
-      }
+      if (this.sessions.running && teamPlan(message.prompt)) return
+      await this.dispatchQueued(chat, message)
     }
   }
 
@@ -4577,7 +4610,12 @@ export class Workbench {
           chat.question = finishQuestion(chat.entries)
           this.trackPullRequest(chat)
         }
-      } else if (chat.queue.count) chat.queue.paused = true
+      } else if (chat.queue.count && !this.sendAfterStop.has(chat)) chat.queue.paused = true
+      const selected = this.sendAfterStop.get(chat)
+      if (selected) {
+        this.sendAfterStop.delete(chat)
+        await this.sendQueuedNow(chat, selected)
+      }
       await this.sendNextQueued()
     }
   }
