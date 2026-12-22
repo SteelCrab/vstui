@@ -269,6 +269,7 @@ export class Conversations {
           oldest.terminal?.id !== undefined || oldest.shells.current() || this.members(oldest).length > 1 || this.terminalPanes(oldest).length) {
         throw new Error(t("Finish the oldest chat before starting another."))
       }
+      oldest.pullRequest.stop()
       this.chats.pop()
     }
     const agent = new Chat(this.nextId++, provider)
@@ -387,6 +388,7 @@ export class Conversations {
         chat.tab.selectedId = chat.layoutId
       }
     }
+    for (const chat of this.chats) if (!restored.includes(chat)) chat.pullRequest.stop()
     this.chats.splice(0, this.chats.length, ...restored)
     this.active = selected
   }
@@ -394,6 +396,7 @@ export class Conversations {
   close(chat: Chat): boolean {
     const index = this.chats.indexOf(chat)
     if (index < 0 || chat.running) return false
+    chat.pullRequest.stop()
     if (this.chats.length === 1) {
       const blank = new Chat(this.nextId++, chat.providerId)
       blank.accountId = chat.accountId

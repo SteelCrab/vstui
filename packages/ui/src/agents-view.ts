@@ -3,6 +3,7 @@
 
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { AgentEvent } from "@vstui/protocol"
+import { PullRequestStatus } from "./pull-request"
 import { chatMarkdown } from "./chat-markdown"
 import { fill, fit, text, width, wrap } from "./draw"
 import type { KeyInput } from "./keymap"
@@ -118,6 +119,7 @@ type TranscriptOptions = { showAgentName: boolean; showContext: boolean; workspa
 export class AgentsModel {
   readonly input = new LineInput()
   entries: AgentEntry[] = []
+  readonly pullRequest = new PullRequestStatus()
   showTools = false
   contextUsage?: { used: number; limit?: number; turnOnly?: boolean }
   /** The turn that runs and when it started, in ms. */
@@ -245,6 +247,7 @@ export class AgentsModel {
 
   /** Forgets the chat. */
   clear(): void {
+    this.pullRequest.stop()
     this.entries = []
     this.latestGroup = undefined
     this.inspectedGroup = undefined
@@ -367,6 +370,12 @@ export class AgentsModel {
         }
       }
     })
+    const pr = this.pullRequest.current
+    if (pr) {
+      const label = fit(pr.label, w)
+      out.push({ text: label, style: "working", files: pr.url
+        ? [{ start: 0, cells: Math.min(w, Bun.stringWidth(label)), file: { path: pr.url, external: true } }] : undefined })
+    }
     if (this.running) add(t("Working… {0}s", Math.max(0, Math.floor((now - this.running.since) / 1000))), "working")
     return out
   }

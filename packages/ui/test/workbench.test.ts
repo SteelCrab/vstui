@@ -63,6 +63,7 @@ type Options = {
   switchInputSource?: WorkbenchOptions["switchInputSource"]
   readClipboard?: NonNullable<WorkbenchOptions["clipboard"]>["read"]
   writeImage?: (png: Uint8Array) => void | Promise<void>
+  readPullRequest?: WorkbenchOptions["readPullRequest"]
   projectChats?: WorkbenchOptions["projectChats"]
   /** The text of the user keybindings.json. */
   keybindings?: string
@@ -161,6 +162,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
     skillEnv: { HOME: home },
     maxConcurrentChats: options.maxConcurrentChats ?? maxConcurrentChats,
     remoteConfigDir: options.remoteConfigDir,
+    readPullRequest: options.readPullRequest,
     projectChats: options.projectChats,
     openExternal: options.openExternal,
   })
@@ -1760,6 +1762,31 @@ describe("agents", () => {
     await until(t, () => !chat.running, "failed turn")
     expect(chat.question).toBeUndefined()
     expect(calls).toHaveLength(2)
+  })
+
+  test("a completed PR task displays a clickable status without adding it to the next prompt", async () => {
+    const url = "https://github.com/sample/repo/pull/42"
+    const userSettings = fakeAgent("cat >> sent; echo 'Created [PR](" + url + ")'")
+    const requests: string[] = []
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats,
+      readPullRequest: async (dir, link) => {
+        requests.push(dir + ":" + link)
+        return { url, label: "PR #42 · OPEN · CI ✓ · APPROVED" }
+      },
+    })
+    await shows(t, "What would you like")
+    await t.mockInput.typeText("create a PR")
+    t.mockInput.pressEnter()
+    await shows(t, "PR #42 · OPEN · CI ✓ · APPROVED")
+    expect(requests).toEqual([root + ":" + url])
+    const chat = projectChats.get(root)!.active
+    expect(chat.entries).toHaveLength(2)
+    expect(chat.transcript().at(-1)?.files?.[0]?.file.path).toBe(url)
+    await t.mockInput.typeText("follow up")
+    t.mockInput.pressEnter()
+    await until(t, () => requests.length === 2, "refresh after follow-up")
+    expect(readFileSync(join(root, "sent"), "utf8")).not.toContain("APPROVED")
   })
 
   test("answer choices support explicit dismissal without sending a queued message", async () => {
