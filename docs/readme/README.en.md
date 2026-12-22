@@ -225,7 +225,7 @@ Use **Settings > Dock** to enable the bottom Dock and adjust icon size, spacing 
 
 **Theme Colors** previews 11 palettes while preserving the current theme's layout, icons and font. Gray and Black support light and dark themes. Black uses a pure black background in dark mode. Enter saves a separate theme and Esc cancels.
 
-**Theme Presets** shows icon and color samples for 12 designs, including Game, Liquid Glass and Christmas with falling snow, in light and dark. Select a row to preview it. Enter saves an editable theme. **Color Theme** lists installed themes. **Theme JSON** opens the file for editing. See [theme settings](../themes/README.md) and [a sample theme](../themes/daylight.json).
+**Theme Presets** shows icon and color samples for 12 designs, including Game, Liquid Glass and Christmas with falling snow and a snowman, in light and dark. Select a row to preview it. Enter saves an editable theme. **Color Theme** lists installed themes. **Theme JSON** opens the file for editing. See [theme settings](../themes/README.md) and [a sample theme](../themes/daylight.json).
 
 Choose **Game Light** or **Game Dark** to open [ten mini games](../images/mini-games.png). Pick a game with the number keys or mouse. Press `P` to pause, `R` to restart and `Esc` to go back. Press `F2` in chat to reopen the games, or during a game to return directly to chat. The games work in `--text` mode and need at least 56 columns and 19 rows.
 
@@ -249,7 +249,7 @@ vstui saves these options under `workbench.chatAppearance` in your user settings
 
 To reorder the sidebar or Dock, set `iconOrder` to an array containing `new`, `chats`, `chat`, `git`, `host` and `menu` once each. Older five-button orders keep the last action pinned and gain Host just before it. The Dock places Explorer and Settings before the pinned action automatically.
 
-Use `line`, `solid`, `duo`, `puppy`, `cat`, `folded`, `penguin`, `crab` or `monkey` for the icons, 2 to 4 rows for the size and `top`, `center`, `bottom` or `dock` for the position. Chat width ranges from 40 to 160 columns. The accent can be `coral`, `blue`, `green`, `violet`, `gold` or a six-digit hex color. High contrast themes keep their own accent.
+Use `line`, `solid`, `duo`, `puppy`, `cat`, `folded`, `penguin`, `crab`, `monkey` or `snowman` for the icons, 2 to 4 rows for the size and `top`, `center`, `bottom` or `dock` for the position. Chat width ranges from 40 to 160 columns. The accent can be `coral`, `blue`, `green`, `violet`, `gold` or a six-digit hex color. High contrast themes keep their own accent.
 
 ### Keyboard shortcuts
 

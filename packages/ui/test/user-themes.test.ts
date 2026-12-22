@@ -215,7 +215,7 @@ test("each preset has its own layout and readable text in both light and dark mo
   const backgrounds = new Set<string>()
   for (const type of ["light", "dark"] as const) {
     const presets = themePresets(type)
-    expect(presets.map((p) => p.appearance.iconStyle)).toEqual([...styles, "line", "line", "penguin"])
+    expect(presets.map((p) => p.appearance.iconStyle)).toEqual([...styles, "line", "line", "snowman"])
     expect(presets.slice(6).map(p => p.name)).toEqual(["Penguin", "Crab", "Monkey", "Liquid Glass", "Game", "Christmas"].map(name =>
       name + (type === "light" ? " Light" : " Dark")))
     for (const preset of presets) {

@@ -33,7 +33,7 @@
 | Monkey | 초록색과 바나나색, 가운데 도구 모음과 78칸 채팅 |
 | Liquid Glass | 옅은 푸른색과 유리 표면을 표현한 테두리와 반사광 |
 | Game | 보라색과 민트색, 게임패드 아이콘과 미니게임 10종 |
-| Christmas | 빨간색과 초록색, 눈 내리는 배경과 눈 덮인 트리, 가운데 도구 모음과 76칸 채팅 |
+| Christmas | 빨간색과 초록색, 눈사람 마스코트, 눈 내리는 배경과 눈 덮인 트리, 가운데 도구 모음과 76칸 채팅 |
 
 직접 파일을 만들 때는 [밝은 예제 Daylight](daylight.json)나 [어두운 예제 Midnight](midnight.json)를 복사해도 됩니다. 두 파일 모두 색마다 별도 항목이 있습니다.
 
@@ -90,6 +90,10 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 ## 크리스마스 배경과 눈
 
 **Theme Presets**에서 **Christmas Light** 또는 **Christmas Dark**를 고르면 채팅 배경에 눈이 내립니다. 아래쪽에는 눈 덮인 트리, 눈사람, 선물 상자가 보입니다. 트리의 전구는 눈이 내리는 동안 깜박입니다.
+
+![Christmas Dark에서 눈사람이 입력창 위에서 손을 흔드는 화면](../images/christmas-theme.png)
+
+마스코트는 산타 모자를 쓴 눈사람입니다. 입력창 윗선에서 손을 흔들고, 폴짝 뛰고, 춤추고, 눈덩이를 던지고, 모자를 벗어 인사하고, 미끄러지고, 녹았다가 되돌아오고, 잠을 잡니다. 새 채팅마다 다른 동작으로 시작하며 한 동작은 6초입니다. 다른 테마에서도 `appearance`의 `iconStyles.mark`를 `"snowman"`으로 지정하면 나타납니다. `"animateMascot": false`를 넣으면 움직이지 않습니다.
 
 눈과 풍경은 대화와 입력창 뒤에는 그리지 않습니다. 대화를 시작하면 양옆 여백과 입력창 아래에만 보입니다. 창이 좁으면 작은 나무만 남거나 눈 덮인 땅만 보입니다. 그래픽 모드와 `--text`에서 똑같이 보이며, 고대비 테마에서는 표시하지 않습니다.
 
@@ -175,7 +179,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | --- | --- | --- |
 | `fontFamily` | 설치된 글꼴 이름 하나, 최대 96자 | 시스템 글꼴 |
 | `fontScale` | 85에서 120 사이의 정수, 퍼센트 단위 | 100 |
-| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `penguin`, `crab`, `monkey` | `cat` |
+| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `penguin`, `crab`, `monkey`, `snowman` | `cat` |
 | `iconStyles` | `new`, `chats`, `chat`, `git`, `menu`, `mark` 중 원하는 항목을 위 스타일에 연결한 객체 | 공통 스타일 |
 | `iconOrder` | 다음 다섯 동작을 한 번씩 넣은 배열 | `["new","chats","chat","git","menu"]` |
 | `iconSize` | 2에서 4 | 160칸 40줄 이상이면 3, 그 외에는 2 |

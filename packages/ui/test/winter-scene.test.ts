@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { ChatWorkspace, Conversations } from "../src/agent-workspace"
 import { appearance } from "../src/chat-appearance"
 import { loadTheme, userTheme } from "../src/color-theme"
+import { mascotFps } from "../src/pixel-mascot"
 import { iconSet } from "../src/panels"
 import { applyTheme, currentTheme } from "../src/theme"
 import { themePresets } from "../src/theme-presets"
@@ -70,7 +71,7 @@ for (const mode of ["light", "dark"] as const) {
     expect(first).toContain("What would you like")
     expect(first).toMatch(flake)
     expect(first).toContain("▀")
-    expect(chat.animationFps).toBe(snowFps)
+    expect(chat.animationFps).toBe(mascotFps)
     clock.setTime(2000)
     await ui.renderOnce()
     const next = ui.captureCharFrame()
@@ -104,11 +105,13 @@ test("the snow and the trees can be turned off separately", async () => {
   const { chat, render } = await setup()
   expect(parseAppearance({ showSnow: "true", showWinterScene: 1 })).toEqual({})
   expect(appearance().showSnow).toBe(true)
-  const still = await render({ showSnow: false })
+  // The snowman moves on its own.
+  const animateMascot = false
+  const still = await render({ animateMascot, showSnow: false })
   expect(still).not.toMatch(flake)
   expect(still).toContain("▀")
   expect(chat.animationFps).toBeUndefined()
-  const sky = await render({ showWinterScene: false })
+  const sky = await render({ animateMascot, showWinterScene: false })
   expect(sky).toMatch(flake)
   expect(chat.animationFps).toBe(snowFps)
   expect(await render({ showSnow: false, showWinterScene: false })).not.toMatch(flake)

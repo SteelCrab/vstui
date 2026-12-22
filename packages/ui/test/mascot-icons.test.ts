@@ -9,7 +9,7 @@ import { iconSet } from "../src/panels"
 import { applyTheme, currentTheme } from "../src/theme"
 import type { IconStyle } from "../src/workspace-layout"
 
-const styles = ["penguin", "crab", "monkey"] as const
+const styles = ["penguin", "crab", "monkey", "snowman"] as const
 
 test("all mascot families have distinct masks for each action and the welcome mascot", () => {
   const shapes = new Set<string>()

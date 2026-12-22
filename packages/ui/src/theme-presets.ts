@@ -87,7 +87,7 @@ const presets: Preset[] = [
   },
   {
     name: "Christmas",
-    iconStyle: "penguin",
+    iconStyle: "snowman",
     // The wide margins keep some sky beside the conversation in a narrow window.
     layout: { toolbar: "center", chatWidth: 76, chatPadding: 8, composerMargin: 2, showSnow: true, showWinterScene: true },
     light: ["#f1f7fb", "#e2efe6", "#e0ede5", "#fadad8", "#b5cfbf", "#1b2b24", "#486055", "#b01f2b", "#1d6840"],
@@ -167,7 +167,7 @@ export function themePresets(type: "light" | "dark") {
 // Reuse the matching light/dark palettes without copying their layouts.
 const paletteNames: Record<IconStyle, string> = {
   cat: "Apricot", folded: "Lilac", puppy: "Forest", line: "Slate", duo: "Lagoon",
-  solid: "Indigo", penguin: "Sky", crab: "Coral", monkey: "Lime",
+  solid: "Indigo", penguin: "Sky", crab: "Coral", monkey: "Lime", snowman: "Holly",
 }
 
 const palettes: { name: string; light: Palette; dark: Palette }[] = [
