@@ -301,7 +301,7 @@ impl Agents {
                     }
                 } else if let Some(run) = self.running.get_mut(&turn) && let Some(fallback) = &mut run.fallback {
                     match &event {
-                        AgentEvent::Usage { .. } | AgentEvent::Quota { .. } => {}
+                        AgentEvent::Usage { .. } | AgentEvent::Quota { .. } | AgentEvent::ClaudeInfo { .. } => {}
                         AgentEvent::Error { message } if rejected_session(message) => {
                             fallback.rejected = true;
                             return None;

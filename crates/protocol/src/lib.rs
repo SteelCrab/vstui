@@ -420,6 +420,11 @@ pub enum SubagentStatus {
 #[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
+    /// Display metadata from the main Claude Code process, never a model override.
+    ClaudeInfo {
+        model: Option<String>,
+        version: Option<String>,
+    },
     /// More of the agent's answer, to append.
     Text {
         text: String,

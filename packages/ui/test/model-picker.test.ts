@@ -76,13 +76,13 @@ test("the first row is a real model and an unset model stays unset until explici
   const options: AgentOptions = { approval: "ask" }
   const { left, top } = open("claude", options)
   const frame = await render()
-  expect(frame.split("\n")[top + 2]).toContain("Claude Opus")
+  expect(frame.split("\n")[top + 2]).toContain("Claude Opus 5.6")
   expect(frame).not.toContain("Default")
   picker.key(key("enter"))
   expect(events).toHaveLength(0)
   picker.key(key("down"))
   picker.key(key("enter"))
-  expect(events[0]?.options).toEqual({ approval: "ask", model: "opus" })
+  expect(events[0]?.options).toEqual({ approval: "ask", model: "claude-opus-5-6" })
   expect(options).toEqual({ approval: "ask" })
   open("codex", options)
   const codex = await render()
@@ -90,6 +90,53 @@ test("the first row is a real model and an unset model stays unset until explici
   expect(codex).not.toContain("Default")
   await t.mockMouse.click(left + 14, top + 2)
   expect(events[1]?.options).toEqual({ approval: "ask", model: "test-model" })
+})
+
+test("the installed Claude version annotates newer releases without changing the selected model", async () => {
+  const { picker, events, render, open } = await setup()
+  open()
+  picker.open(["claude", "codex"], "claude", {}, null, async () => ({ version: "2.1.352" }))
+  await Promise.resolve()
+  const frame = await render()
+  expect(frame).toContain("CLI 2.1.352")
+  expect(frame.match(/CLI ≥2\.1\.354/g)).toHaveLength(2)
+  picker.key(key("enter"))
+  expect(events).toBeEmpty()
+  picker.open(["claude", "codex"], "claude", {}, null, async () => ({ version: "2.1.354" }))
+  await Promise.resolve()
+  expect(await render()).not.toContain("≥")
+  picker.paste("sonnet 5.6")
+  const match = await render()
+  expect(match).toContain("Claude Sonnet 5.6")
+  expect(match).toContain("Default · Medium")
+  expect(match).not.toContain("Claude Sonnet 5.5")
+  picker.key(key("space", true))
+  picker.key(key("right", true))
+  picker.key(key("enter"))
+  expect(events[0]?.options).toEqual({ model: "claude-sonnet-5-6", effort: "low" })
+})
+
+test("a version probe runs only on viewing Claude and a late result cannot replace the next opening", async () => {
+  const { picker, open, render } = await setup()
+  open()
+  const stale = Promise.withResolvers<{ version: string }>()
+  let reads = 0
+  picker.open(["codex", "claude"], "codex", {}, null, async provider => {
+    if (provider === "codex") return {}
+    reads++
+    return stale.promise
+  })
+  expect(reads).toBe(0)
+  picker.key(key("tab"))
+  picker.key(key("down"))
+  expect(reads).toBe(1)
+  picker.key(key("escape"))
+  picker.open(["claude"], "claude", {}, null, async () => ({ version: "2.1.354" }))
+  stale.resolve({ version: "2.1.352" })
+  await stale.promise
+  const frame = await render()
+  expect(frame).toContain("CLI 2.1.354")
+  expect(frame).not.toContain("CLI 2.1.352")
 })
 
 test("switching Codex profiles shows only that profile's models and a manual ID when offline", async () => {
@@ -350,10 +397,130 @@ for (const mode of ["light", "dark"] as const) {
     expect(outside()).toBe(0)
     open("claude", { model: "opus", speed: "fast" })
     setRendererCapabilities(t.renderer, { kitty_graphics: false })
-    expect(await render()).toContain("Claude Opus")
+    const alias = (await render()).split("\n").findIndex(line => line.includes("Claude Opus · CLI"))
+    expect(alias).toBeGreaterThan(top)
     expect(card()).toBeUndefined()
     await t.mockMouse.click(left + 38, y)
-    await t.mockMouse.click(left + 16, top + 2)
+    await t.mockMouse.click(left + 16, alias)
     expect(events[1]).toEqual({ provider: "claude", options: { model: "opus", speed: "standard" }, custom: false })
   })
 }
+
+test("a live catalog preserves the search and edited effort, and never selects a replacement automatically", async () => {
+  const { picker, open, render, events } = await setup()
+  open()
+  const model = { id: "claude-opus-5-6", label: "Claude Opus 5.6", efforts: ["low" as const], fast: false }
+  const next = { ...model, id: "claude-opus-8-1", label: "Claude Opus 8.1" }
+  const show = (models: typeof model[]) => picker.open(["claude"], "claude", {}, null, async () => ({ version: "3.0.0", models }))
+  show([next, model])
+  picker.paste("opus")
+  picker.key(key("right", true))
+  await Promise.resolve()
+  expect(await render()).toContain("Claude Opus 8.1")
+  picker.key(key("enter"))
+  expect(events[0]?.options).toEqual({ model: model.id, effort: "low" })
+  show([next])
+  picker.paste("opus")
+  await Promise.resolve()
+  picker.key(key("enter"))
+  expect(events).toHaveLength(1)
+  picker.key(key("down"))
+  picker.key(key("enter"))
+  expect(events[1]?.options).toEqual({ model: next.id })
+})
+
+test("a new provider version and its models replace offline rows only for the current opening", async () => {
+  const { picker, open, render, events } = await setup()
+  open()
+  const queries: string[] = []
+  picker.open(["codex", "antigravity", "custom"], "codex", {}, null, async provider => {
+    queries.push(provider)
+    const id = provider === "codex" ? "future-model" : "gemini-new"
+    return { version: provider === "codex" ? "7.2.0" : "3.0.1", models: [{ id, label: id, efforts: [], fast: false }] }
+  })
+  await Promise.resolve()
+  const frame = await render()
+  expect(frame).toContain("CLI 7.2.0")
+  expect(frame).toContain("future-model")
+  picker.key(key("enter"))
+  expect(events).toBeEmpty()
+  picker.key(key("tab"))
+  await Promise.resolve()
+  expect(await render()).toContain("CLI 3.0.1")
+  picker.key(key("tab"))
+  picker.key(key("tab"))
+  expect(queries).toEqual(["codex", "antigravity"])
+  picker.paste("future-model")
+  picker.key(key("enter"))
+  expect(events[0]?.options).toEqual({ model: "future-model" })
+})
+
+test("a Claude version search chooses the pin even when the default or selected alias resolves to it", async () => {
+  const { picker, open, events, render } = await setup()
+  open()
+  const models = [
+    { id: "", label: "Default · Opus 8.1", efforts: [], fast: false },
+    { id: "claude-opus-8-1", label: "Claude Opus 8.1", efforts: [], fast: false },
+    { id: "opus", label: "Claude Opus 8.1 · CLI", efforts: [], fast: false },
+  ]
+  for (const model of [undefined, "opus"]) {
+    picker.open(["claude"], "claude", { model }, null, async () => ({ models }))
+    await Promise.resolve()
+    expect(await render()).toContain("Default · Opus 8.1")
+    picker.paste("opus 8.1")
+    picker.key(key("enter"))
+    expect(events.at(-1)?.options).toEqual({ model: "claude-opus-8-1" })
+  }
+  picker.open(["claude"], "claude", {}, null, async () => ({ models }))
+  await Promise.resolve()
+  picker.paste("opus 8.1 cli")
+  picker.key(key("enter"))
+  expect(events.at(-1)?.options).toEqual({ model: "opus" })
+})
+
+for (const images of [false, true]) {
+  test("the update header is clickable without changing models " + (images ? "in graphics" : "in text"), async () => {
+    const { t, picker, events, render, open } = await setup(images)
+    const { left, top } = open()
+    const confirmed: string[] = []
+    picker.open(["claude", "codex"], "claude", {}, null, async () => ({ version: "1.2.9" }), {
+      check: async provider => provider === "claude" ? { installed: "1.2.9", latest: "1.2.10" } : undefined,
+      confirm: (provider, release) => { confirmed.push(provider + " " + release.latest) },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    const frame = await render()
+    if (!images) expect(frame).toContain("1.2.9 → 1.2.10")
+    picker.key(key("tab"))
+    await render()
+    picker.key({ ...key("u"), ctrl: true })
+    expect(confirmed).toBeEmpty()
+    picker.key(key("tab"))
+    picker.paste("sonnet")
+    await render()
+    await t.mockMouse.click(left + 12, top)
+    expect(confirmed).toBeEmpty()
+    for (let i = 0; i < 6; i++) picker.key(key("backspace"))
+    await render()
+    await t.mockMouse.click(left + 12, top)
+    expect(confirmed).toEqual(["claude 1.2.10"])
+    expect(events).toBeEmpty()
+    expect(picker.visible).toBe(false)
+  })
+}
+
+test("a late update cannot overwrite the version in a reopened picker", async () => {
+  const { picker, open, render } = await setup()
+  open()
+  const pending = Promise.withResolvers<{ installed: string; latest: string }>()
+  const actions = { check: () => pending.promise, confirm() {} }
+  picker.open(["codex"], "codex", {}, null, async () => ({ version: "1.1.0" }), actions)
+  await Promise.resolve()
+  picker.key(key("escape"))
+  picker.open(["codex"], "codex", {}, null, async () => ({ version: "1.2.0" }))
+  pending.resolve({ installed: "1.1.0", latest: "1.2.0" })
+  await pending.promise
+  const frame = await render()
+  expect(frame).toContain("CLI 1.2.0")
+  expect(frame).not.toContain("Update Now")
+})

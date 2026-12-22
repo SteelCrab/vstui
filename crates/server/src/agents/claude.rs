@@ -15,6 +15,7 @@ pub struct ClaudeParser {
     streamed: bool,
     /// The id of the current message, to see a new one that comes whole.
     message_id: Option<String>,
+    model: Option<String>,
     text: Paragraphs,
     usage: super::usage::ClaudeUsage,
     images: super::images::ToolImages,
@@ -23,7 +24,10 @@ pub struct ClaudeParser {
 
 impl ClaudeParser {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, streamed: false, message_id: None, text: Paragraphs::default(), usage: Default::default(), images: Default::default(), subagents: Default::default() }
+        Self {
+            root, streamed: false, message_id: None, model: None, text: Paragraphs::default(),
+            usage: Default::default(), images: Default::default(), subagents: Default::default(),
+        }
     }
 
     /// What one line says. Lines that are not JSON, or of kinds the view
@@ -40,7 +44,11 @@ impl ClaudeParser {
         let str_of = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(String::from);
         match v.get("type").and_then(Value::as_str) {
             Some("system") if str_of(&v, "subtype").as_deref() == Some("init") => {
-                str_of(&v, "session_id").map(Parsed::Session).into_iter().collect()
+                let version = v["claude_code_version"].as_str().filter(|s| {
+                    s.len() <= 20 && s.split('.').count() == 3
+                        && s.split('.').all(|part| (1..=6).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+                });
+                str_of(&v, "session_id").map(Parsed::Session).into_iter().chain(self.info(&v, version)).collect()
             }
             Some("system") => self.subagents.claude_task(&v).into_iter().collect(),
             Some("rate_limit_event") => super::usage::claude_quotas(&v["rate_limit_info"]),
@@ -67,6 +75,7 @@ impl ClaudeParser {
             }
             Some("assistant") => {
                 let mut out = self.assistant(&v["message"]);
+                out.extend(self.info(&v["message"], None));
                 out.extend(self.usage.message(&v["message"]));
                 out
             }
@@ -86,6 +95,27 @@ impl ClaudeParser {
         }
     }
 
+    // An alias or the initial model can change after a fallback. Streaming
+    // and whole messages normally report the same model many times.
+    fn info(&mut self, message: &Value, version: Option<&str>) -> Option<Parsed> {
+        let model = message["model"].as_str().filter(|id| {
+            let base = match id.strip_suffix("[1m]") {
+                Some(base) => base,
+                None => id,
+            };
+            super::options::valid_id(base) && self.model.as_deref() != Some(*id)
+        });
+        let model = match model {
+            Some(id) => {
+                self.model = Some(id.into());
+                self.model.clone()
+            }
+            None if version.is_none() => return None,
+            None => None,
+        };
+        Some(Parsed::Event(AgentEvent::ClaudeInfo { model, version: version.map(String::from) }))
+    }
+
     fn stream_event(&mut self, event: &Value) -> Vec<Parsed> {
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => {
@@ -93,7 +123,7 @@ impl ClaudeParser {
                 self.streamed = false;
                 self.message_id = event["message"]["id"].as_str().map(String::from);
                 self.text.new_message();
-                Vec::new()
+                self.info(&event["message"], None).into_iter().collect()
             }
             Some("message_delta") => self.usage.delta(&event["usage"]).into_iter().collect(),
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
@@ -193,8 +223,9 @@ mod tests {
             r#"{"type":"assistant","parent_tool_use_id":"tool","message":{"model":"a","usage":{"input_tokens":100,"output_tokens":18}}}"#,
             r#"{"type":"result","modelUsage":{"a":{"contextWindow":500},"b":{"contextWindow":1000}},"usage":{"input_tokens":5000,"output_tokens":200}}"#,
         ]);
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[2], Parsed::Event(AgentEvent::Usage { used: 80, limit: Some(1000), turn_only: false }));
+        let usage: Vec<_> = events.into_iter().filter(|event| matches!(event, Parsed::Event(AgentEvent::Usage { .. }))).collect();
+        assert_eq!(usage.len(), 3);
+        assert_eq!(usage.last(), Some(&Parsed::Event(AgentEvent::Usage { used: 80, limit: Some(1000), turn_only: false })));
     }
 
     #[test]
@@ -208,11 +239,36 @@ mod tests {
         lines.iter().flat_map(|l| parser.line(l)).collect()
     }
 
-    const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/work","session_id":"3f2a-11","tools":["Read","Edit","Bash"],"model":"claude-x","permissionMode":"acceptEdits"}"#;
+    #[test]
+    fn report_the_main_model_and_cli_version_without_repeating_streamed_metadata() {
+        let events = parse(&[
+            r#"{"type":"system","subtype":"init","session_id":"3f2a-11","model":"claude-opus-5-6","claude_code_version":"2.1.354","cwd":"/private"}"#,
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-opus-5-6"}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"tool","message":{"model":"claude-haiku-5-5"}}"#,
+            r#"{"type":"assistant","message":{"model":"claude-opus-5-6"}}"#,
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-opus-5-5"}}}"#,
+            r#"{"type":"assistant","message":{"model":"claude-sonnet-5-6[1m]"}}"#,
+        ]);
+        assert_eq!(events, [
+            Parsed::Session("3f2a-11".into()),
+            Parsed::Event(AgentEvent::ClaudeInfo { model: Some("claude-opus-5-6".into()), version: Some("2.1.354".into()) }),
+            Parsed::Event(AgentEvent::ClaudeInfo { model: Some("claude-opus-5-5".into()), version: None }),
+            Parsed::Event(AgentEvent::ClaudeInfo { model: Some("claude-sonnet-5-6[1m]".into()), version: None }),
+        ]);
+    }
 
     #[test]
-    fn init_gives_the_session_id() {
-        assert_eq!(parse(&[INIT]), [Parsed::Session("3f2a-11".into())]);
+    fn missing_or_invalid_metadata_does_not_affect_the_session() {
+        assert_eq!(parse(&[
+            r#"{"type":"system","subtype":"init","session_id":"s","model":"bad\nname","claude_code_version":"2.1.3\u001b"}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#,
+            r#"{"type":"system","subtype":"init","claude_code_version":"2.1.352"}"#,
+            r#"{"type":"system","subtype":"init","session_id":"old"}"#,
+        ]), [
+            Parsed::Session("s".into()),
+            Parsed::Event(AgentEvent::ClaudeInfo { model: None, version: Some("2.1.352".into()) }),
+            Parsed::Session("old".into()),
+        ]);
     }
 
     #[test]

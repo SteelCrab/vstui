@@ -29,7 +29,10 @@ import { iconPrompt, iconResponse, iconSlots, iconText, type IconSlot } from "./
 import { runComputerUse } from "./computer-use"
 import { ModelUsageReader, type ModelUsage } from "./model-usage"
 import { ClaudeUsage, readClaudeUsage } from "./claude-usage"
-import { supportsAgentOptions, supportsWorkers } from "./agent-providers"
+import { readProviderCatalog } from "./provider-models"
+import { installedVersion, providerCommands, providerProgram } from "./provider-cli"
+import type { ProviderUpdates } from "./provider-updates"
+import { builtinProviders, isAgentProvider, supportsAgentOptions, supportsWorkers, type BuiltinProvider } from "./agent-providers"
 import { antigravityProgram, readAntigravityUsage } from "./antigravity-usage"
 import { DetailSidebar } from "./detail-sidebar"
 import { UsageDetails } from "./usage-details"
@@ -38,7 +41,7 @@ import { parseAppearance } from "./workspace-layout"
 import { pickMenu, type Item as MenuItem } from "./menu-host"
 import { WorkspaceSettings } from "./workspace-settings"
 import { ArcadeView } from "./arcade/view"
-import { activeUsage, providerName as usageProviderName, showAccounts, signInCommand } from "./accounts-ui"
+import { activeUsage, confirmProviderUpdate, providerName as usageProviderName, showAccounts, signInCommand } from "./accounts-ui"
 import { ProviderAccounts } from "./provider-accounts"
 import { Projects, projectPath, type Project } from "./projects"
 import { Onboarding } from "./onboarding"
@@ -186,6 +189,7 @@ export type WorkbenchOptions = {
   onQuit: () => void
   updates?: { setAutomatic(enabled: boolean): void; runNow(): void }
   readPullRequest?: ReadPullRequest
+  providerUpdates?: ProviderUpdates
   projectChats?: Map<string, Conversations>
   maxConcurrentChats?: number
   agentResume?: boolean
@@ -1250,6 +1254,7 @@ export class Workbench {
   destroy(): void {
     if (this.destroyed) return
     this.pauseQueues()
+    for (const provider of builtinProviders) delete this.sessions.cliStatus[provider]
     for (const chat of this.sessions.chats) {
       chat.fullAccessApproved = false
       chat.queue.revokeSavedAccess()
@@ -3435,11 +3440,7 @@ export class Workbench {
   private selectChatProvider(provider: string, options?: AgentOptions): void {
     if (this.agentsModel.terminal) this.startChat(provider)
     const chat = this.agentsModel
-    const label = () => {
-      const model = chat.options.model
-      if (!model) return chat.providerId === "codex" ? "GPT" : chat.providerId === "claude" ? "Claude" : chat.provider
-      return chat.providerId === "claude" && /^(opus|sonnet|haiku|fable)$/.test(model) ? model[0]!.toUpperCase() + model.slice(1) : model
-    }
+    const label = () => chat.modelLabel ?? (chat.providerId === "codex" ? "GPT" : chat.providerId === "claude" ? "Claude" : chat.provider)
     const previous = label()
     const switched = provider !== chat.providerId
     if (chat.planning && !supportsAgentOptions(provider)) throw new Error(t("Exit plan mode first with /plan off."))
@@ -3454,6 +3455,7 @@ export class Workbench {
     if (options) chat.options = options
     if (!changed) return
     chat.contextUsage = undefined
+    chat.reportedModel = undefined
     const text = previous + " → " + label()
     if (chat.entries.length && !chat.running) chat.entries.push({ kind: "note", text })
     else this.flash(text, false)
@@ -3598,11 +3600,54 @@ export class Workbench {
     showProjects(host, store, this.root)
   }
 
+  private providerCli(provider: BuiltinProvider) {
+    return providerProgram(provider, this.settingsModel.state?.user?.values[`agents.${provider}.path`])
+  }
+
+  private async checkProviderUpdate(provider: BuiltinProvider, version?: string) {
+    if (this.destroyed || this.remote || !this.trust.trusted || !this.options.providerUpdates) return
+    const status = this.sessions.cliStatus[provider] ??= {}
+    const checkedAt = performance.now()
+    status.checkedAt = checkedAt
+    const cli = this.providerCli(provider)
+    const update = cli ? await this.options.providerUpdates.check(provider, cli, version).catch(() => undefined) : undefined
+    if (this.destroyed || !this.trust.trusted || status !== this.sessions.cliStatus[provider] || status.checkedAt !== checkedAt) return
+    status.update = update
+    if (this.picker.accountMenu) this.pickerView.requestRender()
+    this.renderer.requestRender()
+    return update
+  }
+
+  private async updateProvider(provider: BuiltinProvider): Promise<void> {
+    if (this.destroyed || this.remote || !this.trust.trusted) return
+    const cli = this.providerCli(provider)
+    const { binary, update } = providerCommands[provider]
+    if (!cli) return this.flash(t("{0} not found", binary), true)
+    const spec = { name: binary + " " + update, command: [cli.program, update], cwd: cli.home, focus: true, reuse: true }
+    const { exited } = await (this.options.taskTerminal?.(spec) ?? this.runInTerminal(spec))
+    void exited.then(async code => {
+      this.options.providerUpdates?.invalidate(provider)
+      if (this.destroyed || !this.trust.trusted) return
+      if (code !== 0) return this.notify(spec.name + " · " + t("Failed"), true)
+      const current = await installedVersion(cli)
+      if (this.destroyed || !this.trust.trusted || cli.program !== this.providerCli(provider)?.program) return
+      if (current) this.notify(binary + " " + current, false)
+      void this.checkProviderUpdate(provider, current)
+    }).catch(() => {
+      if (!this.destroyed) this.notify(spec.name + " · " + t("Failed"), true)
+    })
+  }
+
   private openAccounts(): void {
     const store = this.accounts
     if (!store || this.remote) return
+    if (this.trust.trusted && this.options.providerUpdates) {
+      for (const provider of builtinProviders) void this.checkProviderUpdate(provider)
+    }
     showAccounts({
       ...this.menuHost,
+      cliStatus: this.trust.trusted ? this.sessions.cliStatus : undefined,
+      updateCli: this.trust.trusted ? provider => this.updateProvider(provider) : undefined,
       signIn: async account => {
         const program = this.settingsModel.state?.user?.values[`agents.${account.provider}.path`]
         const spec = signInCommand(account, store.directory(account.id), program)
@@ -4147,7 +4192,24 @@ export class Workbench {
         }
         const home = this.remote ? this.remoteModels : account ? this.accounts?.directory(account) : undefined
         this.composerSource = "modelOptions"
-        this.modelPicker.open(this.sessions.providers(), chat.providerId, chat.options, home)
+        this.modelPicker.open(this.sessions.providers(), chat.providerId, chat.options, home, async provider => {
+          const version = provider === "claude" ? chat.claudeVersion : undefined
+          if (this.remote || !this.trust.trusted) return { version }
+          const path = this.settingsModel.state?.user?.values[`agents.${provider}.path`]
+          const profile = supportsAgentOptions(provider)
+            ? chat.providerId === provider ? chat.accountId : this.accounts?.active(provider)?.id
+            : undefined
+          const directory = profile ? this.accounts?.directory(profile) : undefined
+          if (profile && !directory) return { version }
+          const catalog = await readProviderCatalog(provider, path, directory)
+          return { ...catalog, version: catalog.version ?? version }
+        }, this.remote || !this.trust.trusted || !this.options.providerUpdates ? undefined : {
+          check: (provider, installed) => this.checkProviderUpdate(provider, installed),
+          confirm: (provider, update) => this.input(async () => {
+            this.closeComposerMenu()
+            confirmProviderUpdate(this.menuHost, provider, () => this.updateProvider(provider), update)
+          }),
+        })
         this.composerOverlay.visible = true
         return
       }
@@ -4464,13 +4526,18 @@ export class Workbench {
       bufferId: this.settingsModel.state?.effective["agents.includeActiveFile"] !== false ? request.bufferId : null,
       chatId: chat.sessionId, provider,
     })
+    // Only probe a provider after the user starts a turn or opens its menu.
+    if (isAgentProvider(provider) && provider !== "custom") {
+      const last = this.sessions.cliStatus[provider]?.checkedAt
+      if (last === undefined || performance.now() - last >= 15 * 60_000) void this.checkProviderUpdate(provider)
+    }
     if (slot === "compact") {
       this.compacting = { turn: result.turn, text: "", failed: false }
-      chat.running = { turn: result.turn, since: Date.now() }
+      chat.running = { turn: result.turn, since: Date.now(), model: options.model }
     } else {
       if (slot) this.generating = { turn: result.turn, slot, text: "" }
       const task = slot === "theme" ? t("Create Theme with Agent") : slot ? t("Create Icon with Agent") : ""
-      chat.begin(result.turn, task ? task + " · " + prompt : chat.describe(prompt, files, images), result.context, Date.now())
+      chat.begin(result.turn, task ? task + " · " + prompt : chat.describe(prompt, files, images), result.context, Date.now(), options.model)
     }
     if (!slot) {
       const entry = chat.entries.at(-1)
@@ -4540,7 +4607,7 @@ export class Workbench {
     const chat = this.sessions.chats.find((candidate) => candidate.running?.turn === params.turn)
     if (!chat) return
     const switched = !!chat.running?.previousProfile
-    if (switched && params.event.type === "usage") return
+    if (switched && (params.event.type === "claudeInfo" || params.event.type === "usage")) return
     if (params.event.type === "error") this.interrupted.add(chat)
     const compact = this.compacting
     if (compact?.turn === params.turn) {
@@ -4926,6 +4993,10 @@ export class Workbench {
    * change marks, the sidebar width, and `files.exclude` in the explorer.
    * Each error in a settings file is flashed once, when it appears. */
   private async applySettings(state: SettingsState): Promise<void> {
+    for (const provider of builtinProviders) {
+      const key = `agents.${provider}.path`
+      if (this.settingsModel.state?.user?.values[key] !== state.user?.values[key]) delete this.sessions.cliStatus[provider]
+    }
     const visibleSettings = this.remote ? { ...state, schema: state.schema.filter(s => s.key !== "update.auto") } : state
     this.settingsModel.setState(visibleSettings)
     if (!this.themeDirectory) this.refreshThemes()

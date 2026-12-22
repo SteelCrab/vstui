@@ -3,7 +3,7 @@ import { join } from "node:path"
 import type { AgentEffort, AgentOptions } from "@vstui/protocol"
 import { expect, test } from "bun:test"
 import type { MenuHost } from "../src/menu-host"
-import { approvalMenu, claudeModel, confirmAgentOptions, customModel, effortLabel, modelChoices, savedAgentOptions } from "../src/model-options"
+import { approvalMenu, claudeModel, claudeName, confirmAgentOptions, customModel, effortLabel, modelChoices, savedAgentOptions } from "../src/model-options"
 import type { PickerItem } from "../src/picker"
 import { tempDir } from "./temp"
 
@@ -146,8 +146,14 @@ test("Antigravity and OpenCode only accept their CLI's model IDs and never inher
 
 test("Claude and custom agents advertise only supported controls", () => {
   const choices = modelChoices("claude")
-  expect(choices.map(row => row.id)).toEqual(["opus", "sonnet", "haiku", "fable"])
-  expect(choices.filter(row => row.fast).map(row => row.id)).toEqual(["opus", "fable"])
+  expect(choices.map(row => [row.label, row.id])).toEqual([
+    ["Claude Opus 5.6", "claude-opus-5-6"], ["Claude Sonnet 5.6", "claude-sonnet-5-6"],
+    ["Claude Haiku 5.5", "claude-haiku-5-5"], ["Claude Fable 5.2", "claude-fable-5-2"],
+    ["Claude Opus 5.5", "claude-opus-5-5"], ["Claude Sonnet 5.5", "claude-sonnet-5-5"],
+    ["Claude Opus · CLI", "opus"], ["Claude Sonnet · CLI", "sonnet"],
+    ["Claude Haiku · CLI", "haiku"], ["Claude Fable · CLI", "fable"],
+  ])
+  expect(choices.filter(row => row.fast).map(row => row.id)).toEqual(["claude-fable-5-2", "claude-opus-5-5", "opus", "fable"])
   for (const row of choices) {
     expect(row.defaultEffort).toBe("medium")
     expect(row.efforts).toEqual(["low", "medium", "high", "xhigh", "max"])
@@ -158,6 +164,18 @@ test("Claude and custom agents advertise only supported controls", () => {
   expect(claudeModel("claude-sonnet-4-6")).toMatchObject({ efforts: ["low", "medium", "high", "max"], fast: false })
   expect(claudeModel("unknown")).toMatchObject({ efforts: [], fast: false })
   expect(modelChoices("custom")).toEqual([])
+})
+
+test("Claude version labels never change saved IDs or retain Fast on a 5.6 pin", () => {
+  for (const model of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+    expect(savedAgentOptions("claude", { model, effort: "xhigh", speed: "fast" })).toEqual({ model, effort: "xhigh" })
+  }
+  expect(claudeName("claude-opus-5-6[1m]")).toBe("Opus 5.6 [1m]")
+  expect(claudeName("claude-sonnet-5")).toBe("Sonnet 5")
+  expect(claudeName("opus[1m]")).toBe("Opus [1m]")
+  expect(savedAgentOptions("claude", { model: "claude-new-9-1", effort: "high", approval: "full" }))
+    .toEqual({ model: "claude-new-9-1", effort: "high" })
+  expect(claudeName("my-gateway:sonnet-v1")).toBe("my-gateway:sonnet-v1")
 })
 
 test("full access needs explicit chat approval and keeps confirmation out of saved options", async () => {

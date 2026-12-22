@@ -3,7 +3,7 @@
 
 import { Renderable, type OptimizedBuffer, type RenderContext, type RGBA } from "@opentui/core"
 import type { FileMatch, SymbolItem } from "@vstui/protocol"
-import { accountGlyph, type AccountRow } from "./account-picker"
+import { accountDetail, accountGlyph, type AccountRow } from "./account-picker"
 import { fill, text, width } from "./draw"
 import type { QuickPickItemData } from "./extensions/protocol"
 import { fuzzyMatch } from "./fuzzy"
@@ -657,7 +657,8 @@ export class PickerView extends Renderable {
     let x = this.x + 2 + lead
     const label = projectIcon ? item.projectLabel ?? item.label : item.label
     x += matched(buf, x, y, label, label === item.label ? item.labelMatches : [], room - lead, fg, bg, accent)
-    if (item.detail) matched(buf, x + 1, y, item.detail, item.detailMatches ?? [], this.x + 2 + room - x - 1, dim, bg, accent)
+    const detail = accountDetail(item)
+    if (detail) matched(buf, x + 1, y, detail, item.detailMatches ?? [], this.x + 2 + room - x - 1, item.account?.cli?.update ? accent : dim, bg, accent)
     if (keys) buf.drawText(keys, this.x + this.width - groupWidth - keysWidth, y, dim, bg)
     if (group) buf.drawText(group, this.x + this.width - groupWidth, y, selected ? fg : accent, bg)
   }

@@ -1176,6 +1176,8 @@ fn unconfirmed_access_and_untrusted_model_ids_never_start_a_process() -> Result<
         serde_json::json!({"prompt":"test","options":{"approval":"full","confirmed":true}}),
         serde_json::json!({"prompt":"test","provider":"custom","options":{"approval":"full","confirmed":true}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"sonnet","speed":"fast"}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-opus-5-6","speed":"fast"}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-sonnet-5-6","speed":"fast"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-opus-4-8","speed":"fast"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-sonnet-4-6","effort":"xhigh"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"effort":"ultra"}}),

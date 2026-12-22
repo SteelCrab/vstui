@@ -14,6 +14,7 @@ import { themePresets } from "../src/theme-presets"
 import { ChatWorker, WorkerGroup } from "../src/worker-group"
 import { SavedLayouts } from "../src/saved-layouts"
 import { ProviderAccounts } from "../src/provider-accounts"
+import { ProviderUpdates } from "../src/provider-updates"
 import { width } from "../src/draw"
 import { ACTIVITY_WIDTH, iconSet } from "../src/panels"
 import type { TaskTerminal, TaskTerminalSpec } from "../src/task-runner"
@@ -58,6 +59,7 @@ type Options = {
   /** The text of the user settings.json. */
   userSettings?: string
   updates?: WorkbenchOptions["updates"]
+  providerUpdates?: ProviderUpdates
   usage?: unknown
   themes?: unknown[]
   switchInputSource?: WorkbenchOptions["switchInputSource"]
@@ -152,6 +154,7 @@ async function setup(open?: string, options: Options = {}): Promise<Env> {
   e.wb = new Workbench(t.renderer, server.client, root, {
     onQuit: () => void e.quits++,
     updates: options.updates,
+    providerUpdates: options.providerUpdates,
     clipboard: { write: (text) => void e.copied.push(text), writeImage: options.writeImage, read: options.readClipboard },
     onSwitch: (target) => void e.switches.push(target),
     onReconnectNow: () => void e.retries++,
@@ -1529,7 +1532,7 @@ describe("agents", () => {
     const bin = tempDir("vstui-model-switch-")
     const fake = (name: string, events: unknown[]) => {
       const file = join(bin, name)
-      writeFileSync(file, "#!/bin/sh\nprintf '%s\\n' \"$@\" > last-options\ncat > last-prompt\n" +
+      writeFileSync(file, "#!/bin/sh\n[ \"$PWD\" != \"$HOME\" ] || exit 1\nprintf '%s\\n' \"$@\" > last-options\ncat > last-prompt\n" +
         events.map(event => "echo '" + JSON.stringify(event) + "'\n").join(""), { mode: 0o755 })
       return file
     }
@@ -1620,6 +1623,75 @@ describe("agents", () => {
     expect(readFileSync(join(root, "last-options"), "utf8")).not.toContain("--resume")
   })
 
+  test("Claude reports its actual model without pinning a default or overriding a selected version", async () => {
+    const cli = join(tempDir("vstui-claude-model-"), "claude")
+    writeFileSync(cli, [
+      "#!/bin/sh",
+      'if [ "$1" = --version ]; then echo "2.1.354 (Claude Code)"; exit 0; fi',
+      'case "$*" in *--input-format*) exit 1 ;; esac',
+      'printf "%s\\n" "$@" > cli-options', "cat >/dev/null",
+      "echo '" + JSON.stringify({ type: "system", subtype: "init", session_id: "session", model: "claude-opus-5-6", claude_code_version: "2.1.354" }) + "'",
+      "echo '" + JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "response" }] } }) + "'",
+    ].join("\n"), { mode: 0o755 })
+    const projectChats: WorkbenchOptions["projectChats"] = new Map()
+    const userSettings = JSON.stringify({ "agents.claude.path": cli })
+    const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
+    const input = t.mockInput
+    await shows(t, "Claude Code  ▾")
+    const chat = projectChats.get(root)!.active
+    const send = async () => {
+      const before = chat.entries.length
+      await input.typeText("test")
+      input.pressEnter()
+      await until(t, f => !chat.running && chat.entries.length === before + 2 && f.includes("Opus 5.5  ▾"), "resolved model")
+      return readFileSync(join(root, "cli-options"), "utf8")
+    }
+    await input.typeText("/model")
+    input.pressEnter()
+    await shows(t, "CLI 2.1.354")
+    input.pressEscape()
+    await until(t, f => !f.includes("Search models and agents"), "closed model picker")
+    expect(await send()).not.toContain("--model")
+    expect(chat.options.model).toBeUndefined()
+    expect(chat.claudeVersion).toBe("2.1.354")
+    await input.typeText("/model")
+    input.pressEnter()
+    await shows(t, "Claude Sonnet 5.6")
+    await input.typeText("sonnet 5.6")
+    input.pressEnter()
+    await shows(t, "Opus 5.5 → Sonnet 5.6")
+    await shows(t, "Sonnet 5.6  ▾")
+    expect(await send()).toContain("--model\nclaude-sonnet-5-6\n")
+    expect(chat.options.model).toBe("claude-sonnet-5-6")
+  })
+
+  test("SSH shows the remote Claude version without launching a local version probe", async () => {
+    const dir = tempDir("vstui-claude-ssh-")
+    const cli = join(dir, "claude")
+    const marker = join(dir, "probed")
+    writeFileSync(cli, [
+      "#!/bin/sh", 'if [ "$1" = --version ]; then touch "' + marker + '"; echo 2.1.354; exit 0; fi',
+      "cat >/dev/null",
+      "echo '" + JSON.stringify({ type: "system", subtype: "init", model: "claude-opus-5-5", claude_code_version: "2.1.352" }) + "'",
+      "echo '" + JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "remote reply" }] } }) + "'",
+    ].join("\n"), { mode: 0o755 })
+    const userSettings = JSON.stringify({ "agents.claude.path": cli })
+    let checks = 0
+    const providerUpdates = new ProviderUpdates(async () => { checks++; return "3.0.0" })
+    const { t } = await setup(undefined, { home: true, size: wide, userSettings, providerUpdates, remote: { host: "box", path: "" } })
+    await shows(t, "Claude Code  ▾")
+    await t.mockInput.typeText("hello")
+    t.mockInput.pressEnter()
+    await shows(t, "remote reply")
+    await shows(t, "Opus 5.5  ▾")
+    await t.mockInput.typeText("/model")
+    t.mockInput.pressEnter()
+    const frame = await shows(t, "CLI 2.1.352")
+    expect(frame).toContain("CLI ≥2.1.354")
+    expect(existsSync(marker)).toBeFalse()
+    expect(checks).toBe(0)
+  })
+
   test("composer changes effort during a running turn for the next queued message", async () => {
     const cli = join(tempDir("vstui-running-effort-"), "claude")
     writeFileSync(cli, "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\ncat >/dev/null\nwhile [ ! -f release ]; do sleep 0.03; done\n", { mode: 0o755 })
@@ -1653,7 +1725,7 @@ describe("agents", () => {
   test("composer model and permission controls change only the accepted turn and preserve a cancelled draft", async () => {
     const cli = join(tempDir("vstui-options-"), "claude")
     const answer = JSON.stringify({ type: "assistant", message: { id: "msg-1", content: [{ type: "text", text: "options-applied" }] } })
-    writeFileSync(cli, "#!/bin/sh\nprintf '%s\\n' \"$@\" > cli-options\ncat > cli-prompt\necho '" + answer + "'\n", { mode: 0o755 })
+    writeFileSync(cli, "#!/bin/sh\n[ \"$PWD\" != \"$HOME\" ] || exit 1\nprintf '%s\\n' \"$@\" > cli-options\ncat > cli-prompt\necho '" + answer + "'\n", { mode: 0o755 })
     const userSettings = JSON.stringify({ "agents.claude.path": cli })
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
@@ -1663,12 +1735,12 @@ describe("agents", () => {
       await t.mockMouse.click(at.x, at.y)
     }
     await click("Claude Code  ▾")
-    await shows(t, "Claude Opus")
-    input.pressArrow("down")
+    await shows(t, "Claude Opus 5.5")
+    for (let i = 0; i < 5; i++) input.pressArrow("down")
     input.pressArrow("right")
     input.pressKey(" ")
     input.pressEnter()
-    await shows(t, "opus Low")
+    await shows(t, "Opus 5.5 Low")
     await input.typeText("/approval")
     input.pressEnter()
     await click("Ask for Approval")
@@ -1690,7 +1762,7 @@ describe("agents", () => {
     expect(chat.input.empty).toBe(true)
     expect(readFileSync(join(root, "cli-prompt"), "utf8")).toContain("> quoted line\n> second line\n\nmy unsent text")
     const args = readFileSync(join(root, "cli-options"), "utf8")
-    expect(args).toContain("--model\nopus")
+    expect(args).toContain("--model\nclaude-opus-5-5")
     expect(args).toContain("--effort\nlow")
     expect(args).toContain('"fastMode":true')
     expect(args).toContain("--permission-mode\nmanual")
@@ -3087,6 +3159,90 @@ esac
       if (name === "OpenCode") expect(message).toContain('{"role":"assistant","text":"gemini-response"}')
       else expect(message).not.toContain("Restored conversation")
     }
+  })
+
+  test("using an agent checks its CLI once and marks the composer without opening the picker", async () => {
+    const cli = join(tempDir("vstui-provider-notice-"), "claude")
+    const answer = { type: "assistant", message: { content: [{ type: "text", text: "agent response" }] } }
+    writeFileSync(cli, [
+      "#!/bin/sh", 'if [ "$*" = --version ]; then echo 2.1.9; exit 0; fi',
+      "cat >/dev/null", "echo '" + JSON.stringify(answer) + "'",
+    ].join("\n"), { mode: 0o755 })
+    const checks: string[] = []
+    const providerUpdates = new ProviderUpdates(async provider => {
+      checks.push(provider)
+      return "2.1.10"
+    })
+    const userSettings = JSON.stringify({ "agents.claude.path": cli })
+    const { t } = await setup(undefined, { home: true, size: wide, userSettings, providerUpdates })
+    expect(await shows(t, "Claude Code  ▾")).not.toContain("↑ CLI")
+    expect(checks).toBeEmpty()
+    await t.mockInput.typeText("hello")
+    t.mockInput.pressEnter()
+    await shows(t, "agent response")
+    await shows(t, "↑ CLI · Claude Code")
+    expect(checks).toEqual(["claude"])
+  })
+
+  test("a confirmed provider update launches the configured CLI and a new picker reads its new models", async () => {
+    const cli = join(tempDir("vstui-provider-update-"), "fixture claude")
+    const install = (version: string, model: string) => {
+      const message = { type: "control_response", response: { request_id: "models", subtype: "success",
+        response: { claude_code_version: version, models: [{ value: "opus", resolvedModel: model }] } } }
+      writeFileSync(cli, [
+        "#!/bin/sh", 'if [ "$*" = --version ]; then echo "' + version + ' (Claude Code)"; exit 0; fi',
+        'case "$*" in *--input-format*) ;; *) exit 1 ;; esac', "cat >/dev/null",
+        "echo '" + JSON.stringify(message) + "'",
+      ].join("\n"), { mode: 0o755 })
+    }
+    install("8.0.1", "claude-opus-8-1")
+    const commands: TaskTerminalSpec[] = []
+    const userSettings = JSON.stringify({
+      "agents.claude.path": cli, "agents.codex.path": cli + ".missing",
+      "agents.opencode.path": cli + ".missing", "agents.antigravity.path": cli + ".missing",
+    })
+    const releases: string[] = []
+    const providerUpdates = new ProviderUpdates(async provider => {
+      releases.push(provider)
+      return "8.0.2"
+    })
+    const { t } = await setup(undefined, { home: true, size: wide, userSettings, providerUpdates, taskTerminal: async spec => {
+      commands.push(spec)
+      install("8.0.2", "claude-opus-8-2")
+      return { id: 1, exited: Promise.resolve(0) }
+    } })
+    const input = t.mockInput
+    await shows(t, "What would you like")
+    await input.typeText("/model")
+    input.pressEnter()
+    expect(await shows(t, "8.0.1 → 8.0.2")).toContain("Claude Opus 8.1")
+    input.pressKey("u", { ctrl: true })
+    expect(await shows(t, "Cancel")).toContain("claude update")
+    input.pressEnter()
+    await until(t, frame => !frame.includes("Cancel"), "cancelled update")
+    expect(commands).toBeEmpty()
+    await menu(t, "Provider Accounts")
+    await shows(t, "Search providers and accounts")
+    await shows(t, "↑ 8.0.2")
+    await input.typeText("Claude System")
+    input.pressEnter()
+    expect(await shows(t, "Update Now")).toContain("8.0.1 → 8.0.2")
+    await input.typeText("Update")
+    input.pressEnter()
+    await shows(t, "Cancel")
+    expect(commands).toBeEmpty()
+    input.pressArrow("down")
+    input.pressEnter()
+    await until(t, () => commands.length === 1, "confirmed CLI update")
+    expect(commands[0]?.command).toEqual([cli, "update"])
+    await input.typeText("/model")
+    input.pressEnter()
+    const frame = await shows(t, "CLI 8.0.2")
+    expect(frame).toContain("Claude Opus 8.2")
+    expect(frame).not.toContain("Claude Opus 8.1")
+    expect(frame).not.toContain("Update Now")
+    await until(t, current => releases.length === 2 && !current.includes("↑ CLI"), "fresh version clears the update indicator")
+    expect(releases).toEqual(["claude", "claude"])
   })
 
   test("agent workspace uses a new provider profile for the CLI without moving the previous draft", async () => {

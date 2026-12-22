@@ -112,7 +112,7 @@ export class AgentTeam {
           chatId: this.sessionId, options: this.options,
         })
         context.sent(this.options.approval === "plan")
-        chat.running = { turn: result.turn, since: Date.now() }
+        chat.running = { turn: result.turn, since: Date.now(), model: this.options.model }
         chat.entries.push({ kind: "note", text: t("Combining worker results…") })
         return true
       } catch (error) {

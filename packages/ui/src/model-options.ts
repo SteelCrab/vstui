@@ -8,7 +8,7 @@ import { pickMenu, type MenuHost } from "./menu-host"
 
 const modelId = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/
 
-function validModel(provider: string, id: string): boolean {
+export function validModel(provider: string, id: string): boolean {
   if (provider === "antigravity") return /^[a-zA-Z0-9][a-zA-Z0-9._:() -]{0,127}$/.test(id) && id === id.trim()
   if (provider === "opencode") {
     if (id.length > 128) return false
@@ -19,9 +19,9 @@ function validModel(provider: string, id: string): boolean {
   return modelId.test(id)
 }
 
-const claudeEfforts: AgentEffort[] = ["low", "medium", "high", "xhigh", "max"]
+export const claudeEfforts: AgentEffort[] = ["low", "medium", "high", "xhigh", "max"]
 const codexEfforts: AgentEffort[] = [...claudeEfforts, "ultra", "persistent"]
-export type ModelChoice = CodexModel & { label: string }
+export type ModelChoice = CodexModel & { label: string; minVersion?: string }
 
 function fastTier(tier: unknown): boolean {
   const id = tier && typeof tier === "object" && "id" in tier ? tier.id : tier
@@ -36,7 +36,15 @@ function codexModels(home: string | null): ModelChoice[] {
     const path = join(home, "models_cache.json")
     const file = lstatSync(path)
     if (!file.isFile() || file.size > 8 * 1024 * 1024) return []
-    const { models } = JSON.parse(readFileSync(path, "utf8"))
+    return codexCatalog(readFileSync(path, "utf8"))
+  } catch {
+    return []
+  }
+}
+
+export function codexCatalog(json: string): ModelChoice[] {
+  try {
+    const { models } = JSON.parse(json)
     if (!Array.isArray(models)) return []
     const choices = new Map<string, ModelChoice>()
     for (const entry of models) {
@@ -55,7 +63,6 @@ function codexModels(home: string | null): ModelChoice[] {
     }
     return [...choices.values()]
   } catch {
-    // A new profile has no cache yet. A model ID can still be entered manually.
     return []
   }
 }
@@ -82,17 +89,36 @@ function approvalLabel(value?: AgentApproval): string {
   }
 }
 
-// Aliases use the current Claude Code defaults. A pinned model may support
-// fewer levels or a different fast mode, even within the same family.
-export function claudeModel(id: string, label = id): ModelChoice {
+// Offline fallback for CLIs without model discovery. A live catalog replaces
+// these rows, including the alias targets and advertised capabilities.
+const claudeChoices = new Map<string, { minVersion?: string; fast?: boolean }>([
+  ["claude-opus-5-6", { minVersion: "2.1.354" }],
+  ["claude-sonnet-5-6", { minVersion: "2.1.354" }],
+  ["claude-haiku-5-5", { minVersion: "2.1.293" }],
+  ["claude-fable-5-2", { minVersion: "2.1.321", fast: true }],
+  ["claude-opus-5-5", { minVersion: "2.1.280", fast: true }],
+  ["claude-sonnet-5-5", { minVersion: "2.1.284" }],
+  ["opus", { fast: true }], ["sonnet", {}], ["haiku", {}], ["fable", { fast: true }],
+])
+
+export function claudeName(id: string): string {
+  const context = id.endsWith("[1m]") ? " [1m]" : ""
+  const base = context ? id.slice(0, -4) : id
+  const match = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$/.exec(base)
+    ?? /^(opus|sonnet|haiku|fable)$/.exec(base)
+  if (!match) return id
+  const [, family = "", major, minor] = match
+  const name = family.charAt(0).toUpperCase() + family.slice(1)
+  return name + (major ? " " + major : "") + (minor ? "." + minor : "") + context
+}
+
+export function claudeModel(id: string): ModelChoice {
+  const name = claudeName(id)
+  const label = name === id ? id : "Claude " + name + (id.startsWith("claude-") ? "" : " · CLI")
   const model: ModelChoice = { id, label, efforts: [...claudeEfforts], fast: false }
+  const choice = claudeChoices.get(id)
+  if (choice) return { ...model, defaultEffort: "medium", ...choice }
   switch (id) {
-    case "opus": case "claude-opus-5-5":
-    case "fable": case "claude-fable-5-2":
-      return { ...model, defaultEffort: "medium", fast: true }
-    case "sonnet": case "claude-sonnet-5-5":
-    case "haiku": case "claude-haiku-5-5":
-      return { ...model, defaultEffort: "medium" }
     case "claude-opus-5":
       return { ...model, defaultEffort: "high", fast: true }
     case "claude-sonnet-5": case "claude-fable-5": case "claude-fable-5-1": case "claude-opus-4-8":
@@ -108,7 +134,7 @@ export function claudeModel(id: string, label = id): ModelChoice {
 
 export function modelChoices(provider: string, home: string | null | AgentModels = process.env.CODEX_HOME || join(homedir(), ".codex")): ModelChoice[] {
   if (provider === "claude") {
-    return ["Opus", "Sonnet", "Haiku", "Fable"].map(name => claudeModel(name.toLowerCase(), "Claude " + name))
+    return Array.from(claudeChoices.keys(), claudeModel)
   }
   if (provider !== "codex") return []
   if (!home || typeof home === "string") return codexModels(home)
@@ -137,7 +163,7 @@ export function savedAgentOptions(provider: string, value: unknown): SavedAgentO
   if (provider === "antigravity" || provider === "opencode") return model ? { model } : {}
   if (!supportsAgentOptions(provider)) return {}
   const claude = provider === "claude" && model ? claudeModel(model) : undefined
-  const levels = provider === "codex" ? codexEfforts : claude?.efforts ?? claudeEfforts
+  const levels = provider === "codex" ? codexEfforts : claude?.efforts.length ? claude.efforts : claudeEfforts
   const level = levels.find(candidate => candidate === effort)
   const result: SavedAgentOptions = {}
   if (model) result.model = model

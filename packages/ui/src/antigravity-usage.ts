@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process"
 import { accessSync, constants, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { delimiter, isAbsolute, join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import type { ModelUsage } from "./model-usage"
+import { cliOutput, providerProgram } from "./provider-cli"
 
 const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", join(homedir(), ".local", "bin")]
 
@@ -44,15 +44,10 @@ function parseUsage(output: string): ModelUsage[] {
 export async function readAntigravityUsage(program = antigravityProgram()): Promise<ModelUsage[]> {
   if (!program || !isAbsolute(program)) return []
   try {
-    const home = homedir()
-    const output = await new Promise<string>((resolve, reject) => {
-      const child = execFile(program, ["usage", "--json"], {
-        cwd: home, env: { HOME: home, PATH: dirs.join(delimiter) },
-        timeout: 5000, maxBuffer: 64 * 1024, killSignal: "SIGKILL",
-      }, (error, stdout) => error ? reject(error) : resolve(stdout))
-      child.stdin?.on("error", reject).end()
-    })
-    return parseUsage(output)
+    const cli = providerProgram("antigravity", program)
+    if (!cli) return []
+    const output = await cliOutput(cli, ["usage", "--json"], 64 * 1024)
+    return output ? parseUsage(output) : []
   } catch {
     return []
   }

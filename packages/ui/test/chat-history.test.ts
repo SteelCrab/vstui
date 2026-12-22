@@ -178,6 +178,31 @@ test("a blank chat only writes history when the user departs from the configured
   expect(restored.active.layoutId).toBe(sessions.active.layoutId)
 })
 
+test("reported Claude models follow the active turn and never become saved model preferences", () => {
+  const { sessions, save, reopen } = fixture()
+  const chat = sessions.active
+  chat.options = { model: "opus" }
+  const info = { type: "claudeInfo", version: "2.1.354", model: "claude-opus-5-6" } as const
+  chat.begin(1, "one", null, 1, "opus")
+  chat.apply(1, info)
+  expect(chat.modelLabel).toBe("Opus 5.6")
+  chat.apply(1, { type: "done", ok: true, stopped: false })
+  chat.apply(1, { ...info, model: "claude-haiku-5-5" })
+  expect(chat.modelLabel).toBe("Opus 5.6")
+  save()
+  const restored = reopen().active
+  expect(restored.options).toEqual({ model: "opus" })
+  expect(restored.claudeVersion).toBeUndefined()
+  expect(restored.modelLabel).toBe("Opus")
+  chat.begin(2, "queued", null, 2, "sonnet")
+  chat.apply(2, { ...info, model: "claude-sonnet-5-6" })
+  expect(chat.modelLabel).toBe("Opus")
+  chat.apply(2, { type: "done", ok: true, stopped: false })
+  sessions.switchProvider("claude", { id: randomUUID(), label: "other" })
+  expect(chat.modelLabel).toBeUndefined()
+  expect(chat.claudeVersion).toBeUndefined()
+})
+
 test("empty agents retain their own model and profile without persisting approvals or profile names", () => {
   const { sessions, history, settings, root, save, reopen, file } = fixture()
   expect(history.restore(sessions)).toBe(false)

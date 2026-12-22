@@ -1,12 +1,17 @@
 import { isAbsolute } from "node:path"
+import type { BuiltinProvider } from "./agent-providers"
 import { t } from "./l10n"
 import type { ModelUsage } from "./model-usage"
 import { pickMenu, type MenuHost, type Item } from "./menu-host"
+import { providerCommands } from "./provider-cli"
+import type { ProviderStatus, ProviderUpdate } from "./provider-updates"
 import type { AccountProvider, ProviderAccount, ProviderAccounts } from "./provider-accounts"
 import type { TaskTerminalSpec } from "./task-runner"
 import { usageIcon, type UsageIcon } from "./usage-icons"
 
 interface AccountHost extends MenuHost {
+  cliStatus?: Partial<Record<BuiltinProvider, ProviderStatus>>
+  updateCli?(provider: BuiltinProvider): Promise<void>
   signIn(account: ProviderAccount): Promise<void>
   antigravityLogin(manual: boolean): Promise<void>
   activateSystem(provider: "antigravity" | "opencode"): void
@@ -74,11 +79,32 @@ export function signInCommand(account: ProviderAccount, directory: string, setti
   }
 }
 
+export function confirmProviderUpdate(host: MenuHost, provider: BuiltinProvider, run: () => Promise<void>,
+  update?: ProviderUpdate, cancel: () => void = () => {}): void {
+  const { binary, update: command } = providerCommands[provider]
+  const detail = binary + " " + command
+  const title = update ? detail + " · " + update.installed + " → " + update.latest : detail
+  pickMenu(host, title, [
+    { label: t("Cancel"), run: cancel },
+    { label: t("Update Now") + " · CLI", detail, run },
+  ])
+}
+
 export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: ModelUsage[]): void {
   const pick = (title: string, items: Item[]) => pickMenu(host, title, items)
   const manage = (title: string, items: Item[], icon: UsageIcon, profile?: ProviderAccount) =>
-    pick(title, items.map(item => ({ ...item, account: { kind: "action", icon, profile } })))
+    pick(title, items.map(item => ({ ...item, account: { kind: "action", icon, profile, cli: item.account?.cli } })))
   const open = () => showAccounts(host, store, usage)
+  const addUpdate = (items: Item[], provider: BuiltinProvider) => {
+    const update = host.updateCli
+    if (!update) return
+    const { binary, update: command } = providerCommands[provider]
+    const cli = host.cliStatus?.[provider]
+    items.push({
+      label: t("Update Now") + " · CLI", detail: binary + " " + command, account: { kind: "action", cli },
+      run: () => confirmProviderUpdate(host, provider, () => update(provider), cli?.update, open),
+    })
+  }
   const accounts = store.list()
   const rows: Item[] = []
   for (const provider of ["codex", "claude"] as const) {
@@ -107,6 +133,7 @@ export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: 
           { label: t("Remove Account"), run: () => { store.remove(account.id); host.changed(); open() } },
         ]) })
       }
+      addUpdate(items, provider)
       manage(label, items, icon, account)
     }
     for (const account of [undefined, ...profiles]) {
@@ -115,7 +142,7 @@ export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: 
       const label = account?.label ?? t("System default")
       for (const row of quotas.length ? quotas : [null]) rows.push({
         label: name + "  ·  " + label, detail: active ? t("Active") : undefined,
-        account: { kind: "profile", icon, profile: account, active, quota: row ? quota(row) : undefined },
+        account: { kind: "profile", icon, profile: account, active, cli: host.cliStatus?.[provider], quota: row ? quota(row) : undefined },
         keys: row ? meter(row) : undefined, run: () => actions(account),
       })
     }
@@ -130,7 +157,7 @@ export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: 
       const selectable = icon === "antigravity" || icon === "opencode"
       rows.push({
         label: name, detail: selectable ? t("System default") : t("Usage only"), keys: row ? meter(row) : "—",
-        account: { kind: "usage", icon, quota: row ? quota(row) : undefined },
+        account: { kind: "usage", icon, cli: selectable ? host.cliStatus?.[icon] : undefined, quota: row ? quota(row) : undefined },
         run: selectable ? () => {
           const items: Item[] = []
           if (icon === "antigravity") {
@@ -139,6 +166,7 @@ export function showAccounts(host: AccountHost, store: ProviderAccounts, usage: 
           }
           items.push({ label: t("Use for New Chats"), run: () => host.activateSystem(icon) })
           items.push({ label: t("Refresh"), run: icon === "antigravity" ? host.antigravityUsage : host.refresh })
+          addUpdate(items, icon)
           manage(name, items, icon)
         } : host.refresh,
       })
