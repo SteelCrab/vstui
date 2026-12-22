@@ -99,6 +99,14 @@ test("native subagent updates stay with their parent turn and never leak identif
   expect(chat.entries.filter(entry => entry.kind === "note" && entry.group)).toHaveLength(2)
 })
 
+test("read-only workers never start their own Ultracode workflows", async () => {
+  const chat = new Chat(1, "claude")
+  const calls: AgentsSendParams[] = []
+  const rpc = { call: async (_method: string, params: AgentsSendParams) => ({ turn: calls.push(params) }) } as unknown as RpcClient
+  await new AgentTeam(rpc, chat, teamPlan("/parallel a | b")!, { model: "opus", effort: "ultracode" }).start("request")
+  expect(calls.map(call => call.options?.effort)).toEqual(["xhigh", "xhigh"])
+})
+
 test("partial launch failure cancels siblings and preserves the draft", async () => {
   const { team, chat, stops } = setup(true)
   await expect(team.start("request")).rejects.toThrow("unable to start")

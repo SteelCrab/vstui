@@ -22,7 +22,8 @@ type PickerUpdates = {
 type Row = ModelChoice & { provider: string; custom?: boolean }
 type Anchor = { x: number; y: number; width: number }
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max))
-const extendedEfforts: AgentEffort[] = ["max", "ultra", "persistent"]
+const extendedEfforts: AgentEffort[] = ["max", "ultra", "persistent", "ultracode"]
+const ultracodeVersion = "2.1.203"
 
 function updateTitle(update: ProviderUpdate, room: number): string {
   const versions = update.installed + " → " + update.latest
@@ -63,7 +64,6 @@ export class ModelPicker extends Renderable {
   private first = 0
   private hover = -1
   private effort?: AgentEffort
-  private codexModes: AgentEffort[] = []
   private modeFilter?: AgentEffort
   private fast = false
   private dirty = false
@@ -120,7 +120,6 @@ export class ModelPicker extends Renderable {
     this.readCatalog = readCatalog
     this.provider = this.providers.includes(active) ? active : this.providers[0] ?? ""
     this.all = this.providers.flatMap(provider => this.providerRows(provider, modelChoices(provider, home)))
-    this.updateModes()
     this.dragging = false
     this.visible = true
     this.query.set("")
@@ -147,8 +146,9 @@ export class ModelPicker extends Renderable {
     return choices
   }
 
-  private updateModes(): void {
-    this.codexModes = extendedEfforts.filter(mode => this.all.some(row => row.provider === "codex" && row.efforts.includes(mode)))
+  private get modes(): AgentEffort[] {
+    const provider = this.row?.provider ?? this.provider
+    return extendedEfforts.filter(mode => this.all.some(row => row.provider === provider && row.efforts.includes(mode)))
   }
 
   private discover(provider: string): void {
@@ -158,11 +158,14 @@ export class ModelPicker extends Renderable {
     void this.readCatalog(provider).then(async catalog => {
       if (this.isDestroyed || !this.visible || opening !== this.current) return
       this.catalogs.set(provider, catalog)
-      if (catalog.models?.length) {
+      const { version } = catalog
+      const outdated = provider === "claude" && !!version && Bun.semver.order(version, ultracodeVersion) < 0
+      if (catalog.models?.length || outdated) {
         const first = this.all.findIndex(row => row.provider === provider)
         const count = this.all.filter(row => row.provider === provider).length
-        this.all.splice(first, count, ...this.providerRows(provider, catalog.models))
-        if (provider === "codex") this.updateModes()
+        const rows = catalog.models?.length ? this.providerRows(provider, catalog.models) : this.all.slice(first, first + count)
+        this.all.splice(first, count, ...(outdated
+          ? rows.map(row => ({ ...row, efforts: row.efforts.filter(level => level !== "ultracode") })) : rows))
         if (this.provider === provider || !this.query.empty || this.modeFilter) {
           const placeholder = this.rows.length === 1 && this.row?.custom && this.query.empty
           this.filter(this.modeFilter, placeholder ? undefined : this.row)
@@ -200,7 +203,7 @@ export class ModelPicker extends Renderable {
 
   private get row(): Row | undefined { return this.rows[this.selected] }
   private get showModes(): boolean {
-    return this.slots >= 3 && this.width >= 26 && this.codexModes.length > 0 && (this.row?.provider ?? this.provider) === "codex"
+    return this.slots >= 3 && this.width >= 26 && this.modes.length > 0
   }
   private get capacity(): number { return this.slots - Number(this.showModes) }
   private get rail(): number { return this.width >= 16 ? 5 : 0 }
@@ -211,7 +214,7 @@ export class ModelPicker extends Renderable {
     const apply = this.width - 5
     const fast = apply - (this.width >= 32 ? 9 : 4)
     const persistent = this.row?.efforts.includes("persistent") ? fast - 4 : undefined
-    const levels = (this.row?.efforts.length ?? 0) - (persistent === undefined ? 0 : 1)
+    const levels = this.row?.efforts.filter(level => level !== "persistent" && level !== "ultracode").length ?? 0
     const start = this.width >= 38 ? 12 : 7
     return { start, end: (persistent ?? fast) - 2, persistent, levels, fast, apply }
   }
@@ -224,7 +227,7 @@ export class ModelPicker extends Renderable {
     this.modeFilter = mode
     const terms = this.query.text.toLowerCase().trim().split(/\s+/).filter(Boolean)
     this.rows = this.all.filter(row => {
-      if (mode) return row.provider === "codex" && row.efforts.includes(mode)
+      if (mode) return row.provider === this.provider && row.efforts.includes(mode)
       if (!terms.length) return row.provider === this.provider
       const name = (row.provider + " " + row.label + " " + row.id).toLowerCase()
       return terms.every(term => name.includes(term))
@@ -283,7 +286,7 @@ export class ModelPicker extends Renderable {
     if (index >= 0) return this.changeEffort(index + 1)
     // Unsupported here. Show compatible models, but never switch models or
     // start an expensive mode until the user picks a model explicitly.
-    this.provider = "codex"
+    this.provider = this.row?.provider ?? this.provider
     this.query.set("")
     this.filter(mode)
   }
@@ -298,7 +301,7 @@ export class ModelPicker extends Renderable {
 
   private setEffort(x: number): void {
     const { start, end, levels } = this.controls
-    // Dragging past Ultra must never turn on long-running work.
+    // Dragging to the end must never turn on Persistent or Ultracode.
     if (end > start && levels) this.changeEffort(Math.round(clamp(x - start, end - start) * levels / (end - start)))
   }
 
@@ -330,7 +333,7 @@ export class ModelPicker extends Renderable {
   private get updateOffer() {
     const provider = this.row?.provider ?? this.provider
     const mode = this.row ? this.effort : this.modeFilter
-    if (!this.query.empty || (this.dirty && (mode === "persistent" || mode === "ultra" || this.fast))) return
+    if (!this.query.empty || (this.dirty && (mode === "persistent" || mode === "ultra" || mode === "ultracode" || this.fast))) return
     if (!isAgentProvider(provider) || provider === "custom") return
     const update = this.available.get(provider)
     if (update) return { provider, update }
@@ -362,7 +365,8 @@ export class ModelPicker extends Renderable {
       return
     }
     if (this.showModes && y >= this.header + this.capacity * this.step) {
-      const mode = this.codexModes[Math.floor(x * this.codexModes.length / this.width)]
+      const { modes } = this
+      const mode = modes[Math.floor(x * modes.length / this.width)]
       if (mode) this.chooseMode(mode)
       return
     }
@@ -440,13 +444,14 @@ export class ModelPicker extends Renderable {
     const update = this.updateOffer?.update
     const title = query.text || (update ? updateTitle(update, this.width - 9)
       : mode === "persistent" ? t("Persistent can use more tokens.")
+      : mode === "ultracode" ? t("Ultracode can use many more tokens.")
       : this.fast && this.dirty ? t("Fast mode may cost more.")
       : mode === "ultra" ? t("Ultra can delegate tasks.") : placeholder)
     const label = effortLabel(this.effort)
     const hint = this.effort ? label : this.row?.defaultEffort ? t("Default") + " · " + effortLabel(this.row.defaultEffort) : ""
     const hints = items.map((item, i) => item.minVersion && version && Bun.semver.order(version, item.minVersion) < 0
       ? "CLI ≥" + item.minVersion : i === selected ? hint : "")
-    const modes = this.showModes ? this.codexModes.map(value => ({
+    const modes = this.showModes ? this.modes.map(value => ({
       label: effortLabel(value), selected: value === mode, available: !!this.row?.efforts.includes(value),
     })) : []
     const fast = t("Fast")
@@ -454,7 +459,7 @@ export class ModelPicker extends Renderable {
     const many = search && items.some(item => item.provider !== provider)
     const controls = this.controls
     const { levels, persistent } = controls
-    const extended = this.effort === "persistent"
+    const extended = this.effort === "persistent" || this.effort === "ultracode"
     const available = !!this.row?.fast
     const key = JSON.stringify([p, items, rail, provider, selected, this.first, this.rows.length, this.hover, query, title, this.active,
       this.current.model, label, hints, modes, fast, this.fast, this.dirty, this.level, t("No results")])

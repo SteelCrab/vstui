@@ -52,8 +52,10 @@ export class AgentTeam {
 
   async start(display: string): Promise<void> {
     const { model, speed, effort } = this.options
+    // A worker must not delegate, so it keeps only the reasoning level.
+    const level = effort === "ultracode" ? "xhigh" : effort
     const results = await Promise.allSettled(this.plan.tasks.map(task => this.rpc.call("agents/send", {
-      provider: this.provider, accountId: this.accountId, bufferId: null, options: { worker: true, model, speed, effort },
+      provider: this.provider, accountId: this.accountId, bufferId: null, options: { worker: true, model, speed, effort: level },
       prompt: "You are an independent read-only worker. Inspect the workspace. Do not modify files or delegate. " +
         "Return concise findings with evidence in the user's language. Task:\n" + task,
     })))

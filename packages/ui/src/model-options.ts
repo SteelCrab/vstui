@@ -21,6 +21,12 @@ export function validModel(provider: string, id: string): boolean {
 
 export const claudeEfforts: AgentEffort[] = ["low", "medium", "high", "xhigh", "max"]
 const codexEfforts: AgentEffort[] = [...claudeEfforts, "ultra", "persistent"]
+
+/** Claude Code never lists Ultracode. It is available wherever xhigh is. */
+export function withUltracode(efforts: AgentEffort[]): AgentEffort[] {
+  return efforts.includes("xhigh") ? [...efforts, "ultracode"] : efforts
+}
+
 export type ModelChoice = CodexModel & { label: string; minVersion?: string }
 
 function fastTier(tier: unknown): boolean {
@@ -76,6 +82,7 @@ export function effortLabel(value?: AgentEffort): string {
     case "max": return t("Maximum")
     case "ultra": return t("Ultra")
     case "persistent": return t("Persistent")
+    case "ultracode": return "Ultracode"
     default: return t("Default")
   }
 }
@@ -115,7 +122,7 @@ export function claudeName(id: string): string {
 export function claudeModel(id: string): ModelChoice {
   const name = claudeName(id)
   const label = name === id ? id : "Claude " + name + (id.startsWith("claude-") ? "" : " · CLI")
-  const model: ModelChoice = { id, label, efforts: [...claudeEfforts], fast: false }
+  const model: ModelChoice = { id, label, efforts: withUltracode(claudeEfforts), fast: false }
   const choice = claudeChoices.get(id)
   if (choice) return { ...model, defaultEffort: "medium", ...choice }
   switch (id) {
@@ -163,7 +170,7 @@ export function savedAgentOptions(provider: string, value: unknown): SavedAgentO
   if (provider === "antigravity" || provider === "opencode") return model ? { model } : {}
   if (!supportsAgentOptions(provider)) return {}
   const claude = provider === "claude" && model ? claudeModel(model) : undefined
-  const levels = provider === "codex" ? codexEfforts : claude?.efforts.length ? claude.efforts : claudeEfforts
+  const levels = provider === "codex" ? codexEfforts : claude?.efforts.length ? claude.efforts : withUltracode(claudeEfforts)
   const level = levels.find(candidate => candidate === effort)
   const result: SavedAgentOptions = {}
   if (model) result.model = model

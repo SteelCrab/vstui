@@ -156,7 +156,7 @@ test("Claude and custom agents advertise only supported controls", () => {
   expect(choices.filter(row => row.fast).map(row => row.id)).toEqual(["claude-fable-5-2", "claude-opus-5-5", "opus", "fable"])
   for (const row of choices) {
     expect(row.defaultEffort).toBe("medium")
-    expect(row.efforts).toEqual(["low", "medium", "high", "xhigh", "max"])
+    expect(row.efforts).toEqual(["low", "medium", "high", "xhigh", "max", "ultracode"])
   }
   for (const id of ["claude-opus-5-5", "claude-fable-5-2", "claude-opus-5"]) expect(claudeModel(id).fast).toBe(true)
   expect(claudeModel("claude-opus-4-8")).toMatchObject({ defaultEffort: "high", fast: false })
@@ -164,6 +164,15 @@ test("Claude and custom agents advertise only supported controls", () => {
   expect(claudeModel("claude-sonnet-4-6")).toMatchObject({ efforts: ["low", "medium", "high", "max"], fast: false })
   expect(claudeModel("unknown")).toMatchObject({ efforts: [], fast: false })
   expect(modelChoices("custom")).toEqual([])
+})
+
+test("Ultracode is restored only for Claude models with the xhigh effort", () => {
+  const effort = "ultracode"
+  expect(effortLabel(effort)).toBe("Ultracode")
+  expect(savedAgentOptions("claude", { model: "opus", effort })).toEqual({ model: "opus", effort })
+  expect(savedAgentOptions("claude", { effort })).toEqual({ effort })
+  expect(savedAgentOptions("claude", { model: "claude-opus-4-6", effort })).toEqual({ model: "claude-opus-4-6" })
+  expect(savedAgentOptions("codex", { model: "gpt-test", effort })).toEqual({ model: "gpt-test" })
 })
 
 test("Claude version labels never change saved IDs or retain Fast on a 5.6 pin", () => {

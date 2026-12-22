@@ -36,6 +36,7 @@ test("Claude refreshes pins, aliases and effort from the active CLI profile on e
         { value: "opus", resolvedModel: resolved, supportedEffortLevels: ["high", "unknown", "low"], defaultEffort: "high" },
         { value: "future", resolvedModel: "claude-new-9-1", supportsEffort: false },
         { value: "claude-fable-5-2", supportsFastMode: true },
+        { value: "claude-sonnet-9-1", supportedEffortLevels: ["high", "xhigh"] },
         { value: "--flag", displayName: "unsafe" }, { value: "injected\ntext" }, null,
       ],
     } } }
@@ -52,12 +53,14 @@ test("Claude refreshes pins, aliases and effort from the active CLI profile on e
     type: "control_request", request_id: "models", request: { subtype: "initialize" },
   })
   expect(first.version).toBe("9.1.0")
-  expect(first.models?.map(model => model.id)).toEqual(["", "claude-opus-9-1", "claude-new-9-1", "claude-fable-5-2", "opus", "future"])
+  expect(first.models?.map(model => model.id)).toEqual(["", "claude-opus-9-1", "claude-new-9-1", "claude-fable-5-2", "claude-sonnet-9-1", "opus", "future"])
   expect(first.models?.[1]).toEqual({ id: "claude-opus-9-1", label: "Claude Opus 9.1", efforts: ["low", "high"], defaultEffort: "high", fast: false })
   expect(first.models?.[2]?.efforts).toEqual([])
   expect(first.models?.[2]?.label).toBe("Claude New 9.1")
   expect(first.models?.[3]?.fast).toBe(true)
-  expect(first.models?.[4]?.label).toBe("Claude Opus 9.1 · CLI")
+  // The CLI never lists Ultracode. It needs xhigh.
+  expect(first.models?.[4]?.efforts).toEqual(["high", "xhigh", "ultracode"])
+  expect(first.models?.[5]?.label).toBe("Claude Opus 9.1 · CLI")
   expect(JSON.stringify(first)).not.toContain("private")
   install("9.2.0", "claude-opus-9-2")
   const second = await readProviderCatalog("claude", cli, directory)
