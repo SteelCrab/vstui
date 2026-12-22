@@ -277,6 +277,8 @@ pub enum AgentEffort {
     Max,
     Ultra,
     Persistent,
+    /// Claude Code only: xhigh with automatic workflows.
+    Ultracode,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS, Clone, Copy, PartialEq, Eq)]

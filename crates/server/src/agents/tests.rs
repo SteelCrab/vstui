@@ -1115,6 +1115,33 @@ fn codex_extended_efforts_reach_new_and_resumed_turns() -> Result<(), Box<dyn st
 }
 
 #[test]
+fn claude_ultracode_allows_workflows_only_where_edits_are_already_allowed() -> Result<(), Box<dyn std::error::Error>> {
+    let settings = agent_settings("claude");
+    let run = |options: serde_json::Value| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let options: AgentOptions = serde_json::from_value(options)?;
+        super::options::validate("claude", &options)?;
+        Ok(super::launch(&settings, Some("id-2"), &options)?.args)
+    };
+    assert_eq!(&run(serde_json::json!({"model":"opus","effort":"ultracode"}))?[5..], [
+        "--model", "opus", "--effort", "ultracode", "--allowedTools", "Workflow",
+        "--permission-mode", "acceptEdits", "--resume", "id-2",
+    ]);
+    // Workflow agents can edit files, so a stricter mode keeps its own rules.
+    for approval in ["ask", "auto", "full", "plan"] {
+        let confirmed = matches!(approval, "ask" | "full");
+        let mut options = serde_json::json!({"effort":"ultracode","approval":approval});
+        if confirmed {
+            options["confirmed"] = true.into();
+        }
+        let args = run(options)?;
+        assert!(args.windows(2).any(|pair| pair == ["--effort", "ultracode"]), "{approval}");
+        assert!(!args.contains(&"--allowedTools".to_string()), "{approval}");
+    }
+    assert!(!run(serde_json::json!({"effort":"max"}))?.contains(&"--allowedTools".to_string()));
+    Ok(())
+}
+
+#[test]
 fn claude_speed_supports_current_model_ids_and_aliases() -> Result<(), String> {
     for id in ["opus", "fable", "claude-opus-5", "claude-opus-5-5", "claude-fable-5-2"] {
         let options = AgentOptions { model: Some(id.into()), speed: Some(AgentSpeed::Fast), ..Default::default() };
@@ -1180,6 +1207,8 @@ fn unconfirmed_access_and_untrusted_model_ids_never_start_a_process() -> Result<
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-sonnet-5-6","speed":"fast"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-opus-4-8","speed":"fast"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-sonnet-4-6","effort":"xhigh"}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-opus-4-6","effort":"ultracode"}}),
+        serde_json::json!({"prompt":"test","provider":"codex","options":{"effort":"ultracode"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"effort":"ultra"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"effort":"persistent"}}),
         serde_json::json!({"prompt":"test","provider":"codex","options":{"speed":"standard"}}),

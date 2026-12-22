@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path"
 import type { BuiltinProvider } from "./agent-providers"
 import { t } from "./l10n"
-import { claudeEfforts, claudeModel, claudeName, codexCatalog, validModel, type ModelChoice } from "./model-options"
+import { claudeEfforts, claudeModel, claudeName, codexCatalog, validModel, withUltracode, type ModelChoice } from "./model-options"
 import { claudeControl, cliOutput, cliVersion, installedVersion, providerProgram } from "./provider-cli"
 
 export type ProviderCatalog = { version?: string; models?: ModelChoice[] }
@@ -20,8 +20,8 @@ function claudeCatalog(models: unknown): ModelChoice[] {
       const model = claudeModel(id)
       if (entry.supportsEffort === false) model.efforts = []
       else if (Array.isArray(entry.supportedEffortLevels)) {
-        model.efforts = claudeEfforts.filter(level => entry.supportedEffortLevels.includes(level))
-      } else if (entry.supportsEffort === true && !model.efforts.length) model.efforts = [...claudeEfforts]
+        model.efforts = withUltracode(claudeEfforts.filter(level => entry.supportedEffortLevels.includes(level)))
+      } else if (entry.supportsEffort === true && !model.efforts.length) model.efforts = withUltracode(claudeEfforts)
       if (model.efforts.includes(entry.defaultEffort)) model.defaultEffort = entry.defaultEffort
       if (model.defaultEffort && !model.efforts.includes(model.defaultEffort)) delete model.defaultEffort
       // Fast also requires support in the server's Claude launch options.

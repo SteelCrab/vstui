@@ -52,14 +52,16 @@ pub(super) fn validate(provider: &str, options: &AgentOptions) -> Result<(), Str
     if confirm != options.confirmed.unwrap_or(false) {
         return Err("Confirm the selected approval mode for this turn.".into());
     }
-    if provider == "codex" && options.speed == Some(AgentSpeed::Standard) {
+    if provider == "codex"
+        && (options.speed == Some(AgentSpeed::Standard) || options.effort == Some(AgentEffort::Ultracode))
+    {
         return Err("Unsupported Codex model option.".into());
     }
     if provider == "claude" {
         let model = options.model.as_deref();
         let legacy = matches!(model, Some("claude-opus-4-6" | "claude-sonnet-4-6"));
         if matches!(options.effort, Some(AgentEffort::Ultra | AgentEffort::Persistent))
-            || (legacy && options.effort == Some(AgentEffort::Xhigh))
+            || (legacy && matches!(options.effort, Some(AgentEffort::Xhigh | AgentEffort::Ultracode)))
         {
             return Err("Unsupported Claude effort.".into());
         }
@@ -80,6 +82,7 @@ pub(super) fn effort_name(effort: AgentEffort) -> &'static str {
         AgentEffort::Max => "max",
         AgentEffort::Ultra => "ultra",
         AgentEffort::Persistent => "persistent",
+        AgentEffort::Ultracode => "ultracode",
     }
 }
 
@@ -147,6 +150,11 @@ pub(super) fn claude_args(args: &mut Vec<String>, options: &AgentOptions, config
         None if configured == "plan" => "plan",
         None => "acceptEdits",
     };
+    // A headless turn cannot answer the workflow prompt. Workflow agents accept
+    // edits, so only a turn that already does may start them without asking.
+    if options.effort == Some(AgentEffort::Ultracode) && mode == "acceptEdits" {
+        args.extend(["--allowedTools".into(), "Workflow".into()]);
+    }
     args.extend(["--permission-mode".into(), mode.into()]);
     if matches!(options.approval, Some(AgentApproval::Auto | AgentApproval::Ask)) {
         args.extend(["--permission-prompts".into(), "none".into()]);

@@ -234,6 +234,41 @@ test("an extended slider stops at Ultra and the infinity button toggles Persiste
   expect(events[2]?.options).toEqual({ model: "astra" })
 })
 
+for (const images of [false, true]) {
+  test(`Claude offers Ultracode as a button that the slider cannot reach (graphics ${images})`, async () => {
+    const { open, render, events, t } = await setup(images)
+    const { left, top, height } = open("claude", { model: "opus" })
+    const y = top + height - 1
+    const frame = await render()
+    if (!images) {
+      expect(frame).toContain("Maximum")
+      expect(frame).toContain("Ultracode")
+    }
+    await t.mockMouse.drag(left + 12, y, left + 47, y)
+    await t.mockMouse.click(left + 45, y)
+    expect(events[0]?.options).toEqual({ model: "opus", effort: "max" })
+    open("claude", events[0]!.options)
+    await render()
+    await t.mockMouse.click(left + 36, y - 2)
+    if (!images) expect(await render()).toContain("Ultracode can use many more tokens.")
+    expect(events).toHaveLength(1)
+    await t.mockMouse.click(left + 45, y)
+    expect(events[1]?.options).toEqual({ model: "opus", effort: "ultracode" })
+  })
+}
+
+for (const [version, offered] of [["2.1.202", false], ["2.1.203", true]] as const) {
+  test(`Ultracode follows the installed Claude Code version (${version})`, async () => {
+    const { picker, render, events } = await setup()
+    picker.open(["claude"], "claude", { model: "opus", effort: "ultracode" }, null, async () => ({ version }))
+    picker.place({ x: 56, y: 24, width: 18 }, 100, 32)
+    await Bun.sleep(0)
+    expect((await render()).includes("Ultracode")).toBe(offered)
+    picker.key(key("enter"))
+    expect(events[0]?.options).toEqual(offered ? { model: "opus", effort: "ultracode" } : { model: "opus" })
+  })
+}
+
 function codexCatalog(cache: string) {
   const levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
   const model = (slug: string, count: number) => ({

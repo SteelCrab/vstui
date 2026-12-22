@@ -953,6 +953,7 @@
 	"Persistent": "継続実行",
 	"Ultra can delegate tasks.": "ウルトラではタスクを委任できます。",
 	"Persistent can use more tokens.": "継続実行ではトークン使用量が増える場合があります。",
+	"Ultracode can use many more tokens.": "Ultracode はトークンを大幅に多く使う場合があります。",
 	"Clear Context": "コンテキストをクリア",
 	"Compact Conversation": "会話を圧縮",
 	"Conversation Summary": "会話の要約",
