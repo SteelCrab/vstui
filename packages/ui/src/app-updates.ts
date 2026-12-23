@@ -6,6 +6,20 @@ import type { Updater, UpdateResult } from "./update"
 
 const day = 24 * 60 * 60 * 1000
 
+/** A release newer than the running app. An "available" one waits for the
+ * user, because vstui could not install it by itself. */
+export type AppRelease = { version: string; state: "available" | "installing" | "installed" }
+
+/** What the indicator can say, the longest first, for the room it has. */
+export function releaseLabels({ version, state }: AppRelease): string[] {
+  const name = "vstui " + version
+  switch (state) {
+    case "available": return ["↑ " + name + " · " + t("Update Now"), "↑ " + name]
+    case "installing": return ["↓ " + name + "…"]
+    case "installed": return ["↻ " + name + " · " + t("Restart"), "↻ " + name]
+  }
+}
+
 export function updateMessage(result: UpdateResult): string {
   return result.kind === "updated" ? t("Installed vstui {0}. Restart vstui to use it.", result.version) : t("vstui is up to date.")
 }
@@ -16,6 +30,8 @@ export function updateError(error: unknown): string {
 
 /** One local updater per app, shared by all folders and chat windows. */
 export class AppUpdates {
+  /** What the indicator shows. There is none until a check finds a newer release. */
+  release?: AppRelease
   private readonly lastCheck: string
   private enabled = false
   private timer?: ReturnType<typeof setTimeout>
@@ -26,6 +42,8 @@ export class AppUpdates {
     private readonly update: Updater,
     config: string,
     private readonly notify: (message: string, error: boolean) => void,
+    /** `release` changed. */
+    private readonly changed: () => void = () => {},
   ) {
     this.lastCheck = join(config, "update-check.json")
   }
@@ -62,6 +80,11 @@ export class AppUpdates {
     this.timer.unref()
   }
 
+  private show(release?: AppRelease): void {
+    this.release = release
+    this.changed()
+  }
+
   private check(manual: boolean): void {
     if (this.running) {
       if (manual) this.running.manual = true
@@ -71,7 +94,7 @@ export class AppUpdates {
     const controller = new AbortController()
     const task = { controller, manual, done: Promise.resolve() }
     this.running = task
-    task.done = this.update(controller.signal).then(result => {
+    task.done = this.update(controller.signal, version => this.show({ version, state: "installing" })).then(result => {
       if (controller.signal.aborted) return
       try {
         writePrivateJson(this.lastCheck, { checkedAt: Date.now() }, () => { throw new Error("Invalid update cache") })
@@ -80,11 +103,14 @@ export class AppUpdates {
       }
       const message = updateMessage(result)
       if (result.kind === "updated") this.installed = message
+      this.show(result.kind === "updated" ? { version: result.version, state: "installed" } : undefined)
       if (task.manual || this.installed) this.notify(message, false)
     }).catch(error => {
       if (task.manual && !controller.signal.aborted) this.notify(updateError(error), true)
     }).finally(() => {
       this.running = undefined
+      // Not installed, but still there: a click on the indicator tries again.
+      if (this.release?.state === "installing") this.show({ ...this.release, state: "available" })
       if (controller.signal.aborted) {
         if (task.manual || this.enabled) this.check(task.manual)
       } else if (this.enabled && !this.installed) this.schedule(day)

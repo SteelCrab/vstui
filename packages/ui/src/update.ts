@@ -9,7 +9,8 @@ const maxBinary = 256 * 1024 * 1024
 const stable = /^v(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 
 export type UpdateResult = { kind: "current" } | { kind: "updated"; version: string }
-export type Updater = (signal: AbortSignal) => Promise<UpdateResult>
+/** `found` hears the version of a newer release before its download starts. */
+export type Updater = (signal: AbortSignal, found?: (version: string) => void) => Promise<UpdateResult>
 export type ReleaseRequest = (url: string, options: BunFetchRequestInit) => Promise<Response>
 export type ReleaseAsset = { version: string; name: string; size: number; digest: string }
 export class ReleaseUnavailable extends Error {}
@@ -153,13 +154,14 @@ export function createUpdater(executable: string, options: {
     } catch { /* The previous launcher may still be running. */ }
   }
   let installed: UpdateResult | undefined
-  return async signal => {
+  return async (signal, found) => {
     signal.throwIfAborted()
     if (!original?.isFile()) throw new Error("No installed executable")
     if (installed) return installed
     const name = binaryName(platform, arch, libc)
     const asset = await latestAsset(request, name, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), version)
     if (!asset) return { kind: "current" }
+    found?.(asset.version)
     const path = join(dirname(executable), `.vstui-${randomUUID()}.part`)
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(180_000)])
     const file = await open(path, "wx", 0o600)

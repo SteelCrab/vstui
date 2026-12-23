@@ -23,6 +23,7 @@ import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AgentsView, clean, type AgentsIntent } from "./agents-view"
+import { releaseLabels, type AppRelease } from "./app-updates"
 import { MAX_THEME_RESPONSE, themePrompt, themeResponse, type GeneratedTheme } from "./agent-theme"
 import { projectColor } from "./project-icons"
 import { iconPrompt, iconResponse, iconSlots, iconText, type IconSlot } from "./agent-icons"
@@ -187,7 +188,7 @@ export type { Clipboard } from "./workspace-clipboard"
 
 export type WorkbenchOptions = {
   onQuit: () => void
-  updates?: { setAutomatic(enabled: boolean): void; runNow(): void }
+  updates?: { readonly release?: AppRelease; setAutomatic(enabled: boolean): void; runNow(): void }
   readPullRequest?: ReadPullRequest
   providerUpdates?: ProviderUpdates
   projectChats?: Map<string, Conversations>
@@ -1309,6 +1310,11 @@ export class Workbench {
   /** Shows a message from the app, such as connection progress. */
   notify(text: string, error: boolean): void {
     this.run(async () => this.flash(text, error))
+  }
+
+  /** `updates.release` changed: draws its indicator. */
+  updateChanged(): void {
+    this.sync()
   }
 
   /** The connection to the remote host dropped, and the app is restoring
@@ -4026,6 +4032,8 @@ export class Workbench {
         return this.openAccounts()
       case "refreshUsage":
         return this.refreshUsage(true)
+      case "updateNow":
+        return this.options.updates?.runNow()
       case "computerUse":
         if (this.remote) return
         return runComputerUse({
@@ -6439,6 +6447,8 @@ export class Workbench {
       document.place(right ? this.renderer.width - right : left, bottom ? docHeight - bottom : 0, right || docArea, bottom || docHeight)
     }
     this.usageBar.branch = this.scmModel.status?.repo?.branch ?? ""
+    const release = this.options.updates?.release
+    this.usageBar.update = release ? releaseLabels(release) : []
     this.workspaceNav.page = review ? "review" : this.focus === "git" ? "git"
       : docked && browser === this.explorer ? "tree" : "chat"
     this.workspaceNav.count = badgeCount(this.scmModel.status)

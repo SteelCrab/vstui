@@ -46,6 +46,7 @@ test("each supported platform installs only its verified release asset and retai
     const permissions = statSync(path).mode
     const name = "vstui-" + suffix
     const calls: string[] = []
+    const found: [string, number][] = []
     const signed = "https://release-assets.githubusercontent.com/file?signature=test"
     const update = createUpdater(path, { platform, arch, libc, request: async (url, init) => {
       calls.push(url)
@@ -59,7 +60,9 @@ test("each supported platform installs only its verified release asset and retai
         controller.close()
       } }))
     } })
-    expect(await update(signal)).toEqual({ kind: "updated", version: next })
+    expect(await update(signal, version => found.push([version, calls.length]))).toEqual({ kind: "updated", version: next })
+    // The version is known before the download starts.
+    expect(found).toEqual([[next, 1]])
     expect(readFileSync(path)).toEqual(bytes)
     expect(statSync(path).mode).toBe(permissions)
     expect(await update(signal)).toEqual({ kind: "updated", version: next })
@@ -79,7 +82,8 @@ test("current or older releases never trigger a binary download", async () => {
       expect(url).toBe(latest)
       return Response.json({ ...release(), tag_name })
     } })
-    expect(await update(signal)).toEqual({ kind: "current" })
+    const found = () => { throw new Error("not a newer release") }
+    expect(await update(signal, found)).toEqual({ kind: "current" })
     unchanged()
   }
 })

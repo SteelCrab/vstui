@@ -213,6 +213,8 @@ On a local Mac with Orca installed and Accessibility permission enabled, select 
 
 New installations enable **Settings > Automatic Updates** by default. The installed app checks GitHub for a new stable release at startup and once a day while running. It skips the startup check if it checked successfully in the last 24 hours. It verifies the download against GitHub’s SHA256 digest before replacing the executable. Your current session stays open. Restart vstui to use the new version.
 
+The left end of the footer shows a new release. `↓ vstui 1.2.3…` means that vstui is downloading it. `↻ vstui 1.2.3 · Restart` means that it is installed and needs a restart. `↑ vstui 1.2.3 · Update Now` means that vstui could not install it. Click the text to try again. SSH windows do not show it. With automatic checks off, it appears only during a manual update.
+
 Select **Settings > Update Now** or run `vstui --update` to update manually. To disable automatic checks, turn off **Automatic Updates** or set `"update.auto": false` in your user `settings.json`. Project settings cannot override this choice. Run updates locally from the installed executable. Running the UI directly with Bun leaves the source tree unchanged.
 
 ### Themes, fonts and Dock

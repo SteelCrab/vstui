@@ -104,7 +104,7 @@ export class App {
     this.notice = options.notice ?? null
     if (options.update) {
       this.updates = new AppUpdates(options.update, configDir({ ...process.env, ...options.env }),
-        (text, error) => this.workbench?.notify(text, error))
+        (text, error) => this.workbench?.notify(text, error), () => this.workbench?.updateChanged())
     }
   }
 
