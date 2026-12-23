@@ -926,6 +926,8 @@
 	"Allow unrestricted actions for this turn?": "Povolit pro tento požadavek neomezené akce?",
 	"Approve this turn? Tool prompts are blocked.": "Schválit tento požadavek? Nástroje vyžadující schválení se zablokují.",
 	"Search models and agents": "Hledat modely a agenty",
+	"Loading models from the CLI…": "Načítání modelů z CLI…",
+	"The CLI did not return a model list.": "CLI nevrátilo seznam modelů.",
 	"Dock": "Dock",
 	"Icon Spacing": "Rozestup ikon",
 	"Alignment": "Zarovnání",

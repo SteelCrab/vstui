@@ -926,6 +926,8 @@
 	"Allow unrestricted actions for this turn?": "允许本次请求执行不受限制的操作吗？",
 	"Approve this turn? Tool prompts are blocked.": "批准本次请求吗？需要另行批准的工具将被阻止。",
 	"Search models and agents": "搜索模型和智能体",
+	"Loading models from the CLI…": "正在从 CLI 加载模型…",
+	"The CLI did not return a model list.": "CLI 未返回模型列表。",
 	"Dock": "程序坞",
 	"Icon Spacing": "图标间距",
 	"Alignment": "对齐方式",

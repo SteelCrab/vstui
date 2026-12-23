@@ -640,32 +640,37 @@ echo "{\\"type\\":\\"assistant\\",\\"message\\":{\\"content\\":[{\\"type\\":\\"t
     expect(await send("last request")).toBe("last request")
   })
 
-  test("the SSH model picker reads the remote catalog and runs its CLI in the remote project", async () => {
+  test("the SSH model picker asks the remote CLI for its models and runs it in the remote project", async () => {
     const { t, app, ssh, remote } = await setup(undefined, { before: "unset CODEX_HOME; export SHELL=/bin/false PATH=/usr/bin:/bin" })
     const folder = join(ssh.home, ".config/vstui")
     const tools = join(ssh.home, ".local/bin")
-    for (const dir of [folder, tools, join(ssh.home, ".codex")]) mkdirSync(dir, { recursive: true })
+    for (const dir of [folder, tools]) mkdirSync(dir, { recursive: true })
     writeFileSync(join(folder, "settings.json"), JSON.stringify({ "agents.codex.path": "fixture-codex" }))
     writeFileSync(join(tools, "fixture-codex"), `#!/bin/sh
+case "$*" in
+  --version) echo 'codex-cli 1.2.3'; exit ;;
+  'debug models') exec cat "$HOME/models.json" ;;
+esac
 cat > prompt.txt
 printf '%s\\n' "$@" > args.txt
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"remote reply"}}'
 `, { mode: 0o755 })
     await app.switchTo({ kind: "remote", host: "box", path: "~/proj" })
     await shows(t, "SSH: box")
+    // Without a list the CLI still runs with its own default.
     await chatMenu(t, "Model Options")
-    await shows(t, "Search models and agents")
-    await t.mockInput.typeText("Codex")
-    await shows(t, "Codex · SSH")
+    await shows(t, "Model ID")
+    t.mockInput.pressTab()
+    expect(await shows(t, "The CLI did not return a model list.")).toContain("Codex · Default")
     t.mockInput.pressEscape()
-    await until(t, f => !f.includes("Codex · SSH"), "closed picker")
-    writeFileSync(join(ssh.home, ".codex/models_cache.json"), JSON.stringify({ models: [
+    await until(t, f => !f.includes("Codex · Default"), "closed picker")
+    writeFileSync(join(ssh.home, "models.json"), JSON.stringify({ models: [
       { slug: "remote-only", visibility: "list", supported_reasoning_levels: ["low", { effort: "high" }] },
     ] }))
     await chatMenu(t, "Model Options")
-    await shows(t, "Search models and agents")
+    await shows(t, "Model ID")
     await t.mockInput.typeText("remote-only")
-    await shows(t, "remote-only")
+    await until(t, f => f.split("remote-only").length > 2, "the listed model below the search")
     t.mockInput.pressArrow("right", { shift: true })
     t.mockInput.pressEnter()
     await shows(t, "remote-only Low")
@@ -689,9 +694,9 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"remote rep
     client.call = ((method: string, params: never) => method === "agents/models"
       ? Promise.reject(new Error("unknown method")) : call(method as never, params)) as typeof client.call
     await chatMenu(t, "Model Options")
-    await shows(t, "Search models and agents")
+    await shows(t, "Model ID")
     await t.mockInput.typeText("Codex")
-    await shows(t, "Codex · SSH")
+    await shows(t, "Codex · Default")
     t.mockInput.pressEnter()
     await shows(t, "Codex  ▾")
     await t.mockInput.typeText("try the SSH host")

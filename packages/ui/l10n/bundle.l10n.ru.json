@@ -926,6 +926,8 @@
 	"Allow unrestricted actions for this turn?": "Разрешить любые действия для этого запроса?",
 	"Approve this turn? Tool prompts are blocked.": "Одобрить запрос? Инструменты, требующие одобрения, будут заблокированы.",
 	"Search models and agents": "Поиск моделей и агентов",
+	"Loading models from the CLI…": "Загрузка моделей из CLI…",
+	"The CLI did not return a model list.": "CLI не вернул список моделей.",
 	"Dock": "Dock",
 	"Icon Spacing": "Интервал между значками",
 	"Alignment": "Выравнивание",

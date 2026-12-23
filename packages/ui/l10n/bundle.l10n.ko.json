@@ -933,6 +933,8 @@
 	"Allow unrestricted actions for this turn?": "이번 요청에 제한 없는 작업을 허용할까요?",
 	"Approve this turn? Tool prompts are blocked.": "이번 요청을 승인할까요? 별도 승인이 필요한 도구는 차단됩니다.",
 	"Search models and agents": "모델 및 에이전트 검색",
+	"Loading models from the CLI…": "CLI에서 모델 목록을 불러오는 중…",
+	"The CLI did not return a model list.": "CLI가 모델 목록을 반환하지 않았습니다.",
 	"Dock": "Dock",
 	"Icon Spacing": "아이콘 간격",
 	"Alignment": "정렬",

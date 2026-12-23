@@ -7,6 +7,7 @@ import { dirname, join } from "node:path"
 import { imageInfo, ImageRenderable, NativeImage, type Renderable } from "@opentui/core"
 import { createTestRenderer, setRendererCapabilities, type TestRendererSetup } from "@opentui/core/testing"
 import type { AgentsSendParams, RemoteFolder } from "@vstui/protocol"
+import { builtinProviders, type BuiltinProvider } from "../src/agent-providers"
 import type { LaunchTarget } from "../src/cli"
 import { spawnServer, type ServerProcess } from "../src/rpc"
 import { color, currentTheme } from "../src/theme"
@@ -87,6 +88,24 @@ type Options = {
   hangs?: string[]
   /** Opens a web link from a Markdown preview instead of the system's opener. */
   openExternal?: (url: string) => boolean
+}
+
+/** User settings with these fake CLIs, and none that this machine has. A
+ * search for a model asks the CLI of every provider. */
+function agentPaths(paths: Partial<Record<BuiltinProvider, string>>): string {
+  return JSON.stringify(Object.fromEntries(builtinProviders.map(name => [`agents.${name}.path`, paths[name] ?? "/missing/" + name])))
+}
+
+/** The start of a fake CLI: its answers to the server's questions for its
+ * version and its models. The rest of the script runs for a turn only. */
+function listing(provider: "claude" | "codex", models: object[]): string {
+  const [version, question, answer] = provider === "codex" ? ["codex-cli 1.2.3", "'debug models'", { models }]
+    : ["2.1.354 (Claude Code)", "*--safe-mode*",
+      { type: "control_response", response: { subtype: "success", request_id: "models", response: { models } } }]
+  return [
+    "#!/bin/sh", 'case "$*" in', `--version) echo '${version}'; exit 0 ;;`,
+    `${question}) echo '${JSON.stringify(answer)}'; exit 0 ;;`, "*--input-format*) exit 1 ;;", "esac",
+  ].join("\n")
 }
 
 /** Runs git in `dir`; returns its stdout. */
@@ -1476,14 +1495,19 @@ describe("agents", () => {
     expect(ordinary.split("/quit")).toHaveLength(2)
   })
 
+  /** Waits for a model that the CLI listed: `model` is on the screen as the
+   * search and as a row of the menu. */
+  const listed = (t: TestRendererSetup, model: string) => until(t, f => f.split(model).length > 2, "the listed model " + model)
+
   test("switching models across providers while running keeps the queued model and starts a fresh CLI session", async () => {
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
-    const { t, config, root, server } = await setup(undefined, { home: true, size: wide, projectChats })
+    const cli = join(tempDir("vstui-running-switch-"), "codex")
+    writeFileSync(cli, listing("codex", [{ slug: "gpt-next", visibility: "list" }]), { mode: 0o755 })
+    const userSettings = agentPaths({ codex: cli })
+    const { t, config, root, server } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
     const accounts = new ProviderAccounts(join(config, "settings.json"))
     const account = accounts.add("codex", "Studio")
     accounts.select("codex", account.id)
-    const models = [{ slug: "gpt-next", visibility: "list", context_window: 272000 }]
-    writeFileSync(join(accounts.directory(account.id), "models_cache.json"), JSON.stringify({ models }))
     const chat = projectChats.get(root)!.active
     const input = t.mockInput
     const calls: AgentsSendParams[] = []
@@ -1503,9 +1527,9 @@ describe("agents", () => {
     await input.typeText("next request")
     const point = locate(await shows(t, "Claude Code  ▾"), "Claude Code  ▾")
     await t.mockMouse.click(point.x, point.y)
-    await shows(t, "Search models and agents")
+    await shows(t, "Model ID")
     await input.typeText("gpt-next")
-    await shows(t, "gpt-next")
+    await listed(t, "gpt-next")
     input.pressEnter()
     await shows(t, "gpt-next  ▾")
     expect(chat.running?.turn).toBe(1)
@@ -1530,18 +1554,21 @@ describe("agents", () => {
 
   test("changing models keeps one chat and resumes only within the selected provider and account", async () => {
     const bin = tempDir("vstui-model-switch-")
-    const fake = (name: string, events: unknown[]) => {
+    const fake = (name: "claude" | "codex", start: string, events: unknown[]) => {
       const file = join(bin, name)
-      writeFileSync(file, "#!/bin/sh\n[ \"$PWD\" != \"$HOME\" ] || exit 1\nprintf '%s\\n' \"$@\" > last-options\ncat > last-prompt\n" +
-        events.map(event => "echo '" + JSON.stringify(event) + "'\n").join(""), { mode: 0o755 })
+      writeFileSync(file, [
+        start, "printf '%s\\n' \"$@\" > last-options", "cat > last-prompt", ...events.map(event => "echo '" + JSON.stringify(event) + "'"),
+      ].join("\n"), { mode: 0o755 })
       return file
     }
-    const userSettings = JSON.stringify({
-      "agents.claude.path": fake("claude", [
+    const models = ["gpt-first", "gpt-second"].map(slug => ({ slug, visibility: "list", context_window: 272000 }))
+    const noteAccount = '#!/bin/sh\n[ "$*" != "debug models" ] || printf %s "${CODEX_HOME##*/}" > "$0.account"\n'
+    const userSettings = agentPaths({
+      claude: fake("claude", listing("claude", []), [
         { type: "system", subtype: "init", session_id: "claude-first" },
         { type: "assistant", message: { id: "a", content: [{ type: "text", text: "private response" }] } },
       ]),
-      "agents.codex.path": fake("codex", [
+      codex: fake("codex", noteAccount + listing("codex", models), [
         { type: "thread.started", thread_id: "codex-first" },
         { type: "item.completed", item: { type: "agent_message", text: "codex response" } },
         { type: "turn.completed", usage: { input_tokens: 4000, output_tokens: 27 } },
@@ -1552,8 +1579,6 @@ describe("agents", () => {
     const accounts = new ProviderAccounts(join(config, "settings.json"))
     const account = accounts.add("codex", "Studio")
     accounts.select("codex", account.id)
-    const models = ["gpt-first", "gpt-second"].map(slug => ({ slug, visibility: "list", context_window: 272000 }))
-    writeFileSync(join(accounts.directory(account.id), "models_cache.json"), JSON.stringify({ models }))
     await shows(t, "Claude Code  ▾")
     const sessions = projectChats.get(root)!
     const chat = sessions.active
@@ -1567,9 +1592,9 @@ describe("agents", () => {
     const change = async (from: string, to: string) => {
       const point = locate(await shows(t, from + "  ▾"), from + "  ▾")
       await t.mockMouse.click(point.x, point.y)
-      await shows(t, "Search models and agents")
+      await shows(t, "Model ID")
       await input.typeText(to)
-      await shows(t, to)
+      await listed(t, to)
       input.pressEnter()
       await shows(t, to + "  ▾")
       expect(sessions.active).toBe(chat)
@@ -1582,6 +1607,8 @@ describe("agents", () => {
     await change("Claude Code", "gpt-first")
     expect(chat.sessionId).not.toBe(original)
     expect(chat.accountId).toBe(account.id)
+    // The account that runs the turns lists the models.
+    expect(readFileSync(join(bin, "codex.account"), "utf8")).toBe(account.id)
     expect(chat.input.text).toBe("visible draft")
     expect(chat.entries[1]).toMatchObject({ text: "private response" })
     await shows(t, "Claude → gpt-first")
@@ -1623,18 +1650,16 @@ describe("agents", () => {
     expect(readFileSync(join(root, "last-options"), "utf8")).not.toContain("--resume")
   })
 
-  test("Claude reports its actual model without pinning a default or overriding a selected version", async () => {
+  test("Claude reports its actual model without pinning a default or the alias of a listed model", async () => {
     const cli = join(tempDir("vstui-claude-model-"), "claude")
     writeFileSync(cli, [
-      "#!/bin/sh",
-      'if [ "$1" = --version ]; then echo "2.1.354 (Claude Code)"; exit 0; fi',
-      'case "$*" in *--input-format*) exit 1 ;; esac',
+      listing("claude", [{ value: "default", resolvedModel: "claude-opus-5-6" }, { value: "sonnet", resolvedModel: "claude-sonnet-5-6" }]),
       'printf "%s\\n" "$@" > cli-options', "cat >/dev/null",
       "echo '" + JSON.stringify({ type: "system", subtype: "init", session_id: "session", model: "claude-opus-5-6", claude_code_version: "2.1.354" }) + "'",
       "echo '" + JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "response" }] } }) + "'",
     ].join("\n"), { mode: 0o755 })
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
-    const userSettings = JSON.stringify({ "agents.claude.path": cli })
+    const userSettings = agentPaths({ claude: cli })
     const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
     const input = t.mockInput
     await shows(t, "Claude Code  ▾")
@@ -1648,9 +1673,9 @@ describe("agents", () => {
     }
     await input.typeText("/model")
     input.pressEnter()
-    await shows(t, "CLI 2.1.354")
+    expect(await shows(t, "CLI 2.1.354")).toContain("Default · Opus 5.6")
     input.pressEscape()
-    await until(t, f => !f.includes("Search models and agents"), "closed model picker")
+    await until(t, f => !f.includes("Model ID"), "closed model picker")
     expect(await send()).not.toContain("--model")
     expect(chat.options.model).toBeUndefined()
     expect(chat.claudeVersion).toBe("2.1.354")
@@ -1659,26 +1684,30 @@ describe("agents", () => {
     await shows(t, "Claude Sonnet 5.6")
     await input.typeText("sonnet 5.6")
     input.pressEnter()
+    // The list named the version before a turn used the model.
     await shows(t, "Opus 5.5 → Sonnet 5.6")
     await shows(t, "Sonnet 5.6  ▾")
-    expect(await send()).toContain("--model\nclaude-sonnet-5-6\n")
-    expect(chat.options.model).toBe("claude-sonnet-5-6")
+    expect(await send()).toContain("--model\nsonnet\n")
+    expect(chat.options.model).toBe("sonnet")
   })
 
-  test("SSH shows the remote Claude version without launching a local version probe", async () => {
-    const dir = tempDir("vstui-claude-ssh-")
-    const cli = join(dir, "claude")
-    const marker = join(dir, "probed")
+  test("SSH lists the models of the host's CLI through its server and never checks for an update", async () => {
+    const cli = join(tempDir("vstui-claude-ssh-"), "claude")
     writeFileSync(cli, [
-      "#!/bin/sh", 'if [ "$1" = --version ]; then touch "' + marker + '"; echo 2.1.354; exit 0; fi',
-      "cat >/dev/null",
-      "echo '" + JSON.stringify({ type: "system", subtype: "init", model: "claude-opus-5-5", claude_code_version: "2.1.352" }) + "'",
+      listing("claude", [{ value: "sonnet", resolvedModel: "claude-sonnet-5-5" }]), "cat >/dev/null",
+      "echo '" + JSON.stringify({ type: "system", subtype: "init", model: "claude-opus-5-5", claude_code_version: "2.1.354" }) + "'",
       "echo '" + JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "remote reply" }] } }) + "'",
     ].join("\n"), { mode: 0o755 })
-    const userSettings = JSON.stringify({ "agents.claude.path": cli })
+    const userSettings = agentPaths({ claude: cli })
     let checks = 0
     const providerUpdates = new ProviderUpdates(async () => { checks++; return "3.0.0" })
-    const { t } = await setup(undefined, { home: true, size: wide, userSettings, providerUpdates, remote: { host: "box", path: "" } })
+    const { t, server } = await setup(undefined, { home: true, size: wide, userSettings, providerUpdates, remote: { host: "box", path: "" } })
+    const asked: unknown[] = []
+    const call = server.client.call.bind(server.client)
+    server.client.call = ((method: string, params: never) => {
+      if (method === "agents/models") asked.push(params)
+      return call(method as never, params)
+    }) as typeof server.client.call
     await shows(t, "Claude Code  ▾")
     await t.mockInput.typeText("hello")
     t.mockInput.pressEnter()
@@ -1686,16 +1715,29 @@ describe("agents", () => {
     await shows(t, "Opus 5.5  ▾")
     await t.mockInput.typeText("/model")
     t.mockInput.pressEnter()
-    const frame = await shows(t, "CLI 2.1.352")
-    expect(frame).toContain("CLI ≥2.1.354")
-    expect(existsSync(marker)).toBeFalse()
+    expect(await shows(t, "CLI 2.1.354")).toContain("Claude Sonnet 5.5")
+    expect(asked).toEqual([{ provider: "claude" }])
+    expect(checks).toBe(0)
+  })
+
+  test("a folder that is not trusted lists the models too, but no update of the CLI", async () => {
+    const cli = join(tempDir("vstui-untrusted-models-"), "claude")
+    writeFileSync(cli, listing("claude", [{ value: "sonnet", resolvedModel: "claude-sonnet-5-5" }]), { mode: 0o755 })
+    let checks = 0
+    const providerUpdates = new ProviderUpdates(async () => { checks++; return "3.0.0" })
+    const { t } = await setup(undefined, { home: true, size: wide, trusted: false, userSettings: agentPaths({ claude: cli }), providerUpdates })
+    await shows(t, "Claude Code  ▾")
+    await t.mockInput.typeText("/model")
+    t.mockInput.pressEnter()
+    expect(await shows(t, "CLI 2.1.354")).toContain("Claude Sonnet 5.5")
     expect(checks).toBe(0)
   })
 
   test("composer changes effort during a running turn for the next queued message", async () => {
     const cli = join(tempDir("vstui-running-effort-"), "claude")
-    writeFileSync(cli, "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\ncat >/dev/null\nwhile [ ! -f release ]; do sleep 0.03; done\n", { mode: 0o755 })
-    const userSettings = JSON.stringify({ "agents.claude.path": cli })
+    const list = listing("claude", [{ value: "default" }, { value: "opus", supportsEffort: true, supportedEffortLevels: ["low", "high"] }])
+    writeFileSync(cli, list + "\ncat >/dev/null\nwhile [ ! -f release ]; do sleep 0.03; done\n", { mode: 0o755 })
+    const userSettings = agentPaths({ claude: cli })
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
     const chat = projectChats.get(root)!.active
@@ -1725,8 +1767,10 @@ describe("agents", () => {
   test("composer model and permission controls change only the accepted turn and preserve a cancelled draft", async () => {
     const cli = join(tempDir("vstui-options-"), "claude")
     const answer = JSON.stringify({ type: "assistant", message: { id: "msg-1", content: [{ type: "text", text: "options-applied" }] } })
-    writeFileSync(cli, "#!/bin/sh\n[ \"$PWD\" != \"$HOME\" ] || exit 1\nprintf '%s\\n' \"$@\" > cli-options\ncat > cli-prompt\necho '" + answer + "'\n", { mode: 0o755 })
-    const userSettings = JSON.stringify({ "agents.claude.path": cli })
+    const pinned = { value: "claude-opus-5-5", supportsEffort: true, supportedEffortLevels: ["low", "high"], supportsFastMode: true }
+    writeFileSync(cli, listing("claude", [{ value: "default" }, pinned]) +
+      "\nprintf '%s\\n' \"$@\" > cli-options\ncat > cli-prompt\necho '" + answer + "'\n", { mode: 0o755 })
+    const userSettings = agentPaths({ claude: cli })
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
     const input = t.mockInput
@@ -1736,7 +1780,7 @@ describe("agents", () => {
     }
     await click("Claude Code  ▾")
     await shows(t, "Claude Opus 5.5")
-    for (let i = 0; i < 5; i++) input.pressArrow("down")
+    input.pressArrow("down")
     input.pressArrow("right")
     input.pressKey(" ")
     input.pressEnter()
@@ -3108,9 +3152,9 @@ esac
       writeFileSync(path, "#!/bin/sh\nprintf '%s\\n' \"$@\" > cli-args\ncat > cli-message\necho '" + JSON.stringify(event) + "'\n", { mode: 0o700 })
       return path
     }
-    const userSettings = JSON.stringify({
-      "agents.antigravity.path": cli("fake agy", { event: "result", result: { conversation_id: "test-agy", status: "SUCCESS", response: "gemini-response" } }),
-      "agents.opencode.path": cli("fake opencode", { type: "text", sessionID: "ses_1", part: { type: "text", text: "opencode-response" } }),
+    const userSettings = agentPaths({
+      antigravity: cli("fake agy", { event: "result", result: { conversation_id: "test-agy", status: "SUCCESS", response: "gemini-response" } }),
+      opencode: cli("fake opencode", { type: "text", sessionID: "ses_1", part: { type: "text", text: "opencode-response" } }),
     })
     const projectChats: WorkbenchOptions["projectChats"] = new Map()
     const { t, root } = await setup(undefined, { home: true, size: wide, userSettings, projectChats })
@@ -3131,7 +3175,7 @@ esac
       await shows(t, name + " · Default")
       await input.typeText("custom " + name)
       input.pressEnter()
-      await until(t, f => f.includes("Model ID") && !f.includes("Search models and agents"), "manual model input")
+      await until(t, f => f.includes("Model ID") && !f.includes("Custom ·"), "manual model input")
       await input.typeText(model)
       input.pressEnter()
       await until(t, () => chat.options.model === model, "model selection applied")

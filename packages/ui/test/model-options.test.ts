@@ -1,11 +1,8 @@
-import { writeFileSync } from "node:fs"
-import { join } from "node:path"
 import type { AgentEffort, AgentOptions } from "@vstui/protocol"
 import { expect, test } from "bun:test"
 import type { MenuHost } from "../src/menu-host"
-import { approvalMenu, claudeModel, claudeName, confirmAgentOptions, customModel, effortLabel, modelChoices, savedAgentOptions } from "../src/model-options"
+import { agentEfforts, approvalMenu, claudeModel, claudeName, confirmAgentOptions, customModel, effortLabel, savedAgentOptions } from "../src/model-options"
 import type { PickerItem } from "../src/picker"
-import { tempDir } from "./temp"
 
 class Menu implements MenuHost {
   title = ""
@@ -33,71 +30,30 @@ class Menu implements MenuHost {
   send = async (next: AgentOptions) => { this.sends.push(next) }
 }
 
-test("Codex advertises only the selected local profile's visible models and their available options", () => {
-  const home = tempDir("vstui-models-")
-  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [
-    { slug: "visible", visibility: "list", supported_reasoning_levels: [{ effort: "medium" }, { effort: "future" }], service_tiers: [{ id: "fast" }] },
-    { slug: "limited", visibility: "list", supported_reasoning_levels: [] },
-    { slug: "hidden", visibility: "hide" }, { slug: "--config", visibility: "list" },
-  ] }))
-  const choices = modelChoices("codex", home)
-  expect(choices.map(model => model.label)).toEqual(["visible", "limited"])
-  expect(choices[0]).toEqual({ id: "visible", label: "visible", efforts: ["medium"], fast: true })
-  expect(choices[1]).toEqual({ id: "limited", label: "limited", efforts: [], fast: false })
-  expect(effortLabel(choices[0]!.efforts[0])).toBe("Medium")
+test("every effort level has a label of its own", () => {
+  expect(agentEfforts.map(level => effortLabel(level))).toEqual(["Low", "Medium", "High", "Very High", "Maximum", "Ultra", "Persistent"])
+  expect(effortLabel()).toBe("Default")
 })
 
-test("Codex profiles vary in their default, effort ceiling and Fast metadata", () => {
-  const home = tempDir("vstui-models-")
-  const levels: AgentEffort[] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
-  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [
-    { slug: "gpt-6.3-astra", visibility: "list", default_reasoning_level: "medium",
-      supported_reasoning_levels: levels.map(effort => ({ effort })), service_tiers: [{ id: "priority" }] },
-    { slug: "gpt-6.2-sol", visibility: "list", default_reasoning_level: "low",
-      supported_reasoning_levels: levels.slice(0, 6), additional_speed_tiers: ["fast"] },
-    { slug: "gpt-6-luna", visibility: "list", default_reasoning_level: "medium",
-      supported_reasoning_levels: levels.slice(0, 5), service_tiers: ["priority"] },
-  ] }))
-  const [astra, sol, luna] = modelChoices("codex", home)
-  expect(astra).toMatchObject({ efforts: levels, defaultEffort: "medium", fast: true })
-  expect(sol).toMatchObject({ efforts: levels.slice(0, 6), defaultEffort: "low", fast: true })
-  expect(luna).toMatchObject({ efforts: levels.slice(0, 5), defaultEffort: "medium", fast: true })
-  expect(effortLabel("ultra")).toBe("Ultra")
-  expect(effortLabel("persistent")).toBe("Persistent")
-})
-
-test("Codex ignores unadvertised defaults, duplicate entries and unrelated service tiers", () => {
-  const home = tempDir("vstui-models-")
-  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [
-    { slug: "limited", visibility: "list", default_reasoning_level: "ultra",
-      supported_reasoning_levels: ["medium", null, "medium", "unknown"], service_tiers: [{ id: "standard", name: "Fast" }] },
-  ] }))
-  expect(modelChoices("codex", home)).toEqual([{ id: "limited", label: "limited", efforts: ["medium"], fast: false }])
-})
-
-test("context limits use only a visible model's positive default window from the profile", () => {
-  const home = tempDir("vstui-models-")
-  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [
-    { slug: "astra", visibility: "list", context_window: 272000, max_context_window: 872000, effective_context_window_percent: 95 },
-    { slug: "unknown", visibility: "list", max_context_window: 600000 },
-    { slug: "broken", visibility: "list", context_window: -1 },
-    { slug: "string", visibility: "list", context_window: "1234" },
-    { slug: "hidden", visibility: "hide", context_window: 8000 },
-  ] }))
-  expect(modelChoices("codex", home).map(model => model.contextWindow)).toEqual([272000, undefined, undefined, undefined])
-})
-
-test("SSH choices cannot inject CLI flags or unsupported options", () => {
-  const models = modelChoices("codex", { codex: [
-    { id: "--config", efforts: [], fast: false },
-    { id: "host", efforts: ["ultra", "medium"], defaultEffort: "low", fast: true, contextWindow: -5 },
-  ] })
-  expect(models).toEqual([{ id: "host", label: "host", efforts: ["medium", "ultra"], fast: true }])
-})
-
-test("a remote machine never inherits the local model cache and model IDs cannot be flags", async () => {
+test("only Claude takes the ID of a model with a context window of 1M tokens", async () => {
   const menu = new Menu()
-  expect(modelChoices("codex", null)).toEqual([])
+  for (const [provider, id] of [
+    ["codex", "gpt-6.3-astra[1m]"], ["claude", "[1m]"], ["claude", "opus[1m][1m]"], ["claude", "opus[2m]"], ["claude", "a".repeat(125) + "[1m]"],
+  ] as const) {
+    customModel(menu, model => menu.change({ model }), provider)
+    await menu.type(id)
+    expect(menu.title).toBe("Invalid model ID.")
+    expect(savedAgentOptions(provider, { model: id })).toEqual({})
+  }
+  expect(menu.updates).toEqual([])
+  await menu.type("opus[1m]")
+  expect(menu.updates).toEqual([{ model: "opus[1m]" }])
+  const saved: AgentOptions = { model: "opus[1m]", effort: "max", speed: "fast" }
+  expect(savedAgentOptions("claude", saved)).toEqual(saved)
+})
+
+test("model IDs cannot be flags", async () => {
+  const menu = new Menu()
   customModel(menu, model => menu.change({ model }))
   await menu.type("--dangerously-bypass-approvals-and-sandbox")
   expect(menu.title).toBe("Invalid model ID.")
@@ -144,26 +100,21 @@ test("Antigravity and OpenCode only accept their CLI's model IDs and never inher
   }
 })
 
-test("Claude and custom agents advertise only supported controls", () => {
-  const choices = modelChoices("claude")
-  expect(choices.map(row => [row.label, row.id])).toEqual([
-    ["Claude Opus 5.6", "claude-opus-5-6"], ["Claude Sonnet 5.6", "claude-sonnet-5-6"],
-    ["Claude Haiku 5.5", "claude-haiku-5-5"], ["Claude Fable 5.2", "claude-fable-5-2"],
-    ["Claude Opus 5.5", "claude-opus-5-5"], ["Claude Sonnet 5.5", "claude-sonnet-5-5"],
-    ["Claude Opus · CLI", "opus"], ["Claude Sonnet · CLI", "sonnet"],
-    ["Claude Haiku · CLI", "haiku"], ["Claude Fable · CLI", "fable"],
-  ])
-  expect(choices.filter(row => row.fast).map(row => row.id)).toEqual(["claude-fable-5-2", "claude-opus-5-5", "opus", "fable"])
-  for (const row of choices) {
-    expect(row.defaultEffort).toBe("medium")
-    expect(row.efforts).toEqual(["low", "medium", "high", "xhigh", "max", "ultracode"])
+test("a saved Claude model keeps only the controls it supports", () => {
+  const efforts: AgentEffort[] = ["low", "medium", "high", "xhigh", "max", "ultracode"]
+  for (const id of ["opus", "opus[1m]", "fable", "claude-opus-5-5", "claude-fable-5-2"]) {
+    expect(claudeModel(id)).toMatchObject({ id, efforts, defaultEffort: "medium", fast: true })
   }
-  for (const id of ["claude-opus-5-5", "claude-fable-5-2", "claude-opus-5"]) expect(claudeModel(id).fast).toBe(true)
+  for (const id of ["sonnet", "haiku", "claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"]) {
+    expect(claudeModel(id)).toMatchObject({ id, efforts, defaultEffort: "medium", fast: false })
+  }
+  expect(claudeModel("claude-opus-5")).toMatchObject({ defaultEffort: "high", fast: true })
   expect(claudeModel("claude-opus-4-8")).toMatchObject({ defaultEffort: "high", fast: false })
   expect(claudeModel("claude-opus-4-7").defaultEffort).toBe("xhigh")
   expect(claudeModel("claude-sonnet-4-6")).toMatchObject({ efforts: ["low", "medium", "high", "max"], fast: false })
-  expect(claudeModel("unknown")).toMatchObject({ efforts: [], fast: false })
-  expect(modelChoices("custom")).toEqual([])
+  expect(claudeModel("unknown")).toMatchObject({ label: "unknown", efforts: [], fast: false })
+  expect(claudeModel("opus").label).toBe("Claude Opus")
+  expect(claudeModel("claude-opus-5-6[1m]").label).toBe("Claude Opus 5.6 [1m]")
 })
 
 test("Ultracode is restored only for Claude models with the xhigh effort", () => {
@@ -182,6 +133,9 @@ test("Claude version labels never change saved IDs or retain Fast on a 5.6 pin",
   expect(claudeName("claude-opus-5-6[1m]")).toBe("Opus 5.6 [1m]")
   expect(claudeName("claude-sonnet-5")).toBe("Sonnet 5")
   expect(claudeName("opus[1m]")).toBe("Opus [1m]")
+  expect(claudeName("claude-haiku-4-5-20251001")).toBe("Haiku 4.5")
+  expect(claudeName("claude-sonnet-4-20250514[1m]")).toBe("Sonnet 4 [1m]")
+  expect(claudeName("my-model-20250101")).toBe("my-model-20250101")
   expect(savedAgentOptions("claude", { model: "claude-new-9-1", effort: "high", approval: "full" }))
     .toEqual({ model: "claude-new-9-1", effort: "high" })
   expect(claudeName("my-gateway:sonnet-v1")).toBe("my-gateway:sonnet-v1")

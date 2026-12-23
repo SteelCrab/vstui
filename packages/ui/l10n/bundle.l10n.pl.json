@@ -926,6 +926,8 @@
 	"Allow unrestricted actions for this turn?": "Zezwolić na nieograniczone działania dla tego zapytania?",
 	"Approve this turn? Tool prompts are blocked.": "Zatwierdzić to zapytanie? Narzędzia wymagające zgody zostaną zablokowane.",
 	"Search models and agents": "Wyszukaj modele i agentów",
+	"Loading models from the CLI…": "Ładowanie modeli z CLI…",
+	"The CLI did not return a model list.": "CLI nie zwróciło listy modeli.",
 	"Dock": "Dock",
 	"Icon Spacing": "Odstęp między ikonami",
 	"Alignment": "Wyrównanie",

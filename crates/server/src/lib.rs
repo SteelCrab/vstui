@@ -63,6 +63,8 @@ pub enum Event {
     GitChanged,
     /// Output of the agent's process.
     Agent(agents::Output),
+    /// The answer to the request with this id, worked out on a thread.
+    Answer(u64, Result<Value, RpcError>),
     /// A language server sent something, or its connection ended.
     Language(language::Incoming),
     /// A terminal's screen changed, or its program ended.
@@ -281,7 +283,7 @@ impl Server {
             Request::KeybindingsGet(_) => json(self.read_keybindings()),
             Request::KeybindingsFile(_) => self.keybindings_file().and_then(json),
             Request::KeybindingsAdd(p) => json(self.keybindings_add(&p.entries)),
-            Request::AgentsModels(_) => json(agents::models()),
+            Request::AgentsModels(p) => self.agents_models(p),
             Request::AgentsSend(p) => self.agents_send(p).and_then(json),
             Request::AgentsStopTurn(p) => {
                 self.agents.stop_turn(p.turn);
@@ -973,6 +975,17 @@ impl Server {
         self.agents.send(&self.root, settings, self.config_dir.as_deref(), params, file.as_ref(), &mut self.files, events).map_err(bad)
     }
 
+    /// Asks a provider's CLI for its models. The answer comes later: a CLI
+    /// takes a while to start, and other requests must not wait for it.
+    fn agents_models(&self, params: AgentModelsParams) -> Result<Value, RpcError> {
+        let events = self.events.clone().ok_or_else(|| server_error("This server cannot run agents.".into()))?;
+        let settings = self.settings.effective().agents;
+        let query = self.agents.models(settings, self.config_dir.as_deref(), self.home.as_deref(), params).map_err(server_error)?;
+        let id = self.request_id;
+        std::thread::spawn(move || events.send(Event::Answer(id, json(query.run()))));
+        Err(RpcError { code: LATER, message: "answered later".into() })
+    }
+
     /// Whether the explorer shows `rel`, a path in the workspace:
     /// `files.exclude` does not match it.
     fn shown(&self, rel: &Path) -> bool {
@@ -1228,6 +1241,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
             let event = server.agents.output(output);
             (event.map(|e| notification(Notification::AgentsEvent(e))).into_iter().collect(), Flow::Continue)
         }
+        Event::Answer(id, result) => (vec![reply(id, result)], Flow::Continue),
         Event::Language(incoming) => {
             server.language.event(incoming, &mut server.docs);
             (Vec::new(), Flow::Continue)
@@ -1255,10 +1269,7 @@ fn step(server: &mut Server, event: Event, output: &mut impl Write) -> io::Resul
     let outs = server.language.take_outbox().into_iter().chain(server.debug_outbox());
     for out in outs {
         lines.push(match out {
-            Out::Reply(id, Ok(result)) => serde_json::to_string(&Response { jsonrpc: "2.0", id, result }).expect("JSON values serialize"),
-            Out::Reply(id, Err(error)) => {
-                serde_json::to_string(&ErrorResponse { jsonrpc: "2.0", id: Some(id), error }).expect("errors serialize")
-            }
+            Out::Reply(id, result) => reply(id, result),
             Out::Note(note) => notification(note),
         });
     }
@@ -1289,12 +1300,20 @@ fn reply_to(server: &mut Server, line: &str) -> (Option<String>, Flow) {
     };
     server.request_id = incoming.id;
     let (result, flow) = server.handle(incoming.request);
-    let reply = match result {
-        Err(RpcError { code: LATER, .. }) => return (None, flow),
-        Ok(result) => serde_json::to_string(&Response { jsonrpc: "2.0", id: incoming.id, result }),
-        Err(error) => serde_json::to_string(&ErrorResponse { jsonrpc: "2.0", id: Some(incoming.id), error }),
+    let answer = match result {
+        Err(RpcError { code: LATER, .. }) => None,
+        result => Some(reply(incoming.id, result)),
     };
-    (Some(reply.expect("JSON values serialize")), flow)
+    (answer, flow)
+}
+
+/// The line that answers the request with this id.
+fn reply(id: u64, result: Result<Value, RpcError>) -> String {
+    match result {
+        Ok(result) => serde_json::to_string(&Response { jsonrpc: "2.0", id, result }),
+        Err(error) => serde_json::to_string(&ErrorResponse { jsonrpc: "2.0", id: Some(id), error }),
+    }
+    .expect("JSON values serialize")
 }
 
 fn error_reply(id: Option<u64>, code: i32, message: String) -> String {

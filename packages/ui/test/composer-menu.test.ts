@@ -111,6 +111,25 @@ test("a Codex catalog window is only a model limit and is never mixed with real 
   expect(events).toEqual(["cancel"])
 })
 
+test("a model limit that the CLI tells late reaches only the card that is open for its chat", async () => {
+  const { menu, open, render } = await setup()
+  const chat = new Chat(1, "codex")
+  menu.openContext(chat)
+  const waiting = await render()
+  expect(waiting.frame[waiting.top + 1]).toContain("Not reported by CLI")
+  menu.updateContext(new Chat(2, "codex"), 128000)
+  expect((await render()).frame.join("")).not.toContain("128,000")
+  menu.updateContext(chat, 272000)
+  const known = await render()
+  expect(known.frame[known.top]).toContain("Model limit")
+  expect(known.frame[known.top + 1]).toContain("272,000 tokens")
+  open()
+  menu.updateContext(chat, 128000)
+  const files = (await render()).frame.join("")
+  expect(files).toContain("Choose File")
+  expect(files).not.toContain("128,000")
+})
+
 test("zero and unknown context sizes, missing limits and rounding at the boundaries are distinct", () => {
   expect(contextDetails({ used: -1, limit: 5000 }).tokens).toBe("Not reported by CLI")
   expect(contextDetails({ used: 450 })).toMatchObject({ tokens: "450 tokens", percent: "" })
