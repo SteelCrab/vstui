@@ -457,6 +457,7 @@ export type WorkspaceAction =
   | ClickAction
   | "games" | "details" | "addProject" | { projectPath: string; chatId?: string; toggle?: boolean; newChat?: true }
   | "projects" | "accounts" | "themeColors" | "themePresets" | "agentTheme" | "agentIcon" | "themeJson" | "computerUse" | "refreshUsage"
+  | "updateNow"
   | "layouts" | "paneTerminal" | "terminal" | "addAgent" | "split" | "splitMenu" | "closeChat" | "nextChat" | "previousChat" | "tabs" | "unsplit"
   | "settings" | "dock" | "quit" | "theme" | "menu" | "commands" | "chat" | "git" | "new" | "chats" | "provider" | "files" | "tree" | "search"
   | { message: "copy" | "add"; entry: AgentEntry }
@@ -874,8 +875,10 @@ function usageLabel({ name, percent }: ModelUsage, kind?: UsageIcon) {
   return { title, symbol, kind, value, action: { usageProvider: name }, cells: (kind ? 2 : width(symbol)) + width(value) + 3 }
 }
 
-/** The branch yields space to complete provider indicators and the refresh action. */
+/** The branch yields space to complete provider indicators, the refresh action and a new vstui. */
 export class UsageBar extends WorkspaceSurface {
+  /** What to say about a newer vstui, the longest text first. A click installs it. */
+  update: readonly string[] = []
   branch = ""
   refreshing = false
   usageEnabled = true
@@ -984,11 +987,18 @@ export class UsageBar extends WorkspaceSurface {
     } else this.refreshIcon.hide()
     for (const [kind, badge] of this.badges) if (!visible.has(kind)) badge.hide()
 
-    if (hint && left - this.x >= width(hint) + 2) {
+    let start = this.x + 3
+    const update = this.update.find(label => width(label) <= left - start - 2)
+    if (update) {
+      const cells = width(update)
+      const over = this.button(start, this.y, cells, "updateNow", this.height)
+      text(buf, start, y, update, cells, color(over ? palette["header.foreground"] ?? theme.bright : this.accent), bg, true)
+      start += cells + 2
+    }
+    if (hint && left - (update ? start : this.x) >= width(hint) + 2) {
       left -= width(hint) + 2
       text(buf, left, y, hint, width(hint), color(dim), bg)
     }
-    const start = this.x + 3
     const room = Math.min(32, left - start - 2)
     if (this.branch && this.appearance.showBranch && room >= 6) {
       const icon = icons && this.y >= this.pickerBottom && this.branchIcon.supported

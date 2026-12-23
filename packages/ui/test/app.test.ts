@@ -97,6 +97,24 @@ test("a saved opt-out suppresses the startup request", async () => {
   expect(requests).toBe(0)
 })
 
+test("a release that could not be installed waits in the footer until a click installs it", async () => {
+  let tries = 0
+  const { t } = await setup(undefined, {}, false, {}, async (_, found) => {
+    await Bun.sleep(1)
+    found?.("9.9.9")
+    if (++tries === 1) throw new Error("read-only folder")
+    return { kind: "updated", version: "9.9.9" }
+  })
+  const label = "↑ vstui 9.9.9 · Update Now"
+  const frame = await shows(t, label)
+  expect(frame).not.toContain("read-only folder")
+  const rows = frame.split("\n")
+  const y = rows.findIndex(row => row.includes(label))
+  await t.mockMouse.click(rows[y]!.indexOf(label), y)
+  expect(await shows(t, "Installed vstui 9.9.9. Restart vstui to use it.")).toContain("↻ vstui 9.9.9 · Restart")
+  expect(tries).toBe(2)
+})
+
 async function until(t: TestRendererSetup, pred: (frame: string) => boolean, what: string, ms = 8000): Promise<string> {
   const deadline = Date.now() + ms
   let frame = ""

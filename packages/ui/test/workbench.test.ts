@@ -4540,6 +4540,23 @@ esac
     expect(automatic).toEqual([true, false, false, true])
   })
 
+  test("a new vstui shows below the chats and a click installs it", async () => {
+    let release: NonNullable<WorkbenchOptions["updates"]>["release"]
+    let clicks = 0
+    const updates = { get release() { return release }, setAutomatic: () => {}, runNow: () => void clicks++ }
+    const { t, wb } = await setup(undefined, { home: true, size: wide, updates })
+    expect(await shows(t, "What would you like")).not.toContain("vstui 1.2.3")
+    release = { version: "1.2.3", state: "available" }
+    wb.updateChanged()
+    const label = "↑ vstui 1.2.3 · Update Now"
+    const at = locate(await shows(t, label), label)
+    await t.mockMouse.click(at.x, at.y)
+    await until(t, () => clicks === 1, "the click on " + label)
+    release = { version: "1.2.3", state: "installed" }
+    wb.updateChanged()
+    expect(await shows(t, "↻ vstui 1.2.3 · Restart")).not.toContain(label)
+  })
+
   test("remote settings cannot start updates or control the local executable", async () => {
     const automatic: boolean[] = []
     const updates = { setAutomatic: (enabled: boolean) => automatic.push(enabled), runNow: () => {} }

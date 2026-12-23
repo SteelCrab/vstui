@@ -302,6 +302,34 @@ test("the footer keeps the branch separate from the project and supports precise
   expect(short).toContain("89%")
 })
 
+test("the footer offers a new vstui before the branch and says less in a narrow window", async () => {
+  const { usageBar, t, render, actions } = await setup()
+  const row = async () => (await render()).split("\n")[usageBar.y]!
+  const full = "↑ vstui 1.2.3 · Update Now"
+  expect(await row()).not.toContain("vstui")
+  usageBar.update = [full, "↑ vstui 1.2.3"]
+  t.resize(60, 17)
+  const line = await row()
+  expect(line).toContain(full)
+  expect(line.indexOf("main")).toBeGreaterThan(line.indexOf(full) + full.length)
+  await t.mockMouse.click(line.indexOf(full), usageBar.y)
+  await t.mockMouse.click(line.indexOf("main"), usageBar.y)
+  expect(actions).toEqual(["updateNow", "git"])
+  // The hint of another button takes the room of the branch, not of the label.
+  await t.mockMouse.moveTo(line.indexOf("↻"), usageBar.y)
+  const over = await row()
+  expect(over).toContain(full)
+  expect(over).toContain("Refresh")
+  expect(over).not.toContain("main")
+  t.resize(40, 17)
+  const short = await row()
+  expect(short).toContain("↑ vstui 1.2.3")
+  expect(short).not.toContain("Update Now")
+  expect(short).toContain("Usage")
+  t.resize(30, 17)
+  expect(await row()).not.toContain("vstui")
+})
+
 test("context percentage and microphone use separate click targets and absent limits never imply zero", async () => {
   const { t, chat, render, actions, sessions } = await setup()
   sessions.active.contextUsage = { used: 20250, limit: 81000 }
