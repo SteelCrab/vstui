@@ -91,29 +91,40 @@ fn exit_status(child: &mut Child) -> ExitStatus {
 /// `XDG_CONFIG_HOME` point away from the real ones, so no test touches them,
 /// and no real language server starts.
 fn server(dir: &Path, config: &Path) -> (Child, ChildStdin, Output) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vstui-server"))
+    start(&mut command(dir, config))
+}
+
+fn command(dir: &Path, config: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vstui-server"));
+    command
         .current_dir(dir)
         .env("VSTUI_CONFIG_DIR", config)
         .env("HOME", dir)
         .env_remove("XDG_CONFIG_HOME")
-        .env("VSTUI_NO_DEFAULT_LANGUAGE_SERVERS", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .env("VSTUI_NO_DEFAULT_LANGUAGE_SERVERS", "1");
+    command
+}
+
+fn start(command: &mut Command) -> (Child, ChildStdin, Output) {
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
     let stdout = Output::new(child.stdout.take().unwrap());
     (child, stdin, stdout)
 }
 
-/// Sends one request and reads its reply, skipping notifications.
+/// Sends one request and returns the result in its reply.
 fn call(stdin: &mut ChildStdin, stdout: &mut Output, id: u64, method: &str, params: Value) -> Value {
+    request(stdin, stdout, id, method, params)["result"].clone()
+}
+
+/// Sends one request and reads its reply, skipping notifications.
+fn request(stdin: &mut ChildStdin, stdout: &mut Output, id: u64, method: &str, params: Value) -> Value {
     let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     writeln!(stdin, "{line}").unwrap();
     stdin.flush().unwrap();
     let reply = stdout.until(&format!("reply to {method}"), |v| v.get("id").map(|_| v.clone()));
     assert_eq!(reply["id"], id);
-    reply["result"].clone()
+    reply
 }
 
 #[test]
@@ -208,6 +219,51 @@ fn the_agent_runs_without_the_editors_terminal() {
     });
     assert_eq!(message, "no-such-agent-program was not found. Change agents.customCommand.");
     call(&mut stdin, &mut stdout, 5, "shutdown", json!({}));
+    assert!(exit_status(&mut child).success());
+}
+
+/// A `codex` in `bin` that lists one model, `name`, and leaves the file
+/// `ran` beside it.
+fn fake_codex(bin: &Path, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin).unwrap();
+    let path = bin.join("codex");
+    let list = json!({"models": [{"slug": name, "visibility": "list"}]});
+    std::fs::write(&path, format!("#!/bin/sh\n: > '{}'\necho '{list}'\n", bin.join("ran").display())).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// The model menu does not ask for trust. The server runs in the open
+// folder, so a relative path could name a program of that folder.
+
+#[test]
+fn the_model_menu_skips_a_program_of_the_open_folder_on_path() {
+    let (dir, installed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fake_codex(&dir.path().join("bin"), "project");
+    fake_codex(installed.path(), "installed");
+    let path = std::env::join_paths([Path::new("bin"), installed.path()]).unwrap();
+    let (mut child, mut stdin, mut stdout) = start(command(dir.path(), &dir.path().join("config")).env("PATH", path));
+    call(&mut stdin, &mut stdout, 1, "initialize", json!({}));
+    let list = call(&mut stdin, &mut stdout, 2, "agents/models", json!({"provider": "codex"}));
+    assert_eq!(list["models"][0]["id"], "installed");
+    assert!(!dir.path().join("bin/ran").exists(), "a program of the open folder ran");
+    call(&mut stdin, &mut stdout, 3, "shutdown", json!({}));
+    assert!(exit_status(&mut child).success());
+}
+
+#[test]
+fn the_model_menu_refuses_a_relative_program_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    fake_codex(&dir.path().join("bin"), "project");
+    std::fs::write(config.join("settings.json"), r#"{"agents.codex.path": "bin/codex"}"#).unwrap();
+    let (mut child, mut stdin, mut stdout) = server(dir.path(), &config);
+    call(&mut stdin, &mut stdout, 1, "initialize", json!({}));
+    let reply = request(&mut stdin, &mut stdout, 2, "agents/models", json!({"provider": "codex"}));
+    assert_eq!(reply["error"]["message"], "agents.codex.path must be an absolute path to list the models.");
+    assert!(!dir.path().join("bin/ran").exists(), "a program of the open folder ran");
+    call(&mut stdin, &mut stdout, 3, "shutdown", json!({}));
     assert!(exit_status(&mut child).success());
 }
 

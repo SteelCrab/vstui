@@ -15,7 +15,7 @@ use vstui_protocol::{AgentEffort, AgentModel, AgentModels, AgentOptions};
 
 use super::options::{claude_effort, claude_fast, effort_name, valid_id, valid_model};
 use super::process::{Format, Launch, child_command, find_program, read_lines, select_account};
-use crate::language::kill_group;
+use crate::language::{kill_group, kill_group_only};
 use crate::settings::AgentSettings;
 
 /// How long a CLI gets for its answer. Some start slowly on a remote host.
@@ -53,7 +53,9 @@ pub struct Query {
 }
 
 impl Query {
-    /// Asks the program that runs the chats of `settings.provider`.
+    /// Asks the program that runs the chats of `settings.provider`. The
+    /// picker does not ask for trust, and the server works in the open
+    /// folder: a relative path could name a program of that folder.
     pub(super) fn new(
         settings: &AgentSettings,
         account: Option<PathBuf>,
@@ -64,8 +66,11 @@ impl Query {
         if matches!(format, Format::Plain) {
             return Err("The custom provider does not support model options.".into());
         }
-        // A relative path would mean another file in `folder`.
-        let program = find_program(&program).and_then(|path| std::path::absolute(path).ok()).ok_or(missing)?;
+        let path = Path::new(&program);
+        if !path.is_absolute() && path.components().count() > 1 {
+            return Err(format!("agents.{}.path must be an absolute path to list the models.", settings.provider));
+        }
+        let program = installed(&program).ok_or(missing)?;
         let folder = home.filter(|home| home.is_dir()).map_or_else(std::env::temp_dir, Path::to_path_buf);
         Ok(Self { format, program, folder, account, launcher })
     }
@@ -167,8 +172,18 @@ impl Query {
     }
 }
 
+/// The program with this absolute path, or with this name in an absolute
+/// folder on PATH.
+fn installed(program: &str) -> Option<PathBuf> {
+    if Path::new(program).is_absolute() {
+        return find_program(program);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).filter(|dir| dir.is_absolute()).find_map(|dir| find_program(dir.join(program).to_str()?))
+}
+
 /// A running CLI, line by line. It is stopped with its children when
-/// dropped before it ends.
+/// dropped.
 struct Run {
     child: Child,
     lines: Receiver<String>,
@@ -198,9 +213,14 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        let pid = self.child.id();
         if let Ok(None) = self.child.try_wait() {
-            kill_group(self.child.id());
+            kill_group(pid);
             let _ = self.child.wait();
+        } else {
+            // A child that the CLI left can keep its output open, and with
+            // it the thread that reads it.
+            kill_group_only(pid);
         }
     }
 }
@@ -461,7 +481,12 @@ mod tests {
         // Long enough for the script to start on a busy machine.
         let answer = query.run_until(Instant::now() + Duration::from_secs(2));
         assert_eq!(answer.models, Vec::new());
-        let pid: libc::pid_t = std::fs::read_to_string(dir.path().join("child"))?.trim().parse()?;
+        child_is_stopped(dir.path())
+    }
+
+    /// Waits until the process whose id a script wrote to `child` is gone.
+    fn child_is_stopped(folder: &Path) -> Outcome {
+        let pid: libc::pid_t = std::fs::read_to_string(folder.join("child"))?.trim().parse()?;
         let deadline = Instant::now() + Duration::from_secs(10);
         // SAFETY: signal 0 only checks whether the process exists.
         while unsafe { libc::kill(pid, 0) } == 0 {
@@ -479,6 +504,15 @@ mod tests {
     #[test]
     fn a_claude_that_hangs_is_stopped_with_its_children() -> Outcome {
         hang(Format::Claude)
+    }
+
+    #[test]
+    fn what_a_cli_leaves_running_is_stopped() -> Outcome {
+        // The helper keeps the output open after the CLI ended.
+        let (dir, query) = query(Format::OpenCode, "2.4.5", "sleep 60 &\necho $! > child\necho zen/big-pickle\n")?;
+        let answer = query.run_until(Instant::now() + Duration::from_secs(2));
+        assert_eq!(answer.models, [model("zen/big-pickle")]);
+        child_is_stopped(dir.path())
     }
 
     #[test]
