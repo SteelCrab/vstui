@@ -20,7 +20,7 @@ export function mascotLayout(art: WorkspaceGraphic, compact: boolean, room: numb
 // Eyes, noses and toys must survive in a half cell shared with the coat.
 // The extra shading around a full-size eye becomes a single dark dot.
 const detail: Record<string, number> = {
-  " ": 0, "#": 1, u: 2, x: 4, n: 5, p: 6, r: 6, l: 6, j: 6, y: 6, q: 6, k: 7,
+  " ": 0, "#": 1, u: 2, z: 2, x: 4, n: 5, p: 6, r: 6, l: 6, j: 6, y: 6, q: 6, C: 6, k: 7,
 }
 
 export function mascotCells(sprite: string, cols: 12 | 16) {
@@ -33,13 +33,17 @@ export function mascotCells(sprite: string, cols: 12 | 16) {
     for (let col = 0; col < cols; col++) {
       const right = Math.floor((col + 1) * step)
       let edge = 0
+      let outline = "u"
       let space = false
       let ink = " "
       let priority = 0
       for (let y = Math.floor(row * step); y < bottom; y++) {
         for (let x = Math.floor(col * step); x < right; x++) {
           const dot = sprite[y * mascotWidth + x]!
-          if (dot === "u") edge++
+          if (dot === "u" || dot === "z") {
+            edge++
+            outline = dot
+          }
           if (dot === " ") space = true
           const rank = detail[dot] ?? 3
           if (rank > priority) {
@@ -48,7 +52,7 @@ export function mascotCells(sprite: string, cols: 12 | 16) {
           }
         }
       }
-      if (priority <= 3 && (edge >= 3 || (edge > 0 && space))) ink = "u"
+      if (priority <= 3 && (edge >= 3 || (edge > 0 && space))) ink = outline
       result += ink === "#" ? "w" : ink
     }
   }

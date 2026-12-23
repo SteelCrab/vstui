@@ -9,6 +9,7 @@ import { iconSet } from "../src/panels"
 import { catFrame, catMotions } from "../src/pixel-cat"
 import { mascotFps, mascotFrames, mascotHeight, mascotPalette, mascotWidth, paintSprite, type MascotFrame } from "../src/pixel-mascot"
 import { puppyFrame, puppyMotions } from "../src/pixel-puppy"
+import { snowmanFrame, snowmanMotions } from "../src/pixel-snowman"
 import { mascotAction } from "../src/mascot-motion"
 import { mascotCells } from "../src/mascot-composer"
 import { applyTheme, currentTheme } from "../src/theme"
@@ -40,7 +41,7 @@ function checkSprite(sprite: string, size: number) {
   expect(sprite).toHaveLength(size)
   expect([...new Set(sprite)].every(key => key === " " || Object.hasOwn(mascotPalette, key))).toBe(true)
   expect(sprite).toContain(" ")
-  expect(sprite).toContain("u")
+  expect(sprite).toMatch(/[uz]/)
 }
 
 function checkLoops<T extends string>(motions: readonly T[], render: (motion: T, frame: number) => MascotFrame) {
@@ -65,7 +66,7 @@ function checkLoops<T extends string>(motions: readonly T[], render: (motion: T,
       openingPoses[cols].add(cells[opening.frame]!)
     }
   }
-  for (const poses of Object.values(openingPoses)) expect(poses.size).toBe(25)
+  for (const poses of Object.values(openingPoses)) expect(poses.size).toBe(motions.length)
 }
 
 test("25 cat loops open on distinct poses and meet at rest in graphics and both text sizes", () => {
@@ -76,8 +77,36 @@ test("25 puppy loops open on distinct poses and meet at rest in graphics and bot
   checkLoops(puppyMotions, puppyFrame)
 })
 
-for (const style of ["cat", "puppy"] as const) test(`every ${style} starting pose cycles through 25 activities`, () => {
-  const motions = style === "cat" ? catMotions : puppyMotions
+test("every snowman loop opens on a distinct pose and meets at rest in graphics and both text sizes", () => {
+  checkLoops(snowmanMotions, snowmanFrame)
+})
+
+test("the snowman shows both eyes above its carrot in both text sizes", () => {
+  for (const cols of [16, 12] as const) {
+    const cells = mascotCells(snowmanFrame("wave", 0).sprite, cols)
+    const face = cells.slice(0, cells.indexOf("G"))
+    const nose = face.lastIndexOf("C")
+    const dots = [...face.matchAll(/k/g)].map(match => match.index)
+    expect(nose).toBeGreaterThan(0)
+    expect(dots.length).toBeGreaterThanOrEqual(2)
+    expect(Math.min(...dots.map(i => i % cols))).toBeLessThan(face.indexOf("C") % cols)
+    expect(Math.max(...dots.map(i => i % cols))).toBeGreaterThan(nose % cols)
+  }
+})
+
+test("each new chat with a snowman starts with another motion and keeps it", () => {
+  const chats = new Conversations()
+  const first = chats.active
+  const picks = [chats.snowmanMotion(first)]
+  for (let i = 1; i < snowmanMotions.length; i++) {
+    chats.start("claude", undefined, true)
+    picks.push(chats.snowmanMotion(chats.active))
+  }
+  expect(new Set(picks)).toEqual(new Set(snowmanMotions))
+  expect(chats.snowmanMotion(first)).toBe(picks[0]!)
+})
+
+for (const [style, motions] of [["cat", catMotions], ["puppy", puppyMotions], ["snowman", snowmanMotions]] as const) test(`every ${style} starting pose cycles through each activity`, () => {
   const cycle = motions.length * mascotFrames
   for (const first of motions) {
     const start = mascotAction(motions, first, 0)
@@ -92,7 +121,7 @@ for (const style of ["cat", "puppy"] as const) test(`every ${style} starting pos
 })
 
 test("the graphics tile preserves every coat color and its transparent edges", () => {
-  for (const { sprite } of [catFrame("nap", 44), puppyFrame("nap", 44)]) {
+  for (const { sprite } of [catFrame("nap", 44), puppyFrame("nap", 44), snowmanFrame("nap", 44)]) {
     const canvas = createCanvas(mascotWidth, mascotHeight)
     paintSprite(canvas.getContext("2d"), sprite, mascotWidth, 1, 0, 0)
     const rgba = Array.from(sprite, ink => ink === " " ? "00000000" : mascotPalette[ink]!.slice(1) + "ff")
@@ -161,7 +190,10 @@ test("the reclining Pomeranian closes its eye and breathes while its nose and pa
   }
 })
 
-for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dark"] as const) {
+// The snowman's preset has a moving backdrop of its own.
+const plain = { showSnow: false, showWinterScene: false }
+
+for (const style of ["cat", "puppy", "snowman"] as const) for (const mode of ["light", "dark"] as const) {
   test(`the ${mode} welcome ${style} loops in graphics and text mode and stops when hidden`, async () => {
     const previous = currentTheme()
     const clock = new ManualClock()
@@ -172,7 +204,7 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       const sessions = new Conversations()
       const chat = new ChatWorkspace(t.renderer, sessions, iconSet(undefined), () => {})
       chat.visible = true
-      chat.appearance = appearance()
+      chat.appearance = appearance(plain)
       t.renderer.root.add(chat)
       const render = async () => {
         await t.renderOnce()
@@ -184,15 +216,15 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       const pixels = () => Buffer.from((image()?.source as NativeImage).raw("rgba8").data)
       setRendererCapabilities(t.renderer, { kitty_graphics: true })
       await render()
-      const cycle = 25 * mascotFrames
+      const cycle = (style === "snowman" ? snowmanMotions : catMotions).length * mascotFrames
       expect(chat.animationFps).toBe(mascotFps)
       const start = pixels()
       const other = style === "cat" ? "puppy" : "cat"
-      chat.appearance = appearance({ iconStyles: { mark: other } })
+      chat.appearance = appearance({ ...plain, iconStyles: { mark: other } })
       await render()
       expect(chat.animationFps).toBe(mascotFps)
       expect(pixels().equals(start)).toBe(false)
-      chat.appearance = appearance()
+      chat.appearance = appearance(plain)
       await render()
       expect(pixels()).toEqual(start)
       let moved = false
@@ -216,11 +248,11 @@ for (const style of ["cat", "puppy"] as const) for (const mode of ["light", "dar
       expect(changed).toBe(true)
       expect(JSON.stringify(t.captureSpans().lines)).toBe(text)
       for (const options of [{ animateMascot: false }, { showMascot: false }, { iconStyles: { mark: "folded" } }]) {
-        chat.appearance = appearance(options)
+        chat.appearance = appearance({ ...plain, ...options })
         await render()
         expect(chat.animationFps).toBeUndefined()
       }
-      chat.appearance = appearance()
+      chat.appearance = appearance(plain)
       chat.pickerBottom = chat.height
       await render()
       expect(chat.animationFps).toBeUndefined()
@@ -270,7 +302,7 @@ function checkDots(image: NativeImage, sprite: string, dot: number) {
   expect(pixels.equals(expected)).toBe(true)
 }
 
-for (const style of ["cat", "puppy"] as const) test(`the ${style} uses whole square dots in the marks and both composer sizes`, async () => {
+for (const style of ["cat", "puppy", "snowman"] as const) test(`the ${style} uses whole square dots in the marks and both composer sizes`, async () => {
   const previous = currentTheme()
   const t = await createTestRenderer({ width: 68, height: 24, clock: new ManualClock() })
   try {
@@ -281,10 +313,11 @@ for (const style of ["cat", "puppy"] as const) test(`the ${style} uses whole squ
     const chat = new ChatWorkspace(t.renderer, sessions, iconSet(undefined), () => {})
     chat.visible = true
     t.renderer.root.add(chat)
-    const wave = style === "cat" ? "wave" : "paw"
-    const pick = style === "cat" ? sessions.catMotion : sessions.puppyMotion
+    const wave = style === "puppy" ? "paw" : "wave"
+    const pick = sessions[`${style}Motion`]
     for (let i = 0; i < 25 && pick(sessions.active) !== wave; i++) sessions.start("claude", undefined, true)
-    const pose = (frame: number) => (style === "cat" ? catFrame("wave", frame) : puppyFrame("paw", frame)).sprite
+    const pose = (frame: number) =>
+      (style === "cat" ? catFrame("wave", frame) : style === "puppy" ? puppyFrame("paw", frame) : snowmanFrame("wave", frame)).sprite
     const image = async (cols: number, rows: number) => {
       await t.renderOnce()
       await t.renderOnce()
@@ -294,10 +327,10 @@ for (const style of ["cat", "puppy"] as const) test(`the ${style} uses whole squ
       expect(art.image.height).toBe(rows * 18)
       return art.image
     }
-    chat.appearance = appearance({ animateMascot: false })
+    chat.appearance = appearance({ ...plain, animateMascot: false })
     checkDots(await image(12, 5), pose(0), 4)
     expect(chat.animationFps).toBeUndefined()
-    chat.appearance = appearance()
+    chat.appearance = appearance(plain)
     checkDots(await image(10, 3), pose(30), 3)
     sessions.active.begin(1, "hello", null, 0)
     sessions.active.apply(1, { type: "text", text: "Hi!" })
@@ -310,7 +343,7 @@ for (const style of ["cat", "puppy"] as const) test(`the ${style} uses whole squ
   }
 })
 
-for (const style of ["cat", "puppy"] as const) test(`the ${style} walks on the input edge, shrinks during chat and yields to controls`, async () => {
+for (const style of ["cat", "puppy", "snowman"] as const) test(`the ${style} walks on the input edge, shrinks during chat and yields to controls`, async () => {
   const previous = currentTheme()
   const clock = new ManualClock()
   const t = await createTestRenderer({ width: 88, height: 32, clock })
@@ -321,10 +354,11 @@ for (const style of ["cat", "puppy"] as const) test(`the ${style} walks on the i
     const sessions = new Conversations()
     const chat = new ChatWorkspace(t.renderer, sessions, iconSet(undefined), () => {})
     chat.visible = true
-    chat.appearance = appearance()
+    chat.appearance = appearance(plain)
     t.renderer.root.add(chat)
-    const pick = style === "cat" ? sessions.catMotion : sessions.puppyMotion
-    for (let i = 0; i < 25 && pick(sessions.active) !== "walk"; i++) {
+    const pick = sessions[`${style}Motion`]
+    const walk = style === "snowman" ? "slide" : "walk"
+    for (let i = 0; i < 25 && pick(sessions.active) !== walk; i++) {
       sessions.start("claude", undefined, true)
     }
     const first = sessions.active

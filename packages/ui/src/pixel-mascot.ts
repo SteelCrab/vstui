@@ -38,6 +38,8 @@ export const mascotPalette: Record<string, string> = {
   k: "#201b20", n: "#482f35", u: "#623d32", a: "#b37d57", d: "#d78645",
   g: "#ffca7e", h: "#ffdda1", i: "#ffe9bf", t: "#e7ceb4", e: "#d49980",
   y: "#ffc653", l: "#3eaea2", j: "#89dcdf", q: "#8974cb", x: "#ff9e96",
+  z: "#6d8cab", S: "#f8fcff", D: "#c9dcec", C: "#ff8b2e",
+  R: "#e23b4c", T: "#ad2236", G: "#35a566", F: "#227a49",
 }
 
 /** Coordinates are relative to the feet. Tilt layers together before mirroring

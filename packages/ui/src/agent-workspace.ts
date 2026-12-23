@@ -14,6 +14,7 @@ import { glassWelcome } from "./glass-welcome"
 import { controller, Pixels } from "./arcade/art"
 import { catFrame, catMotions, type CatMotion } from "./pixel-cat"
 import { puppyFrame, puppyMotions, type PuppyMotion } from "./pixel-puppy"
+import { snowmanFrame, snowmanMotions, type SnowmanMotion } from "./pixel-snowman"
 import { ComposerMascot, mascotLayout } from "./mascot-composer"
 import { mascotFps, mascotIcon, motionPicker } from "./pixel-mascot"
 import { messageIcons, TranscriptSelection } from "./transcript-selection"
@@ -46,11 +47,14 @@ import { workspaceSymbol } from "./workspace-symbols"
 import { WorkspaceIcon } from "./workspace-icon"
 import { dockLayout, paintDock, type DockButton, type DockLayout } from "./workspace-dock"
 import { navActions, type NavAction } from "./workspace-layout"
+import { snowFps, WinterScene } from "./winter-scene"
 
 const petMarks = {
   cat: mascotIcon(catFrame("wave", 0).sprite),
   puppy: mascotIcon(puppyFrame("wag", 0).sprite),
+  snowman: mascotIcon(snowmanFrame("wave", 0).sprite),
 }
+type Pet = keyof typeof petMarks
 
 /** Agents in one workspace tab share live terminals, never their prompts or turns. */
 class WorkspaceTab {
@@ -90,6 +94,7 @@ export class Chat extends AgentsModel {
   readonly selection = new TranscriptSelection()
   cat?: ComposerMascot<CatMotion>
   puppy?: ComposerMascot<PuppyMotion>
+  snowman?: ComposerMascot<SnowmanMotion>
   planning = false
   options: AgentOptions = {}
   fullAccessApproved = false
@@ -198,6 +203,7 @@ export class Conversations {
   onboarding?: Onboarding
   readonly catMotion = motionPicker(catMotions)
   readonly puppyMotion = motionPicker(puppyMotions)
+  readonly snowmanMotion = motionPicker(snowmanMotions)
   private nextId = 1
   messageOrder = 0
   private custom: string[] = []
@@ -1010,7 +1016,8 @@ export class ChatWorkspace extends WorkspaceSurface {
   private readonly attachment: WorkspaceGraphic
   private readonly headline: WorkspaceGraphic
   private readonly welcomeArt: WorkspaceGraphic
-  private animatedMascot?: Chat["cat"] | Chat["puppy"]
+  private animatedMascot?: Chat[Pet]
+  private winter?: WinterScene
   private gamepad?: Pixels
   private readonly messageTools: WorkspaceGraphic
   private readonly timeline: WorkspaceGraphic
@@ -1100,10 +1107,20 @@ export class ChatWorkspace extends WorkspaceSurface {
     super.destroySelf()
   }
 
-  protected override onAnimationTick(_deltaTime: number, ticks: number): void {
+  /** Each chat keeps its own mascots, so they go on where they were. */
+  private mascotOf(chat: Chat, pet: Pet) {
+    switch (pet) {
+      case "cat": return chat.cat ??= new ComposerMascot(catMotions, this.sessions.catMotion(chat), catFrame)
+      case "puppy": return chat.puppy ??= new ComposerMascot(puppyMotions, this.sessions.puppyMotion(chat), puppyFrame)
+      case "snowman": return chat.snowman ??= new ComposerMascot(snowmanMotions, this.sessions.snowmanMotion(chat), snowmanFrame)
+    }
+  }
+
+  protected override onAnimationTick(deltaTime: number, ticks: number): void {
+    this.winter?.tick(deltaTime)
     const chat = this.view ?? this.sessions.active
     const active = this.animatedMascot
-    if (active && (active === chat.cat || active === chat.puppy)) active.tick(ticks, this.welcomeArt)
+    if (active && (active === chat.cat || active === chat.puppy || active === chat.snowman)) active.tick(ticks, this.welcomeArt)
   }
 
   protected override renderSelf(buf: OptimizedBuffer): void {
@@ -1171,7 +1188,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     const style = a.iconStyles?.mark ?? a.iconStyle
     this.mark.style(style === "solid" || style === "duo" ? "line" : style)
     const games = welcome && a.showGames && !currentTheme().icons.mark && !a.iconStyles?.mark
-    const pet = (style === "cat" || style === "puppy") && !currentTheme().icons.mark && currentTheme().type !== "hc"
+    const pet = (style === "cat" || style === "puppy" || style === "snowman") && !currentTheme().icons.mark && currentTheme().type !== "hc"
       ? style : undefined
     const pixelMark = pet && !palette["chat.mark"] ? petMarks[pet] : undefined
     const motionEnabled = pet && a.showMascot && a.animateMascot && !games && w >= 20
@@ -1185,6 +1202,20 @@ export class ChatWorkspace extends WorkspaceSurface {
     const titleWidth = Math.min(w, Math.max(42, width(title) * 2 + 4))
     const titleX = x + Math.floor((w - titleWidth) / 2)
     const titleY = top - 4 - (mascot?.rows ?? 0)
+    const shortcuts = empty && !chat.hasDraft && a.showQuickActions && top + (guide ? 8 + GUIDE_ROWS : 7) < this.y + this.height
+    const winter = currentTheme().type !== "hc" && (a.showSnow || a.showWinterScene)
+    if (winter) {
+      // Leave the conversation clear, or the greeting and controls of an empty chat.
+      const above = Math.max(showTitle ? 11 : welcome ? 9 : 1, guideAbove ? GUIDE_ROWS + 1 : 0)
+      const from = empty ? Math.max(this.y, top - above) : this.y
+      const end = guide && !guideAbove ? top + (shortcuts ? 9 : 6) + GUIDE_ROWS
+        : shortcuts ? top + 8 : top + inputRows + (panel ? 4 : this.height >= 4 ? 1 : 0)
+      const left = Math.min(x, x + a.messagePadding - 4)
+      const scene = this.winter ??= new WinterScene()
+      scene.draw(buf, this, { x: left, y: from, width: x + w + 1 - left, height: end - from }, {
+        light: currentTheme().type === "light", background, snow: a.showSnow, landscape: a.showWinterScene,
+      })
+    }
     if (showTitle && this.unobstructed(titleX, titleY, titleWidth, 3)) {
       this.headline.draw(titleX, titleY, titleWidth, 3, [title, titleInk].join("|"), (ctx, width, height) => {
         ctx.textAlign = "center"
@@ -1200,7 +1231,7 @@ export class ChatWorkspace extends WorkspaceSurface {
     const glassTile = glass && !currentTheme().icons.mark && !a.iconStyles?.mark && style === "line"
     const showMascot = mascot && this.unobstructed(x, top - mascot.rows, w, mascot.rows)
     if (!showMascot) this.animatedMascot = undefined
-    this.animationFps = showMascot ? mascotFps : undefined
+    this.animationFps = showMascot ? mascotFps : winter && a.showSnow ? snowFps : undefined
     if (games) {
       this.mark.hide()
       this.welcomeArt.hide()
@@ -1220,10 +1251,8 @@ export class ChatWorkspace extends WorkspaceSurface {
         fill(buf, left, top - 2, cells, 1, ink)
         text(buf, left + Math.floor((cells - width(label)) / 2), top - 2, label, cells, bg, ink, true)
       }
-    } else if (showMascot) {
-      this.animatedMascot = pet === "cat"
-        ? chat.cat ??= new ComposerMascot(catMotions, this.sessions.catMotion(chat), catFrame)
-        : chat.puppy ??= new ComposerMascot(puppyMotions, this.sessions.puppyMotion(chat), puppyFrame)
+    } else if (pet && showMascot) {
+      this.animatedMascot = this.mascotOf(chat, pet)
       this.animatedMascot.draw(buf, this.welcomeArt, background, x, top, w, mascot)
       this.mark.hide()
     } else {
@@ -1313,7 +1342,7 @@ export class ChatWorkspace extends WorkspaceSurface {
             else this.mark.paint(ctx, width / 2, height / 2, height, markInk)
           }), background, pixelMark ? "pixel" : "smooth")
           if (!drawn) {
-            const glyph = style === "cat" ? "=^=" : style === "puppy" || style === "folded" ? "•ᴥ•" : " ✦"
+            const glyph = style === "cat" ? "=^=" : style === "puppy" || style === "folded" ? "•ᴥ•" : style === "snowman" ? "•‿•" : " ✦"
             text(buf, at - 4, y, glyph, 3, color(markInk), bg)
           }
         }
@@ -1468,7 +1497,6 @@ export class ChatWorkspace extends WorkspaceSurface {
     }
     this.composer(buf, x, top, w, inputRows, panel, showTitle && this.headline.supported)
     this.typography.finish()
-    const shortcuts = empty && !chat.hasDraft && a.showQuickActions && top + (guide ? 8 + GUIDE_ROWS : 7) < this.y + this.height
     if (shortcuts) this.shortcuts(buf, x, top + 6, w)
     else this.actions.hide()
     if (guide) {

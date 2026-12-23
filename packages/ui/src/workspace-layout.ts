@@ -3,7 +3,7 @@
 export const navActions = ["new", "chats", "chat", "git", "host", "menu"] as const
 export type NavAction = typeof navActions[number]
 
-const styles = ["line", "solid", "duo", "puppy", "cat", "folded", "penguin", "crab", "monkey"] as const
+const styles = ["line", "solid", "duo", "puppy", "cat", "folded", "penguin", "crab", "monkey", "snowman"] as const
 export type IconStyle = typeof styles[number]
 export type Appearance = {
   fontFamily?: string
@@ -29,6 +29,8 @@ export type Appearance = {
   showMascot: boolean
   animateMascot: boolean
   showGames: boolean
+  showSnow: boolean
+  showWinterScene: boolean
   showQuickActions: boolean
   showAgentName: boolean
   showPlaceholder: boolean
@@ -62,6 +64,8 @@ export const defaults: Appearance = {
   showMascot: true,
   animateMascot: true,
   showGames: false,
+  showSnow: false,
+  showWinterScene: false,
   showQuickActions: true,
   showAgentName: false,
   showPlaceholder: true,
@@ -116,6 +120,8 @@ const checks: Record<keyof Appearance, (value: unknown) => boolean> = {
   showMascot: boolean,
   animateMascot: boolean,
   showGames: boolean,
+  showSnow: boolean,
+  showWinterScene: boolean,
   showQuickActions: boolean,
   showAgentName: boolean,
   showPlaceholder: boolean,

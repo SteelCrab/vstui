@@ -85,6 +85,14 @@ const presets: Preset[] = [
     light: ["#f7f6ff", "#ece9ff", "#e8e5fa", "#e1dbff", "#c9c3ea", "#21193e", "#554d75", "#5930bc", "#006b64"],
     dark: ["#101125", "#181934", "#212144", "#2d2755", "#403e69", "#f5f3ff", "#b5b3dc", "#b9a4ff", "#60e8cf"],
   },
+  {
+    name: "Christmas",
+    iconStyle: "snowman",
+    // The wide margins keep some sky beside the conversation in a narrow window.
+    layout: { toolbar: "center", chatWidth: 76, chatPadding: 8, composerMargin: 2, showSnow: true, showWinterScene: true },
+    light: ["#f1f7fb", "#e2efe6", "#e0ede5", "#fadad8", "#b5cfbf", "#1b2b24", "#486055", "#b01f2b", "#1d6840"],
+    dark: ["#0c1626", "#0f2a20", "#16332a", "#5a1f28", "#2f5a45", "#f8f4ea", "#b4c9bc", "#ff7a70", "#7fdca4"],
+  },
 ]
 
 function paletteColors(values: Palette, type: "light" | "dark", glass?: string) {
@@ -159,11 +167,11 @@ export function themePresets(type: "light" | "dark") {
 // Reuse the matching light/dark palettes without copying their layouts.
 const paletteNames: Record<IconStyle, string> = {
   cat: "Apricot", folded: "Lilac", puppy: "Forest", line: "Slate", duo: "Lagoon",
-  solid: "Indigo", penguin: "Sky", crab: "Coral", monkey: "Lime",
+  solid: "Indigo", penguin: "Sky", crab: "Coral", monkey: "Lime", snowman: "Holly",
 }
 
 const palettes: { name: string; light: Palette; dark: Palette }[] = [
-  ...presets.filter(p => !p.glass && !p.layout.showGames).map(p => ({ name: paletteNames[p.iconStyle], light: p.light, dark: p.dark })),
+  ...presets.filter(p => !p.name).map(p => ({ name: paletteNames[p.iconStyle], light: p.light, dark: p.dark })),
   {
     name: "Gray",
     light: ["#f3f3f3", "#e9e9e9", "#e0e0e0", "#d1d1d1", "#7e7e7e", "#252525", "#535353", "#414141", "#595959"],

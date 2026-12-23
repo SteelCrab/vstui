@@ -24,6 +24,12 @@ const frames = {
     4: ["  ▄▀▀▄  ", "◉╭────╮◉", " │@@@ │ ", " ╰────╯ "],
     mark: ["   ▄▀▀▀▀▄   ", " ▄█▀    ▀█▄ ", "◉█  ●  ●  █◉", "  ▌  ▪▪  ▐  ", "   ▀▄▄▄▄▀   "],
   },
+  snowman: {
+    2: ["▗▟▙●", "◖@ ◗"],
+    3: [" ▟█▙● ", "◖@@@ ◗", " ▀▄▄▀ "],
+    4: ["  ▟██▙● ", " ◖@@@ ◗ ", "╾▟ ▪  ▙╼", " ▀▄▄▄▄▀ "],
+    mark: ["    ▟██▙●   ", "   ▐●  ●▌   ", "╲  ▝▙▾▾▟▘  ╱", " ╲▟█ ▪▪ █▙╱ ", "  ▀▄▄▄▄▄▄▀  "],
+  },
 }
 
 type Style = keyof typeof frames
@@ -114,6 +120,26 @@ export function mascotMask(style: Style, slot: IconSlot): Mask | null {
         stroke("M12.5 21Q16 25 19.5 21", 1.65)
       }
       ctx.translate(16, 18)
+      break
+    case "snowman":
+      stroke("M5 23L1 17M1 17V14.5M27 23L31 17M31 17V14.5", 1.8)
+      if (welcome) {
+        fill("M5 25.5Q5 19 16 19Q27 19 27 25.5Q27 31 16 31Q5 31 5 25.5Z")
+        inset("M7 25.5Q7 21 16 21Q25 21 25 25.5Q25 29 16 29Q7 29 7 25.5Z")
+        dot(16, 27.3, 1.1)
+      }
+      fill(welcome ? "M7.5 14A8.5 7.5 0 1 0 24.5 14A8.5 7.5 0 1 0 7.5 14Z" : "M4 20A12 11 0 1 0 28 20A12 11 0 1 0 4 20Z")
+      inset(welcome ? "M9.5 14A6.5 5.7 0 1 0 22.5 14A6.5 5.7 0 1 0 9.5 14Z" : "M6 20A10 9 0 1 0 26 20A10 9 0 1 0 6 20Z")
+      fill("M7 10Q8 1 17 1Q25 1 27 8L24 10Z")
+      dot(27, 9, 2.4)
+      if (face) {
+        const eye = welcome ? 13 : 17
+        stroke(`M12.5 ${eye}v1.2M19.5 ${eye}v1.2`, 2.1)
+        fill(`M15 ${eye + 2}L20.5 ${eye + 3.3}L15 ${eye + 4.4}Z`)
+        if (welcome) fill("M8.5 19.5Q16 23.5 23.5 19.5V22.5Q16 26 8.5 22.5Z", 0.7)
+        else stroke("M12.5 24.5Q16 27 19.5 24.5", 1.6)
+      }
+      ctx.translate(16, 20.5)
       break
   }
   switch (slot) {

@@ -4,7 +4,7 @@
 
 | 메뉴 | 사용 방법 |
 | --- | --- |
-| Theme Presets | 아래의 22개 조합 중 하나를 고르면 편집 가능한 사용자 JSON을 만들고 적용합니다. |
+| Theme Presets | 아래의 24개 조합 중 하나를 고르면 편집 가능한 사용자 JSON을 만들고 적용합니다. |
 | Theme JSON | 사용자 테마를 열거나 밝은 기본 테마와 어두운 기본 테마 중 하나로 새 파일을 만듭니다. |
 | Color Theme | 기본 테마 또는 만든 테마를 선택합니다. `Ctrl+K` 다음 `Ctrl+T`로도 열 수 있습니다. |
 | Theme Colors | 테마 모양을 유지하면서 11가지 색 조합 중 하나를 미리 보고 복사본을 저장합니다. |
@@ -33,6 +33,7 @@
 | Monkey | 초록색과 바나나색, 가운데 도구 모음과 78칸 채팅 |
 | Liquid Glass | 옅은 푸른색과 유리 표면을 표현한 테두리와 반사광 |
 | Game | 보라색과 민트색, 게임패드 아이콘과 미니게임 10종 |
+| Christmas | 빨간색과 초록색, 눈사람 마스코트, 눈 내리는 배경과 눈 덮인 트리, 가운데 도구 모음과 76칸 채팅 |
 
 직접 파일을 만들 때는 [밝은 예제 Daylight](daylight.json)나 [어두운 예제 Midnight](midnight.json)를 복사해도 됩니다. 두 파일 모두 색마다 별도 항목이 있습니다.
 
@@ -85,6 +86,18 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 `P`는 일시 정지와 계속하기, `R`은 처음부터 다시 시작하기입니다. `Esc`를 누르면 게임에서 목록으로, 목록에서 채팅으로 돌아갑니다. `F2`를 누르면 바로 채팅으로 돌아갑니다. 게임을 나가면 진행 중이던 판은 종료되고 채팅 초안은 그대로 남습니다.
 
 `--text`에서도 가로 56칸, 세로 19줄 이상이면 플레이할 수 있습니다. 창 크기를 바꾸거나 터미널에서 포커스 이탈을 알리면 게임이 일시 정지됩니다. 다른 테마에서도 `appearance`에 `"showGames": true`를 넣으면 미니게임을 켤 수 있습니다.
+
+## 크리스마스 배경과 눈
+
+**Theme Presets**에서 **Christmas Light** 또는 **Christmas Dark**를 고르면 채팅 배경에 눈이 내립니다. 아래쪽에는 눈 덮인 트리, 눈사람, 선물 상자가 보입니다. 트리의 전구는 눈이 내리는 동안 깜박입니다.
+
+![Christmas Dark에서 눈사람이 입력창 위에서 손을 흔드는 화면](../images/christmas-theme.png)
+
+마스코트는 산타 모자를 쓴 눈사람입니다. 입력창 윗선에서 손을 흔들고, 폴짝 뛰고, 춤추고, 눈덩이를 던지고, 모자를 벗어 인사하고, 미끄러지고, 녹았다가 되돌아오고, 잠을 잡니다. 새 채팅마다 다른 동작으로 시작하며 한 동작은 6초입니다. 다른 테마에서도 `appearance`의 `iconStyles.mark`를 `"snowman"`으로 지정하면 나타납니다. `"animateMascot": false`를 넣으면 움직이지 않습니다.
+
+눈과 풍경은 대화와 입력창 뒤에는 그리지 않습니다. 대화를 시작하면 양옆 여백과 입력창 아래에만 보입니다. 창이 좁으면 작은 나무만 남거나 눈 덮인 땅만 보입니다. 그래픽 모드와 `--text`에서 똑같이 보이며, 고대비 테마에서는 표시하지 않습니다.
+
+다른 테마에서도 `appearance`에 `"showSnow": true`나 `"showWinterScene": true`를 넣어 켤 수 있습니다. 움직임 없이 풍경만 보려면 `"showSnow": false`로 바꾸세요.
 
 ## 여러 배치 전환하기
 
@@ -166,7 +179,7 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | --- | --- | --- |
 | `fontFamily` | 설치된 글꼴 이름 하나, 최대 96자 | 시스템 글꼴 |
 | `fontScale` | 85에서 120 사이의 정수, 퍼센트 단위 | 100 |
-| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `penguin`, `crab`, `monkey` | `cat` |
+| `iconStyle` | `cat`, `folded`, `puppy`, `line`, `duo`, `solid`, `penguin`, `crab`, `monkey`, `snowman` | `cat` |
 | `iconStyles` | `new`, `chats`, `chat`, `git`, `menu`, `mark` 중 원하는 항목을 위 스타일에 연결한 객체 | 공통 스타일 |
 | `iconOrder` | 다음 다섯 동작을 한 번씩 넣은 배열 | `["new","chats","chat","git","menu"]` |
 | `iconSize` | 2에서 4 | 160칸 40줄 이상이면 3, 그 외에는 2 |
@@ -192,6 +205,8 @@ cp -n docs/themes/daylight.json docs/themes/midnight.json "$config/themes/"
 | `welcomePosition` | `center`, `bottom` | `center` |
 | `animateMascot` | `true`, `false`로 고양이와 강아지 동작 켜기와 끄기 | `true` |
 | `showGames` | 채팅에서 미니게임 목록과 `F2` 단축키 사용 | `false` |
+| `showSnow` | 채팅 배경에 내리는 눈 표시 | `false` |
+| `showWinterScene` | 채팅 배경 아래쪽에 눈 덮인 풍경 표시 | `false` |
 
 세로 사이드바에서는 `iconOrder`의 마지막 동작이 아래쪽에 고정됩니다. `cat`과 `folded`는 탐색 버튼에 캐릭터를 표시합니다. `new`는 새 채팅, `chats`는 대화 목록, `chat`은 현재 대화, `git`은 변경 사항, `menu`는 메뉴입니다. `mark`는 첫 화면과 답변의 아이콘을 정합니다. `mark`에 `cat`이나 `puppy`를 지정하면 입력창 위의 캐릭터도 바뀝니다.
 
