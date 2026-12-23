@@ -1,19 +1,27 @@
 import { Renderable, type OptimizedBuffer, type RenderContext } from "@opentui/core"
 import type { SKRSContext2D } from "@napi-rs/canvas"
-import type { AgentEffort, AgentModels, AgentOptions } from "@vstui/protocol"
+import type { AgentEffort, AgentOptions } from "@vstui/protocol"
 import { isAgentProvider, type BuiltinProvider } from "./agent-providers"
+import { providerName } from "./agents-view"
 import type { ProviderCatalog } from "./provider-models"
 import type { ProviderUpdate } from "./provider-updates"
 import { fill, text, width } from "./draw"
 import type { KeyInput } from "./keymap"
 import { t } from "./l10n"
 import { LineInput } from "./line-input"
-import { claudeModel, effortLabel, modelChoices, type ModelChoice } from "./model-options"
+import { claudeModel, effortLabel, type ModelChoice } from "./model-options"
 import { color, currentTheme, theme } from "./theme"
 import { usageGlyphs, usageIcon, usageInk, usageLogo } from "./usage-icons"
 import { fitGraphicText, popupFont, roundedBox, menuSurface, WorkspaceGraphic } from "./workspace-graphic"
 import { settingsIcon } from "./workspace-settings-icons"
 
+/** The models come from each provider's CLI and from nowhere else. */
+type PickerModels = {
+  /** What the CLI listed last, to show until it answers again. */
+  known(provider: BuiltinProvider): ProviderCatalog | undefined
+  /** Asks the CLI. A failure is a catalog with an error, not a rejection. */
+  read(provider: BuiltinProvider): Promise<ProviderCatalog>
+}
 type PickerUpdates = {
   check(provider: BuiltinProvider, version: string): Promise<ProviderUpdate | undefined>
   confirm(provider: BuiltinProvider, update: ProviderUpdate): void
@@ -54,10 +62,12 @@ export class ModelPicker extends Renderable {
   private provider = ""
   private active = ""
   private current: AgentOptions = {}
-  private readCatalog?: (provider: BuiltinProvider) => Promise<ProviderCatalog>
+  private models?: PickerModels
   private updates?: PickerUpdates
   private readonly available = new Map<BuiltinProvider, ProviderUpdate>()
   private readonly catalogs = new Map<string, ProviderCatalog>()
+  /** The CLIs asked since the menu opened, and whether each one answered. */
+  private readonly answered = new Map<string, boolean>()
   private all: Row[] = []
   private rows: Row[] = []
   private selected = 0
@@ -109,41 +119,49 @@ export class ModelPicker extends Renderable {
     super.destroySelf()
   }
 
-  open(providers: string[], active: string, current: AgentOptions, home?: string | null | AgentModels,
-    readCatalog?: (provider: BuiltinProvider) => Promise<ProviderCatalog>, updates?: PickerUpdates): void {
+  open(providers: string[], active: string, current: AgentOptions, models?: PickerModels, updates?: PickerUpdates): void {
     this.providers = [...new Set(providers)]
     this.active = active
     this.current = { ...current }
     this.catalogs.clear()
+    this.answered.clear()
     this.available.clear()
+    this.models = models
     this.updates = updates
-    this.readCatalog = readCatalog
     this.provider = this.providers.includes(active) ? active : this.providers[0] ?? ""
-    this.all = this.providers.flatMap(provider => this.providerRows(provider, modelChoices(provider, home)))
+    this.all = this.providers.flatMap(provider => {
+      const known = isAgentProvider(provider) && provider !== "custom" ? models?.known(provider) : undefined
+      if (known) this.catalogs.set(provider, known)
+      return this.providerRows(provider)
+    })
     this.dragging = false
     this.visible = true
     this.query.set("")
     this.filter()
   }
 
-  private providerRows(provider: string, models: ModelChoice[]): Row[] {
-    const { active, current } = this
+  private providerRows(provider: string): Row[] {
+    if (provider === "custom") return [{ provider, id: "", label: t("Custom"), efforts: [], fast: false }]
+    const { models = [], version } = this.catalogs.get(provider) ?? {}
+    const { model, effort, speed } = this.active === provider ? this.current : {} as AgentOptions
     const choices: Row[] = models.map(choice => ({ ...choice, provider }))
-    if (provider === "antigravity" || provider === "opencode") {
-      const name = provider === "antigravity" ? "Antigravity" : "OpenCode"
-      choices.unshift({ provider, id: "", label: name + " · " + t("Default"), efforts: [], fast: false })
+    // Claude lists its own default. Codex starts with a real model once its CLI lists any.
+    if (!models.length || provider === "antigravity" || provider === "opencode") {
+      choices.unshift({ provider, id: "", label: providerName(provider, []) + " · " + t("Default"), efforts: [], fast: false })
     }
-    if (provider !== "custom") {
-      if (active === provider && current.model && !choices.some(row => row.id === current.model)) {
-        const model = provider === "claude" ? claudeModel(current.model)
-          : { id: current.model, label: current.model, efforts: [], fast: false }
-        choices.push({ provider, ...model })
-      }
-      choices.push({ provider, id: "", label: t("Custom") + " · " + t("Model ID") + "…", efforts: [], fast: false, custom: true })
-    } else {
-      choices.push({ provider, id: "", label: t("Custom"), efforts: [], fast: false })
+    if (model && !choices.some(row => row.id === model)) {
+      const saved: Row = provider === "claude" ? { ...claudeModel(model), provider }
+        : { provider, id: model, label: model, efforts: [], fast: speed === "fast" }
+      // The CLI did not say what this model takes. Keep what the chat uses.
+      if (effort && !saved.efforts.length) saved.efforts = [effort]
+      // An alias can stand for the saved ID now. Show one row and keep that ID.
+      const alias = choices.find(row => row.id && row.label === saved.label)
+      if (alias) Object.assign(alias, { id: model, fast: alias.fast && saved.fast })
+      else choices.push(saved)
     }
-    return choices
+    choices.push({ provider, id: "", label: t("Custom") + " · " + t("Model ID") + "…", efforts: [], fast: false, custom: true })
+    const outdated = provider === "claude" && !!version && Bun.semver.order(version, ultracodeVersion) < 0
+    return outdated ? choices.map(row => ({ ...row, efforts: row.efforts.filter(level => level !== "ultracode") })) : choices
   }
 
   private get modes(): AgentEffort[] {
@@ -152,32 +170,31 @@ export class ModelPicker extends Renderable {
   }
 
   private discover(provider: string): void {
-    if (!this.readCatalog || this.catalogs.has(provider) || !isAgentProvider(provider) || provider === "custom") return
+    if (!this.models || this.answered.has(provider) || !isAgentProvider(provider) || provider === "custom") return
     const opening = this.current
-    this.catalogs.set(provider, {})
-    void this.readCatalog(provider).then(async catalog => {
+    this.answered.set(provider, false)
+    void this.models.read(provider).then(async catalog => {
       if (this.isDestroyed || !this.visible || opening !== this.current) return
-      this.catalogs.set(provider, catalog)
-      const { version } = catalog
-      const outdated = provider === "claude" && !!version && Bun.semver.order(version, ultracodeVersion) < 0
-      if (catalog.models?.length || outdated) {
-        const first = this.all.findIndex(row => row.provider === provider)
-        const count = this.all.filter(row => row.provider === provider).length
-        const rows = catalog.models?.length ? this.providerRows(provider, catalog.models) : this.all.slice(first, first + count)
-        this.all.splice(first, count, ...(outdated
-          ? rows.map(row => ({ ...row, efforts: row.efforts.filter(level => level !== "ultracode") })) : rows))
-        if (this.provider === provider || !this.query.empty || this.modeFilter) {
-          const placeholder = this.rows.length === 1 && this.row?.custom && this.query.empty
-          this.filter(this.modeFilter, placeholder ? undefined : this.row)
-        }
-      }
+      this.answered.set(provider, true)
+      // A CLI that fails now keeps the rows it listed before. The title says why.
+      const known = this.catalogs.get(provider)
+      this.catalogs.set(provider, { ...catalog, version: catalog.version ?? known?.version, models: catalog.models ?? known?.models })
+      const first = this.all.findIndex(row => row.provider === provider)
+      const count = this.all.filter(row => row.provider === provider).length
+      this.all.splice(first, count, ...this.providerRows(provider))
+      if (this.provider === provider || !this.query.empty || this.modeFilter) this.filter(this.modeFilter, this.row)
       this.requestRender()
       if (!this.updates || !catalog.version) return
       const update = await this.updates.check(provider, catalog.version)
       if (!update || this.isDestroyed || !this.visible || opening !== this.current) return
       this.available.set(provider, update)
       this.requestRender()
-    }).catch(() => { /* Keep the offline rows if the CLI is unavailable. */ })
+    }).catch(() => { /* A failed update check offers nothing. */ })
+  }
+
+  /** The CLI was asked and there is nothing of it to show yet. */
+  private loading(provider: string): boolean {
+    return this.answered.get(provider) === false && !this.catalogs.get(provider)?.models?.length
   }
 
   place(anchor: Anchor, screenWidth: number, screenHeight: number) {
@@ -226,10 +243,12 @@ export class ModelPicker extends Renderable {
   private filter(mode?: AgentEffort, keep?: Row): void {
     this.modeFilter = mode
     const terms = this.query.text.toLowerCase().trim().split(/\s+/).filter(Boolean)
+    // A search covers every provider, so every CLI has to list its models.
+    if (terms.length) this.providers.forEach(provider => this.discover(provider))
     this.rows = this.all.filter(row => {
       if (mode) return row.provider === this.provider && row.efforts.includes(mode)
       if (!terms.length) return row.provider === this.provider
-      const name = (row.provider + " " + row.label + " " + row.id).toLowerCase()
+      const name = [row.provider, row.label, row.id, row.resolved].join(" ").toLowerCase()
       return terms.every(term => name.includes(term))
     })
     if (keep) {
@@ -245,14 +264,12 @@ export class ModelPicker extends Renderable {
       return
     }
     this.first = 0
-    // The default and a moving alias can display the same version as a pin.
-    // A version search should select the pin unless the query names the alias.
-    const pin = terms.some(term => /\d+\.\d+/.test(term))
-      ? this.rows.findIndex(row => row.provider === "claude" && row.id.startsWith("claude-")) : -1
-    const active = pin >= 0 ? pin : this.rows.findIndex(row => this.isActive(row))
+    // The default can show the version a search asks for. Select a model then.
+    const active = this.rows.findIndex(row => this.isActive(row) && (row.id || !terms.length))
+    const found = active < 0 && terms.length ? this.rows.findIndex(row => row.id) : active
     // Without an explicit model, keep the CLI in charge until the user
     // navigates, searches or clicks. The first advertised model can be costly.
-    this.select(mode || (active < 0 && !terms.length && this.rows[0]?.id) ? undefined : active)
+    this.select(mode || (found < 0 && !terms.length && this.rows[0]?.id) ? undefined : found)
   }
 
   private chooseProvider(provider: string): void {
@@ -438,7 +455,8 @@ export class ModelPicker extends Renderable {
     const query = this.query.view(Math.max(1, this.width - 10))
     const mode = this.row ? this.effort : this.modeFilter
     const searchTitle = t("Search models and agents")
-    const version = this.catalogs.get(provider)?.version
+    const catalog = this.catalogs.get(provider)
+    const version = catalog?.version
     const placeholder = !version ? searchTitle : width(searchTitle) + version.length + 7 <= this.width - 9
       ? searchTitle + " · CLI " + version : "CLI " + version
     const update = this.updateOffer?.update
@@ -446,23 +464,24 @@ export class ModelPicker extends Renderable {
       : mode === "persistent" ? t("Persistent can use more tokens.")
       : mode === "ultracode" ? t("Ultracode can use many more tokens.")
       : this.fast && this.dirty ? t("Fast mode may cost more.")
-      : mode === "ultra" ? t("Ultra can delegate tasks.") : placeholder)
+      : mode === "ultra" ? t("Ultra can delegate tasks.")
+      : this.loading(provider) ? t("Loading models from the CLI…") : catalog?.error || placeholder)
     const label = effortLabel(this.effort)
     const hint = this.effort ? label : this.row?.defaultEffort ? t("Default") + " · " + effortLabel(this.row.defaultEffort) : ""
-    const hints = items.map((item, i) => item.minVersion && version && Bun.semver.order(version, item.minVersion) < 0
-      ? "CLI ≥" + item.minVersion : i === selected ? hint : "")
+    const hints = items.map((_, i) => i === selected ? hint : "")
     const modes = this.showModes ? this.modes.map(value => ({
       label: effortLabel(value), selected: value === mode, available: !!this.row?.efforts.includes(value),
     })) : []
     const fast = t("Fast")
     const search = !this.query.empty
+    const empty = this.providers.some(name => this.loading(name)) ? t("Loading models from the CLI…") : t("No results")
     const many = search && items.some(item => item.provider !== provider)
     const controls = this.controls
     const { levels, persistent } = controls
     const extended = this.effort === "persistent" || this.effort === "ultracode"
     const available = !!this.row?.fast
     const key = JSON.stringify([p, items, rail, provider, selected, this.first, this.rows.length, this.hover, query, title, this.active,
-      this.current.model, label, hints, modes, fast, this.fast, this.dirty, this.level, t("No results")])
+      this.current.model, label, hints, modes, fast, this.fast, this.dirty, this.level, empty])
     if (this.step === 2 && this.graphic.draw(this.x, this.y, this.width, this.height, key, (ctx, w, h) => {
       const left = this.rail * 9
       const top = this.header * 18
@@ -509,7 +528,7 @@ export class ModelPicker extends Renderable {
       })
       if (!items.length) {
         ctx.fillStyle = p.muted
-        ctx.fillText(t("No results"), left + 14, top + row / 2)
+        ctx.fillText(empty, left + 14, top + row / 2)
       }
       items.forEach((item, i) => {
         const hover = this.hover === i + this.first
@@ -632,7 +651,7 @@ export class ModelPicker extends Renderable {
       put(0, y, glyph(name), 2, ink, back)
       if (name === provider) put(3, y, "›", 1, accent, back)
     })
-    if (!items.length) put(this.rail + 1, this.header, t("No results"), this.width - this.rail - 1, dim)
+    if (!items.length) put(this.rail + 1, this.header, empty, this.width - this.rail - 1, dim)
     items.forEach((item, i) => {
       const y = this.header + i * this.step
       const back = i === selected ? color(p.selected) : this.hover === this.first + i ? color(p.hover) : bg

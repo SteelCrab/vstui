@@ -7,11 +7,33 @@ pub(super) fn valid_id(id: &str) -> bool {
         && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || b".-_:".contains(&ch))
 }
 
-fn valid_model(provider: &str, model: &str) -> bool {
+/// `opus` of `opus[1m]`: the Claude CLI lists a model with a context window
+/// of 1M tokens on its own.
+fn claude_base(model: &str) -> &str {
+    model.strip_suffix("[1m]").unwrap_or(model)
+}
+
+/// Whether Claude's fast mode can be asked for.
+pub(super) fn claude_fast(model: &str) -> bool {
+    matches!(claude_base(model), "opus" | "fable" | "claude-opus-5" | "claude-opus-5-5" | "claude-fable-5-2")
+}
+
+/// Whether `claude --effort` takes `effort`.
+pub(super) fn claude_effort(model: Option<&str>, effort: AgentEffort) -> bool {
+    let legacy = matches!(model.map(claude_base), Some("claude-opus-4-6" | "claude-sonnet-4-6"));
+    match effort {
+        AgentEffort::Ultra | AgentEffort::Persistent => false,
+        AgentEffort::Xhigh | AgentEffort::Ultracode => !legacy,
+        AgentEffort::Low | AgentEffort::Medium | AgentEffort::High | AgentEffort::Max => true,
+    }
+}
+
+pub(super) fn valid_model(provider: &str, model: &str) -> bool {
     if model.len() > 128 {
         return false;
     }
     match provider {
+        "claude" => valid_id(claude_base(model)),
         // agy accepts display names as well as model slugs.
         "antigravity" => model.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
             && !model.ends_with(' ')
@@ -59,14 +81,10 @@ pub(super) fn validate(provider: &str, options: &AgentOptions) -> Result<(), Str
     }
     if provider == "claude" {
         let model = options.model.as_deref();
-        let legacy = matches!(model, Some("claude-opus-4-6" | "claude-sonnet-4-6"));
-        if matches!(options.effort, Some(AgentEffort::Ultra | AgentEffort::Persistent))
-            || (legacy && matches!(options.effort, Some(AgentEffort::Xhigh | AgentEffort::Ultracode)))
-        {
+        if options.effort.is_some_and(|effort| !claude_effort(model, effort)) {
             return Err("Unsupported Claude effort.".into());
         }
-        let fast = matches!(model, Some("opus" | "fable" | "claude-opus-5" | "claude-opus-5-5" | "claude-fable-5-2"));
-        if options.speed.is_some() && !fast {
+        if options.speed.is_some() && !model.is_some_and(claude_fast) {
             return Err("Select Opus or Fable to change speed.".into());
         }
     }

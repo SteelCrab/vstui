@@ -134,7 +134,8 @@ test("the local guide appears without taking focus and reopens with /welcome and
   const screen = await createTestRenderer({ width: 104, height: 30, exitOnCtrlC: false })
   const app = new App(screen.renderer, {
     serverBinary: join(import.meta.dir, "../../../target/debug/vstui-server"), localFolder,
-    env: { HOME: tempDir("vstui-welcome-home-"), VSTUI_CONFIG_DIR: config, VSTUI_NO_DEFAULT_LANGUAGE_SERVERS: "1" },
+    // No agent on PATH: the model menu asks every CLI it finds.
+    env: { HOME: tempDir("vstui-welcome-home-"), VSTUI_CONFIG_DIR: config, VSTUI_NO_DEFAULT_LANGUAGE_SERVERS: "1", PATH: "/usr/bin:/bin" },
     extensions: false, logDir: tempDir("vstui-welcome-logs-"), onQuit: () => {},
   })
   async function frame(contains: string, absent?: string) {
@@ -178,9 +179,9 @@ test("the local guide appears without taking focus and reopens with /welcome and
     screen.mockInput.pressEscape()
     await frame("Model Options  or type /model", "Projects")
     await click("Try it", "Try it")
-    await frame("Search models and agents")
+    await frame("Model ID")
     screen.mockInput.pressEscape()
-    await frame("Type a request in the message box", "Search models and agents")
+    await frame("Type a request in the message box", "Model ID")
     await click("Skip →", "Skip →")
     expect(await frame("Show All Commands")).toContain("Finish")
     await click("Try it", "Try it")
@@ -206,9 +207,9 @@ test("the local guide appears without taking focus and reopens with /welcome and
     await click("Skip →", "Skip →")
     await frame("Model Options  or type /model")
     await click("Try it", "Try it")
-    await frame("Search models and agents")
+    await frame("Model ID")
     screen.mockInput.pressEscape()
-    await frame("Type a request in the message box", "Search models and agents")
+    await frame("Type a request in the message box", "Model ID")
     await click("Skip →", "Skip →")
     await frame("Show All Commands")
     await click("Try it", "Try it")

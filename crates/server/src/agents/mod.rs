@@ -6,11 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use vstui_core::document::Document;
-use vstui_protocol::{AgentApproval, AgentEvent, AgentOptions, AgentResume, AgentSession, AgentsEventParams, AgentsSendParams, AgentsSendResult};
+use vstui_protocol::{
+    AgentApproval, AgentEvent, AgentModelsParams, AgentOptions, AgentResume, AgentSession, AgentsEventParams, AgentsSendParams,
+    AgentsSendResult,
+};
 
 use crate::Event;
 use crate::files::FileIndex;
 use crate::settings::AgentSettings;
+use models::Query;
 use process::{Format, Handle, Launch};
 
 mod antigravity;
@@ -25,7 +29,6 @@ mod rollout;
 mod subagents;
 mod usage;
 
-pub(crate) use models::models;
 pub(crate) use process::{child_command, find_program};
 #[cfg(unix)]
 pub use process::{NEW_SESSION_FLAG, exec_in_new_session};
@@ -240,6 +243,20 @@ impl Agents {
             Err(message) => send_failure(&tx, turn, message),
         }
         Ok(AgentsSendResult { turn, context: file.map(ActiveFile::label) })
+    }
+
+    /// The question that lists a provider's models, for a thread to ask: a
+    /// CLI can take seconds to answer.
+    pub fn models(
+        &self,
+        mut settings: AgentSettings,
+        config_dir: Option<&Path>,
+        home: Option<&Path>,
+        params: AgentModelsParams,
+    ) -> Result<Query, String> {
+        settings.provider = params.provider;
+        let account = params.account_id.map(|id| account_home(config_dir, &settings.provider, &id)).transpose()?;
+        Query::new(&settings, account, home, self.launcher.clone())
     }
 
     /// Stops the requested process group. A new turn can start at once.

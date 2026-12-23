@@ -220,7 +220,7 @@ pub(crate) fn child_command(program: &Path, launcher: Option<&Path>) -> Command 
 
 /// A selected account must use the CLI's own saved login. Inherited API
 /// keys, authentication headers or backend overrides can take precedence.
-fn select_account(command: &mut Command, format: &Format, home: &Path) {
+pub(super) fn select_account(command: &mut Command, format: &Format, home: &Path) {
     let variable = match format {
         Format::Claude => "CLAUDE_CONFIG_DIR",
         Format::Codex => "CODEX_HOME",
@@ -433,7 +433,7 @@ fn read_plain(reader: &mut impl Read, forward: &mut impl FnMut(Parsed)) {
     }
 }
 
-fn read_lines(reader: &mut impl BufRead, limit: usize, mut line: impl FnMut(&str)) {
+pub(super) fn read_lines(reader: &mut impl BufRead, limit: usize, mut line: impl FnMut(&str)) {
     let mut buf = Vec::new();
     loop {
         buf.clear();

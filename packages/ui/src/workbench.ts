@@ -2,7 +2,6 @@
 
 import { BoxRenderable, type CliRenderer, type KeyEvent, type PasteEvent } from "@opentui/core"
 import type {
-  AgentModels,
   AgentsEventParams,
   BufferState,
   EditorCommand,
@@ -29,7 +28,7 @@ import { iconPrompt, iconResponse, iconSlots, iconText, type IconSlot } from "./
 import { runComputerUse } from "./computer-use"
 import { ModelUsageReader, type ModelUsage } from "./model-usage"
 import { ClaudeUsage, readClaudeUsage } from "./claude-usage"
-import { readProviderCatalog } from "./provider-models"
+import { ProviderModels } from "./provider-models"
 import { installedVersion, providerCommands, providerProgram } from "./provider-cli"
 import type { ProviderUpdates } from "./provider-updates"
 import { builtinProviders, isAgentProvider, supportsAgentOptions, supportsWorkers, type BuiltinProvider } from "./agent-providers"
@@ -61,7 +60,7 @@ import { AgentTeam, readOnlyTeam, teamPlan } from "./agent-team"
 import { chatContext, restoreChatContext } from "./chat-context"
 import { ChatVoice } from "./chat-voice"
 import { committedKey, inputSourceKey, switchInputSource } from "./input-source"
-import { approvalMenu, confirmAgentOptions, customModel, modelChoices, savedAgentOptions } from "./model-options"
+import { approvalMenu, confirmAgentOptions, customModel, savedAgentOptions } from "./model-options"
 import { ComposerMenu } from "./composer-menu"
 import { ModelPicker } from "./model-picker"
 import { ChatHistory, savedSession } from "./chat-history"
@@ -405,7 +404,7 @@ export class Workbench {
   private readonly composerOverlay: BoxRenderable
   private readonly composerMenu: ComposerMenu
   private readonly modelPicker: ModelPicker
-  private remoteModels: AgentModels = { codex: [] }
+  private readonly providerModels = new ProviderModels(params => this.rpc.call("agents/models", params))
   private composerSource: WorkspaceAction = "modelOptions"
   private slashChat?: Chat
   private referenceSearch?: ReferenceSearch
@@ -3455,8 +3454,14 @@ export class Workbench {
     if (options) chat.options = options
     if (!changed) return
     chat.contextUsage = undefined
-    chat.reportedModel = undefined
-    const text = previous + " → " + label()
+    // The CLI said what an alias or its default stands for. The next turn reports what it used.
+    const { model } = chat.options
+    const listed = provider === "claude" ? this.providerModels.known(provider, chat.accountId)?.models : undefined
+    const resolved = listed?.find(row => row.id === (model ?? ""))?.resolved
+    chat.reportedModel = resolved ? { id: resolved, requested: model } : undefined
+    const next = label()
+    if (next === previous) return
+    const text = previous + " → " + next
     if (chat.entries.length && !chat.running) chat.entries.push({ kind: "note", text })
     else this.flash(text, false)
   }
@@ -3517,21 +3522,30 @@ export class Workbench {
     this.composerMenu.close()
   }
 
+  /** The profile whose CLI lists the models. An SSH host uses its own login. */
+  private modelAccount(provider: BuiltinProvider, chat: Chat): string | undefined {
+    if (this.remote || !supportsAgentOptions(provider)) return
+    return chat.providerId === provider ? chat.accountId : this.accounts?.active(provider)?.id
+  }
+
+  /** The size that Codex lists for the chat's model. */
   private contextWindow(chat: Chat): number | undefined {
-    if (chat.providerId !== "codex" || !chat.options.model) return
-    if (chat.contextUsage && !chat.contextUsage.turnOnly) return
-    if (this.remote) return modelChoices("codex", this.remoteModels).find(model => model.id === chat.options.model)?.contextWindow
-    let home: string | undefined
-    if (chat.accountId) {
-      // A missing or removed profile must never inherit the system catalog.
-      try {
-        home = this.accounts?.directory(chat.accountId)
-      } catch {
-        return
-      }
-      if (!home) return
-    }
-    return modelChoices("codex", home).find(model => model.id === chat.options.model)?.contextWindow
+    if (chat.providerId !== "codex") return
+    const models = this.providerModels.known("codex", chat.accountId)?.models
+    return models?.find(model => model.id === chat.options.model)?.contextWindow
+  }
+
+  private openContext(chat: Chat): void {
+    const size = this.contextWindow(chat)
+    this.composerSource = "chatContext"
+    this.composerMenu.openContext(chat, size)
+    this.composerOverlay.visible = true
+    // A turn that measured the context knows more than the list.
+    const measured = chat.contextUsage && !chat.contextUsage.turnOnly
+    if (size || measured || chat.providerId !== "codex" || !chat.options.model) return
+    void this.providerModels.read("codex", chat.accountId).then(() => {
+      if (!this.destroyed) this.composerMenu.updateContext(chat, this.contextWindow(chat))
+    })
   }
 
   private inlineMenu(source: WorkspaceAction) {
@@ -4181,28 +4195,15 @@ export class Workbench {
       case "modelOptions": {
         const chat = this.agentsModel
         if (chat.terminal) return
-        const account = chat.providerId === "codex" ? chat.accountId : this.accounts?.active("codex")?.id
-        // Query the connected server on each open, so a CLI login in the
-        // remote terminal is picked up without reconnecting.
-        if (this.remote) {
-          const catalog = await this.rpc.call("agents/models", {}).catch(() => undefined)
-          if (this.destroyed || chat !== this.agentsModel) return
-          // A remote response must never be treated as a local profile path.
-          this.remoteModels = { codex: Array.isArray(catalog?.codex) ? catalog.codex : [] }
-        }
-        const home = this.remote ? this.remoteModels : account ? this.accounts?.directory(account) : undefined
         this.composerSource = "modelOptions"
-        this.modelPicker.open(this.sessions.providers(), chat.providerId, chat.options, home, async provider => {
-          const version = provider === "claude" ? chat.claudeVersion : undefined
-          if (this.remote || !this.trust.trusted) return { version }
-          const path = this.settingsModel.state?.user?.values[`agents.${provider}.path`]
-          const profile = supportsAgentOptions(provider)
-            ? chat.providerId === provider ? chat.accountId : this.accounts?.active(provider)?.id
-            : undefined
-          const directory = profile ? this.accounts?.directory(profile) : undefined
-          if (profile && !directory) return { version }
-          const catalog = await readProviderCatalog(provider, path, directory)
-          return { ...catalog, version: catalog.version ?? version }
+        this.modelPicker.open(this.sessions.providers(), chat.providerId, chat.options, {
+          known: provider => this.providerModels.known(provider, this.modelAccount(provider, chat)),
+          // Each opening asks the CLIs again: a login or an update can change their lists.
+          // They run in the home folder, so the workspace does not have to be trusted.
+          read: async provider => {
+            const catalog = await this.providerModels.read(provider, this.modelAccount(provider, chat))
+            return provider === "claude" ? { ...catalog, version: catalog.version ?? chat.claudeVersion } : catalog
+          },
         }, this.remote || !this.trust.trusted || !this.options.providerUpdates ? undefined : {
           check: (provider, installed) => this.checkProviderUpdate(provider, installed),
           confirm: (provider, update) => this.input(async () => {
@@ -4230,13 +4231,9 @@ export class Workbench {
       case "voice":
         if (!this.agentsModel.terminal) return this.voice.toggle(this.agentsModel)
         return
-      case "chatContext": {
-        if (this.agentsModel.terminal) return
-        this.composerSource = "chatContext"
-        this.composerMenu.openContext(this.agentsModel, this.contextWindow(this.agentsModel))
-        this.composerOverlay.visible = true
+      case "chatContext":
+        if (!this.agentsModel.terminal) this.openContext(this.agentsModel)
         return
-      }
       case "images":
         if (this.agentsModel.terminal) return
         return imageMenu(this.inlineMenu("images"), this.agentsModel.images, this.remote ? process.cwd() : this.root, this.agentsModel.files)
@@ -4995,7 +4992,9 @@ export class Workbench {
   private async applySettings(state: SettingsState): Promise<void> {
     for (const provider of builtinProviders) {
       const key = `agents.${provider}.path`
-      if (this.settingsModel.state?.user?.values[key] !== state.user?.values[key]) delete this.sessions.cliStatus[provider]
+      if (this.settingsModel.state?.user?.values[key] === state.user?.values[key]) continue
+      delete this.sessions.cliStatus[provider]
+      this.providerModels.forget(provider)
     }
     const visibleSettings = this.remote ? { ...state, schema: state.schema.filter(s => s.key !== "update.auto") } : state
     this.settingsModel.setState(visibleSettings)

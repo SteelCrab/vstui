@@ -1,74 +1,100 @@
-import { isAbsolute } from "node:path"
+import type { AgentModel, AgentModels, AgentModelsParams } from "@vstui/protocol"
 import type { BuiltinProvider } from "./agent-providers"
 import { t } from "./l10n"
-import { claudeEfforts, claudeModel, claudeName, codexCatalog, validModel, withUltracode, type ModelChoice } from "./model-options"
-import { claudeControl, cliOutput, cliVersion, installedVersion, providerProgram } from "./provider-cli"
+import { agentEfforts, claudeModel, claudeName, validModel, withUltracode, type ModelChoice } from "./model-options"
+import { cliVersion } from "./provider-cli"
 
-export type ProviderCatalog = { version?: string; models?: ModelChoice[] }
+/** What a provider's CLI said: its models, or why there are none. */
+export type ProviderCatalog = { version?: string; models?: ModelChoice[]; error?: string }
 
-function claudeCatalog(models: unknown): ModelChoice[] {
-  if (!Array.isArray(models)) return []
-  const pins = new Map<string, ModelChoice>()
-  const aliases = new Map<string, ModelChoice>()
-  let system: ModelChoice | undefined
-  for (const entry of models) {
-    const value = entry?.value
-    if (typeof value !== "string" || !validModel("claude", value)) continue
-    const resolved = typeof entry.resolvedModel === "string" && validModel("claude", entry.resolvedModel)
-      ? entry.resolvedModel : undefined
-    const choice = (id: string) => {
-      const model = claudeModel(id)
-      if (entry.supportsEffort === false) model.efforts = []
-      else if (Array.isArray(entry.supportedEffortLevels)) {
-        model.efforts = withUltracode(claudeEfforts.filter(level => entry.supportedEffortLevels.includes(level)))
-      } else if (entry.supportsEffort === true && !model.efforts.length) model.efforts = withUltracode(claudeEfforts)
-      if (model.efforts.includes(entry.defaultEffort)) model.defaultEffort = entry.defaultEffort
-      if (model.defaultEffort && !model.efforts.includes(model.defaultEffort)) delete model.defaultEffort
-      // Fast also requires support in the server's Claude launch options.
-      model.fast = model.fast && entry.supportsFastMode === true
-      delete model.minVersion
-      return model
+/** Name the model an alias or the default stands for now. Only the CLI knows
+ * it for this account, installation and release channel. */
+function claudeLabel(id: string, resolved?: string): string {
+  const target = resolved ? claudeName(resolved) : ""
+  if (!id) return t("Default") + (target ? " · " + target : "")
+  const own = claudeName(id)
+  if (!target) return own === id ? id : "Claude " + own
+  const window = own.endsWith(" [1m]") && !target.endsWith(" [1m]") ? " [1m]" : ""
+  return (target.startsWith(own.split(" ")[0] + " ") ? "Claude " : id + " · ") + target + window
+}
+
+/** The server can be on another machine: keep only what a turn accepts. */
+function modelChoice(provider: BuiltinProvider, model: AgentModel): ModelChoice | undefined {
+  const valid = (value: unknown): value is string => typeof value === "string" && validModel(provider, value)
+  const { id, name } = model
+  if (id !== "" && !valid(id)) return
+  const resolved = valid(model.resolved) ? model.resolved : undefined
+  const label = provider === "claude" ? claudeLabel(id, resolved) : provider === "antigravity" && valid(name) ? name : id
+  if (!label) return
+  // Some releases of Claude Code do not report what a model supports.
+  const usual = provider === "claude" ? claudeModel(resolved ?? id) : undefined
+  const reported: unknown = model.efforts
+  const listed = Array.isArray(reported) ? agentEfforts.filter(level => reported.includes(level)) : undefined
+  const efforts = listed && usual ? withUltracode(listed) : listed ?? usual?.efforts ?? []
+  const choice: ModelChoice = { id, label, efforts, fast: model.fast === true }
+  if (resolved) choice.resolved = resolved
+  const defaultEffort = [model.defaultEffort, usual?.defaultEffort].find(level => level && efforts.includes(level))
+  if (defaultEffort) choice.defaultEffort = defaultEffort
+  const size = model.contextWindow
+  if (size && Number.isSafeInteger(size) && size > 0) choice.contextWindow = size
+  return choice
+}
+
+export function providerCatalog(provider: BuiltinProvider, reply: AgentModels): ProviderCatalog {
+  const version = cliVersion(reply?.version)
+  const rows = new Map<string, ModelChoice>()
+  // An older server replies without this list.
+  for (const model of Array.isArray(reply?.models) ? reply.models : []) {
+    const choice = model && modelChoice(provider, model)
+    if (!choice) continue
+    // An alias and a full ID can name the same model. The alias knows both.
+    const same = rows.get(choice.label)
+    if (!same || (!same.resolved && choice.resolved)) rows.set(choice.label, choice)
+  }
+  if (!rows.size) return { version, error: t("The CLI did not return a model list.") }
+  return { version, models: [...rows.values()] }
+}
+
+/** Asks the CLIs through the server, so a list always comes from the machine
+ * and the account that run the chats. The last answers stay in memory only. */
+export class ProviderModels {
+  private readonly last = new Map<string, ProviderCatalog>()
+  private readonly running = new Map<string, Promise<ProviderCatalog>>()
+
+  constructor(private readonly ask: (params: AgentModelsParams) => Promise<AgentModels>) {}
+
+  /** The last list, to show while a new one loads. */
+  known(provider: BuiltinProvider, account?: string): ProviderCatalog | undefined {
+    return this.last.get(provider + " " + (account ?? ""))
+  }
+
+  read(provider: BuiltinProvider, account?: string): Promise<ProviderCatalog> {
+    const key = provider + " " + (account ?? "")
+    const running = this.running.get(key)
+    if (running) return running
+    const query: Promise<ProviderCatalog> = this.query(provider, account).then(catalog => {
+      // After forget() this is the answer of another program.
+      if (this.running.get(key) !== query) return catalog
+      this.running.delete(key)
+      if (catalog.models) this.last.set(key, catalog)
+      return catalog
+    })
+    this.running.set(key, query)
+    return query
+  }
+
+  /** The user chose another program for this provider. */
+  forget(provider: BuiltinProvider): void {
+    for (const map of [this.last, this.running]) {
+      for (const key of [...map.keys()]) if (key.startsWith(provider + " ")) map.delete(key)
     }
-    // Never infer a pin from display text. Only the CLI knows which ID an
-    // alias resolves to for this account, installation and release channel.
-    if (resolved && resolved !== "default") pins.set(resolved, choice(resolved))
-    if (value === "default") {
-      system = { ...choice(""), label: t("Default") + (resolved ? " · " + claudeName(resolved) : "") }
-    } else if (resolved && resolved !== value) {
-      const alias = choice(value)
-      const name = claudeName(resolved)
-      alias.label = (name.toLowerCase().startsWith(value + " ") ? "Claude " + name : value + " · " + name) + " · CLI"
-      aliases.set(value, alias)
-    } else if (!pins.has(value)) pins.set(value, choice(value))
   }
-  return [...(system ? [system] : []), ...pins.values(), ...aliases.values()]
-}
 
-function lineCatalog(provider: "antigravity" | "opencode", output: string): ModelChoice[] {
-  const choices = new Map<string, ModelChoice>()
-  for (const line of output.split(/\r?\n/)) {
-    const [id, display] = line.split("\t")
-    if (!id || !validModel(provider, id)) continue
-    const label = provider === "antigravity" ? display : id
-    if (!label || !validModel(provider, label)) continue
-    choices.set(id, { id, label, efforts: [], fast: false })
+  private async query(provider: BuiltinProvider, account?: string): Promise<ProviderCatalog> {
+    try {
+      return providerCatalog(provider, await this.ask(account ? { provider, accountId: account } : { provider }))
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) }
+    }
   }
-  return [...choices.values()]
-}
-
-/** Query the selected provider on every opening. A failed lookup leaves
- * the menu's offline rows intact. No command here sends a chat message. */
-export async function readProviderCatalog(provider: BuiltinProvider, setting?: unknown, directory?: string): Promise<ProviderCatalog> {
-  const cli = providerProgram(provider, setting, directory)
-  if (!cli) return {}
-  const key = provider === "codex" ? "CODEX_HOME" : provider === "claude" ? "CLAUDE_CONFIG_DIR" : undefined
-  if (key && !directory && process.env[key] && isAbsolute(process.env[key])) cli.env[key] = process.env[key]
-  if (provider === "claude") {
-    const result = await claudeControl(cli, "initialize")
-    return { version: cliVersion(result?.claude_code_version) ?? await installedVersion(cli), models: claudeCatalog(result?.models) }
-  }
-  const args = provider === "codex" ? ["debug", "models"] : provider === "opencode" ? ["models", "--standalone"] : ["models"]
-  const [release, output] = await Promise.all([installedVersion(cli), cliOutput(cli, args, 8 * 1024 * 1024)])
-  const models = provider === "codex" ? codexCatalog(output ?? "") : lineCatalog(provider, output ?? "")
-  return { version: release, models }
 }

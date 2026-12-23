@@ -1,108 +1,155 @@
 import { expect, test } from "bun:test"
-import { readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { readProviderCatalog } from "../src/provider-models"
-import { ProviderAccounts } from "../src/provider-accounts"
-import { tempDir } from "./temp"
+import type { AgentModel, AgentModels, AgentModelsParams } from "@vstui/protocol"
+import type { BuiltinProvider } from "../src/agent-providers"
+import { providerCatalog, ProviderModels } from "../src/provider-models"
 
-test("Claude version fallback uses --version and ignores errors and unexpected output", async () => {
-  const dir = tempDir("vstui-claude-version-")
-  const cli = join(dir, "fixture claude")
-  expect((await readProviderCatalog("claude", "./claude")).version).toBeUndefined()
-  expect((await readProviderCatalog("claude", cli)).version).toBeUndefined()
-  const run = (reply: string) => {
-    writeFileSync(cli, [
-      "#!/bin/sh", 'test "$HOME" = "$PWD" || exit 1', 'test "$*" = --version || exit 1',
-      'if read -r prompt; then exit 1; fi', reply,
-    ].join("\n"), { mode: 0o700 })
-    return readProviderCatalog("claude", cli).then(info => info.version)
-  }
-  expect(await run('echo "2.1.352 (Claude Code)"')).toBe("2.1.352")
-  expect(await run("echo 2.1.354")).toBe("2.1.354")
-  expect(await run("echo 2.1.354; exit 1")).toBeUndefined()
-  expect(await run("echo 2.1.354; echo private")).toBeUndefined()
-})
+const model = (id: string, more: Partial<AgentModel> = {}): AgentModel => ({ id, fast: false, ...more })
+const reply = (...models: AgentModel[]): AgentModels => ({ version: "1.2.3", models })
+const labels = (provider: BuiltinProvider, ...models: AgentModel[]) =>
+  providerCatalog(provider, reply(...models)).models?.map(row => [row.label, row.id])
 
-test("Claude refreshes pins, aliases and effort from the active CLI profile on every lookup", async () => {
-  const root = tempDir("vstui-catalog-")
-  const accounts = new ProviderAccounts(join(root, "settings.json"))
-  const directory = accounts.directory(accounts.add("claude", "Test").id)
-  const cli = join(root, "fixture claude")
-  const log = join(root, "request")
-  const install = (version: string, resolved: string) => {
-    const reply = { type: "control_response", response: { request_id: "models", subtype: "success", response: {
-      claude_code_version: version, account: { email: "private" }, models: [
-        { value: "default", resolvedModel: resolved },
-        { value: "opus", resolvedModel: resolved, supportedEffortLevels: ["high", "unknown", "low"], defaultEffort: "high" },
-        { value: "future", resolvedModel: "claude-new-9-1", supportsEffort: false },
-        { value: "claude-fable-5-2", supportsFastMode: true },
-        { value: "claude-sonnet-9-1", supportedEffortLevels: ["high", "xhigh"] },
-        { value: "--flag", displayName: "unsafe" }, { value: "injected\ntext" }, null,
-      ],
-    } } }
-    writeFileSync(cli, [
-      "#!/bin/sh", "set -eu", '[ "$HOME" = "$PWD" ]', '[ "$CLAUDE_CONFIG_DIR" = "' + directory + '" ]',
-      '[ "$DISABLE_AUTOUPDATER" = 1 ]', 'case "$*" in *--safe-mode*) ;; *) exit 1 ;; esac',
-      'cat > "' + log + '"', "printf '%s\\n' '" + JSON.stringify(reply) + "'",
-    ].join("\n"), { mode: 0o700 })
-  }
-  install("9.1.0", "claude-opus-9-1")
-  expect(await readProviderCatalog("claude", cli, root)).toEqual({})
-  const first = await readProviderCatalog("claude", cli, directory)
-  expect(JSON.parse(readFileSync(log, "utf8"))).toEqual({
-    type: "control_request", request_id: "models", request: { subtype: "initialize" },
-  })
-  expect(first.version).toBe("9.1.0")
-  expect(first.models?.map(model => model.id)).toEqual(["", "claude-opus-9-1", "claude-new-9-1", "claude-fable-5-2", "claude-sonnet-9-1", "opus", "future"])
-  expect(first.models?.[1]).toEqual({ id: "claude-opus-9-1", label: "Claude Opus 9.1", efforts: ["low", "high"], defaultEffort: "high", fast: false })
-  expect(first.models?.[2]?.efforts).toEqual([])
-  expect(first.models?.[2]?.label).toBe("Claude New 9.1")
-  expect(first.models?.[3]?.fast).toBe(true)
-  // The CLI never lists Ultracode. It needs xhigh.
-  expect(first.models?.[4]?.efforts).toEqual(["high", "xhigh", "ultracode"])
-  expect(first.models?.[5]?.label).toBe("Claude Opus 9.1 · CLI")
-  expect(JSON.stringify(first)).not.toContain("private")
-  install("9.2.0", "claude-opus-9-2")
-  const second = await readProviderCatalog("claude", cli, directory)
-  expect(second.version).toBe("9.2.0")
-  expect(second.models?.[1]?.id).toBe("claude-opus-9-2")
-  expect(second.models?.some(model => model.id === "claude-opus-9-1")).toBe(false)
-})
-
-test("Codex reads only listed models and capabilities from the requested profile", async () => {
-  const root = tempDir("vstui-catalog-codex-")
-  const accounts = new ProviderAccounts(join(root, "settings.json"))
-  const directory = accounts.directory(accounts.add("codex", "Test").id)
-  const cli = join(root, "codex")
-  const models = [
-    { slug: "future", visibility: "list", supported_reasoning_levels: ["medium", "max", "unknown"],
-      default_reasoning_level: "medium", service_tiers: ["priority"], context_window: 240000, instructions: "private" },
-    { slug: "hidden", visibility: "hide" }, { slug: "--flag", visibility: "list" },
-  ]
-  writeFileSync(cli, [
-    "#!/bin/sh", "set -eu", '[ "$CODEX_HOME" = "' + directory + '" ]',
-    'if [ "$*" = --version ]; then echo "codex-cli 1.2.3"; exit 0; fi',
-    '[ "$*" = "debug models" ]', "echo '" + JSON.stringify({ models }) + "'",
-  ].join("\n"), { mode: 0o700 })
-  expect(await readProviderCatalog("codex", cli, directory)).toEqual({
-    version: "1.2.3", models: [{ id: "future", label: "future", efforts: ["medium", "max"],
-      defaultEffort: "medium", fast: true, contextWindow: 240000 }],
-  })
-})
-
-test("line catalogs use Antigravity slugs and full OpenCode paths without terminal escapes", async () => {
-  const cli = join(tempDir("vstui-catalog-lines-"), "provider")
-  writeFileSync(cli, [
-    "#!/bin/sh", "set -eu", 'case "$*" in',
-    '  --version) echo "opencode v2.4.5" ;;',
-    '  models) [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ]; printf "gemini-next-high\\tGemini Next (High)\\ninvalid\\n--bad\\tBad\\n" ;;',
-    '  "models --standalone") printf "new/model\\nnew/model\\nwrong\\n--bad/path\\na/b\\033[2J\\n" ;;',
-    '  *) exit 1 ;;', "esac",
-  ].join("\n"), { mode: 0o700 })
-  expect((await readProviderCatalog("antigravity", cli)).models).toEqual([
-    { id: "gemini-next-high", label: "Gemini Next (High)", efforts: [], fast: false },
+test("a Claude row names the model that its alias stands for now", () => {
+  expect(labels("claude",
+    model("", { resolved: "claude-opus-5-6" }),
+    model("opus", { resolved: "claude-opus-5-6" }),
+    model("opus[1m]", { resolved: "claude-opus-5-6[1m]" }),
+    model("sonnet[1m]", { resolved: "claude-sonnet-5-6" }),
+    model("haiku", { resolved: "claude-haiku-4-5-20251001" }),
+    model("opusplan", { resolved: "claude-opus-5-6" }),
+    model("future", { resolved: "claude-new-9-1" }),
+    model("claude-fable-5-2"),
+    model("my-gateway:sonnet-v1"),
+  )).toEqual([
+    ["Default · Opus 5.6", ""],
+    ["Claude Opus 5.6", "opus"],
+    ["Claude Opus 5.6 [1m]", "opus[1m]"],
+    ["Claude Sonnet 5.6 [1m]", "sonnet[1m]"],
+    ["Claude Haiku 4.5", "haiku"],
+    ["opusplan · Opus 5.6", "opusplan"],
+    ["future · New 9.1", "future"],
+    ["Claude Fable 5.2", "claude-fable-5-2"],
+    ["my-gateway:sonnet-v1", "my-gateway:sonnet-v1"],
   ])
-  expect(await readProviderCatalog("opencode", cli)).toEqual({
-    version: "2.4.5", models: [{ id: "new/model", label: "new/model", efforts: [], fast: false }],
+  expect(labels("claude", model(""))).toEqual([["Default", ""]])
+})
+
+test("an alias and a full ID of one model share a row", () => {
+  const alias = model("opus", { resolved: "claude-opus-5-6" })
+  const full = model("claude-opus-5-6")
+  expect(labels("claude", full, alias)).toEqual([["Claude Opus 5.6", "opus"]])
+  expect(labels("claude", alias, full)).toEqual([["Claude Opus 5.6", "opus"]])
+})
+
+test("Claude rows fill in only the options that the CLI leaves out", () => {
+  const { models } = providerCatalog("claude", reply(
+    model("opus", { resolved: "claude-opus-5-6", efforts: ["max", "low"], defaultEffort: "low", fast: true }),
+    model("sonnet", { resolved: "claude-sonnet-4-6" }),
+    model("haiku", { resolved: "claude-haiku-5-5", efforts: [] }),
+    // The CLI never lists Ultracode. It needs xhigh.
+    model("claude-fable-5-2", { efforts: ["xhigh", "high"] }),
+    model("claude-sonnet-5-5"),
+  ))
+  expect(models?.map(({ efforts, defaultEffort, fast }) => ({ efforts, defaultEffort, fast }))).toEqual([
+    { efforts: ["low", "max"], defaultEffort: "low", fast: true },
+    { efforts: ["low", "medium", "high", "max"], defaultEffort: "high", fast: false },
+    { efforts: [], defaultEffort: undefined, fast: false },
+    { efforts: ["high", "xhigh", "ultracode"], defaultEffort: undefined, fast: false },
+    { efforts: ["low", "medium", "high", "xhigh", "max", "ultracode"], defaultEffort: "medium", fast: false },
+  ])
+})
+
+test("the other providers keep the names and options of their CLIs", () => {
+  const astra = model("gpt-6.3-astra", { efforts: ["high", "persistent", "medium"], defaultEffort: "medium", fast: true, contextWindow: 272000 })
+  expect(providerCatalog("codex", reply(astra))).toEqual({
+    version: "1.2.3",
+    models: [{ ...astra, label: "gpt-6.3-astra", efforts: ["medium", "high", "persistent"] }],
   })
+  expect(labels("antigravity", model("gemini-next-high", { name: "Gemini Next (High)" }), model("gemini-next-low")))
+    .toEqual([["Gemini Next (High)", "gemini-next-high"], ["gemini-next-low", "gemini-next-low"]])
+  expect(labels("opencode", model("zen/big-pickle#high", { name: "unused" }))).toEqual([["zen/big-pickle#high", "zen/big-pickle#high"]])
+})
+
+test("an SSH host cannot inject flags, terminal escapes or unknown options", () => {
+  const rows: unknown[] = [
+    null, 7, "text", {}, { id: 5 }, { id: "--config", efforts: [], fast: false }, { id: "x\u001b[2J" },
+    { id: "host", resolved: "--flag", efforts: ["ultra", "medium", "new", "ultracode", null], defaultEffort: "low", fast: "yes", contextWindow: -5 },
+    { id: "size", efforts: "high", contextWindow: "1234" },
+  ]
+  expect(providerCatalog("codex", { version: "1.2.3\u001b[2J", models: rows as AgentModel[] })).toEqual({
+    version: undefined,
+    models: [
+      { id: "host", label: "host", efforts: ["medium", "ultra"], fast: false },
+      { id: "size", label: "size", efforts: [], fast: false },
+    ],
+  })
+  expect(labels("antigravity", model("gemini", { name: "\u001b[2J" }))).toEqual([["gemini", "gemini"]])
+  expect(labels("opencode", model("no-provider"), model("../x"))).toBeUndefined()
+})
+
+test("a CLI without a list and a server of an older release say so", () => {
+  const error = "The CLI did not return a model list."
+  expect(providerCatalog("codex", reply())).toEqual({ version: "1.2.3", error })
+  for (const old of [{ codex: [model("cached")] }, null]) {
+    expect(providerCatalog("codex", old as unknown as AgentModels)).toEqual({ version: undefined, error })
+  }
+})
+
+/** A server whose answers the test gives one by one. */
+function server() {
+  const asked: AgentModelsParams[] = []
+  const answers: PromiseWithResolvers<AgentModels>[] = []
+  const models = new ProviderModels(params => {
+    const answer = Promise.withResolvers<AgentModels>()
+    asked.push(params)
+    answers.push(answer)
+    return answer.promise
+  })
+  return { asked, answers, models }
+}
+
+test("a CLI that still runs is not asked twice, and a failure keeps the last list", async () => {
+  const { asked, answers, models } = server()
+  const known = () => models.known("codex")?.models?.map(row => row.id)
+  const first = models.read("codex")
+  expect(models.read("codex")).toBe(first)
+  expect(asked).toEqual([{ provider: "codex" }])
+  expect(known()).toBeUndefined()
+  answers[0]!.resolve(reply(model("one")))
+  expect((await first).models?.[0]?.id).toBe("one")
+  expect(known()).toEqual(["one"])
+  const second = models.read("codex")
+  expect(asked).toHaveLength(2)
+  answers[1]!.reject(new Error("codex was not found"))
+  expect(await second).toEqual({ error: "codex was not found" })
+  expect(known()).toEqual(["one"])
+  const third = models.read("codex")
+  answers[2]!.resolve(reply())
+  expect((await third).models).toBeUndefined()
+  expect(known()).toEqual(["one"])
+  const fourth = models.read("codex")
+  answers[3]!.resolve(reply(model("two")))
+  await fourth
+  expect(known()).toEqual(["two"])
+})
+
+test("each account has its own list, and a late answer of a replaced program is not kept", async () => {
+  const { asked, answers, models } = server()
+  const old = models.read("claude")
+  const second = models.read("claude", "second")
+  expect(asked).toEqual([{ provider: "claude" }, { provider: "claude", accountId: "second" }])
+  answers[1]!.resolve(reply(model("sonnet")))
+  await second
+  expect(models.known("claude")).toBeUndefined()
+  expect(models.known("claude", "second")?.models?.[0]?.id).toBe("sonnet")
+  models.forget("claude")
+  expect(models.known("claude", "second")).toBeUndefined()
+  const fresh = models.read("claude")
+  expect(asked).toHaveLength(3)
+  answers[0]!.resolve(reply(model("opus")))
+  await old
+  expect(models.known("claude")).toBeUndefined()
+  answers[2]!.resolve(reply(model("haiku")))
+  await fresh
+  models.forget("codex")
+  expect(models.known("claude")?.models?.[0]?.id).toBe("haiku")
 })

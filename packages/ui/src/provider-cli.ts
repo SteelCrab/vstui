@@ -66,14 +66,14 @@ function record(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v)
 }
 
-/** One SDK control request with no user message. Discard all unrelated events. */
-export function claudeControl(cli: ProviderProgram, subtype: "initialize" | "get_usage"): Promise<Record<string, unknown> | undefined> {
-  const requestId = subtype === "initialize" ? "models" : "quota"
+/** One SDK control request with no user message. Discard all unrelated events.
+ * The server asks for the models; see `agents/models`. */
+export function claudeControl(cli: ProviderProgram, subtype: "get_usage"): Promise<Record<string, unknown> | undefined> {
+  const requestId = "quota"
   return new Promise(resolve => {
     const child = spawn(cli.program, [
       "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
-      ...(subtype === "initialize" ? ["--safe-mode"] : []),
     ], {
       cwd: cli.home, stdio: ["pipe", "pipe", "ignore"],
       env: cli.env,
@@ -113,7 +113,7 @@ export function claudeControl(cli: ProviderProgram, subtype: "initialize" | "get
         return finish(result.response)
       }
     })
-    const request = subtype === "initialize" ? { subtype } : { subtype, skip_behaviors: true }
+    const request = { subtype, skip_behaviors: true }
     child.stdin.end(JSON.stringify({ type: "control_request", request_id: requestId, request }) + "\n")
   })
 }

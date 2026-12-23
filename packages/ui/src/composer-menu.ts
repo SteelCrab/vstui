@@ -169,6 +169,13 @@ export class ComposerMenu extends Renderable {
     this.requestRender()
   }
 
+  /** The CLI can tell the size of the model after the card opened. */
+  updateContext(chat: Pick<Chat, "contextUsage">, modelWindow?: number): void {
+    if (this.context?.chat !== chat) return
+    this.context.modelWindow = modelWindow
+    this.requestRender()
+  }
+
   open(title: string, items: PickerItem[], accept: (index: number) => Promise<void>): void {
     if (!items.length) {
       this.close()

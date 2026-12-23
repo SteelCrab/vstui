@@ -47,7 +47,7 @@ fn write(path: &Path, text: &str) {
 }
 
 /// Writes an executable `sh` script.
-fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+pub(super) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
     write(&path, &format!("#!/bin/sh\n{body}"));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1143,7 +1143,7 @@ fn claude_ultracode_allows_workflows_only_where_edits_are_already_allowed() -> R
 
 #[test]
 fn claude_speed_supports_current_model_ids_and_aliases() -> Result<(), String> {
-    for id in ["opus", "fable", "claude-opus-5", "claude-opus-5-5", "claude-fable-5-2"] {
+    for id in ["opus", "opus[1m]", "fable", "claude-opus-5", "claude-opus-5-5", "claude-fable-5-2"] {
         let options = AgentOptions { model: Some(id.into()), speed: Some(AgentSpeed::Fast), ..Default::default() };
         super::options::validate("claude", &options)?;
         let args = super::launch(&agent_settings("claude"), None, &options)?.args;
@@ -1193,6 +1193,8 @@ fn unconfirmed_access_and_untrusted_model_ids_never_start_a_process() -> Result<
         serde_json::json!({"model":"--dangerously-skip-permissions"}),
         serde_json::json!({"model":"a\n--model"}),
         serde_json::json!({"model":"a".repeat(129)}),
+        serde_json::json!({"model":"[1m]"}),
+        serde_json::json!({"model":"opus[1m][1m]"}),
     ] {
         for provider in ["codex", "claude", "custom"] {
             let params = serde_json::from_value(serde_json::json!({"prompt":"test","provider":provider,"options":choice}))?;
@@ -1208,6 +1210,7 @@ fn unconfirmed_access_and_untrusted_model_ids_never_start_a_process() -> Result<
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-opus-4-8","speed":"fast"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-sonnet-4-6","effort":"xhigh"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-opus-4-6","effort":"ultracode"}}),
+        serde_json::json!({"prompt":"test","provider":"claude","options":{"model":"claude-opus-4-6[1m]","effort":"ultracode"}}),
         serde_json::json!({"prompt":"test","provider":"codex","options":{"effort":"ultracode"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"effort":"ultra"}}),
         serde_json::json!({"prompt":"test","provider":"claude","options":{"effort":"persistent"}}),
@@ -1432,5 +1435,62 @@ fi
         let result: AgentsSendResult = serde_json::from_value(ok(&mut f.server, account_request("codex", Some(account))))?;
         assert_eq!(turn(&mut f, result.turn), [expected, done(true, false)]);
     }
+    Ok(())
+}
+
+/// What the server writes at once for a request.
+fn ask(f: &mut Fixture, id: u64, method: &str, params: Value) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let line = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+    let mut out = Vec::new();
+    step(&mut f.server, Event::Request(line), &mut out)?;
+    Ok(String::from_utf8(out)?.lines().map(serde_json::from_str).collect::<Result<_, _>>()?)
+}
+
+#[test]
+fn a_model_list_comes_later_and_holds_up_no_other_request() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.codex.path":"{bin}/codex"}"#);
+    let mut directory = std::fs::DirBuilder::new();
+    directory.recursive(true).mode(0o700).create(f.config.path().join("accounts").join(ACCOUNT_A))?;
+    // This CLI lists nothing before the next request got its answer.
+    script(
+        f.bin.path(),
+        "codex",
+        r#"
+if [ "$1" = --version ]; then echo 'codex-cli 0.150.1'; exit; fi
+while [ ! -e "$0.go" ]; do sleep 0.01; done
+printf '{"models":[{"slug":"%s","visibility":"list"}]}' "$(basename "$CODEX_HOME")"
+"#,
+    );
+    let params = serde_json::json!({"provider": "codex", "accountId": ACCOUNT_A});
+    assert_eq!(ask(&mut f, 7, "agents/models", params)?, Vec::<Value>::new());
+    let served = ask(&mut f, 8, "settings/get", serde_json::json!({}))?;
+    assert_eq!(served.iter().map(|reply| &reply["id"]).collect::<Vec<_>>(), [8]);
+    write(&f.bin.path().join("codex.go"), "");
+    let answer = pump(&mut f, |v| v["id"] == 7).pop().ok_or("no answer")?;
+    let models = serde_json::json!([{"id": ACCOUNT_A, "efforts": [], "fast": false}]);
+    assert_eq!(answer["result"], serde_json::json!({"version": "0.150.1", "models": models}));
+    Ok(())
+}
+
+#[test]
+fn a_model_list_that_cannot_be_asked_for_says_why_at_once() -> Result<(), Box<dyn std::error::Error>> {
+    let mut f = fixture(r#"{"agents.claude.path":"{bin}/none","agents.codex.path":"","agents.antigravity.path":"{bin}/agy"}"#);
+    script(f.bin.path(), "agy", "touch \"$0.ran\"\n");
+    for (params, reason) in [
+        (serde_json::json!({"provider": "other"}), "Unknown agent provider."),
+        (serde_json::json!({"provider": "custom"}), "agents.customCommand"),
+        (serde_json::json!({"provider": "claude"}), "Install Claude Code"),
+        (serde_json::json!({"provider": "codex"}), "agents.codex.path is empty."),
+        (serde_json::json!({"provider": "claude", "accountId": "../other"}), "Invalid account ID."),
+        (serde_json::json!({"provider": "codex", "accountId": ACCOUNT_A}), "account directory is missing"),
+        (serde_json::json!({"provider": "antigravity", "accountId": ACCOUNT_A}), "Accounts are only supported"),
+        // What an older window sends.
+        (serde_json::json!({}), "missing field `provider`"),
+    ] {
+        let replies = ask(&mut f, 3, "agents/models", params.clone())?;
+        let message = replies[0]["error"]["message"].as_str().ok_or("not refused")?;
+        assert!(message.contains(reason), "{params}: {message}");
+    }
+    assert!(!f.bin.path().join("agy.ran").exists());
     Ok(())
 }

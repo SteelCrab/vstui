@@ -926,6 +926,8 @@
 	"Allow unrestricted actions for this turn?": "Engedélyezi a korlátlan műveleteket ehhez a kéréshez?",
 	"Approve this turn? Tool prompts are blocked.": "Jóváhagyja ezt a kérést? Az engedélyköteles eszközök le lesznek tiltva.",
 	"Search models and agents": "Modellek és ügynökök keresése",
+	"Loading models from the CLI…": "Modellek betöltése a CLI-ből…",
+	"The CLI did not return a model list.": "A CLI nem adott vissza modell-listát.",
 	"Dock": "Dock",
 	"Icon Spacing": "Ikonok térköze",
 	"Alignment": "Igazítás",

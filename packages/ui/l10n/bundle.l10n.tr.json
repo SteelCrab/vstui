@@ -926,6 +926,8 @@
 	"Allow unrestricted actions for this turn?": "Bu istek için sınırsız işlemlere izin verilsin mi?",
 	"Approve this turn? Tool prompts are blocked.": "Bu istek onaylansın mı? İzin isteyen araçlar engellenir.",
 	"Search models and agents": "Modelleri ve ajanları ara",
+	"Loading models from the CLI…": "Modeller CLI'dan yükleniyor…",
+	"The CLI did not return a model list.": "CLI bir model listesi döndürmedi.",
 	"Dock": "Dock",
 	"Icon Spacing": "Simge Aralığı",
 	"Alignment": "Hizalama",

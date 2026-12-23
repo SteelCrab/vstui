@@ -70,7 +70,7 @@ methods! {
     "agents/stopTurn" => AgentsStopTurn(AgentsStopTurnParams) -> Empty;
     "agents/stop" => AgentsStop(Empty) -> Empty;
     "agents/new" => AgentsNew(Empty) -> Empty;
-    "agents/models" => AgentsModels(Empty) -> AgentModels;
+    "agents/models" => AgentsModels(AgentModelsParams) -> AgentModels;
     "remote/hosts" => RemoteHosts(Empty) -> RemoteHostsResult;
     "remote/recent" => RemoteRecent(Empty) -> RemoteRecentResult;
     "remote/addRecent" => RemoteAddRecent(RemoteFolder) -> RemoteRecentResult;
@@ -298,12 +298,35 @@ pub enum AgentApproval {
     Full,
 }
 
-/// Public picker fields only. A CLI cache can also contain instructions and other private data.
+/// Asks the CLI of `claude`, `codex`, `antigravity` or `opencode`, on the
+/// machine that runs the chats, for its models.
 #[derive(Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct CodexModel {
+pub struct AgentModelsParams {
+    pub provider: String,
+    // A local account UUID. Omit to keep the CLI's default configuration.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+}
+
+/// Public picker fields only. A CLI's answer can also contain the account,
+/// instructions and other private data. The CLI takes `id` as its model; an
+/// empty one is the CLI's own default. An alias or the default stands for
+/// the `resolved` ID now. Without `efforts` the CLI did not say.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModel {
     pub id: String,
-    pub efforts: Vec<AgentEffort>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<AgentEffort>>,
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<AgentEffort>,
@@ -313,9 +336,11 @@ pub struct CodexModel {
     pub context_window: Option<u32>,
 }
 
-#[derive(Debug, Serialize, Deserialize, TS)]
+/// The CLI's version and what it listed: nothing when it cannot.
+#[derive(Debug, Serialize, Deserialize, TS, Clone, PartialEq, Eq)]
 pub struct AgentModels {
-    pub codex: Vec<CodexModel>,
+    pub version: Option<String>,
+    pub models: Vec<AgentModel>,
 }
 
 /// Explicit chat choices. Never take these from workspace settings or a restored layout.
